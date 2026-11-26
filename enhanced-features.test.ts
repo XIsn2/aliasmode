@@ -410,7 +410,7 @@ describe("F2: Staggered Batch Launch Toolbar & Server-Side UI Preferences", () =
         new Request("http://127.0.0.1:43115/ui/api/ui-preferences", {
           method: "POST",
           headers: { "content-type": "application/json", origin: "http://127.0.0.1:43115" },
-          body: JSON.stringify({ launchInterval: 1.5, columnWidths: { name: 280, proxy: 210 } }),
+          body: JSON.stringify({ launchInterval: 1.5, columnWidths: { name: 280, proxy: 210 }, theme: "nord-night" }),
         }),
         launcher,
         store,
@@ -427,6 +427,7 @@ describe("F2: Staggered Batch Launch Toolbar & Server-Side UI Preferences", () =
         ok: true,
         launchInterval: 1.5,
         columnWidths: { name: 280, proxy: 210 },
+        theme: "nord-night",
       });
 
       const appSrc = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8");

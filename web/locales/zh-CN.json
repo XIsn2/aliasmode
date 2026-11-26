@@ -1195,5 +1195,18 @@
   "Launch interval:": "启动间隔",
   "s / profile": "秒/个",
   "Quick presets": "快捷设置",
-  "Opened {current} / {total} · Waiting {sec}s before next…": "已启动 {current} / {total} · 间隔 {sec} 秒后启动下一个…"
+  "Opened {current} / {total} · Waiting {sec}s before next…": "已启动 {current} / {total} · 间隔 {sec} 秒后启动下一个…",
+  "Switch theme": "切换主题",
+  "Minimalist style": "极简风格",
+  "Default Stone": "默认暖石",
+  "Pure Snow": "极简纯白",
+  "Nordic Mist": "北欧雾蓝",
+  "Bamboo Sage": "竹影森绿",
+  "Warm Paper": "羊皮护眼",
+  "Minimalist Ink": "极简水墨",
+  "Classic Dark": "经典曜黑",
+  "Midnight Slate": "深海岩灰",
+  "Nord Polar": "极夜冰川",
+  "Pine Night": "墨松暗夜",
+  "Pure OLED": "纯黑极简"
 }

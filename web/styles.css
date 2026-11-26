@@ -1368,7 +1368,8 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   --browser-ink: #171717; --browser-surface: #fff; --browser-line: #ddd; --browser-selected: #f3f3f3; --browser-selected-line: #aaa;
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
 }
-:root[data-theme="dark"] .browser-options { --browser-ink: #f5f5f5; --browser-surface: #171717; --browser-line: #444; --browser-selected: #252525; --browser-selected-line: #666; }
+:root[data-theme="dark"] .browser-options,
+:root[data-color-scheme="dark"] .browser-options { --browser-ink: #f5f5f5; --browser-surface: #171717; --browser-line: #444; --browser-selected: #252525; --browser-selected-line: #666; }
 .browser-option { position: relative; min-width: 0; color: var(--browser-ink); }
 .browser-card {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px;
@@ -1808,39 +1809,538 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 
 /* A filled button's icon must track its label colour in this theme too. */
 :root[data-theme="dark"] .btn.primary .icon,
-:root[data-theme="dark"] .btn.solid-danger .icon { color: currentColor; }
+:root[data-theme="dark"] .btn.solid-danger .icon,
+:root[data-color-scheme="dark"] .btn.primary .icon,
+:root[data-color-scheme="dark"] .btn.solid-danger .icon { color: currentColor; }
 
 /* Three brand marks are near-black and would vanish against a dark row. */
 :root[data-theme="dark"] .platform-pill .glyph.pm-x,
 :root[data-theme="dark"] .platform-pill .glyph.pm-tiktok,
-:root[data-theme="dark"] .platform-pill .glyph.pm-threads {
+:root[data-theme="dark"] .platform-pill .glyph.pm-threads,
+:root[data-color-scheme="dark"] .platform-pill .glyph.pm-x,
+:root[data-color-scheme="dark"] .platform-pill .glyph.pm-tiktok,
+:root[data-color-scheme="dark"] .platform-pill .glyph.pm-threads {
   background: #f4f4f5; color: #0b0b0b;
 }
 
 /* Chips drop their hairline on dark: a border-and-fill box per tag made every
    row read as clutter. The tint alone carries the shape. */
-:root[data-theme="dark"] .chip { background: var(--surface-hover); border-color: transparent; }
-:root[data-theme="dark"] .filechip { border-color: transparent; }
+:root[data-theme="dark"] .chip,
+:root[data-color-scheme="dark"] .chip { background: var(--surface-hover); border-color: transparent; }
+:root[data-theme="dark"] .filechip,
+:root[data-color-scheme="dark"] .filechip { border-color: transparent; }
 
 /* The tooltip is ink-on-surface; inverted it would be invisible. */
-:root[data-theme="dark"] .tip::after { background: var(--surface-active); color: var(--ink); }
-:root[data-theme="dark"] .tip::before { border-bottom-color: var(--surface-active); }
+:root[data-theme="dark"] .tip::after,
+:root[data-color-scheme="dark"] .tip::after { background: var(--surface-active); color: var(--ink); }
+:root[data-theme="dark"] .tip::before,
+:root[data-color-scheme="dark"] .tip::before { border-bottom-color: var(--surface-active); }
 :root[data-theme="dark"] .sidebar.collapsed .navitem[data-tip]::after,
-:root[data-theme="dark"] .sidebar.collapsed .newrow .btn[data-tip]::after {
+:root[data-theme="dark"] .sidebar.collapsed .newrow .btn[data-tip]::after,
+:root[data-color-scheme="dark"] .sidebar.collapsed .navitem[data-tip]::after,
+:root[data-color-scheme="dark"] .sidebar.collapsed .newrow .btn[data-tip]::after {
   background: var(--surface-active); color: var(--ink);
 }
 
 /* The wordmark reads as a faint glow rather than a faint shadow. */
-:root[data-theme="dark"] .footer-mark {
+:root[data-theme="dark"] .footer-mark,
+:root[data-color-scheme="dark"] .footer-mark {
   background-image: linear-gradient(180deg, rgba(94, 136, 240, .55), rgba(94, 136, 240, .16));
 }
 
-:root[data-theme="dark"] .onboarding {
-  background: radial-gradient(120% 90% at 50% 0%, #1e1e25 0%, var(--bg) 62%);
+:root[data-theme="dark"] .onboarding,
+:root[data-color-scheme="dark"] .onboarding {
+  background: radial-gradient(120% 90% at 50% 0%, var(--surface) 0%, var(--bg) 62%);
 }
-:root[data-theme="dark"] .dropzone { background: rgba(94, 136, 240, .12); }
+:root[data-theme="dark"] .dropzone,
+:root[data-color-scheme="dark"] .dropzone { background: rgba(94, 136, 240, .12); }
 :root[data-theme="dark"] .navitem:hover:not(:disabled),
-:root[data-theme="dark"] .folder:hover { background: var(--surface-hover); }
+:root[data-theme="dark"] .folder:hover,
+:root[data-color-scheme="dark"] .navitem:hover:not(:disabled),
+:root[data-color-scheme="dark"] .folder:hover { background: var(--surface-hover); }
+
+/* ============================================================================
+   Minimalist Multi-Theme Collection (Light & Dark Series)
+   ========================================================================== */
+
+/* 1. Pure Snow (极简纯白 — Linear / MoreLogin crisp cool neutral) */
+:root[data-theme="pure-snow"] {
+  color-scheme: light;
+  --bg: #f3f5f8;
+  --surface: #ffffff;
+  --surface-sunken: #f8fafc;
+  --surface-hover: #f1f5f9;
+  --surface-active: #e8eef5;
+  --ink: #0f172a;
+  --ink-soft: #334155;
+  --muted: #64748b;
+  --faint: #94a3b8;
+  --line: #e2e8f0;
+  --line-soft: #eef2f6;
+  --line-strong: #cbd5e1;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-press: #1e40af;
+  --accent-soft: #eff6ff;
+  --accent-soft-hover: #dbeafe;
+  --accent-line: #bfdbfe;
+  --accent-ink: #1e40af;
+  --accent-fill: #2563eb;
+  --accent-fill-hover: #1d4ed8;
+  --accent-fill-press: #1e40af;
+  --ctl: linear-gradient(180deg, #fefefe, #f8fafc);
+  --ctl-hover: linear-gradient(180deg, #f8fafc, #f1f5f9);
+  --scroll-thumb: #cbd5e1;
+  --scroll-thumb-hover: #94a3b8;
+  --glow: 0 3px 10px rgba(37, 99, 235, .16);
+  --glow-strong: 0 5px 14px rgba(37, 99, 235, .24);
+}
+
+/* 2. Nordic Mist (北欧雾蓝 — Soft glacial daylight, zero harsh contrast) */
+:root[data-theme="nordic-mist"] {
+  color-scheme: light;
+  --bg: #e7eef5;
+  --surface: #fafcff;
+  --surface-sunken: #f1f6fb;
+  --surface-hover: #eaf1f8;
+  --surface-active: #dde8f3;
+  --ink: #1a2636;
+  --ink-soft: #38495e;
+  --muted: #65778d;
+  --faint: #93a4b8;
+  --line: #d6e1ed;
+  --line-soft: #e6eef7;
+  --line-strong: #bccce0;
+  --accent: #2b6cb0;
+  --accent-hover: #245a94;
+  --accent-press: #1d4978;
+  --accent-soft: #e8f2fc;
+  --accent-soft-hover: #d6e8fa;
+  --accent-line: #b5d3f2;
+  --accent-ink: #1e4e82;
+  --accent-fill: #2b6cb0;
+  --accent-fill-hover: #245a94;
+  --accent-fill-press: #1d4978;
+  --ctl: linear-gradient(180deg, #fbfdff, #f2f7fc);
+  --ctl-hover: linear-gradient(180deg, #f2f7fc, #e7f0f9);
+  --scroll-thumb: #c0d0e2;
+  --scroll-thumb-hover: #9db3cc;
+  --glow: 0 3px 12px rgba(43, 108, 176, .18);
+  --glow-strong: 0 5px 16px rgba(43, 108, 176, .26);
+}
+
+/* 3. Bamboo Sage (竹影森绿 — Calm botanical minimalist for long sessions) */
+:root[data-theme="sage-zen"] {
+  color-scheme: light;
+  --bg: #e7eeea;
+  --surface: #fbfdfb;
+  --surface-sunken: #f2f6f3;
+  --surface-hover: #eaf0ec;
+  --surface-active: #dde7e0;
+  --ink: #18241d;
+  --ink-soft: #37473e;
+  --muted: #63756a;
+  --faint: #92a398;
+  --line: #d5e0d9;
+  --line-soft: #e5ede8;
+  --line-strong: #bccdc2;
+  --accent: #177a52;
+  --accent-hover: #126443;
+  --accent-press: #0e5035;
+  --accent-soft: #e7f6ef;
+  --accent-soft-hover: #d3eee1;
+  --accent-line: #aedec7;
+  --accent-ink: #0f593b;
+  --accent-fill: #177a52;
+  --accent-fill-hover: #126443;
+  --accent-fill-press: #0e5035;
+  --ctl: linear-gradient(180deg, #fcfefc, #f3f7f4);
+  --ctl-hover: linear-gradient(180deg, #f3f7f4, #e8efe9);
+  --scroll-thumb: #bfd0c5;
+  --scroll-thumb-hover: #9ab2a3;
+  --ring: 0 0 0 3px rgba(23, 122, 82, 0.18);
+  --glow: 0 3px 12px rgba(23, 122, 82, .18);
+  --glow-strong: 0 5px 16px rgba(23, 122, 82, .26);
+}
+
+/* 4. Warm Paper (羊皮护眼 — Low-blue-light warm parchment / E-Ink feel) */
+:root[data-theme="warm-paper"] {
+  color-scheme: light;
+  --bg: #ece5d8;
+  --surface: #faf6ee;
+  --surface-sunken: #f3ede1;
+  --surface-hover: #ede5d6;
+  --surface-active: #e2d8c5;
+  --ink: #241e18;
+  --ink-soft: #4a4035;
+  --muted: #786c5e;
+  --faint: #a49888;
+  --line: #ded5c3;
+  --line-soft: #eae2d3;
+  --line-strong: #cbbda6;
+  --accent: #b4532a;
+  --accent-hover: #9a4420;
+  --accent-press: #7f3719;
+  --accent-soft: #faeee7;
+  --accent-soft-hover: #f4dfd3;
+  --accent-line: #ebc5b0;
+  --accent-ink: #873a1b;
+  --accent-fill: #b4532a;
+  --accent-fill-hover: #9a4420;
+  --accent-fill-press: #7f3719;
+  --ctl: linear-gradient(180deg, #fcf9f2, #f3ede0);
+  --ctl-hover: linear-gradient(180deg, #f4eee2, #eae1d0);
+  --scroll-thumb: #cfc3ae;
+  --scroll-thumb-hover: #b3a38a;
+  --ring: 0 0 0 3px rgba(180, 83, 42, 0.18);
+  --glow: 0 3px 12px rgba(180, 83, 42, .18);
+  --glow-strong: 0 5px 16px rgba(180, 83, 42, .26);
+}
+
+/* 5. Minimalist Ink (极简水墨 — Architectural Swiss black & white monochrome) */
+:root[data-theme="graphite-mono"] {
+  color-scheme: light;
+  --bg: #ececed;
+  --surface: #ffffff;
+  --surface-sunken: #f7f7f8;
+  --surface-hover: #f1f1f3;
+  --surface-active: #e5e5e8;
+  --ink: #121214;
+  --ink-soft: #38383d;
+  --muted: #6c6c74;
+  --faint: #9d9da6;
+  --line: #e2e2e6;
+  --line-soft: #ededf0;
+  --line-strong: #cacad1;
+  --accent: #27272a;
+  --accent-hover: #18181b;
+  --accent-press: #09090b;
+  --accent-soft: #f1f1f4;
+  --accent-soft-hover: #e4e4e9;
+  --accent-line: #cfcdd6;
+  --accent-ink: #18181b;
+  --accent-fill: #202024;
+  --accent-fill-hover: #323238;
+  --accent-fill-press: #121215;
+  --ctl: linear-gradient(180deg, #fefefe, #f7f7f8);
+  --ctl-hover: linear-gradient(180deg, #f7f7f8, #ededf0);
+  --scroll-thumb: #cdcdd4;
+  --scroll-thumb-hover: #a6a6b0;
+  --ring: 0 0 0 3px rgba(39, 39, 42, 0.14);
+  --glow: 0 2px 8px rgba(24, 24, 27, .14);
+  --glow-strong: 0 4px 12px rgba(24, 24, 27, .22);
+}
+
+/* 6. Midnight Slate (深海岩灰 — Soft modern Linear/GitHub slate dark) */
+:root[data-theme="midnight-slate"] {
+  color-scheme: dark;
+  --bg: #0c1118;
+  --surface: #151d28;
+  --surface-sunken: #101720;
+  --surface-hover: #1d2736;
+  --surface-active: #253244;
+  --ink: #e8eef6;
+  --ink-soft: #c2cede;
+  --muted: #8696ab;
+  --faint: #5d6d82;
+  --line: #253244;
+  --line-soft: #1d2837;
+  --line-strong: #35465e;
+  --accent: #60a5fa;
+  --accent-hover: #93c5fd;
+  --accent-press: #3b82f6;
+  --accent-fill: #2563eb;
+  --accent-fill-hover: #3b82f6;
+  --accent-fill-press: #1d4ed8;
+  --accent-soft: #162642;
+  --accent-soft-hover: #1d3257;
+  --accent-line: #29477a;
+  --accent-ink: #bfdbfe;
+  --accent-2: #ff9e7a;
+  --accent-2-hover: #ffb497;
+  --accent-2-soft: #2b1e18;
+  --accent-2-line: #4d3428;
+  --accent-2-ink: #ffb69b;
+  --success: #34d399;
+  --success-soft: #112821;
+  --success-line: #1e4d3d;
+  --success-ink: #6ee7b7;
+  --danger: #f87171;
+  --danger-hover: #ef4444;
+  --danger-lift: #fca5a5;
+  --danger-soft: #2c1619;
+  --danger-line: #57282d;
+  --danger-ink: #fca5a5;
+  --warn: #fbbf24;
+  --warn-soft: #2b2111;
+  --warn-line: #54401d;
+  --warn-ink: #fde68a;
+  --ctl: linear-gradient(180deg, #1e2938, #18212e);
+  --ctl-hover: linear-gradient(180deg, #253244, #1e2938);
+  --ctl-border: #2a394d;
+  --on-accent: #09111e;
+  --raised: #222e3f;
+  --shadow-rgb: 0, 0, 0;
+  --shadow-a1: 0.22; --shadow-a2: 0.34; --shadow-a3: 0.50; --shadow-a4: 0.64;
+  --sh-field: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+  --scroll-thumb: #2f3f54;
+  --scroll-thumb-hover: #415570;
+  --backdrop: rgba(6, 9, 14, .68);
+  --ring: 0 0 0 3px rgba(96, 165, 250, 0.30);
+  --glow: 0 4px 16px rgba(37, 99, 235, .30);
+  --glow-strong: 0 6px 20px rgba(59, 130, 246, .42);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238696ab' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* 7. Nord Polar (极夜冰川 — Low-contrast Scandinavian arctic dark) */
+:root[data-theme="nord-night"] {
+  color-scheme: dark;
+  --bg: #242933;
+  --surface: #2e3440;
+  --surface-sunken: #292e39;
+  --surface-hover: #3b4252;
+  --surface-active: #434c5e;
+  --ink: #eceff4;
+  --ink-soft: #d8dee9;
+  --muted: #9aa5b8;
+  --faint: #6f7b90;
+  --line: #3d4556;
+  --line-soft: #353c4a;
+  --line-strong: #4c566a;
+  --accent: #88c0d0;
+  --accent-hover: #9fd0de;
+  --accent-press: #6cabbd;
+  --accent-fill: #4c7899;
+  --accent-fill-hover: #5b89ac;
+  --accent-fill-press: #3f6682;
+  --accent-soft: #2b3a4a;
+  --accent-soft-hover: #334659;
+  --accent-line: #46637d;
+  --accent-ink: #b9dce6;
+  --accent-2: #d08770;
+  --accent-2-hover: #dca08d;
+  --accent-2-soft: #3b2e2e;
+  --accent-2-line: #59413e;
+  --accent-2-ink: #ebcb8b;
+  --success: #a3be8c;
+  --success-soft: #2b3830;
+  --success-line: #445949;
+  --success-ink: #c2d8af;
+  --danger: #bf616a;
+  --danger-hover: #d06f79;
+  --danger-fill: #b54b55;
+  --danger-fill-hover: #c65963;
+  --danger-lift: #d57780;
+  --danger-soft: #3b2930;
+  --danger-line: #5c3c45;
+  --danger-ink: #e2a3aa;
+  --warn: #ebcb8b;
+  --warn-soft: #3b362c;
+  --warn-line: #5c513c;
+  --warn-ink: #f3dec0;
+  --ctl: linear-gradient(180deg, #3b4252, #343b49);
+  --ctl-hover: linear-gradient(180deg, #434c5e, #3b4252);
+  --ctl-border: #465063;
+  --on-accent: #1d222b;
+  --raised: #3b4252;
+  --shadow-rgb: 12, 15, 20;
+  --shadow-a1: 0.18; --shadow-a2: 0.28; --shadow-a3: 0.42; --shadow-a4: 0.56;
+  --sh-field: inset 0 1px 2px rgba(0, 0, 0, 0.20);
+  --scroll-thumb: #4c566a;
+  --scroll-thumb-hover: #5e6a82;
+  --backdrop: rgba(20, 24, 31, .68);
+  --ring: 0 0 0 3px rgba(136, 192, 208, 0.28);
+  --glow: 0 4px 14px rgba(76, 120, 153, .28);
+  --glow-strong: 0 6px 18px rgba(91, 137, 172, .38);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239aa5b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* 8. Pine Night (墨松暗夜 — Deep obsidian-emerald calm night theme) */
+:root[data-theme="forest-night"] {
+  color-scheme: dark;
+  --bg: #0b110e;
+  --surface: #141e19;
+  --surface-sunken: #101814;
+  --surface-hover: #1c2923;
+  --surface-active: #24352d;
+  --ink: #e7f0eb;
+  --ink-soft: #bfd0c6;
+  --muted: #849a8e;
+  --faint: #5b7064;
+  --line: #24342c;
+  --line-soft: #1c2922;
+  --line-strong: #344b3f;
+  --accent: #34d399;
+  --accent-hover: #6ee7b7;
+  --accent-press: #10b981;
+  --accent-fill: #177a52;
+  --accent-fill-hover: #1e9263;
+  --accent-fill-press: #126443;
+  --accent-soft: #132b21;
+  --accent-soft-hover: #19382b;
+  --accent-line: #255440;
+  --accent-ink: #a7f3d0;
+  --accent-2: #ff9e7a;
+  --accent-2-hover: #ffb497;
+  --accent-2-soft: #2a1d16;
+  --accent-2-line: #4d3326;
+  --accent-2-ink: #ffb69b;
+  --success: #34d399;
+  --success-soft: #12291f;
+  --success-line: #23523c;
+  --success-ink: #6ee7b7;
+  --danger: #f0584d;
+  --danger-hover: #d94439;
+  --danger-lift: #ff6d63;
+  --danger-soft: #2a1615;
+  --danger-line: #542825;
+  --danger-ink: #ff9a92;
+  --warn: #e59a3d;
+  --warn-soft: #2a1f10;
+  --warn-line: #543d1c;
+  --warn-ink: #f3c07a;
+  --ctl: linear-gradient(180deg, #1d2b24, #17231d);
+  --ctl-hover: linear-gradient(180deg, #25362d, #1d2b24);
+  --ctl-border: #2a3d33;
+  --on-accent: #07140e;
+  --raised: #203028;
+  --shadow-rgb: 0, 0, 0;
+  --shadow-a1: 0.24; --shadow-a2: 0.36; --shadow-a3: 0.52; --shadow-a4: 0.66;
+  --sh-field: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+  --scroll-thumb: #2e4238;
+  --scroll-thumb-hover: #3e594b;
+  --backdrop: rgba(5, 8, 7, .68);
+  --ring: 0 0 0 3px rgba(52, 211, 153, 0.28);
+  --glow: 0 4px 16px rgba(23, 122, 82, .32);
+  --glow-strong: 0 6px 20px rgba(30, 146, 99, .42);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23849a8e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* 9. Pure OLED (纯黑极简 — True #000000 canvas, razor-thin hairlines) */
+:root[data-theme="oled-black"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --surface: #0e0e11;
+  --surface-sunken: #070709;
+  --surface-hover: #18181d;
+  --surface-active: #222229;
+  --ink: #f5f5f7;
+  --ink-soft: #d1d1d6;
+  --muted: #8e8e98;
+  --faint: #63636c;
+  --line: #232329;
+  --line-soft: #19191e;
+  --line-strong: #363640;
+  --accent: #6b93f6;
+  --accent-hover: #8ab0ff;
+  --accent-press: #4d79eb;
+  --accent-fill: #3366e6;
+  --accent-fill-hover: #4776ec;
+  --accent-fill-press: #2856cc;
+  --accent-soft: #121b33;
+  --accent-soft-hover: #192647;
+  --accent-line: #283d70;
+  --accent-ink: #bdd0ff;
+  --accent-2: #ff9e7a;
+  --accent-2-hover: #ffb497;
+  --accent-2-soft: #261812;
+  --accent-2-line: #472d22;
+  --accent-2-ink: #ffb69b;
+  --success: #35c97d;
+  --success-soft: #0f2217;
+  --success-line: #214a34;
+  --success-ink: #6fe0a4;
+  --danger: #f0584d;
+  --danger-hover: #d94439;
+  --danger-lift: #ff6d63;
+  --danger-soft: #261312;
+  --danger-line: #4f2522;
+  --danger-ink: #ff9a92;
+  --warn: #e59a3d;
+  --warn-soft: #261c0e;
+  --warn-line: #4f391a;
+  --warn-ink: #f3c07a;
+  --ctl: linear-gradient(180deg, #1b1b20, #141418);
+  --ctl-hover: linear-gradient(180deg, #24242b, #1b1b20);
+  --ctl-border: #292930;
+  --on-accent: #050a14;
+  --raised: #1e1e24;
+  --shadow-rgb: 0, 0, 0;
+  --shadow-a1: 0.30; --shadow-a2: 0.45; --shadow-a3: 0.62; --shadow-a4: 0.78;
+  --sh-field: inset 0 1px 2px rgba(0, 0, 0, 0.40);
+  --scroll-thumb: #2e2e36;
+  --scroll-thumb-hover: #43434f;
+  --backdrop: rgba(0, 0, 0, .76);
+  --ring: 0 0 0 3px rgba(107, 147, 246, 0.32);
+  --glow: 0 4px 16px rgba(51, 102, 230, .34);
+  --glow-strong: 0 6px 20px rgba(71, 118, 236, .46);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238e8e98' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* Header Quick Theme Popover & Settings Visual Theme Cards ----------------- */
+.popover.theme-pop { width: 292px; padding: 8px; }
+.theme-pop-section { padding: 4px 4px 2px; font-size: 10.5px; font-weight: 650; color: var(--muted); letter-spacing: .02em; }
+.theme-pop-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 4px; }
+.theme-pop-system { margin-bottom: 6px; width: 100%; }
+.theme-swatch-btn {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 9px;
+  border: 1px solid var(--line-soft); border-radius: var(--r-sm); background: var(--surface-sunken);
+  color: var(--ink-soft); font-size: 12px; font-weight: 550; text-align: left;
+  transition: border-color .12s var(--ease), background .12s var(--ease), color .12s var(--ease);
+}
+.theme-swatch-btn:hover { background: var(--surface-hover); border-color: var(--line-strong); color: var(--ink); }
+.theme-swatch-btn.active {
+  background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); font-weight: 650;
+}
+.theme-swatch-chip {
+  position: relative; width: 18px; height: 14px; flex: 0 0 18px; border-radius: 4px;
+  border: 1px solid rgba(128, 128, 128, .28); overflow: hidden; display: inline-block;
+}
+.theme-swatch-chip-card {
+  position: absolute; right: 0; bottom: 0; width: 12px; height: 10px;
+  border-top-left-radius: 3px;
+}
+.theme-swatch-chip-dot {
+  position: absolute; right: 2px; bottom: 2px; width: 5px; height: 5px; border-radius: 50%;
+}
+.theme-swatch-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.theme-card-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 10px;
+}
+.theme-card {
+  display: flex; flex-direction: column; gap: 7px; padding: 8px; text-align: left;
+  background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--r-md);
+  color: var(--ink-soft); transition: border-color .13s var(--ease), background .13s var(--ease), box-shadow .13s var(--ease);
+}
+.theme-card:hover { border-color: var(--line-strong); background: var(--surface-hover); color: var(--ink); }
+.theme-card.active {
+  border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.theme-card-preview {
+  position: relative; height: 42px; width: 100%; border-radius: 6px; overflow: hidden;
+  border: 1px solid rgba(128, 128, 128, .22);
+}
+.theme-card-preview-side {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 26%; opacity: .92;
+  border-right: 1px solid rgba(128, 128, 128, .16);
+}
+.theme-card-preview-card {
+  position: absolute; left: 32%; right: 6px; top: 6px; bottom: 6px; border-radius: 4px;
+  border: 1px solid rgba(128, 128, 128, .16);
+}
+.theme-card-preview-pill {
+  position: absolute; left: 6px; top: 6px; width: 18px; height: 5px; border-radius: 99px;
+}
+.theme-card-preview-line {
+  position: absolute; left: 6px; top: 15px; right: 10px; height: 3px; border-radius: 99px; opacity: .22;
+}
+.theme-card-meta {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  font-size: 12px; font-weight: 600; line-height: 1.2;
+}
+.theme-card-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Fingerprint attestation: whether a relaunched browser still measures the same
    as the export it came from. Absent entirely when nothing was imported to

@@ -1532,6 +1532,7 @@ export async function handleUiRequest(
   if (pathname === "/ui/api/ui-preferences" && req.method === "GET") {
     const launchIntervalRaw = store.getUiPreference("launchInterval");
     const columnWidthsRaw = store.getUiPreference("columnWidths");
+    const themeRaw = store.getUiPreference("theme");
     let columnWidths: Record<string, number> | undefined;
     if (columnWidthsRaw) {
       try {
@@ -1546,6 +1547,7 @@ export async function handleUiRequest(
         ? { launchInterval: parsedInterval }
         : {}),
       ...(columnWidths ? { columnWidths } : {}),
+      ...(themeRaw && themeRaw.length <= 32 ? { theme: themeRaw } : {}),
     });
   }
 
@@ -1553,7 +1555,7 @@ export async function handleUiRequest(
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) return rejected;
     try {
-      const body = (await req.json()) as { launchInterval?: unknown; columnWidths?: unknown };
+      const body = (await req.json()) as { launchInterval?: unknown; columnWidths?: unknown; theme?: unknown };
       if (body.launchInterval !== undefined) {
         const val = Number(body.launchInterval);
         if (Number.isFinite(val) && val >= 0 && val <= 600) {
@@ -1562,6 +1564,9 @@ export async function handleUiRequest(
       }
       if (body.columnWidths && typeof body.columnWidths === "object" && !Array.isArray(body.columnWidths)) {
         store.setUiPreference("columnWidths", JSON.stringify(body.columnWidths));
+      }
+      if (typeof body.theme === "string" && body.theme.length > 0 && body.theme.length <= 32 && /^[a-z0-9-]+$/.test(body.theme)) {
+        store.setUiPreference("theme", body.theme);
       }
       return noStoreJson({ ok: true });
     } catch (error) {

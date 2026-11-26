@@ -1380,17 +1380,18 @@ export async function checkProfileProxy(
   );
 }
 
-export async function fetchUiPreferences(): Promise<{ launchInterval?: number; columnWidths?: Record<string, number> }> {
+export async function fetchUiPreferences(): Promise<{ launchInterval?: number; columnWidths?: Record<string, number>; theme?: string }> {
   const path = "/ui/api/ui-preferences";
   const body = await apiJson(await fetch(path, { cache: "no-store" }), path);
   if (body?.ok !== true) return {};
   return {
     ...(typeof body.launchInterval === "number" ? { launchInterval: body.launchInterval } : {}),
     ...(body.columnWidths && typeof body.columnWidths === "object" ? { columnWidths: body.columnWidths } : {}),
+    ...(typeof body.theme === "string" && body.theme ? { theme: body.theme } : {}),
   };
 }
 
-export async function saveUiPreferences(prefs: { launchInterval?: number; columnWidths?: Record<string, number> }): Promise<void> {
+export async function saveUiPreferences(prefs: { launchInterval?: number; columnWidths?: Record<string, number>; theme?: string }): Promise<void> {
   await fetch("/ui/api/ui-preferences", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

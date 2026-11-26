@@ -215,11 +215,31 @@ const CHECKBOX_COLUMN_WIDTH = 44;
 type ColumnKey = (typeof COLUMNS)[number]["key"];
 type SortKey = ColumnKey | "status";
 
-const THEMES = [
-  { key: "system", label: "System", icon: "laptop" },
-  { key: "light", label: "Light", icon: "sun" },
-  { key: "dark", label: "Dark", icon: "moon" },
-] as const;
+const THEMES: ReadonlyArray<{
+  key: ThemeChoice;
+  label: string;
+  icon: "laptop" | "sun" | "moon";
+  group: "system" | "light" | "dark";
+  bg: string;
+  surface: string;
+  accent: string;
+  ink: string;
+}> = [
+  { key: "system", label: "System", icon: "laptop", group: "system", bg: "#ecebe7", surface: "#1a1a21", accent: "#3366e6", ink: "#1b1a18" },
+  { key: "light", label: "Default Stone", icon: "sun", group: "light", bg: "#ecebe7", surface: "#ffffff", accent: "#3366e6", ink: "#1b1a18" },
+  { key: "pure-snow", label: "Pure Snow", icon: "sun", group: "light", bg: "#f3f5f8", surface: "#ffffff", accent: "#2563eb", ink: "#0f172a" },
+  { key: "nordic-mist", label: "Nordic Mist", icon: "sun", group: "light", bg: "#e7eef5", surface: "#fafcff", accent: "#2b6cb0", ink: "#1a2636" },
+  { key: "sage-zen", label: "Bamboo Sage", icon: "sun", group: "light", bg: "#e7eeea", surface: "#fbfdfb", accent: "#177a52", ink: "#18241d" },
+  { key: "warm-paper", label: "Warm Paper", icon: "sun", group: "light", bg: "#ece5d8", surface: "#faf6ee", accent: "#b4532a", ink: "#241e18" },
+  { key: "graphite-mono", label: "Minimalist Ink", icon: "sun", group: "light", bg: "#ececed", surface: "#ffffff", accent: "#202024", ink: "#121214" },
+  { key: "dark", label: "Classic Dark", icon: "moon", group: "dark", bg: "#0a0a0e", surface: "#1a1a21", accent: "#5e88f0", ink: "#f1f1f4" },
+  { key: "midnight-slate", label: "Midnight Slate", icon: "moon", group: "dark", bg: "#0c1118", surface: "#151d28", accent: "#60a5fa", ink: "#e8eef6" },
+  { key: "nord-night", label: "Nord Polar", icon: "moon", group: "dark", bg: "#242933", surface: "#2e3440", accent: "#88c0d0", ink: "#eceff4" },
+  { key: "forest-night", label: "Pine Night", icon: "moon", group: "dark", bg: "#0b110e", surface: "#141e19", accent: "#34d399", ink: "#e7f0eb" },
+  { key: "oled-black", label: "Pure OLED", icon: "moon", group: "dark", bg: "#000000", surface: "#0e0e11", accent: "#6b93f6", ink: "#f5f5f7" },
+];
+
+const DARK_THEME_KEYS = new Set<string>(THEMES.filter((item) => item.group === "dark").map((item) => item.key));
 
 function readTheme(): ThemeChoice {
   let cookies = "";
@@ -451,6 +471,7 @@ const ICONS = {
   agent: <><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" /></>,
   services: <><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></>,
   help: <><circle cx="12" cy="12" r="9" /><path d="M9.4 9.1a2.7 2.7 0 015.3.7c0 1.8-2.7 2.2-2.7 3.7" /><path d="M12 16.8v.3" /></>,
+  palette: <><circle cx="13.5" cy="6.5" r=".9" fill="currentColor" stroke="none" /><circle cx="17.5" cy="10.5" r=".9" fill="currentColor" stroke="none" /><circle cx="8.5" cy="7.5" r=".9" fill="currentColor" stroke="none" /><circle cx="6.5" cy="12.5" r=".9" fill="currentColor" stroke="none" /><path d="M12 3a9 9 0 100 18 1.8 1.8 0 001.8-1.8c0-.5-.2-.9-.5-1.2-.3-.3-.4-.7-.4-1.2a1.8 1.8 0 011.8-1.8H17a4 4 0 004-4c0-4.4-4-8-9-8z" /></>,
 } as const;
 
 type IconName = keyof typeof ICONS;
@@ -1388,6 +1409,7 @@ function App() {
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "no", dir: 1 });
   const [hiddenCols, setHiddenCols] = useState<Set<ColumnKey>>(readHiddenColumns);
   const [colsOpen, setColsOpen] = useState(false);
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [nodesOpen, setNodesOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [groupsOpen, setGroupsOpen] = useState(true);
@@ -1594,8 +1616,9 @@ function App() {
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
-      document.documentElement.dataset.theme =
-        theme === "system" ? (media.matches ? "dark" : "light") : theme;
+      const resolved = theme === "system" ? (media.matches ? "dark" : "light") : theme;
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.dataset.colorScheme = DARK_THEME_KEYS.has(resolved) ? "dark" : "light";
     };
     apply();
     // Only follow the OS while the operator has actually asked us to.
@@ -2274,6 +2297,14 @@ function App() {
       if (prefs.columnWidths && Object.keys(prefs.columnWidths).length > 0) {
         setColumnWidths((prev) => (Object.keys(prev).length > 0 ? prev : prefs.columnWidths!));
       }
+      if (prefs.theme) {
+        const nextTheme = readThemeChoice("", prefs.theme);
+        if (nextTheme === prefs.theme) {
+          setTheme(nextTheme);
+          writeSetting(THEME_KEY, nextTheme);
+          try { document.cookie = themeCookie(nextTheme); } catch {}
+        }
+      }
     }).catch(() => {});
   }, []);
 
@@ -2545,6 +2576,7 @@ function App() {
 
   const folderMenuRef = useDismiss<HTMLSpanElement>(folderMenu !== null, () => setFolderMenu(null));
   const colsRef = useDismiss<HTMLDivElement>(colsOpen, () => setColsOpen(false));
+  const themeMenuRef = useDismiss<HTMLDivElement>(themeMenuOpen, () => setThemeMenuOpen(false));
   const nodesRef = useDismiss<HTMLDivElement>(nodesOpen, () => setNodesOpen(false));
   const exportRef = useDismiss<HTMLDivElement>(exportOpen, () => setExportOpen(false));
 
@@ -2562,6 +2594,7 @@ function App() {
     setTheme(choice);
     writeSetting(THEME_KEY, choice);
     try { document.cookie = themeCookie(choice); } catch {}
+    void saveUiPreferences({ theme: choice });
   };
   const [servicesSettingErr, setServicesSettingErr] = useState("");
   const showServices = async (shown: boolean) => {
@@ -4384,6 +4417,66 @@ function App() {
             )}
           </div>
           </>}
+          <div className="menuwrap" ref={themeMenuRef}>
+            <button
+              type="button"
+              className={`iconbtn tip${themeMenuOpen ? " on" : ""}`}
+              data-tip={t("Switch theme")}
+              aria-label={t("Switch theme")}
+              onClick={() => setThemeMenuOpen((o) => !o)}
+            ><Icon name="palette" /></button>
+            {themeMenuOpen && (
+              <div className="popover below-right theme-pop" role="menu" aria-label={t("Theme")}>
+                <div className="pop-head">{t("Theme")}</div>
+                {THEMES.filter((item) => item.group === "system").map((option) => (
+                  <button
+                    key={option.key}
+                    type="button"
+                    className={`theme-swatch-btn theme-pop-system${theme === option.key ? " active" : ""}`}
+                    onClick={() => { chooseTheme(option.key); setThemeMenuOpen(false); }}
+                  >
+                    <Icon name={option.icon} className="sm" />
+                    <span className="theme-swatch-name">{t(option.label)}</span>
+                    {theme === option.key && <Icon name="check" className="sm" />}
+                  </button>
+                ))}
+                <div className="theme-pop-section">{t("Light")} · {t("Minimalist style")}</div>
+                <div className="theme-pop-grid">
+                  {THEMES.filter((item) => item.group === "light").map((option) => (
+                    <button
+                      key={option.key}
+                      type="button"
+                      className={`theme-swatch-btn${theme === option.key ? " active" : ""}`}
+                      onClick={() => { chooseTheme(option.key); setThemeMenuOpen(false); }}
+                    >
+                      <span className="theme-swatch-chip" style={{ background: option.bg }}>
+                        <span className="theme-swatch-chip-card" style={{ background: option.surface }} />
+                        <span className="theme-swatch-chip-dot" style={{ background: option.accent }} />
+                      </span>
+                      <span className="theme-swatch-name">{t(option.label)}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="theme-pop-section">{t("Dark")} · {t("Minimalist style")}</div>
+                <div className="theme-pop-grid">
+                  {THEMES.filter((item) => item.group === "dark").map((option) => (
+                    <button
+                      key={option.key}
+                      type="button"
+                      className={`theme-swatch-btn${theme === option.key ? " active" : ""}`}
+                      onClick={() => { chooseTheme(option.key); setThemeMenuOpen(false); }}
+                    >
+                      <span className="theme-swatch-chip" style={{ background: option.bg }}>
+                        <span className="theme-swatch-chip-card" style={{ background: option.surface }} />
+                        <span className="theme-swatch-chip-dot" style={{ background: option.accent }} />
+                      </span>
+                      <span className="theme-swatch-name">{t(option.label)}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
           <button
             className="account-button"
             type="button"
@@ -5327,17 +5420,27 @@ function App() {
                   ))}
                 </select>
               </label>
-              <div className="segmented" role="radiogroup" aria-label={t("Theme")}>
+              <div className="theme-card-grid" role="radiogroup" aria-label={t("Theme")}>
                 {THEMES.map((option) => (
                   <button
                     key={option.key}
                     type="button"
                     role="radio"
                     aria-checked={theme === option.key}
-                    className={theme === option.key ? "active" : ""}
+                    className={`theme-card${theme === option.key ? " active" : ""}`}
                     onClick={() => chooseTheme(option.key)}
                   >
-                    <Icon name={option.icon} className="sm" />{t(option.label)}
+                    <span className="theme-card-preview" style={{ background: option.bg }}>
+                      <span className="theme-card-preview-side" style={{ background: option.surface }} />
+                      <span className="theme-card-preview-card" style={{ background: option.key === "system" ? "#ffffff" : option.surface }}>
+                        <span className="theme-card-preview-pill" style={{ background: option.accent }} />
+                        <span className="theme-card-preview-line" style={{ background: option.ink }} />
+                      </span>
+                    </span>
+                    <span className="theme-card-meta">
+                      <span>{t(option.label)}</span>
+                      {theme === option.key ? <Icon name="check" className="sm" /> : <Icon name={option.icon} className="sm" />}
+                    </span>
                   </button>
                 ))}
               </div>

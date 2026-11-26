@@ -8,10 +8,10 @@
 .tier-sponsor { --tier: #8466ea; --tier-soft: #f2eefe; --tier-line: #d9cefb; --tier-ink: #5536bf; }
 .tier-partner { --tier: #d99a12; --tier-soft: #fdf5df; --tier-line: #f1dc9f; --tier-ink: #7f5600; }
 .tier-none { --tier: var(--accent-2); --tier-soft: var(--accent-2-soft); --tier-line: var(--accent-2-line); --tier-ink: var(--accent-2-ink); }
-:root[data-theme="dark"] .tier-supporter { --tier: #ff9e7a; --tier-soft: #2b1c15; --tier-line: #4d3226; --tier-ink: #ffb69b; }
-:root[data-theme="dark"] .tier-backer { --tier: #f47a93; --tier-soft: #2c1620; --tier-line: #552a3a; --tier-ink: #ffa9bb; }
-:root[data-theme="dark"] .tier-sponsor { --tier: #9d86f3; --tier-soft: #1f1a36; --tier-line: #3b3168; --tier-ink: #c5b8fb; }
-:root[data-theme="dark"] .tier-partner { --tier: #f0b73a; --tier-soft: #2a2110; --tier-line: #564320; --tier-ink: #f7d27f; }
+:root[data-theme="dark"] .tier-supporter, :root[data-color-scheme="dark"] .tier-supporter { --tier: #ff9e7a; --tier-soft: #2b1c15; --tier-line: #4d3226; --tier-ink: #ffb69b; }
+:root[data-theme="dark"] .tier-backer, :root[data-color-scheme="dark"] .tier-backer { --tier: #f47a93; --tier-soft: #2c1620; --tier-line: #552a3a; --tier-ink: #ffa9bb; }
+:root[data-theme="dark"] .tier-sponsor, :root[data-color-scheme="dark"] .tier-sponsor { --tier: #9d86f3; --tier-soft: #1f1a36; --tier-line: #3b3168; --tier-ink: #c5b8fb; }
+:root[data-theme="dark"] .tier-partner, :root[data-color-scheme="dark"] .tier-partner { --tier: #f0b73a; --tier-soft: #2a2110; --tier-line: #564320; --tier-ink: #f7d27f; }
 
 .support-heart.filled { fill: currentColor; }
 

@@ -1,9 +1,36 @@
 export const THEME_KEY = "aliasmode.shell.theme";
 
-export type ThemeChoice = "system" | "light" | "dark";
+export type ThemeChoice =
+  | "system"
+  | "light"
+  | "pure-snow"
+  | "nordic-mist"
+  | "sage-zen"
+  | "warm-paper"
+  | "graphite-mono"
+  | "dark"
+  | "midnight-slate"
+  | "nord-night"
+  | "forest-night"
+  | "oled-black";
+
+const VALID_THEMES: ReadonlySet<string> = new Set<ThemeChoice>([
+  "system",
+  "light",
+  "pure-snow",
+  "nordic-mist",
+  "sage-zen",
+  "warm-paper",
+  "graphite-mono",
+  "dark",
+  "midnight-slate",
+  "nord-night",
+  "forest-night",
+  "oled-black",
+]);
 
 function validTheme(value: string | null | undefined): value is ThemeChoice {
-  return value === "system" || value === "light" || value === "dark";
+  return typeof value === "string" && VALID_THEMES.has(value);
 }
 
 export function readThemeChoice(cookieHeader: string, stored: string | null): ThemeChoice {
