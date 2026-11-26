@@ -399,3 +399,44 @@ describe("F7: Browser Window Position & Size Memory", () => {
     }
   });
 });
+
+describe("F2: Staggered Batch Launch Toolbar & Server-Side UI Preferences", () => {
+  test("persists launchInterval and columnWidths via /ui/api/ui-preferences across desktop port restarts", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "alias-f2-"));
+    const store = new ProfileStore(join(dir, "profiles.sqlite"));
+    const launcher = new Launcher({ store, unsafeDisableIdentityGates: true });
+    try {
+      const saveRes = await handleUiRequest(
+        new Request("http://127.0.0.1:43115/ui/api/ui-preferences", {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: "http://127.0.0.1:43115" },
+          body: JSON.stringify({ launchInterval: 1.5, columnWidths: { name: 280, proxy: 210 } }),
+        }),
+        launcher,
+        store,
+      );
+      expect(await saveRes!.json()).toEqual({ ok: true });
+
+      // Simulate restart on a brand-new loopback port (e.g., 58221)
+      const loadRes = await handleUiRequest(
+        new Request("http://127.0.0.1:58221/ui/api/ui-preferences"),
+        launcher,
+        store,
+      );
+      expect(await loadRes!.json()).toEqual({
+        ok: true,
+        launchInterval: 1.5,
+        columnWidths: { name: 280, proxy: 210 },
+      });
+
+      const appSrc = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8");
+      expect(appSrc).toContain('className="launch-interval-ctl"');
+      expect(appSrc).toContain('t("Staggered open ({sec}s)"');
+      expect(appSrc).toContain('t("Opened {current} / {total} · Waiting {sec}s before next…"');
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+

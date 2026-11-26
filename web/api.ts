@@ -1379,3 +1379,21 @@ export async function checkProfileProxy(
     path,
   );
 }
+
+export async function fetchUiPreferences(): Promise<{ launchInterval?: number; columnWidths?: Record<string, number> }> {
+  const path = "/ui/api/ui-preferences";
+  const body = await apiJson(await fetch(path, { cache: "no-store" }), path);
+  if (body?.ok !== true) return {};
+  return {
+    ...(typeof body.launchInterval === "number" ? { launchInterval: body.launchInterval } : {}),
+    ...(body.columnWidths && typeof body.columnWidths === "object" ? { columnWidths: body.columnWidths } : {}),
+  };
+}
+
+export async function saveUiPreferences(prefs: { launchInterval?: number; columnWidths?: Record<string, number> }): Promise<void> {
+  await fetch("/ui/api/ui-preferences", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(prefs),
+  }).catch(() => {});
+}

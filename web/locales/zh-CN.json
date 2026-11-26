@@ -1189,5 +1189,11 @@
   "Proxy status: Checking…": "代理状态: 检测中…",
   "Archiving…": "存档中…",
   "Supported proxy formats (IPv4 / IPv6 / SOCKS5 default)": "支持的代理格式说明（IPv4 / IPv6 / 默认 SOCKS5）",
-  "When protocol type is omitted in Auto detect mode, SOCKS5 is used by default.": "自动识别模式下，不填写代理类型时将默认为 SOCKS5 类型；支持附带 [刷新URL]{分组}(代理名称)。"
+  "When protocol type is omitted in Auto detect mode, SOCKS5 is used by default.": "自动识别模式下，不填写代理类型时将默认为 SOCKS5 类型；支持附带 [刷新URL]{分组}(代理名称)。",
+  "Stop launch ({current}/{total})": "停止启动 ({current}/{total})",
+  "Staggered open ({sec}s)": "间隔启动 ({sec}s)",
+  "Launch interval:": "启动间隔",
+  "s / profile": "秒/个",
+  "Quick presets": "快捷设置",
+  "Opened {current} / {total} · Waiting {sec}s before next…": "已启动 {current} / {total} · 间隔 {sec} 秒后启动下一个…"
 }

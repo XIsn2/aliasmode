@@ -974,11 +974,28 @@ td.col-notes { overflow: hidden; text-overflow: ellipsis; }
   font-family: var(--mono); font-size: 11px; color: var(--accent-ink);
   background: var(--accent-soft); padding: 1px 4px; border-radius: 4px;
 }
+/* F2: Inline batch launch interval control in toolbar + floating progress bar */
+.launch-interval-ctl {
+  display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 5px 0 9px;
+  border: 1px solid var(--accent-line); border-radius: var(--r-md); background: var(--surface);
+  font-size: 12px; color: var(--ink-soft); white-space: nowrap;
+}
+.launch-interval-lbl { color: var(--accent-ink); font-weight: 600; font-size: 12px; }
+.launch-interval-input {
+  width: 52px; height: 22px; padding: 0 5px; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--surface-sunken); color: var(--ink); font-size: 12px; font-weight: 650;
+  text-align: center; font-variant-numeric: tabular-nums; outline: none;
+}
+.launch-interval-input:focus { border-color: var(--accent); background: var(--surface); }
+.launch-interval-unit { color: var(--muted); font-size: 12px; }
+.launch-interval-gear {
+  height: 22px !important; padding: 0 6px !important; font-size: 11.5px !important;
+}
 .batch-launch-float {
   position: fixed; bottom: 52px; left: 50%; transform: translateX(-50%);
-  z-index: 999; background: var(--surface); border: 1px solid var(--line);
-  border-radius: 10px; padding: 8px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.16);
-  display: flex; align-items: center; gap: 10px; font-size: 13px;
+  z-index: 999; background: var(--surface); border: 1px solid var(--accent-line);
+  border-radius: 10px; padding: 9px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.18);
+  display: flex; align-items: center; gap: 10px; font-size: 13px; white-space: nowrap;
 }
 .profile-table tbody tr { transition: background .1s ease; }
 .profile-table tbody tr:hover td { background: var(--surface-sunken); }

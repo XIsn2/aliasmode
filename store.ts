@@ -297,6 +297,10 @@ export class ProfileStore {
         profile_id TEXT PRIMARY KEY,
         notes TEXT NOT NULL DEFAULT ''
       );
+      CREATE TABLE IF NOT EXISTS ui_preferences (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL DEFAULT ''
+      );
     `);
     for (const col of [
       "last_region TEXT NOT NULL DEFAULT ''",
@@ -1200,6 +1204,18 @@ export class ProfileStore {
         .all()
         .map((r) => [r.profile_id, r.notes] as const),
     );
+  }
+
+  getUiPreference(key: string): string | null {
+    return this.db
+      .query<{ value: string }, [string]>(`SELECT value FROM ui_preferences WHERE key = ?`)
+      .get(key)?.value ?? null;
+  }
+
+  setUiPreference(key: string, value: string): void {
+    this.db
+      .query(`INSERT INTO ui_preferences (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+      .run(key, value);
   }
 
   // --- Saved Proxy Library (F5) --------------------------------------------

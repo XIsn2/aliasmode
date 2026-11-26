@@ -111,6 +111,8 @@ import {
   fetchSavedProxies,
   batchModifyProfileProxies,
   checkProfileProxy,
+  fetchUiPreferences,
+  saveUiPreferences,
   type SavedProxyView,
 } from "./api.ts";
 
@@ -307,21 +309,23 @@ function saveColumnWidths(widths: Record<string, number>): void {
   const json = JSON.stringify(widths);
   writeSetting(COLUMN_WIDTHS_KEY, json);
   writeCookieValue(COLUMN_WIDTHS_COOKIE, json);
+  void saveUiPreferences({ columnWidths: widths });
 }
 
 function readLaunchInterval(): number {
   try {
     const raw = localStorage.getItem(LAUNCH_INTERVAL_KEY) ?? readCookieValue(LAUNCH_INTERVAL_COOKIE);
-    if (raw === null) return 2;
+    if (raw === null) return 1;
     const n = Number(raw);
-    return Number.isFinite(n) && n >= 0 && n <= 600 ? n : 2;
-  } catch { return 2; }
+    return Number.isFinite(n) && n >= 0 && n <= 600 ? n : 1;
+  } catch { return 1; }
 }
 
 function saveLaunchInterval(seconds: number): void {
   const str = String(seconds);
   writeSetting(LAUNCH_INTERVAL_KEY, str);
   writeCookieValue(LAUNCH_INTERVAL_COOKIE, str);
+  void saveUiPreferences({ launchInterval: seconds });
 }
 
 const CLOUD_DIAGNOSTIC_LABELS: Record<CloudDiagnosticEvent["type"], string> = {
@@ -1409,11 +1413,11 @@ function App() {
   // Active profile export: null when idle, otherwise how far the server-side
   // collection has progressed ({completed: total} = file being built).
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
-  // F2: Batch launch interval dialog state
+  // F2: Batch launch interval dialog & live progress state
   const [batchLaunchOpen, setBatchLaunchOpen] = useState(false);
   const [batchLaunchIds, setBatchLaunchIds] = useState<string[]>([]);
   const [batchLaunchInterval, setBatchLaunchInterval] = useState<number>(readLaunchInterval);
-  const [batchLaunchProgress, setBatchLaunchProgress] = useState<{ current: number; total: number } | null>(null);
+  const [batchLaunchProgress, setBatchLaunchProgress] = useState<{ current: number; total: number; phase: "opening" | "waiting"; waitSec?: number } | null>(null);
   const batchLaunchAbort = useRef<AbortController | null>(null);
   // F4: Batch proxy check/modify state (MoreLogin-style)
   const [batchProxyChecking, setBatchProxyChecking] = useState(false);
@@ -2259,6 +2263,19 @@ function App() {
   useEffect(() => {
     if (supportLoaded && desktopUpdateResult?.state === "succeeded") supportPrompt.note({ kind: "update", version: desktopUpdateResult.version });
   }, [supportLoaded, desktopUpdateResult]);
+
+  useEffect(() => {
+    fetchUiPreferences().then((prefs) => {
+      if (typeof prefs.launchInterval === "number" && Number.isFinite(prefs.launchInterval) && prefs.launchInterval >= 0 && prefs.launchInterval <= 600) {
+        setBatchLaunchInterval(prefs.launchInterval);
+        writeSetting(LAUNCH_INTERVAL_KEY, String(prefs.launchInterval));
+        writeCookieValue(LAUNCH_INTERVAL_COOKIE, String(prefs.launchInterval));
+      }
+      if (prefs.columnWidths && Object.keys(prefs.columnWidths).length > 0) {
+        setColumnWidths((prev) => (Object.keys(prev).length > 0 ? prev : prefs.columnWidths!));
+      }
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     fetchAppMode().then((config) => {
@@ -3310,6 +3327,17 @@ function App() {
   };
 
   // ---- Bulk open / close (bounded concurrency) ----
+  /**
+   * F2 + F4: Ordered list of selected profiles in exact top-to-bottom visible/filtered table order,
+   * driving sequential Staggered Launch, sequential Batch Check, and 1-to-1 Batch Proxy Modify.
+   */
+  const selectedProfilesInOrder = useMemo(() => {
+    const inFiltered = filtered.filter((p) => selected.has(p.id));
+    const inFilteredIds = new Set(inFiltered.map((p) => p.id));
+    const rest = profiles.filter((p) => selected.has(p.id) && !inFilteredIds.has(p.id));
+    return [...inFiltered, ...rest];
+  }, [filtered, profiles, selected]);
+
   const bulkRun = async (op: (id: string) => Promise<any>, pick: (p: UiProfile) => boolean) => {
     const ids = [...selected].filter((id) => { const p = profiles.find((x) => x.id === id); return p && pick(p); });
     if (!ids.length) return;
@@ -3330,34 +3358,38 @@ function App() {
     if (issues.length > 0) setActionErr(issues.join("; "));
   };
   const openSelected = () => {
-    // F2: If 2+ profiles selected, show interval dialog; otherwise launch immediately
-    const ids = [...selected].filter((id) => { const p = profiles.find((x) => x.id === id); return p && !p.running && !p.mobilePersona; });
-    if (ids.length >= 2) {
-      setBatchLaunchIds(ids);
-      setBatchLaunchOpen(true);
+    if (batchLaunchProgress) {
+      batchLaunchAbort.current?.abort();
+      return;
+    }
+    // F2: Launch selected profiles in exact top-to-bottom table order with the configured interval
+    const ids = selectedProfilesInOrder.filter((p) => !p.running && !p.mobilePersona).map((p) => p.id);
+    if (selected.size >= 2 && batchLaunchInterval > 0) {
+      if (!ids.length) return;
+      void executeBatchLaunch(ids, batchLaunchInterval);
       return;
     }
     bulkRun(openCountedProfile, (p) => !p.running && !p.mobilePersona);
   };
   const closeSelected = () => bulkRun(closeAndArchiveProfile, (p) => p.running);
   /**
-   * F2: Execute batch launch with configurable interval between each profile.
-   * Shows progress and supports cancellation.
+   * F2: Execute sequential batch launch with configurable interval AFTER each profile finishes opening.
+   * Marks only the actively opening profile busy one at a time, shows live countdown state, and supports abort.
    */
   const executeBatchLaunch = async (ids: string[], intervalSec: number) => {
     setBatchLaunchOpen(false);
     saveLaunchInterval(intervalSec);
     if (!ids.length) return;
     setActionErr(null);
-    setBusy((b) => { const n = { ...b }; ids.forEach((id) => (n[id] = true)); return n; });
     const controller = new AbortController();
     batchLaunchAbort.current = controller;
-    setBatchLaunchProgress({ current: 0, total: ids.length });
+    setBatchLaunchProgress({ current: 1, total: ids.length, phase: "opening" });
     const issues: string[] = [];
     for (let i = 0; i < ids.length; i++) {
       if (controller.signal.aborted) break;
       const currentId = ids[i]!;
-      setBatchLaunchProgress({ current: i + 1, total: ids.length });
+      setBatchLaunchProgress({ current: i + 1, total: ids.length, phase: "opening" });
+      setBusy((b) => ({ ...b, [currentId]: true }));
       try {
         const r = await openCountedProfile(currentId);
         if (r?.ok === false) issues.push(`${currentId}: ${r.error || "action failed"}`);
@@ -3368,8 +3400,9 @@ function App() {
         setBusy((b) => { const n = { ...b }; delete n[currentId]; return n; });
       }
       void load();
-      // Wait interval before next launch (unless it's the last one or cancelled)
+      // Wait interval AFTER current profile finished launching before starting next one
       if (i < ids.length - 1 && intervalSec > 0 && !controller.signal.aborted) {
+        setBatchLaunchProgress({ current: i + 1, total: ids.length, phase: "waiting", waitSec: intervalSec });
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, intervalSec * 1000);
           controller.signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
@@ -3396,17 +3429,6 @@ function App() {
       setActionErr(String(err));
     }
   };
-
-  /**
-   * F4: Ordered list of selected profiles in exact top-to-bottom visible/filtered table order,
-   * driving both sequential Batch Check and 1-to-1 Batch Proxy Modify.
-   */
-  const selectedProfilesInOrder = useMemo(() => {
-    const inFiltered = filtered.filter((p) => selected.has(p.id));
-    const inFilteredIds = new Set(inFiltered.map((p) => p.id));
-    const rest = profiles.filter((p) => selected.has(p.id) && !inFilteredIds.has(p.id));
-    return [...inFiltered, ...rest];
-  }, [filtered, profiles, selected]);
 
   /**
    * F4A: Sequential top-to-bottom proxy check for all selected profiles (MoreLogin-style).
@@ -4526,9 +4548,50 @@ function App() {
             {t("{count} selected", { count: selected.size })}
           </span>
           <button type="button" className="btn ghost" aria-label={t("Clear selection")} onClick={() => setSelected(new Set())}>{t("Clear selection")}</button>
-          <button className="btn primary tip" data-tip={t("Open selected browsers")} disabled={!selected.size} onClick={openSelected}>
-            <Icon name="play" className="sm" />{t("Open")}
+          <button
+            className={`btn ${batchLaunchProgress ? "warn" : "primary"} tip`}
+            data-tip={t("Open selected browsers")}
+            disabled={!selected.size && !batchLaunchProgress}
+            onClick={openSelected}
+          >
+            <Icon name="play" className="sm" />
+            {batchLaunchProgress
+              ? t("Stop launch ({current}/{total})", { current: batchLaunchProgress.current, total: batchLaunchProgress.total })
+              : selected.size >= 2 && batchLaunchInterval > 0
+                ? t("Staggered open ({sec}s)", { sec: batchLaunchInterval })
+                : t("Open")}
           </button>
+          {selected.size >= 2 && (
+            <div className="launch-interval-ctl" title={t("Set the delay after each profile opens before launching the next one. 0 launches concurrently.")}>
+              <span className="launch-interval-lbl">{t("Launch interval:")}</span>
+              <input
+                className="launch-interval-input"
+                type="number"
+                min={0}
+                max={600}
+                step={0.5}
+                aria-label={t("Launch interval (seconds)")}
+                value={batchLaunchInterval}
+                onChange={(e) => {
+                  const next = Math.min(600, Math.max(0, Number(e.target.value) || 0));
+                  setBatchLaunchInterval(next);
+                  saveLaunchInterval(next);
+                }}
+              />
+              <span className="launch-interval-unit">{t("s / profile")}</span>
+              <button
+                type="button"
+                className="btn xs ghost launch-interval-gear"
+                onClick={() => {
+                  const ids = selectedProfilesInOrder.filter((p) => !p.running && !p.mobilePersona).map((p) => p.id);
+                  setBatchLaunchIds(ids);
+                  setBatchLaunchOpen(true);
+                }}
+              >
+                {t("Quick presets")}
+              </button>
+            </div>
+          )}
           <button className="btn solid-danger tip" data-tip={t("Close selected browsers")} disabled={!selected.size} onClick={closeSelected}>
             <Icon name="power" className="sm" />{t("Close")}
           </button>
@@ -6185,7 +6248,11 @@ function App() {
                   max={600}
                   step={0.5}
                   value={batchLaunchInterval}
-                  onChange={(e) => setBatchLaunchInterval(Math.max(0, Number(e.target.value) || 0))}
+                  onChange={(e) => {
+                    const next = Math.min(600, Math.max(0, Number(e.target.value) || 0));
+                    setBatchLaunchInterval(next);
+                    saveLaunchInterval(next);
+                  }}
                 />
               </label>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -6194,7 +6261,10 @@ function App() {
                     key={sec}
                     type="button"
                     className={`btn xs${batchLaunchInterval === sec ? " accent" : ""}`}
-                    onClick={() => setBatchLaunchInterval(sec)}
+                    onClick={() => {
+                      setBatchLaunchInterval(sec);
+                      saveLaunchInterval(sec);
+                    }}
                   >
                     {sec === 0 ? t("0s (simultaneous)") : `${sec}s`}
                   </button>
@@ -6205,11 +6275,14 @@ function App() {
               <button className="btn ghost" type="button" onClick={() => setBatchLaunchOpen(false)}>{t("Cancel")}</button>
               <button className="btn primary" type="button" onClick={() => {
                 saveLaunchInterval(batchLaunchInterval);
+                const targetIds = batchLaunchIds.length > 0
+                  ? batchLaunchIds
+                  : selectedProfilesInOrder.filter((p) => !p.running && !p.mobilePersona).map((p) => p.id);
                 if (batchLaunchInterval <= 0) {
                   setBatchLaunchOpen(false);
                   bulkRun(openCountedProfile, (p) => !p.running && !p.mobilePersona);
                 } else {
-                  void executeBatchLaunch(batchLaunchIds, batchLaunchInterval);
+                  void executeBatchLaunch(targetIds, batchLaunchInterval);
                 }
               }}>
                 <Icon name="play" className="sm" />{t("Start launch")}
@@ -6222,7 +6295,18 @@ function App() {
       {/* F2: Batch launch progress indicator */}
       {batchLaunchProgress && (
         <div className="batch-launch-float" role="status">
-          <span>{t("Launching {current} / {total}…", { current: batchLaunchProgress.current, total: batchLaunchProgress.total })}</span>
+          <span>
+            {batchLaunchProgress.phase === "waiting"
+              ? t("Opened {current} / {total} · Waiting {sec}s before next…", {
+                  current: batchLaunchProgress.current,
+                  total: batchLaunchProgress.total,
+                  sec: batchLaunchProgress.waitSec ?? batchLaunchInterval,
+                })
+              : t("Launching {current} / {total}…", {
+                  current: batchLaunchProgress.current,
+                  total: batchLaunchProgress.total,
+                })}
+          </span>
           <progress max={batchLaunchProgress.total} value={batchLaunchProgress.current} style={{ width: 120 }} />
           <button className="btn xs danger" type="button" onClick={() => batchLaunchAbort.current?.abort()}>{t("Cancel")}</button>
         </div>

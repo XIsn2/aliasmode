@@ -1529,6 +1529,46 @@ export async function handleUiRequest(
   }
 
   // --- Saved Proxy Library (F5) + Batch Proxy Modify (F4) ---
+  if (pathname === "/ui/api/ui-preferences" && req.method === "GET") {
+    const launchIntervalRaw = store.getUiPreference("launchInterval");
+    const columnWidthsRaw = store.getUiPreference("columnWidths");
+    let columnWidths: Record<string, number> | undefined;
+    if (columnWidthsRaw) {
+      try {
+        const parsed = JSON.parse(columnWidthsRaw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) columnWidths = parsed;
+      } catch {}
+    }
+    const parsedInterval = launchIntervalRaw !== null ? Number(launchIntervalRaw) : undefined;
+    return noStoreJson({
+      ok: true,
+      ...(parsedInterval !== undefined && Number.isFinite(parsedInterval) && parsedInterval >= 0 && parsedInterval <= 600
+        ? { launchInterval: parsedInterval }
+        : {}),
+      ...(columnWidths ? { columnWidths } : {}),
+    });
+  }
+
+  if (pathname === "/ui/api/ui-preferences" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json()) as { launchInterval?: unknown; columnWidths?: unknown };
+      if (body.launchInterval !== undefined) {
+        const val = Number(body.launchInterval);
+        if (Number.isFinite(val) && val >= 0 && val <= 600) {
+          store.setUiPreference("launchInterval", String(val));
+        }
+      }
+      if (body.columnWidths && typeof body.columnWidths === "object" && !Array.isArray(body.columnWidths)) {
+        store.setUiPreference("columnWidths", JSON.stringify(body.columnWidths));
+      }
+      return noStoreJson({ ok: true });
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 400);
+    }
+  }
+
   if (pathname === "/ui/api/saved-proxies" && req.method === "GET") {
     return noStoreJson({
       ok: true,
@@ -1744,6 +1784,7 @@ export async function handleUiRequest(
   }
 
   const cloudLifecycleRoute =
+    (pathname === "/ui/api/ui-preferences" && (req.method === "GET" || req.method === "POST")) ||
     (pathname === "/ui/api/profiles" && (req.method === "GET" || req.method === "POST")) ||
     (pathname === "/ui/api/profiles/move" && req.method === "POST") ||
     (pathname === "/ui/api/profiles/delete" && req.method === "POST") ||
