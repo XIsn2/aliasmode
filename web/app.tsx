@@ -10,6 +10,7 @@ import { AgentHost } from "./agent.tsx";
 import { HeartIcon, SupportPanel, SupportPromptCard, SupporterBadge, DEFAULT_SUPPORT_CENTS, isActiveSupporter, supportBonusCents, supporterOf, tiersOf, useSupportPrompt, useSupportStatus, type SupportSource } from "./support.tsx";
 import { ProxiesPage } from "./proxies.tsx";
 import { ServicesPage } from "./services.tsx";
+import { SynchronizerView } from "./synchronizer.tsx";
 import { CartIcon, ProxyProviderOffer, ProxyStoreContext, proxyOfferUrl, type ProxySrc } from "./proxy-offer.tsx";
 import { StorePage, useCloudStore } from "./store.tsx";
 import { trackStoreEvent, useStoreEvents } from "./store-events.ts";
@@ -113,6 +114,7 @@ import {
   checkProfileProxy,
   fetchUiPreferences,
   saveUiPreferences,
+  fetchSyncStatus,
   type SavedProxyView,
 } from "./api.ts";
 
@@ -168,7 +170,7 @@ const REFRESH_MS = 3000;
 const PROFILE_PAGE_SIZE = 50;
 const PAGE_SIZES = [25, 50, 100, 200];
 
-const PAGE_TITLES: Record<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent", string> = {
+const PAGE_TITLES: Record<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent" | "synchronizer", string> = {
   profiles: "Profiles",
   scripts: "Scripts",
   settings: "Settings",
@@ -177,6 +179,7 @@ const PAGE_TITLES: Record<"profiles" | "scripts" | "settings" | "extensions" | "
   trash: "Trash",
   services: "Services",
   agent: "Agent",
+  synchronizer: "Synchronizer",
 };
 
 const SETTINGS_TABS = [
@@ -470,6 +473,7 @@ const ICONS = {
   moon: <path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z" />,
   agent: <><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" /></>,
   services: <><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></>,
+  synchronizer: <><rect x="3" y="4" width="8" height="7" rx="1.5" /><rect x="13" y="4" width="8" height="7" rx="1.5" /><rect x="3" y="13" width="8" height="7" rx="1.5" /><path d="M14 16.5h6M18 14.5l2 2-2 2" /></>,
   help: <><circle cx="12" cy="12" r="9" /><path d="M9.4 9.1a2.7 2.7 0 015.3.7c0 1.8-2.7 2.2-2.7 3.7" /><path d="M12 16.8v.3" /></>,
   palette: <><circle cx="13.5" cy="6.5" r=".9" fill="currentColor" stroke="none" /><circle cx="17.5" cy="10.5" r=".9" fill="currentColor" stroke="none" /><circle cx="8.5" cy="7.5" r=".9" fill="currentColor" stroke="none" /><circle cx="6.5" cy="12.5" r=".9" fill="currentColor" stroke="none" /><path d="M12 3a9 9 0 100 18 1.8 1.8 0 001.8-1.8c0-.5-.2-.9-.5-1.2-.3-.3-.4-.7-.4-1.2a1.8 1.8 0 011.8-1.8H17a4 4 0 004-4c0-4.4-4-8-9-8z" /></>,
 } as const;
@@ -1355,7 +1359,15 @@ function App() {
   // "profiles" is the roster; "settings" replaces it in the same content area
   // rather than opening a dialog — Settings outgrew a modal. New profile and
   // Edit stay dialogs: short forms, and a page felt like too much ceremony.
-  const [view, setView] = useState<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent">("profiles");
+  const [view, setView] = useState<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent" | "synchronizer">("profiles");
+  const [syncInitialIds, setSyncInitialIds] = useState<string[] | undefined>(undefined);
+  const [syncSeedKey, setSyncSeedKey] = useState(0);
+  const [syncNavStatus, setSyncNavStatus] = useState<"stopped" | "running" | "paused">("stopped");
+  const openWindowSync = (ids: string[]) => {
+    setSyncInitialIds(ids);
+    setSyncSeedKey((k) => k + 1);
+    setView("synchronizer");
+  };
   const [scriptRunOpen, setScriptRunOpen] = useState(false);
   const [scriptRunProfiles, setScriptRunProfiles] = useState<UiProfile[]>([]);
   const [showCreate, setShowCreate] = useState(false);
@@ -2492,6 +2504,20 @@ function App() {
     }, 1000);
     return () => { alive = false; clearInterval(timer); };
   }, [editId, isCloudMode]);
+
+  // Keep sidebar live sync status dot updated while browsing other pages.
+  useEffect(() => {
+    if (!appMode || !workspaceReady || restartRequired || view === "synchronizer") return;
+    let alive = true;
+    const checkSync = () => {
+      void fetchSyncStatus().then((st) => {
+        if (alive) setSyncNavStatus(st.status);
+      }).catch(() => {});
+    };
+    checkSync();
+    const syncTimer = setInterval(checkSync, 4000);
+    return () => { alive = false; clearInterval(syncTimer); };
+  }, [appMode, workspaceReady, restartRequired, view]);
 
   const folders = useMemo<FolderInfo[]>(() => {
     if (isCloudMode) return team?.folders.filter((folder) => !folder.archivedAt) ?? [];
@@ -4208,6 +4234,21 @@ function App() {
           </>}
           <button
             type="button"
+            className={`navitem${view === "synchronizer" ? " active" : ""}`}
+            data-tip={t("Synchronizer")}
+            title={t("Synchronizer")}
+            onClick={() => setView("synchronizer")}
+          >
+            <Icon name="synchronizer" /><span className="navlabel">{t("Synchronizer")}</span>
+            {syncNavStatus !== "stopped" && (
+              <span
+                className={`sync-nav-dot ${syncNavStatus}`}
+                title={syncNavStatus === "running" ? t("Syncing") : t("Paused")}
+              />
+            )}
+          </button>
+          <button
+            type="button"
             className={`navitem${view === "scripts" ? " active" : ""}`}
             data-tip={t("Scripts")}
             title={t("Scripts")}
@@ -4709,6 +4750,14 @@ function App() {
               <Icon name="edit" className="sm" />{t("Modify proxy")}
             </button>
           )}
+          <button
+            className="btn tip"
+            type="button"
+            data-tip={t("Open selected profiles in Window Synchronizer")}
+            onClick={() => openWindowSync(selectedProfilesInOrder.map((profile) => profile.id))}
+          >
+            <Icon name="synchronizer" className="sm" />{t("Window Sync")}
+          </button>
           <button className="btn" type="button" onClick={() => askAgent(profiles.filter((profile) => selected.has(profile.id)))}>
             <Icon name="agent" className="sm" />{t("Ask agent")}
           </button>
@@ -5168,6 +5217,13 @@ function App() {
           </span>
         </footer>
       </div>
+      ) : view === "synchronizer" ? (
+      <SynchronizerView
+        initialSelectedIds={syncInitialIds}
+        selectionSeedKey={syncSeedKey}
+        onGoToProfiles={() => setView("profiles")}
+        onSyncStateChange={(st) => setSyncNavStatus(st)}
+      />
       ) : view === "scripts" ? (
       <ScriptsPage onViewRun={() => setScriptRunOpen(true)} />
       ) : view === "extensions" ? (
