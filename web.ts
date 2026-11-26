@@ -51,6 +51,7 @@ import {
   dispatchWithLifecycleAdmission,
   type LifecycleAdmissionOptions,
 } from "./lifecycle-admission.ts";
+import { WindowSyncController } from "./window-sync.ts";
 
 export interface DashboardServerOptions {
   launcher: Launcher;
@@ -78,6 +79,8 @@ export interface DashboardServerOptions {
   health?: UiHealthMetadata | null;
   /** Desktop-generated nonce used by the installed agent adapter. */
   agentNonce?: string;
+  /** Optional custom multi-window synchronizer controller; defaults to a shared per-server instance. */
+  sync?: WindowSyncController;
 }
 
 type AgentSocketData = {
@@ -274,6 +277,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
   const { launcher, store, port = 50400, hostname = "127.0.0.1" } = opts;
   const runtimeMode = opts.appConfig?.read().mode;
   const log = opts.log ?? ((m) => console.log(`[aliasmode] ${m}`));
+  const sync = opts.sync ?? new WindowSyncController({ store, log });
   const admission = opts.lifecycleAdmission ?? new LifecycleAdmissionController(opts.lifecycleAdmissionOptions);
   const lifecycle = { admission };
   const agentNonce = opts.agentNonce;
@@ -413,6 +417,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
           scripts,
           agent,
           runtimeMode,
+          sync,
         });
         if (ui) return ui;
         const cloudError = cloudAutomationError(req, opts);
@@ -426,7 +431,10 @@ export function serveDashboard(opts: DashboardServerOptions) {
   });
   void agentHub?.cleanupTemporaryProfiles();
   log(`dashboard + API on http://${hostname}:${server.port}  (UI at /, AliasMode Local API under /api; AdsPower-compatible)`);
+  const originalStop = server.stop.bind(server);
   return Object.assign(server, {
-    stopScripts: () => Promise.all([scripts?.runner.shutdown(), agent?.shutdown()]).then(() => {}),
+    stop: (closeActiveConnections?: boolean): Promise<void> =>
+      Promise.all([Promise.resolve(originalStop(closeActiveConnections)), sync.dispose()]).then(() => {}),
+    stopScripts: () => Promise.all([scripts?.runner.shutdown(), agent?.shutdown(), sync.dispose()]).then(() => {}),
   });
 }
