@@ -72,6 +72,14 @@ import { AgentError, type AgentRunner } from "./agent-runner.ts";
 import type { PythonRuntime } from "./python-runtime.ts";
 import { runtimeDownloads } from "./runtime-download.ts";
 import { loadServices } from "./services-directory.ts";
+import {
+  WindowSyncController,
+  WindowSyncError,
+  type SyncBatchInputRequest,
+  type SyncLayoutInput,
+  type SyncStartInput,
+  type SyncTabsInput,
+} from "./window-sync.ts";
 
 /** Readiness metadata supplied by the desktop parent process. */
 export interface UiHealthMetadata {
@@ -697,6 +705,23 @@ export interface UiRuntimeOptions {
   setCookies?: (ws: string, cookies: CookieRecord[]) => Promise<void>;
   /** Mode whose runtimes were wired when this process started. */
   runtimeMode?: "unconfigured" | "local" | "cloud";
+  /** Multi-window synchronizer controller managing the Windows sync sidecar. */
+  sync?: WindowSyncController;
+}
+
+const defaultSyncControllers = new WeakMap<ProfileStore, WindowSyncController>();
+
+function getOrCreateSyncController(
+  store: ProfileStore,
+  explicit?: WindowSyncController,
+): WindowSyncController {
+  if (explicit) return explicit;
+  let controller = defaultSyncControllers.get(store);
+  if (!controller) {
+    controller = new WindowSyncController({ store });
+    defaultSyncControllers.set(store, controller);
+  }
+  return controller;
 }
 
 /**
@@ -862,6 +887,87 @@ export async function handleUiRequest(
       const status = error instanceof AgentError || error instanceof CloudApiError ? error.status
         : error instanceof CloudRequestError ? 502 : error instanceof SyntaxError || error instanceof URIError ? 400 : 500;
       return noStoreJson({ ok: false, error: error instanceof SyntaxError ? "Invalid JSON request" : msg(error) }, status);
+    }
+  }
+
+  const reconcileSync = async (): Promise<void> => {
+    const activeSync = options.sync ?? defaultSyncControllers.get(store);
+    if (activeSync) {
+      await activeSync.reconcile().catch(() => {});
+    }
+  };
+
+  if (pathname === "/ui/api/sync" || pathname.startsWith("/ui/api/sync/")) {
+    const origin = req.headers.get("origin");
+    if (origin && origin !== new URL(req.url).origin) {
+      return noStoreJson({ ok: false, error: "cross-origin requests are forbidden" }, 403);
+    }
+    const sync = getOrCreateSyncController(store, options.sync);
+    if (pathname === "/ui/api/sync/status") {
+      if (req.method !== "GET") {
+        return noStoreJson({ ok: false, error: "GET is required" }, 405);
+      }
+      try {
+        return noStoreJson({ ok: true, sync: await sync.getStatus() });
+      } catch (error) {
+        const status = error instanceof WindowSyncError ? error.status : 500;
+        return noStoreJson({ ok: false, error: msg(error) }, status);
+      }
+    }
+
+    if (req.method !== "POST") {
+      return noStoreJson({ ok: false, error: "POST is required" }, 405);
+    }
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) {
+      rejected.headers.set("Cache-Control", "no-store");
+      return rejected;
+    }
+
+    let body: Record<string, unknown>;
+    try {
+      const raw = await req.text();
+      const parsed = raw.trim() ? JSON.parse(raw) : {};
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return noStoreJson({ ok: false, error: "JSON object body is required" }, 400);
+      }
+      body = parsed as Record<string, unknown>;
+    } catch {
+      return noStoreJson({ ok: false, error: "Invalid JSON request" }, 400);
+    }
+
+    try {
+      if (pathname === "/ui/api/sync/start") {
+        return noStoreJson({ ok: true, sync: await sync.start(body as unknown as SyncStartInput) });
+      }
+      if (pathname === "/ui/api/sync/pause") {
+        return noStoreJson({ ok: true, sync: await sync.pause() });
+      }
+      if (pathname === "/ui/api/sync/resume") {
+        return noStoreJson({ ok: true, sync: await sync.resume() });
+      }
+      if (pathname === "/ui/api/sync/stop") {
+        return noStoreJson({ ok: true, sync: await sync.stop() });
+      }
+      if (pathname === "/ui/api/sync/config") {
+        return noStoreJson({ ok: true, sync: await sync.updateConfig(body.config) });
+      }
+      if (pathname === "/ui/api/sync/layout") {
+        return noStoreJson({ ok: true, sync: await sync.layout(body as unknown as SyncLayoutInput) });
+      }
+      if (pathname === "/ui/api/sync/batch-input") {
+        return noStoreJson({ ok: true, sync: await sync.batchInput(body as unknown as SyncBatchInputRequest) });
+      }
+      if (pathname === "/ui/api/sync/tabs") {
+        return noStoreJson({ ok: true, sync: await sync.tabs(body as unknown as SyncTabsInput) });
+      }
+      if (pathname === "/ui/api/sync/floating-bar") {
+        return noStoreJson({ ok: true, sync: await sync.floatingBar(body.visible) });
+      }
+      return noStoreJson({ ok: false, error: `unknown sync route: ${pathname}` }, 404);
+    } catch (error) {
+      const status = error instanceof WindowSyncError ? error.status : 500;
+      return noStoreJson({ ok: false, error: msg(error) }, status);
     }
   }
 
@@ -1270,6 +1376,7 @@ export async function handleUiRequest(
             { status: 409 },
           );
         }
+        await reconcileSync();
         options.pendingSync?.close();
         options.cloudConnection?.clearDevice();
         await options.cloudAuth.clearStoredSession();
@@ -1284,6 +1391,7 @@ export async function handleUiRequest(
             { status: 409 },
           );
         }
+        await reconcileSync();
         options.pendingSync?.close();
         options.cloudConnection?.clearDevice();
         await options.cloudAuth.signOut();
@@ -3016,7 +3124,9 @@ export async function handleUiRequest(
             : Response.json({ ok: false, error: result.error ?? "open failed" }, { status: 500 });
         }
         if (action[2] === "close") {
-          return cloudCloseResponse(await options.cloudBrowser.close(id));
+          const result = await options.cloudBrowser.close(id);
+          if (result.closed) await reconcileSync();
+          return cloudCloseResponse(result);
         }
         return Response.json({ ok: true });
       } catch (error) {
@@ -3038,7 +3148,9 @@ export async function handleUiRequest(
           );
         }
         if (action[2] === "close") {
-          return (await remote.close(id))
+          const closed = await remote.close(id);
+          if (closed) await reconcileSync();
+          return closed
             ? Response.json({ ok: true })
             : Response.json({ ok: false, error: "browser teardown unconfirmed" }, { status: 500 });
         }
@@ -3057,7 +3169,9 @@ export async function handleUiRequest(
       if (action[2] === "close") {
         const launch = store.getLaunch(id);
         await launcher.captureLocalSession(id);
-        return (await launcher.stop(id, launch ?? undefined))
+        const stopped = await launcher.stop(id, launch ?? undefined);
+        if (stopped) await reconcileSync();
+        return stopped
           ? Response.json({ ok: true })
           : Response.json({ ok: false, error: "browser teardown unconfirmed" }, { status: 500 });
       }
