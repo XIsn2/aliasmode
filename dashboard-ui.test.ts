@@ -2,6 +2,14 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { localeTimezoneMismatch } from "./profile-locale.ts";
+import {
+  SYNC_POLL_MS,
+  buildBatchInputEntryText,
+  formatSyncSerialBadge,
+  parsePastedBatchLines,
+  resolveInitialSyncSelection,
+  sortSyncRunningProfiles,
+} from "./web/synchronizer.tsx";
 
 const app = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8").replaceAll("\r\n", "\n");
 const proxyOffer = readFileSync(join(import.meta.dir, "web", "proxy-offer.tsx"), "utf8");
@@ -718,7 +726,7 @@ test("the dashboard typeface is bundled, never fetched at runtime", () => {
 });
 
 test("New profile and Edit are instant dialogs; Scripts, Settings and Extensions are pages", () => {
-  expect(app).toContain('useState<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent">("profiles")');
+  expect(app).toContain('useState<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent" | "synchronizer">("profiles")');
   expect(app).toContain("const [showCreate, setShowCreate] = useState(false);");
   expect(app).toContain('aria-labelledby="create-profile-title"');
   expect(app).toContain('aria-labelledby="edit-profile-title"');
@@ -1109,4 +1117,108 @@ test("Agent page sits under All profiles, takes selected profiles, and tops up t
   expect(agent).toContain('t("Ask the workspace owner to add funds.")');
   expect(agent).toContain('conversation.pauseReason === "credits"');
   expect(agent).toContain('t("Page content the agent reads is sent to the model you choose.")');
+});
+
+test("Synchronizer page integrates into sidebar, multi-select toolbar, and full /ui/api/sync/* contract", () => {
+  const syncSource = readFileSync(join(import.meta.dir, "web", "synchronizer.tsx"), "utf8").replaceAll("\r\n", "\n");
+  const apiSource = readFileSync(join(import.meta.dir, "web", "api.ts"), "utf8").replaceAll("\r\n", "\n");
+
+  // Sidebar page + live status dot + multi-select toolbar quick-sync entry
+  expect(app).toContain('synchronizer: "Synchronizer",');
+  expect(app).toContain('data-tip={t("Synchronizer")}');
+  expect(app).toContain('className={`sync-nav-dot ${syncNavStatus}`}');
+  expect(app).toContain('onClick={() => openWindowSync(selectedProfilesInOrder.map((profile) => profile.id))}');
+  expect(app).toContain('{t("Window Sync")}');
+  expect(app).toContain('<SynchronizerView');
+
+  // Exact backend HTTP API endpoints in web/api.ts
+  for (const endpoint of [
+    "/ui/api/sync/status",
+    "/ui/api/sync/start",
+    "/ui/api/sync/pause",
+    "/ui/api/sync/resume",
+    "/ui/api/sync/stop",
+    "/ui/api/sync/config",
+    "/ui/api/sync/layout",
+    "/ui/api/sync/batch-input",
+    "/ui/api/sync/tabs",
+    "/ui/api/sync/floating-bar",
+  ]) {
+    expect(apiSource).toContain(`"${endpoint}"`);
+  }
+
+  // SynchronizerView core sections, 2000ms polling, hotkeys, layouts, tabs, batch input, and delays
+  expect(SYNC_POLL_MS).toBe(2000);
+  expect(syncSource).toContain("Ctrl+Alt+S");
+  expect(syncSource).toContain("Ctrl+Alt+H");
+  expect(syncSource).toContain("Ctrl+Alt+V");
+  expect(syncSource).toContain('t("Start Sync")');
+  expect(syncSource).toContain('t("Stop Sync")');
+  expect(syncSource).toContain('t("Go to Profiles")');
+  expect(syncSource).toContain('t("Chromium only")');
+  expect(syncSource).toContain('t("Set as Master")');
+  expect(syncSource).toContain('t("Uniform Grid")');
+  expect(syncSource).toContain('t("Master Left")');
+  expect(syncSource).toContain('t("Cascade")');
+  expect(syncSource).toContain('t("Unify Size")');
+  expect(syncSource).toContain('t("Custom Grid")');
+  expect(syncSource).toContain('t("Sync Tabs to Master")');
+  expect(syncSource).toContain('t("Open Same URL")');
+  expect(syncSource).toContain('t("Open Different URLs")');
+  expect(syncSource).toContain('t("Close Other Tabs")');
+  expect(syncSource).toContain('t("Close Current Tab")');
+  expect(syncSource).toContain('t("Close Blank Tabs")');
+  expect(syncSource).toContain('t("Same Text")');
+  expect(syncSource).toContain('t("Per-Window Text")');
+  expect(syncSource).toContain('t("Random Number")');
+  expect(syncSource).toContain('t("Send Batch Input")');
+  expect(syncSource).toContain('t("Sync Settings & Anti-Detect Delays")');
+
+  // Theme compatibility: .sync-* styles use semantic CSS variables only (zero hardcoded hex colors)
+  const syncCss = styles.slice(styles.indexOf("Multi-Window Synchronizer (.sync-*)"));
+  expect(syncCss).toContain(".workspace.sync-page");
+  expect(syncCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+});
+
+test("Synchronizer helpers format serial badges, seed Master + Slaves, and parse Tab dual-field batch input", () => {
+  expect(formatSyncSerialBadge("1", 1)).toBe("#01");
+  expect(formatSyncSerialBadge("9", 9)).toBe("#09");
+  expect(formatSyncSerialBadge("25", 25)).toBe("#25");
+
+  const sorted = sortSyncRunningProfiles(
+    [
+      { id: "ff", serial: 1, displayNo: "1", name: "FF", group: "", engine: "firefox", syncEligible: false, pid: 10, debugPort: 0, proxySummary: "", notes: "" },
+      { id: "c3", serial: 3, displayNo: "3", name: "C3", group: "", engine: "chromium", syncEligible: true, pid: 13, debugPort: 9223, proxySummary: "", notes: "" },
+      { id: "c2", serial: 2, displayNo: "2", name: "C2", group: "", engine: "chromium", syncEligible: true, pid: 12, debugPort: 9222, proxySummary: "", notes: "" },
+    ],
+    "SerialAsc",
+  );
+  expect(sorted.map((p) => p.id)).toEqual(["c2", "c3", "ff"]);
+  expect(sortSyncRunningProfiles(sorted, "SerialDesc").map((p) => p.id)).toEqual(["c3", "c2", "ff"]);
+
+  // Multi-select toolbar seeds first eligible as Master and remaining eligible as Slaves
+  expect(resolveInitialSyncSelection(["c1", "c2", "c3", "c4"], ["ff", "c3", "c1"])).toEqual({
+    masterId: "c3",
+    slaveIds: ["c1"],
+  });
+  expect(resolveInitialSyncSelection(["c1", "c2", "c3"])).toEqual({
+    masterId: "c1",
+    slaveIds: ["c2", "c3"],
+  });
+  expect(resolveInitialSyncSelection([])).toEqual({
+    masterId: null,
+    slaveIds: [],
+  });
+
+  // Tab-separated multi-line paste splits dual-field login/mnemonic cleanly
+  const parsed = parsePastedBatchLines("alice@x.com\tSecret1\nbob@x.com\tSecret2\n");
+  expect(parsed).toEqual({
+    hasTab: true,
+    rows: [
+      { field1: "alice@x.com", field2: "Secret1" },
+      { field1: "bob@x.com", field2: "Secret2" },
+    ],
+  });
+  expect(buildBatchInputEntryText("alice@x.com", "Secret1", true)).toBe("alice@x.com\tSecret1");
+  expect(buildBatchInputEntryText("only-one", "", true)).toBe("only-one");
 });
