@@ -1,0 +1,2604 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading.Channels;
+using AliasModeSync.Models;
+using AliasModeSync.Native;
+
+namespace AliasModeSync.Services;
+
+/// <summary>
+/// V5 Real-Time &amp; Simulation Input Synchronizer:
+/// 1. Full Omnibox Clipboard Paste Sync (Win32 OpenClipboard immune to WH_KEYBOARD_LL 0x8001010D, Ctrl+V, Shift+Insert,
+///    deterministic Ctrl+A / Ctrl+L select-all on unfocused Slaves, right-click native menu Paste &amp; Paste-and-Go, and post-Enter reconciliation).
+/// 2. Full Browser Extension Side Panel (OKX Wallet sidepanel.html) + Sandboxed OOPIF (ses.html) + Toolbar Popup (popup.html)
+///    + Standalone Notification Window (notification.html) + Narrowed Main Web Page synchronization!
+/// </summary>
+public class GlobalInputSyncService : IDisposable
+{
+    private enum ActiveHoverSurface
+    {
+        None,
+        MainWeb,
+        SidePanel,
+        ExtensionPopup,
+        ChromeUi,
+    }
+
+    private record PendingDelayedPress(
+        CdpSurfaceKind? SurfaceKind,
+        double MasterCssX,
+        double MasterCssY,
+        double MasterCssW,
+        double MasterCssH,
+        double DownNormX,
+        double DownNormY,
+        Win32.POINT DownScreenPt,
+        string Button,
+        int ButtonsMask,
+        int ClickCount,
+        int Modifiers,
+        Task<CdpTargetInfo?>? PreTargetTask = null,
+        Task<MasterHitElement?>? PreHitTask = null);
+
+    private readonly Func<ProfileItem?> _getMaster;
+    private readonly Func<IReadOnlyList<ProfileItem>> _getOrderedSlaves;
+    private readonly SyncConfig _config;
+    private readonly CdpController _cdp;
+    private readonly Action<string> _log;
+
+    private readonly Win32.LowLevelProc _mouseProc;
+    private readonly Win32.LowLevelProc _keyboardProc;
+    private IntPtr _mouseHook = IntPtr.Zero;
+    private IntPtr _keyboardHook = IntPtr.Zero;
+
+    private readonly Channel<Func<Task>> _serialChannel;
+    private readonly ConcurrentDictionary<string, Channel<Func<Task>>> _parallelSlaveChannels = new();
+
+    private bool _isSyncing;
+    private bool _isPaused;
+    private bool _chromeUiMode;
+    private bool _omniboxFocused;
+    private bool _omniboxUsedIme;
+    private bool _omniboxContextMenuOpen;
+    private bool _omniboxNeedsUrlReconcile;
+    private bool _masterWasDeactivated;
+    private bool _surfaceFocusKnownSinceStart;
+    private bool _pendingOmniboxFreshSelectAll;
+    private int _omniboxClickStreak;
+    private long _lastOmniboxClickTick;
+    private string? _lastOmniboxPastedText;
+    private string? _omniboxPreContextMenuMasterUrl;
+
+    private bool _sidePanelFocused;
+    private CdpTargetInfo? _activeMasterSidePanelTarget;
+
+    private bool _extensionPopupMode;
+    private IntPtr _activeMasterPopupHwnd = IntPtr.Zero;
+    private CdpTargetInfo? _activeMasterPopupTarget;
+    private bool _activeMasterPopupPreferBubble = true;
+
+    private ActiveHoverSurface _lastHoverSurface = ActiveHoverSurface.None;
+    private bool _leftButtonDownInMaster;
+    private bool _draggedDuringLeftDown;
+    private int _currentClickStreak = 1;
+    private CancellationTokenSource _delayCts = new();
+    private PendingDelayedPress? _pendingDelayedPress;
+    private long _lastMouseMoveTick;
+    private long _lastLeftClickTick;
+    private long _lastMasterImeProcessKeyTick;
+    private Win32.POINT _lastLeftClickPt;
+    private Win32.POINT _leftDownScreenPt;
+
+    public bool IsSyncing => _isSyncing;
+    public bool IsPaused => _isPaused;
+    public bool IsOmniboxFocused => _chromeUiMode && _omniboxFocused;
+    public bool IsSidePanelFocused => _sidePanelFocused;
+    public bool IsExtensionPopupActive =>
+        _extensionPopupMode &&
+        _activeMasterPopupHwnd != IntPtr.Zero &&
+        Win32.IsWindow(_activeMasterPopupHwnd) &&
+        Win32.IsWindowVisible(_activeMasterPopupHwnd) &&
+        WindowTracker.IsWebRenderedPopupWindow(_activeMasterPopupHwnd);
+
+    public event Action? StateChanged;
+
+    public GlobalInputSyncService(
+        Func<ProfileItem?> getMaster,
+        Func<IReadOnlyList<ProfileItem>> getOrderedSlaves,
+        SyncConfig config,
+        CdpController cdp,
+        Action<string> log)
+    {
+        _getMaster = getMaster;
+        _getOrderedSlaves = getOrderedSlaves;
+        _config = config;
+        _cdp = cdp;
+        _log = log;
+        _mouseProc = MouseHookCallback;
+        _keyboardProc = KeyboardHookCallback;
+
+        _cdp.MasterImeCommitted += OnMasterWebImeCommitted;
+        _cdp.MasterPopupImeCommitted += OnMasterPopupImeCommitted;
+        _cdp.MasterSidePanelImeCommitted += OnMasterSidePanelImeCommitted;
+        _cdp.MasterExtensionTargetOpened += OnMasterExtensionTargetOpened;
+        _cdp.MasterSidePanelTargetOpened += OnMasterSidePanelTargetOpened;
+
+        _serialChannel = Channel.CreateUnbounded<Func<Task>>(new UnboundedChannelOptions { SingleReader = true });
+        _ = Task.Run(async () =>
+        {
+            await foreach (var job in _serialChannel.Reader.ReadAllAsync())
+            {
+                try { await job(); } catch { }
+            }
+        });
+    }
+
+    public bool StartSync()
+    {
+        if (_isSyncing)
+        {
+            _isPaused = false;
+            AttachMasterImeIfPossible();
+            WarmUpAllConnections();
+            StateChanged?.Invoke();
+            return true;
+        }
+
+        IntPtr hMod = Win32.GetModuleHandle(Process.GetCurrentProcess().MainModule?.ModuleName);
+        _mouseHook = Win32.SetWindowsHookEx(Win32.WH_MOUSE_LL, _mouseProc, hMod, 0);
+        _keyboardHook = Win32.SetWindowsHookEx(Win32.WH_KEYBOARD_LL, _keyboardProc, hMod, 0);
+
+        if (_mouseHook == IntPtr.Zero || _keyboardHook == IntPtr.Zero)
+        {
+            StopSync();
+            _log("安装系统键鼠钩子失败。");
+            return false;
+        }
+
+        _isSyncing = true;
+        _isPaused = false;
+        ResetTransientSurfaceStates();
+        AttachMasterImeIfPossible();
+        WarmUpAllConnections();
+        StateChanged?.Invoke();
+        return true;
+    }
+
+    private void ResetTransientSurfaceStates()
+    {
+        _chromeUiMode = false;
+        _omniboxFocused = false;
+        _omniboxUsedIme = false;
+        _omniboxContextMenuOpen = false;
+        _omniboxNeedsUrlReconcile = false;
+        _masterWasDeactivated = false;
+        _surfaceFocusKnownSinceStart = false;
+        _omniboxClickStreak = 0;
+        _lastOmniboxClickTick = 0;
+        _lastOmniboxPastedText = null;
+        _omniboxPreContextMenuMasterUrl = null;
+        _sidePanelFocused = false;
+        _activeMasterSidePanelTarget = null;
+        _extensionPopupMode = false;
+        _activeMasterPopupHwnd = IntPtr.Zero;
+        _activeMasterPopupTarget = null;
+        _lastHoverSurface = ActiveHoverSurface.None;
+        _pendingDelayedPress = null;
+    }
+
+    public void WarmUpAllConnections()
+    {
+        var master = _getMaster();
+        if (master != null && master.DebugPort > 0)
+        {
+            _ = _cdp.RefreshActiveTabBindingAsync(master.DebugPort, master.Hwnd);
+
+            IntPtr rwh = master.RenderHwnd;
+            if (master.Hwnd != IntPtr.Zero &&
+                WindowTracker.TryGetMainWindowSurfaces(master.Hwnd, master.Pid, ref rwh, 0, out var surf) &&
+                surf.HasSidePanel)
+            {
+                _ = Task.Run(async () =>
+                {
+                    var spTarget = await _cdp.ResolveMasterSidePanelTargetAsync(master.DebugPort, master.Hwnd);
+                    if (spTarget != null && _isSyncing && !_isPaused)
+                    {
+                        _activeMasterSidePanelTarget = spTarget;
+                        if (await _cdp.ProbeSidePanelHasFocusAsync(master.DebugPort, spTarget))
+                        {
+                            _sidePanelFocused = true;
+                            _surfaceFocusKnownSinceStart = true;
+                        }
+                        DispatchToSlaves(isClickAction: false, slave =>
+                            _cdp.WarmUpSlaveSidePanelAsync(master.DebugPort, slave.DebugPort, slave.Pid, slave.Hwnd, spTarget));
+                    }
+                });
+            }
+        }
+
+        foreach (var s in _getOrderedSlaves())
+        {
+            if (s.IsRunning && s.DebugPort > 0)
+                _ = _cdp.RefreshActiveTabBindingAsync(s.DebugPort, s.Hwnd);
+        }
+    }
+
+    private void CancelPendingDelayedActions()
+    {
+        var old = Interlocked.Exchange(ref _delayCts, new CancellationTokenSource());
+        try { old.Cancel(); old.Dispose(); } catch { }
+    }
+
+    public void PauseResumeSync()
+    {
+        if (!_isSyncing) return;
+        _isPaused = !_isPaused;
+        _leftButtonDownInMaster = false;
+        _draggedDuringLeftDown = false;
+        _pendingDelayedPress = null;
+        if (_isPaused) CancelPendingDelayedActions();
+        else { AttachMasterImeIfPossible(); WarmUpAllConnections(); }
+        StateChanged?.Invoke();
+    }
+
+    public void StopSync()
+    {
+        CancelPendingDelayedActions();
+        if (_mouseHook != IntPtr.Zero)
+        {
+            Win32.UnhookWindowsHookEx(_mouseHook);
+            _mouseHook = IntPtr.Zero;
+        }
+        if (_keyboardHook != IntPtr.Zero)
+        {
+            Win32.UnhookWindowsHookEx(_keyboardHook);
+            _keyboardHook = IntPtr.Zero;
+        }
+        _leftButtonDownInMaster = false;
+        _draggedDuringLeftDown = false;
+        ResetTransientSurfaceStates();
+        _isSyncing = false;
+        _isPaused = false;
+        StateChanged?.Invoke();
+    }
+
+    public void AttachMasterImeIfPossible()
+    {
+        var master = _getMaster();
+        if (master != null && master.DebugPort > 0)
+            _ = _cdp.EnsureMasterImeListenerAsync(master.DebugPort, master.Hwnd);
+    }
+
+    private void TransitionHoverSurface(ActiveHoverSurface nextSurface)
+    {
+        var prev = _lastHoverSurface;
+        if (prev == nextSurface) return;
+        _lastHoverSurface = nextSurface;
+
+        CdpSurfaceKind? prevCdpKind = prev switch
+        {
+            ActiveHoverSurface.MainWeb => CdpSurfaceKind.MainTab,
+            ActiveHoverSurface.SidePanel => CdpSurfaceKind.SidePanel,
+            ActiveHoverSurface.ExtensionPopup => CdpSurfaceKind.ExtensionPopup,
+            _ => null,
+        };
+
+        if (prevCdpKind is { } kind)
+        {
+            DispatchToSlaves(isClickAction: false, slave => _cdp.ClearSurfaceHoverAsync(slave.DebugPort, kind));
+        }
+    }
+
+    private static bool PtInRect(Win32.RECT rc, Win32.POINT pt)
+        => pt.X >= rc.Left && pt.X <= rc.Right && pt.Y >= rc.Top && pt.Y <= rc.Bottom;
+
+    private bool HasMasterSidePanelPhysicallyOpen(ProfileItem master)
+    {
+        if (master.Hwnd == IntPtr.Zero || !Win32.IsWindow(master.Hwnd)) return false;
+        IntPtr rwh = master.RenderHwnd;
+        return WindowTracker.TryGetMainWindowSurfaces(master.Hwnd, master.Pid, ref rwh, 0, out var surf) && surf.HasSidePanel;
+    }
+
+    /// <summary>
+    /// Triggered via CDP when Master opens a Docked Extension Side Panel (e.g. OKX Wallet sidepanel.html).
+    /// Automatically pops open the matching Side Panel across all synced Slaves without stealing Master focus!
+    /// </summary>
+    private void OnMasterSidePanelTargetOpened(CdpTargetInfo spTarget)
+    {
+        if (!_isSyncing || _isPaused || !_config.SyncMouseClick)
+            return;
+
+        var master = _getMaster();
+        if (master == null || !master.IsRunning) return;
+
+        _ = Task.Run(async () =>
+        {
+            bool hasSp = false;
+            for (int w = 0; w < 12; w++)
+            {
+                await Task.Delay(75);
+                if (!_isSyncing || _isPaused) return;
+                if (HasMasterSidePanelPhysicallyOpen(master))
+                {
+                    hasSp = true;
+                    break;
+                }
+            }
+            if (!hasSp) return;
+
+            var resolved = await _cdp.ResolveMasterSidePanelTargetAsync(master.DebugPort, master.Hwnd) ?? spTarget;
+            _activeMasterSidePanelTarget = resolved;
+            _sidePanelFocused = true;
+            _chromeUiMode = false;
+            _omniboxFocused = false;
+            _extensionPopupMode = false;
+            _surfaceFocusKnownSinceStart = true;
+
+            _ = _cdp.WarmUpMasterSidePanelAsync(master.DebugPort, resolved);
+            var syncedTargets = _getOrderedSlaves().Select(s => (s.DebugPort, s.Hwnd)).Append((master.DebugPort, master.Hwnd));
+            _cdp.InvalidateAllMetrics(syncedTargets);
+
+            DispatchToSlaves(isClickAction: false, async slave =>
+            {
+                await _cdp.WarmUpSlaveSidePanelAsync(master.DebugPort, slave.DebugPort, slave.Pid, slave.Hwnd, resolved);
+            });
+        });
+    }
+
+    /// <summary>
+    /// Triggered via CDP whenever Master opens a Browser Extension Popup (popup.html) or Standalone Notification Window (notification.html).
+    /// </summary>
+    private void OnMasterExtensionTargetOpened(CdpTargetInfo extTarget)
+    {
+        if (!_isSyncing || _isPaused || !_config.SyncMouseClick)
+            return;
+
+        var master = _getMaster();
+        if (master == null || !master.IsRunning) return;
+
+        _ = Task.Run(async () =>
+        {
+            IntPtr mPopHwnd = IntPtr.Zero;
+            for (int w = 0; w < 10; w++)
+            {
+                await Task.Delay(75);
+                if (!_isSyncing || _isPaused) return;
+                mPopHwnd = WindowTracker.FindTopSecondaryPopupWindow(master.Pid, master.Hwnd);
+                if (mPopHwnd != IntPtr.Zero) break;
+            }
+
+            if (mPopHwnd == IntPtr.Zero)
+                return;
+
+            bool preferBubble = string.IsNullOrWhiteSpace(Win32.GetWindowTitle(mPopHwnd));
+            _extensionPopupMode = true;
+            _sidePanelFocused = false;
+            _chromeUiMode = false;
+            _omniboxFocused = false;
+            _surfaceFocusKnownSinceStart = true;
+            _activeMasterPopupHwnd = mPopHwnd;
+            _activeMasterPopupTarget = extTarget;
+            _activeMasterPopupPreferBubble = preferBubble;
+
+            // Warm up Master's own popup socket & layout metrics immediately so GetEffectiveRenderScale & hit-testing are 0ms warm!
+            _ = _cdp.WarmUpMasterExtensionPopupAsync(master.DebugPort, mPopHwnd, extTarget);
+
+            if (!preferBubble)
+            {
+                // Standalone DApp notification windows (e.g. OKX/MetaMask notification.html): give Slave's own DApp click ~150ms
+                // extra to spawn its authentic RPC popup before falling back to chrome.windows.create!
+                await Task.Delay(140);
+                if (!_isSyncing || _isPaused) return;
+                if (_config.EnableClickDelay) return; // Delayed DApp click will open Slave's own notification window naturally
+            }
+
+            DispatchToSlaves(isClickAction: false, async slave =>
+            {
+                await _cdp.WarmUpSlaveExtensionPopupAsync(master.DebugPort, mPopHwnd, slave.DebugPort, slave.Pid, slave.Hwnd, extTarget, preferBubble);
+            });
+        });
+    }
+
+    private void OnMasterWebImeCommitted(string payload)
+    {
+        if (!_isSyncing || _isPaused || string.IsNullOrEmpty(payload))
+            return;
+
+        if (payload.StartsWith("S:", StringComparison.Ordinal))
+        {
+            if (!_config.SyncMouseClick && !_config.SyncKeyboard) return;
+            if (int.TryParse(payload[2..], out int enabledRank))
+            {
+                DispatchToSlaves(isClickAction: false, slave => _cdp.SelectFocusedDropdownOptionByRankAsync(slave.DebugPort, enabledRank, slave.Hwnd));
+            }
+            return;
+        }
+
+        if (!_config.SyncKeyboard)
+            return;
+
+        string? committedText = ExtractImePayloadText(payload);
+        if (string.IsNullOrEmpty(committedText)) return;
+
+        Func<int>? delaySampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
+
+        if (_chromeUiMode)
+        {
+            DispatchToSlaves(isClickAction: false, slave => SendOmniboxStringAsync(slave.Hwnd, committedText, delaySampler));
+        }
+        else
+        {
+            DispatchToSlaves(isClickAction: false, slave => _cdp.InsertTextAsync(slave.DebugPort, committedText, delaySampler, clearFirst: false, slave.Hwnd));
+        }
+    }
+
+    private void OnMasterPopupImeCommitted(string payload, CdpTargetInfo? popupInfo)
+    {
+        if (!_isSyncing || _isPaused || string.IsNullOrEmpty(payload))
+            return;
+
+        var popTarget = popupInfo ?? _activeMasterPopupTarget;
+        if (popTarget == null) return;
+        bool preferBubble = _activeMasterPopupPreferBubble;
+
+        if (payload.StartsWith("S:", StringComparison.Ordinal))
+        {
+            if (!_config.SyncMouseClick && !_config.SyncKeyboard) return;
+            if (int.TryParse(payload[2..], out int enabledRank))
+            {
+                DispatchToSlaves(isClickAction: false, slave =>
+                    _cdp.SelectPopupDropdownOptionByRankAsync(slave.DebugPort, slave.Pid, slave.Hwnd, popTarget, preferBubble, enabledRank));
+            }
+            return;
+        }
+
+        if (!_config.SyncKeyboard) return;
+        string? committedText = ExtractImePayloadText(payload);
+        if (string.IsNullOrEmpty(committedText)) return;
+
+        Func<int>? delaySampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
+        DispatchToSlaves(isClickAction: false, slave =>
+            _cdp.InsertPopupTextAsync(slave.DebugPort, slave.Pid, slave.Hwnd, popTarget, preferBubble, committedText, delaySampler, clearFirst: false));
+    }
+
+    private void OnMasterSidePanelImeCommitted(string payload, CdpTargetInfo? spInfo)
+    {
+        if (!_isSyncing || _isPaused || string.IsNullOrEmpty(payload))
+            return;
+
+        var spTarget = spInfo ?? _activeMasterSidePanelTarget;
+        if (spTarget == null) return;
+
+        if (payload.StartsWith("S:", StringComparison.Ordinal))
+        {
+            if (!_config.SyncMouseClick && !_config.SyncKeyboard) return;
+            if (int.TryParse(payload[2..], out int enabledRank))
+            {
+                DispatchToSlaves(isClickAction: false, slave =>
+                    _cdp.SelectSidePanelDropdownOptionByRankAsync(slave.DebugPort, slave.Pid, slave.Hwnd, spTarget, enabledRank));
+            }
+            return;
+        }
+
+        if (!_config.SyncKeyboard) return;
+        string? committedText = ExtractImePayloadText(payload);
+        if (string.IsNullOrEmpty(committedText)) return;
+
+        Func<int>? delaySampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
+        DispatchToSlaves(isClickAction: false, slave =>
+            _cdp.InsertSidePanelTextAsync(slave.DebugPort, slave.Pid, slave.Hwnd, spTarget, committedText, delaySampler, clearFirst: false));
+    }
+
+    private string? ExtractImePayloadText(string payload)
+    {
+        if (payload.StartsWith("C:", StringComparison.Ordinal))
+            return payload[2..];
+        if (payload.StartsWith("P:", StringComparison.Ordinal))
+        {
+            if (Environment.TickCount64 - Interlocked.Read(ref _lastMasterImeProcessKeyTick) > 600)
+                return null;
+            return payload[2..];
+        }
+        return payload;
+    }
+
+    public async Task SendBatchTextToProfileAsync(ProfileItem target, string text, bool clearFirst, bool useInputDelay)
+    {
+        if (!target.IsRunning) return;
+        Func<int>? sampler = useInputDelay ? _config.SampleInputDelayMs : null;
+
+        var master = _getMaster();
+        if (master != null)
+        {
+            // 1. Active Extension Popup / Notification Window Mode!
+            IntPtr liveMasterPop = IsExtensionPopupActive
+                ? _activeMasterPopupHwnd
+                : WindowTracker.FindTopSecondaryPopupWindow(master.Pid, master.Hwnd);
+
+            if (liveMasterPop != IntPtr.Zero)
+            {
+                var popTarget = _activeMasterPopupTarget ?? await _cdp.ResolveMasterPopupTargetAsync(master.DebugPort, master.Hwnd, liveMasterPop);
+                if (popTarget != null)
+                {
+                    bool preferBubble = string.IsNullOrWhiteSpace(Win32.GetWindowTitle(liveMasterPop));
+                    await _cdp.InsertPopupTextAsync(target.DebugPort, target.Pid, target.Hwnd, popTarget, preferBubble, text, sampler, clearFirst);
+                    return;
+                }
+            }
+
+            // 2. Active Docked Side Panel Mode (e.g. OKX Wallet sidepanel.html + ses.html)!
+            if (_sidePanelFocused && HasMasterSidePanelPhysicallyOpen(master))
+            {
+                var spTarget = _activeMasterSidePanelTarget ?? await _cdp.ResolveMasterSidePanelTargetAsync(master.DebugPort, master.Hwnd);
+                if (spTarget != null)
+                {
+                    _activeMasterSidePanelTarget = spTarget;
+                    await _cdp.InsertSidePanelTextAsync(target.DebugPort, target.Pid, target.Hwnd, spTarget, text, sampler, clearFirst);
+                    return;
+                }
+            }
+        }
+
+        // 3. Active Omnibox Mode!
+        if (_chromeUiMode && _omniboxFocused && target.Hwnd != IntPtr.Zero && Win32.IsWindow(target.Hwnd))
+        {
+            if (clearFirst)
+            {
+                FocusAndSelectAllSlaveOmnibox(target.Hwnd);
+                await Task.Delay(20);
+                SendOmniboxKey(target.Hwnd, 0x08);
+                await Task.Delay(15);
+            }
+            await SendOmniboxStringAsync(target.Hwnd, SanitizeOmniboxPasteText(text), sampler, stripInlineAutocomplete: true);
+            return;
+        }
+
+        // 4. Default Main Web Page / Full-Tab Extension Mode!
+        await _cdp.InsertTextAsync(target.DebugPort, text, sampler, clearFirst, target.Hwnd);
+    }
+
+    public async Task SendBatchSpecialKeyToProfileAsync(ProfileItem target, int vkCode, string key, string code)
+    {
+        if (!target.IsRunning) return;
+
+        var master = _getMaster();
+        if (master != null)
+        {
+            IntPtr liveMasterPop = IsExtensionPopupActive
+                ? _activeMasterPopupHwnd
+                : WindowTracker.FindTopSecondaryPopupWindow(master.Pid, master.Hwnd);
+            if (liveMasterPop != IntPtr.Zero)
+            {
+                var popTarget = _activeMasterPopupTarget ?? await _cdp.ResolveMasterPopupTargetAsync(master.DebugPort, master.Hwnd, liveMasterPop);
+                if (popTarget != null)
+                {
+                    bool preferBubble = string.IsNullOrWhiteSpace(Win32.GetWindowTitle(liveMasterPop));
+                    await _cdp.DispatchPopupSpecialKeyAsync(target.DebugPort, target.Pid, target.Hwnd, popTarget, preferBubble, vkCode, key, code, 0);
+                    return;
+                }
+            }
+
+            if (_sidePanelFocused && HasMasterSidePanelPhysicallyOpen(master))
+            {
+                var spTarget = _activeMasterSidePanelTarget ?? await _cdp.ResolveMasterSidePanelTargetAsync(master.DebugPort, master.Hwnd);
+                if (spTarget != null)
+                {
+                    _activeMasterSidePanelTarget = spTarget;
+                    await _cdp.DispatchSidePanelSpecialKeyAsync(target.DebugPort, target.Pid, target.Hwnd, spTarget, vkCode, key, code, 0);
+                    return;
+                }
+            }
+        }
+
+        if (_chromeUiMode && _omniboxFocused && target.Hwnd != IntPtr.Zero && Win32.IsWindow(target.Hwnd))
+        {
+            SendOmniboxKey(target.Hwnd, vkCode);
+            return;
+        }
+
+        await _cdp.DispatchSpecialKeyAsync(target.DebugPort, vkCode, key, code, 0, null, target.Hwnd);
+    }
+
+    private void DispatchToSlaves(bool isClickAction, Func<ProfileItem, Task> action)
+    {
+        var slaves = _getOrderedSlaves();
+        if (slaves.Count == 0) return;
+
+        bool useDelay = isClickAction && _config.EnableClickDelay;
+        var ct = _delayCts.Token;
+
+        if (useDelay && _config.DelayRule == ClickDelayRule.Serial)
+        {
+            var snapshot = slaves.ToList();
+            _serialChannel.Writer.TryWrite(async () =>
+            {
+                foreach (var slave in snapshot)
+                {
+                    if (ct.IsCancellationRequested || !_isSyncing || _isPaused || !slave.IsRunning)
+                        break;
+                    int d = _config.SampleClickDelayMs();
+                    if (d > 0)
+                    {
+                        try { await Task.Delay(d, ct); }
+                        catch (OperationCanceledException) { break; }
+                    }
+                    if (ct.IsCancellationRequested || !_isSyncing || _isPaused || !slave.IsRunning)
+                        break;
+                    try { await action(slave); } catch { }
+                }
+            });
+            return;
+        }
+
+        foreach (var slave in slaves)
+        {
+            if (!slave.IsRunning) continue;
+            var target = slave;
+            int delayMs = useDelay ? _config.SampleClickDelayMs() : 0;
+
+            var ch = _parallelSlaveChannels.GetOrAdd(target.ProfileId, _id =>
+            {
+                var c = Channel.CreateUnbounded<Func<Task>>(new UnboundedChannelOptions { SingleReader = true });
+                _ = Task.Run(async () =>
+                {
+                    await foreach (var job in c.Reader.ReadAllAsync())
+                    {
+                        try { await job(); } catch { }
+                    }
+                });
+                return c;
+            });
+
+            ch.Writer.TryWrite(async () =>
+            {
+                if (delayMs > 0)
+                {
+                    try { await Task.Delay(delayMs, ct); }
+                    catch (OperationCanceledException) { return; }
+                    if (ct.IsCancellationRequested || !_isSyncing || _isPaused || !target.IsRunning)
+                        return;
+                }
+                await action(target);
+            });
+        }
+    }
+
+    private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0 && _isSyncing && !_isPaused)
+        {
+            int msg = wParam.ToInt32();
+            if (msg is Win32.WM_LBUTTONDOWN or Win32.WM_LBUTTONUP
+                    or Win32.WM_RBUTTONDOWN or Win32.WM_RBUTTONUP
+                    or Win32.WM_MBUTTONDOWN or Win32.WM_MBUTTONUP
+                    or Win32.WM_MOUSEWHEEL or Win32.WM_MOUSEMOVE)
+            {
+                var hs = Marshal.PtrToStructure<Win32.MSLLHOOKSTRUCT>(lParam);
+                HandleMouseEvent(msg, hs);
+            }
+        }
+        return Win32.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+    }
+
+    private void HandleMouseEvent(int msg, Win32.MSLLHOOKSTRUCT hs)
+    {
+        var master = _getMaster();
+        if (master == null || !master.IsRunning || master.Hwnd == IntPtr.Zero) return;
+
+        bool isMove = msg == Win32.WM_MOUSEMOVE;
+        bool isWheel = msg == Win32.WM_MOUSEWHEEL;
+        bool isButtonDown = msg is Win32.WM_LBUTTONDOWN or Win32.WM_RBUTTONDOWN or Win32.WM_MBUTTONDOWN;
+        bool isButtonUp = msg is Win32.WM_LBUTTONUP or Win32.WM_RBUTTONUP or Win32.WM_MBUTTONUP;
+
+        if (isMove)
+        {
+            if (_config.EnableClickDelay && _pendingDelayedPress != null) return;
+            if (!_leftButtonDownInMaster && !_config.SyncMouseMove) return;
+            long now = Environment.TickCount64;
+            if (now - _lastMouseMoveTick < 18) return;
+            _lastMouseMoveTick = now;
+        }
+        else if (isWheel)
+        {
+            if (!_config.SyncMouseWheel) return;
+        }
+        else
+        {
+            if (!_config.SyncMouseClick) return;
+        }
+
+        IntPtr hitHwnd = Win32.WindowFromPoint(hs.pt);
+        if (hitHwnd == IntPtr.Zero) return;
+        IntPtr rootHwnd = Win32.GetAncestor(hitHwnd, Win32.GA_ROOT);
+        if (rootHwnd == IntPtr.Zero) rootHwnd = hitHwnd;
+
+        Win32.GetWindowThreadProcessId(rootHwnd, out uint hitPid);
+        if (hitPid != master.Pid)
+        {
+            if (isButtonDown)
+                _masterWasDeactivated = true;
+            if (isButtonUp)
+            {
+                if (msg == Win32.WM_LBUTTONUP && _config.EnableClickDelay &&
+                    _pendingDelayedPress is { SurfaceKind: CdpSurfaceKind.ExtensionPopup } closedPopPress)
+                {
+                    _leftButtonDownInMaster = false;
+                    _draggedDuringLeftDown = false;
+                    _pendingDelayedPress = null;
+                    DispatchDelayedPopupReleaseAfterClose(closedPopPress, _activeMasterPopupPreferBubble);
+                    return;
+                }
+
+                _leftButtonDownInMaster = false;
+                _draggedDuringLeftDown = false;
+                _pendingDelayedPress = null;
+            }
+            return;
+        }
+
+        if (msg == Win32.WM_LBUTTONUP && rootHwnd == master.Hwnd && _config.EnableClickDelay &&
+            _pendingDelayedPress is { SurfaceKind: CdpSurfaceKind.ExtensionPopup } vanishedPopPress &&
+            (_activeMasterPopupHwnd == IntPtr.Zero || !Win32.IsWindow(_activeMasterPopupHwnd) || !Win32.IsWindowVisible(_activeMasterPopupHwnd)))
+        {
+            _leftButtonDownInMaster = false;
+            _draggedDuringLeftDown = false;
+            _pendingDelayedPress = null;
+            DispatchDelayedPopupReleaseAfterClose(vanishedPopPress, _activeMasterPopupPreferBubble);
+            return;
+        }
+
+        bool masterWasInactiveBeforeClick = false;
+        if (isButtonDown)
+        {
+            IntPtr fgNow = Win32.GetForegroundWindow();
+            uint fgPidNow = 0;
+            if (fgNow != IntPtr.Zero) Win32.GetWindowThreadProcessId(fgNow, out fgPidNow);
+            masterWasInactiveBeforeClick = _masterWasDeactivated || (fgNow != IntPtr.Zero && fgPidNow != 0 && fgPidNow != master.Pid);
+            _masterWasDeactivated = false;
+        }
+
+        if (msg == Win32.WM_LBUTTONDOWN)
+        {
+            _leftButtonDownInMaster = true;
+            _draggedDuringLeftDown = false;
+            _leftDownScreenPt = hs.pt;
+        }
+        else if (isMove && _leftButtonDownInMaster &&
+                 (Math.Abs(hs.pt.X - _leftDownScreenPt.X) > 4 || Math.Abs(hs.pt.Y - _leftDownScreenPt.Y) > 4))
+        {
+            _draggedDuringLeftDown = true;
+        }
+
+        bool wasDraggingBeforeUp = _draggedDuringLeftDown;
+        if (msg == Win32.WM_LBUTTONUP)
+        {
+            _leftButtonDownInMaster = false;
+            _draggedDuringLeftDown = false;
+        }
+
+        // ==================== 1. SECONDARY POPUP WINDOW (EXTENSION BUBBLE / NOTIFICATION / NATIVE VIEWS MENU) ====================
+        if (rootHwnd != master.Hwnd)
+        {
+            HandleSecondaryPopupMouseEvent(master, rootHwnd, msg, hs, isMove, isWheel, isButtonDown, isButtonUp, wasDraggingBeforeUp);
+            return;
+        }
+
+        // Clicking back onto Master's main window dismisses any open context menu or lingering Slave extension bubbles!
+        if (isButtonDown)
+        {
+            _omniboxContextMenuOpen = false;
+            if (_extensionPopupMode)
+            {
+                bool masterBubbleGone = _activeMasterPopupHwnd == IntPtr.Zero ||
+                                        !Win32.IsWindow(_activeMasterPopupHwnd) ||
+                                        !Win32.IsWindowVisible(_activeMasterPopupHwnd);
+                _extensionPopupMode = false;
+                _activeMasterPopupHwnd = IntPtr.Zero;
+                _activeMasterPopupTarget = null;
+
+                if (masterBubbleGone && !_config.EnableClickDelay)
+                {
+                    DispatchToSlaves(isClickAction: false, slave => _cdp.CloseLingeringExtensionPopupsAsync(slave.DebugPort));
+                }
+            }
+        }
+
+        double dpiScale = Math.Max(1.0, Win32.GetDpiForWindow(master.Hwnd) / 96.0);
+        var (masterCssW, masterCssH) = _cdp.GetCachedViewportCssSize(master.DebugPort, master.Hwnd);
+        IntPtr renderHwnd = master.RenderHwnd;
+        bool hasSurfaces = WindowTracker.TryGetMainWindowSurfaces(master.Hwnd, master.Pid, ref renderHwnd, masterCssH, out var surfaces);
+        master.RenderHwnd = renderHwnd;
+
+        if (!surfaces.HasSidePanel && _sidePanelFocused && isButtonDown)
+            _sidePanelFocused = false;
+
+        // ==================== 2A. DOCKED CHROMIUM SIDE PANEL (OKX WALLET sidepanel.html + ses.html OOPIF) ====================
+        if (hasSurfaces && surfaces.HasSidePanel && PtInRect(surfaces.SidePanelRect, hs.pt))
+        {
+            TransitionHoverSurface(ActiveHoverSurface.SidePanel);
+            HandleSidePanelMouseEvent(master, surfaces.SidePanelRect, dpiScale, msg, hs, isMove, isWheel, isButtonDown, isButtonUp, wasDraggingBeforeUp);
+            return;
+        }
+
+        // ==================== 2B. DOCKED SIDE PANEL NATIVE HEADER BAR ([OKX Wallet] [Pin] [X Close]) ====================
+        if (hasSurfaces && surfaces.HasSidePanel && PtInRect(surfaces.SidePanelHeaderRect, hs.pt))
+        {
+            TransitionHoverSurface(ActiveHoverSurface.ChromeUi);
+            if (isMove || isWheel) return;
+
+            int distFromSpRight = surfaces.SidePanelHeaderRect.Right - hs.pt.X;
+            int offsetFromSpTop = hs.pt.Y - surfaces.SidePanelHeaderRect.Top;
+
+            DispatchToSlaves(isClickAction: false, async slave =>
+            {
+                if (slave.Hwnd == IntPtr.Zero || !Win32.IsWindow(slave.Hwnd)) return;
+                IntPtr sRwh = slave.RenderHwnd;
+                if (WindowTracker.TryGetMainWindowSurfaces(slave.Hwnd, slave.Pid, ref sRwh, 0, out var sSurf) && sSurf.HasSidePanel)
+                {
+                    var sPt = new Win32.POINT
+                    {
+                        X = Math.Clamp(sSurf.SidePanelHeaderRect.Right - distFromSpRight, sSurf.SidePanelHeaderRect.Left + 4, sSurf.SidePanelHeaderRect.Right - 4),
+                        Y = Math.Clamp(sSurf.SidePanelHeaderRect.Top + offsetFromSpTop, sSurf.SidePanelHeaderRect.Top + 2, sSurf.SidePanelHeaderRect.Bottom - 2),
+                    };
+                    Win32.ScreenToClient(slave.Hwnd, ref sPt);
+                    Win32.SendMessage(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero);
+                    PostWin32ClientMouse(slave.Hwnd, msg, sPt.X, sPt.Y, hs.mouseData, _leftButtonDownInMaster);
+                }
+                await Task.CompletedTask;
+            });
+
+            if (msg == Win32.WM_LBUTTONUP)
+            {
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(170);
+                    if (!_isSyncing || _isPaused) return;
+                    if (!HasMasterSidePanelPhysicallyOpen(master))
+                    {
+                        _sidePanelFocused = false;
+                        _activeMasterSidePanelTarget = null;
+                        var syncedTargets = _getOrderedSlaves().Select(s => (s.DebugPort, s.Hwnd)).Append((master.DebugPort, master.Hwnd));
+                        _cdp.InvalidateAllMetrics(syncedTargets);
+                        DispatchToSlaves(isClickAction: false, slave => _cdp.CloseSlaveSidePanelAsync(slave.DebugPort, slave.Hwnd, slave.Pid));
+                    }
+                });
+            }
+            return;
+        }
+
+        // ==================== 2C. MAIN WEB PAGE VIEWPORT (AUTO-NARROWED WHEN SIDE PANEL IS OPEN!) ====================
+        if (hasSurfaces && surfaces.HasMainWeb && PtInRect(surfaces.MainWebRect, hs.pt))
+        {
+            TransitionHoverSurface(ActiveHoverSurface.MainWeb);
+            var vpRect = surfaces.MainWebRect;
+
+            if (isButtonDown)
+            {
+                _chromeUiMode = false;
+                _omniboxFocused = false;
+                _omniboxUsedIme = false;
+                _sidePanelFocused = false;
+                _surfaceFocusKnownSinceStart = true;
+                AttachMasterImeIfPossible();
+            }
+
+            double webScale = _cdp.GetEffectiveRenderScale(master.DebugPort, CdpSurfaceKind.MainTab, vpRect, master.Hwnd);
+            double contentPhysW = _cdp.GetContentPhysicalWidth(master.DebugPort, master.Hwnd, vpRect.Width, vpRect.Height);
+            double normX = (hs.pt.X - vpRect.Left) / contentPhysW;
+            double normY = (hs.pt.Y - vpRect.Top) / (double)vpRect.Height;
+            double masterCssX = (hs.pt.X - vpRect.Left) / webScale;
+            double masterCssY = (hs.pt.Y - vpRect.Top) / webScale;
+            double actualVpCssW = contentPhysW / webScale;
+            double effMasterCssW = masterCssW > 50 && Math.Abs(masterCssW - actualVpCssW) <= 30 ? masterCssW : actualVpCssW;
+            double effMasterCssH = masterCssH > 50 ? masterCssH : vpRect.Height / webScale;
+            int modifiers = CurrentCdpModifiers();
+
+            if (isWheel)
+            {
+                short wheelDelta = unchecked((short)((hs.mouseData >> 16) & 0xFFFF));
+                double cdpDeltaY = -wheelDelta;
+                DispatchToSlaves(isClickAction: false, slave =>
+                    _cdp.DispatchSmartMouseAsync(slave.DebugPort, slave.Hwnd, "mouseWheel",
+                        masterCssX, masterCssY, effMasterCssW, effMasterCssH, normX, normY,
+                        "none", 0, 0, modifiers, null, false, 0, cdpDeltaY));
+                return;
+            }
+
+            var (cdpType, button, buttonsMask, clickCount) = MapCdpMouseAction(msg, hs.pt);
+
+            if (_config.EnableClickDelay && (isButtonDown || isButtonUp))
+            {
+                if (isButtonDown)
+                {
+                    var preHit = _cdp.ResolveMasterHitElementAsync(master.DebugPort, master.Hwnd, masterCssX, masterCssY, isHover: false);
+                    _pendingDelayedPress = new PendingDelayedPress(CdpSurfaceKind.MainTab, masterCssX, masterCssY, effMasterCssW, effMasterCssH, normX, normY, hs.pt, button, buttonsMask, clickCount, modifiers, null, preHit);
+                    return;
+                }
+
+                var press = _pendingDelayedPress;
+                _pendingDelayedPress = null;
+                bool matchedKind = press?.SurfaceKind == CdpSurfaceKind.MainTab;
+                double dCssX = matchedKind ? press!.MasterCssX : masterCssX;
+                double dCssY = matchedKind ? press!.MasterCssY : masterCssY;
+                double dCssW = matchedKind ? press!.MasterCssW : effMasterCssW;
+                double dCssH = matchedKind ? press!.MasterCssH : effMasterCssH;
+                double dNx = matchedKind ? press!.DownNormX : normX;
+                double dNy = matchedKind ? press!.DownNormY : normY;
+                string btn = press?.Button ?? MapReleaseButtonName(msg);
+                int mask = press?.ButtonsMask ?? 1;
+                int cc = press?.ClickCount ?? 1;
+                int mods = press?.Modifiers ?? modifiers;
+                bool isDrag = press != null && (Math.Abs(hs.pt.X - press.DownScreenPt.X) > 14 || Math.Abs(hs.pt.Y - press.DownScreenPt.Y) > 14);
+
+                Task<MasterHitElement?>? hitTask = !isDrag
+                    ? (matchedKind && press?.PreHitTask != null
+                        ? press.PreHitTask
+                        : _cdp.ResolveMasterHitElementAsync(master.DebugPort, master.Hwnd, dCssX, dCssY, isHover: false))
+                    : null;
+
+                DispatchToSlaves(isClickAction: true, async slave =>
+                {
+                    var hit = hitTask != null ? await hitTask : null;
+                    await _cdp.DispatchSmartMouseAsync(slave.DebugPort, slave.Hwnd, "mousePressed", dCssX, dCssY, dCssW, dCssH, dNx, dNy, btn, mask, cc, mods, hit);
+                    if (isDrag)
+                    {
+                        for (int s = 1; s <= 4; s++)
+                        {
+                            double t = s / 4.0;
+                            await Task.Delay(14);
+                            await _cdp.DispatchSmartMouseAsync(slave.DebugPort, slave.Hwnd, "mouseMoved",
+                                dCssX + (masterCssX - dCssX) * t, dCssY + (masterCssY - dCssY) * t, dCssW, dCssH,
+                                dNx + (normX - dNx) * t, dNy + (normY - dNy) * t, btn, mask, 0, mods);
+                        }
+                    }
+                    else
+                    {
+                        await Task.Delay(Random.Shared.Next(32, 68));
+                    }
+                    await _cdp.DispatchSmartMouseAsync(slave.DebugPort, slave.Hwnd, "mouseReleased", masterCssX, masterCssY, effMasterCssW, effMasterCssH, normX, normY, btn, 0, cc, mods, null, isClickReleaseWithoutDrag: !isDrag);
+                });
+                return;
+            }
+
+            if (isButtonDown || (isMove && buttonsMask == 0))
+            {
+                Task<MasterHitElement?> sharedHitTask = _cdp.ResolveMasterHitElementAsync(master.DebugPort, master.Hwnd, masterCssX, masterCssY, isHover: isMove);
+
+                DispatchToSlaves(isClickAction: false, async slave =>
+                {
+                    var hit = await sharedHitTask;
+                    await _cdp.DispatchSmartMouseAsync(slave.DebugPort, slave.Hwnd, cdpType,
+                        masterCssX, masterCssY, effMasterCssW, effMasterCssH, normX, normY, button, buttonsMask, clickCount, modifiers, hit);
+                });
+                return;
+            }
+
+            if (msg == Win32.WM_LBUTTONUP && wasDraggingBeforeUp)
+            {
+                DispatchToSlaves(isClickAction: false, async slave =>
+                {
+                    await _cdp.DispatchSmartMouseAsync(slave.DebugPort, slave.Hwnd, "mouseMoved",
+                        masterCssX, masterCssY, effMasterCssW, effMasterCssH, normX, normY, "left", 1, 0, modifiers);
+                    await _cdp.DispatchSmartMouseAsync(slave.DebugPort, slave.Hwnd, cdpType,
+                        masterCssX, masterCssY, effMasterCssW, effMasterCssH, normX, normY, button, buttonsMask, clickCount, modifiers);
+                });
+                return;
+            }
+
+            DispatchToSlaves(isClickAction: false, slave =>
+                _cdp.DispatchSmartMouseAsync(slave.DebugPort, slave.Hwnd, cdpType,
+                    masterCssX, masterCssY, effMasterCssW, effMasterCssH, normX, normY,
+                    button, buttonsMask, clickCount, modifiers, null, isClickReleaseWithoutDrag: isButtonUp && !wasDraggingBeforeUp));
+            return;
+        }
+
+        // ==================== 3. CHROME TOP UI (CAPTION BUTTONS, TABS, OMNIBOX, PINNED EXTENSION ICONS) ====================
+        TransitionHoverSurface(ActiveHoverSurface.ChromeUi);
+
+        if (!Win32.GetClientRect(master.Hwnd, out var mClient) || mClient.Width <= 50)
+            return;
+
+        var clientPt = hs.pt;
+        Win32.ScreenToClient(master.Hwnd, ref clientPt);
+        if (clientPt.Y < -8 || clientPt.X < 0 || clientPt.X > mClient.Width + 8)
+            return;
+
+        double uiScale = hasSurfaces && surfaces.HasMainWeb
+            ? _cdp.GetEffectiveRenderScale(master.DebugPort, CdpSurfaceKind.MainTab, surfaces.MainWebRect, master.Hwnd)
+            : dpiScale;
+
+        int singleCaptionBtnW = (int)Math.Round(46 * uiScale);
+        int captionBtnsTotalW = singleCaptionBtnW * 3;
+        int captionHeight = (int)Math.Round(38 * uiScale);
+
+        if (clientPt.Y <= captionHeight && clientPt.X >= mClient.Width - captionBtnsTotalW)
+        {
+            if (msg != Win32.WM_LBUTTONUP)
+                return;
+
+            int distFromRight = mClient.Width - clientPt.X;
+            int ncHit = Win32.SendMessage(master.Hwnd, Win32.WM_NCHITTEST, IntPtr.Zero, Win32.MakeLParam(hs.pt.X, hs.pt.Y)).ToInt32();
+
+            if (ncHit == Win32.HTCLOSE || distFromRight <= singleCaptionBtnW)
+            {
+                foreach (var slave in _getOrderedSlaves())
+                {
+                    if (slave.IsRunning && slave.Hwnd != IntPtr.Zero && Win32.IsWindow(slave.Hwnd))
+                        Win32.PostMessage(slave.Hwnd, Win32.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                }
+            }
+            else if (ncHit == Win32.HTMAXBUTTON || distFromRight <= singleCaptionBtnW * 2)
+            {
+                bool willMaximize = !Win32.IsZoomed(master.Hwnd);
+                int cmd = willMaximize ? Win32.SW_MAXIMIZE : Win32.SW_RESTORE;
+                foreach (var slave in _getOrderedSlaves())
+                {
+                    if (slave.IsRunning && slave.Hwnd != IntPtr.Zero && Win32.IsWindow(slave.Hwnd))
+                        Win32.ShowWindow(slave.Hwnd, cmd);
+                }
+                _cdp.InvalidateAllMetrics();
+            }
+            else if (ncHit == Win32.HTMINBUTTON || distFromRight <= captionBtnsTotalW)
+            {
+                foreach (var slave in _getOrderedSlaves())
+                {
+                    if (slave.IsRunning && slave.Hwnd != IntPtr.Zero && Win32.IsWindow(slave.Hwnd))
+                        Win32.ShowWindow(slave.Hwnd, Win32.SW_MINIMIZE);
+                }
+            }
+            return;
+        }
+
+        int tabStripBottom = (int)(42 * uiScale);
+        int omniboxBottom = (int)(88 * uiScale);
+        int leftNavWidth = (int)(116 * uiScale);
+        int rightMenuWidth = Math.Min((int)(210 * uiScale), Math.Max((int)(76 * uiScale), mClient.Width - leftNavWidth - (int)(180 * uiScale)));
+
+        bool inTabStrip = clientPt.Y >= 0 && clientPt.Y <= tabStripBottom;
+        bool inOmnibox = clientPt.Y > tabStripBottom && clientPt.Y <= omniboxBottom &&
+                         clientPt.X >= leftNavWidth && clientPt.X <= (mClient.Width - rightMenuWidth);
+        bool inRightToolbarIcons = clientPt.Y > tabStripBottom && clientPt.Y <= omniboxBottom &&
+                                   clientPt.X > (mClient.Width - rightMenuWidth);
+        bool hadSidePanelBeforeClick = surfaces.HasSidePanel;
+
+        // Right-clicking Omnibox opens Master's native context menu ("粘贴" / "粘贴并转到").
+        // Focus & select-all Slaves' Omniboxes cleanly WITHOUT opening competing Win32 popup menus on Slaves!
+        if (inOmnibox && msg is Win32.WM_RBUTTONDOWN or Win32.WM_RBUTTONUP)
+        {
+            _chromeUiMode = true;
+            _omniboxFocused = true;
+            _omniboxUsedIme = false;
+            _sidePanelFocused = false;
+            _surfaceFocusKnownSinceStart = true;
+            _omniboxContextMenuOpen = true;
+
+            if (msg == Win32.WM_RBUTTONUP)
+            {
+                _ = Task.Run(async () =>
+                {
+                    _omniboxPreContextMenuMasterUrl = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
+                });
+                DispatchToSlaves(isClickAction: false, slave =>
+                {
+                    FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
+                    return Task.CompletedTask;
+                });
+            }
+            return;
+        }
+
+        bool enteringOmniboxFresh = false;
+        bool omniTripleSelectAll = false;
+        if (isButtonDown)
+        {
+            _chromeUiMode = true;
+            _sidePanelFocused = false;
+            _surfaceFocusKnownSinceStart = true;
+            if (inOmnibox)
+            {
+                long nowOmni = Environment.TickCount64;
+                uint dblMs = Math.Clamp(Win32.GetDoubleClickTime(), 250u, 800u);
+                _omniboxClickStreak = (nowOmni - _lastOmniboxClickTick <= dblMs) ? Math.Min(3, _omniboxClickStreak + 1) : 1;
+                _lastOmniboxClickTick = nowOmni;
+
+                if (!_omniboxFocused || masterWasInactiveBeforeClick)
+                {
+                    enteringOmniboxFresh = true;
+                    _pendingOmniboxFreshSelectAll = true;
+                    _omniboxFocused = true;
+                    _omniboxUsedIme = false;
+                }
+                else if (_omniboxClickStreak >= 3)
+                {
+                    omniTripleSelectAll = true;
+                    _pendingOmniboxFreshSelectAll = true;
+                }
+            }
+            else
+            {
+                _omniboxFocused = false;
+                _omniboxUsedIme = false;
+                _omniboxClickStreak = 0;
+                _pendingOmniboxFreshSelectAll = false;
+            }
+        }
+        else if (msg == Win32.WM_LBUTTONUP && inOmnibox && (_pendingOmniboxFreshSelectAll || _omniboxClickStreak >= 3))
+        {
+            omniTripleSelectAll = true;
+            _pendingOmniboxFreshSelectAll = false;
+        }
+
+        int mWidth = mClient.Width;
+        int capturedClientX = clientPt.X;
+        int capturedClientY = Math.Max(1, clientPt.Y);
+
+        int ComputeSlaveToolbarX(int sClientWidth)
+        {
+            if (inTabStrip)
+            {
+                int maxSafeTabX = Math.Max(40, sClientWidth - captionBtnsTotalW - 10);
+                return capturedClientX <= maxSafeTabX
+                    ? capturedClientX
+                    : (int)Math.Round((capturedClientX / (double)Math.Max(1, mWidth - captionBtnsTotalW)) * maxSafeTabX);
+            }
+            if (capturedClientX < leftNavWidth)
+                return capturedClientX;
+            if (capturedClientX > mWidth - rightMenuWidth)
+                return Math.Max(10, sClientWidth - (mWidth - capturedClientX));
+
+            int sRightMenu = Math.Min((int)(210 * uiScale), Math.Max((int)(76 * uiScale), sClientWidth - leftNavWidth - (int)(180 * uiScale)));
+            double masterOmniSpan = Math.Max(1.0, mWidth - leftNavWidth - rightMenuWidth);
+            double slaveOmniSpan = Math.Max(30.0, sClientWidth - leftNavWidth - sRightMenu);
+            double omniRatio = Math.Clamp((capturedClientX - leftNavWidth) / masterOmniSpan, 0.05, 0.95);
+            return leftNavWidth + (int)Math.Round(omniRatio * slaveOmniSpan);
+        }
+
+        if (_config.EnableClickDelay && (isButtonDown || isButtonUp))
+        {
+            if (isButtonDown)
+            {
+                _pendingDelayedPress = new PendingDelayedPress(null, 0, 0, 0, 0, 0, 0, hs.pt, (enteringOmniboxFresh || omniTripleSelectAll) ? "omni_fresh" : "", 0, 1, 0);
+                return;
+            }
+            bool wasFresh = _pendingDelayedPress?.Button == "omni_fresh" || enteringOmniboxFresh || omniTripleSelectAll;
+            _pendingDelayedPress = null;
+
+            DispatchToSlaves(isClickAction: true, async slave =>
+            {
+                if (slave.Hwnd == IntPtr.Zero || !Win32.IsWindow(slave.Hwnd)) return;
+                if (!Win32.GetClientRect(slave.Hwnd, out var sClient) || sClient.Width <= 50) return;
+                int targetX = ComputeSlaveToolbarX(sClient.Width);
+
+                if (inOmnibox && wasFresh && msg == Win32.WM_LBUTTONUP)
+                {
+                    FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
+                    return;
+                }
+
+                if (wasFresh)
+                    Win32.SendMessage(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_INACTIVE, IntPtr.Zero);
+                Win32.SendMessage(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero);
+                Win32.SendMessage(slave.Hwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero);
+
+                PostWin32ClientMouse(slave.Hwnd, PairDownMsg(msg), targetX, capturedClientY, 0);
+                await Task.Delay(35);
+                PostWin32ClientMouse(slave.Hwnd, msg, targetX, capturedClientY, 0);
+
+                if (inTabStrip)
+                {
+                    await Task.Delay(120);
+                    await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
+                }
+            });
+            if (inRightToolbarIcons && msg == Win32.WM_LBUTTONUP)
+                MonitorToolbarSidePanelToggle(master, hadSidePanelBeforeClick);
+            return;
+        }
+
+        DispatchToSlaves(isClickAction: false, async slave =>
+        {
+            if (slave.Hwnd == IntPtr.Zero || !Win32.IsWindow(slave.Hwnd)) return;
+            if (!Win32.GetClientRect(slave.Hwnd, out var sClient) || sClient.Width <= 50) return;
+            int targetX = ComputeSlaveToolbarX(sClient.Width);
+
+            if (inOmnibox && (enteringOmniboxFresh || omniTripleSelectAll))
+            {
+                if (msg == Win32.WM_LBUTTONUP)
+                    FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
+                return;
+            }
+
+            if (isButtonDown)
+            {
+                Win32.SendMessage(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero);
+                Win32.SendMessage(slave.Hwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero);
+            }
+
+            PostWin32ClientMouse(slave.Hwnd, msg, targetX, capturedClientY, hs.mouseData, _leftButtonDownInMaster);
+
+            if (inTabStrip && msg == Win32.WM_LBUTTONUP)
+            {
+                await Task.Delay(120);
+                await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
+            }
+        });
+
+        if (inRightToolbarIcons && msg == Win32.WM_LBUTTONUP)
+            MonitorToolbarSidePanelToggle(master, hadSidePanelBeforeClick);
+    }
+
+    private void MonitorToolbarSidePanelToggle(ProfileItem master, bool hadSidePanelBeforeClick)
+    {
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(210);
+            if (!_isSyncing || _isPaused) return;
+            bool hasNow = HasMasterSidePanelPhysicallyOpen(master);
+            if (hadSidePanelBeforeClick && !hasNow)
+            {
+                _sidePanelFocused = false;
+                _activeMasterSidePanelTarget = null;
+                var syncedTargets = _getOrderedSlaves().Select(s => (s.DebugPort, s.Hwnd)).Append((master.DebugPort, master.Hwnd));
+                _cdp.InvalidateAllMetrics(syncedTargets);
+                DispatchToSlaves(isClickAction: false, slave => _cdp.CloseSlaveSidePanelAsync(slave.DebugPort, slave.Hwnd, slave.Pid));
+            }
+            else if (!hadSidePanelBeforeClick && hasNow)
+            {
+                var spTarget = await _cdp.ResolveMasterSidePanelTargetAsync(master.DebugPort, master.Hwnd);
+                if (spTarget != null)
+                {
+                    _activeMasterSidePanelTarget = spTarget;
+                    _sidePanelFocused = true;
+                    _chromeUiMode = false;
+                    _omniboxFocused = false;
+                    var syncedTargets = _getOrderedSlaves().Select(s => (s.DebugPort, s.Hwnd)).Append((master.DebugPort, master.Hwnd));
+                    _cdp.InvalidateAllMetrics(syncedTargets);
+                    DispatchToSlaves(isClickAction: false, slave =>
+                        _cdp.WarmUpSlaveSidePanelAsync(master.DebugPort, slave.DebugPort, slave.Pid, slave.Hwnd, spTarget));
+                }
+            }
+        });
+    }
+
+    private void HandleSidePanelMouseEvent(
+        ProfileItem master,
+        Win32.RECT spRect,
+        double dpiScale,
+        int msg,
+        Win32.MSLLHOOKSTRUCT hs,
+        bool isMove,
+        bool isWheel,
+        bool isButtonDown,
+        bool isButtonUp,
+        bool wasDraggingBeforeUp)
+    {
+        if (isButtonDown)
+        {
+            _sidePanelFocused = true;
+            _chromeUiMode = false;
+            _omniboxFocused = false;
+            _omniboxUsedIme = false;
+            _omniboxContextMenuOpen = false;
+            _surfaceFocusKnownSinceStart = true;
+        }
+
+        var (spCssW, spCssH) = _cdp.GetCachedSidePanelViewportCssSize(master.DebugPort);
+        double spScale = _cdp.GetEffectiveRenderScale(master.DebugPort, CdpSurfaceKind.SidePanel, spRect, master.Hwnd);
+        double normX = Math.Clamp((hs.pt.X - spRect.Left) / (double)Math.Max(1, spRect.Width), 0.0, 1.0);
+        double normY = Math.Clamp((hs.pt.Y - spRect.Top) / (double)Math.Max(1, spRect.Height), 0.0, 1.0);
+        double masterCssX = (hs.pt.X - spRect.Left) / spScale;
+        double masterCssY = (hs.pt.Y - spRect.Top) / spScale;
+        double effCssW = spCssW > 30 ? spCssW : spRect.Width / spScale;
+        double effCssH = spCssH > 30 ? spCssH : spRect.Height / spScale;
+        int modifiers = CurrentCdpModifiers();
+
+        Task<CdpTargetInfo?> spTargetTask = _cdp.TryGetCachedMasterSidePanelTarget(master.DebugPort, out var fastSp) && fastSp != null
+            ? Task.FromResult<CdpTargetInfo?>(fastSp)
+            : _cdp.ResolveMasterSidePanelTargetAsync(master.DebugPort, master.Hwnd);
+
+        if (isWheel)
+        {
+            short wheelDelta = unchecked((short)((hs.mouseData >> 16) & 0xFFFF));
+            double cdpDeltaY = -wheelDelta;
+            DispatchToSlaves(isClickAction: false, async slave =>
+            {
+                var spTarget = await spTargetTask;
+                if (spTarget != null)
+                {
+                    _activeMasterSidePanelTarget = spTarget;
+                    await _cdp.DispatchSmartSidePanelMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, spTarget,
+                        "mouseWheel", masterCssX, masterCssY, effCssW, effCssH, normX, normY, "none", 0, 0, modifiers, null, false, 0, cdpDeltaY);
+                }
+            });
+            return;
+        }
+
+        var (cdpType, button, buttonsMask, clickCount) = MapCdpMouseAction(msg, hs.pt);
+
+        if (_config.EnableClickDelay && (isButtonDown || isButtonUp))
+        {
+            if (isButtonDown)
+            {
+                double capX = masterCssX, capY = masterCssY;
+                Task<MasterHitElement?> preSpHit = Task.Run(async () =>
+                {
+                    var st = await spTargetTask;
+                    if (st == null) return null;
+                    _activeMasterSidePanelTarget = st;
+                    return await _cdp.ResolveMasterSidePanelHitElementAsync(master.DebugPort, st, capX, capY, isHover: false);
+                });
+                _pendingDelayedPress = new PendingDelayedPress(CdpSurfaceKind.SidePanel, masterCssX, masterCssY, effCssW, effCssH, normX, normY, hs.pt, button, buttonsMask, clickCount, modifiers, spTargetTask, preSpHit);
+                return;
+            }
+
+            var press = _pendingDelayedPress;
+            _pendingDelayedPress = null;
+            bool matchedKind = press?.SurfaceKind == CdpSurfaceKind.SidePanel;
+            double dCssX = matchedKind ? press!.MasterCssX : masterCssX;
+            double dCssY = matchedKind ? press!.MasterCssY : masterCssY;
+            double dCssW = matchedKind ? press!.MasterCssW : effCssW;
+            double dCssH = matchedKind ? press!.MasterCssH : effCssH;
+            double dNx = matchedKind ? press!.DownNormX : normX;
+            double dNy = matchedKind ? press!.DownNormY : normY;
+            string btn = press?.Button ?? MapReleaseButtonName(msg);
+            int mask = press?.ButtonsMask ?? 1;
+            int cc = press?.ClickCount ?? 1;
+            int mods = press?.Modifiers ?? modifiers;
+
+            Task<(CdpTargetInfo? Target, MasterHitElement? Hit)> sharedSpHit = Task.Run(async () =>
+            {
+                var st = (matchedKind && press?.PreTargetTask != null ? await press.PreTargetTask : null) ?? await spTargetTask;
+                if (st == null) return ((CdpTargetInfo?)null, (MasterHitElement?)null);
+                _activeMasterSidePanelTarget = st;
+                var hit = (matchedKind && press?.PreHitTask != null ? await press.PreHitTask : null)
+                       ?? await _cdp.ResolveMasterSidePanelHitElementAsync(master.DebugPort, st, dCssX, dCssY, isHover: false);
+                return (st, hit);
+            });
+
+            DispatchToSlaves(isClickAction: true, async slave =>
+            {
+                var (st, hit) = await sharedSpHit;
+                if (st == null) return;
+                await _cdp.DispatchSmartSidePanelMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st,
+                    "mousePressed", dCssX, dCssY, dCssW, dCssH, dNx, dNy, btn, mask, cc, mods, hit);
+                await Task.Delay(Random.Shared.Next(32, 68));
+                await _cdp.DispatchSmartSidePanelMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st,
+                    "mouseReleased", masterCssX, masterCssY, effCssW, effCssH, normX, normY, btn, 0, cc, mods, null, isClickReleaseWithoutDrag: true);
+            });
+            return;
+        }
+
+        Task<(CdpTargetInfo? Target, MasterHitElement? Hit)> liveSpHit = Task.Run(async () =>
+        {
+            var st = await spTargetTask;
+            if (st == null) return ((CdpTargetInfo?)null, (MasterHitElement?)null);
+            _activeMasterSidePanelTarget = st;
+            MasterHitElement? hit = null;
+            if (isButtonDown || (isMove && buttonsMask == 0))
+            {
+                hit = await _cdp.ResolveMasterSidePanelHitElementAsync(master.DebugPort, st, masterCssX, masterCssY, isHover: isMove);
+            }
+            return (st, hit);
+        });
+
+        DispatchToSlaves(isClickAction: false, async slave =>
+        {
+            var (st, hit) = await liveSpHit;
+            if (st == null) return;
+            if (msg == Win32.WM_LBUTTONUP && wasDraggingBeforeUp)
+            {
+                await _cdp.DispatchSmartSidePanelMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st,
+                    "mouseMoved", masterCssX, masterCssY, effCssW, effCssH, normX, normY, "left", 1, 0, modifiers);
+            }
+            await _cdp.DispatchSmartSidePanelMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st,
+                cdpType, masterCssX, masterCssY, effCssW, effCssH, normX, normY, button, buttonsMask, clickCount, modifiers,
+                hit, isClickReleaseWithoutDrag: isButtonUp && !wasDraggingBeforeUp);
+        });
+    }
+
+    private void HandleSecondaryPopupMouseEvent(
+        ProfileItem master,
+        IntPtr masterPopupHwnd,
+        int msg,
+        Win32.MSLLHOOKSTRUCT hs,
+        bool isMove,
+        bool isWheel,
+        bool isButtonDown,
+        bool isButtonUp,
+        bool wasDraggingBeforeUp)
+    {
+        if (!Win32.GetClientRect(masterPopupHwnd, out var rawPopClient) || rawPopClient.Width <= 15 || rawPopClient.Height <= 15)
+            return;
+
+        // ==================== NATIVE CHROME VIEWS MENU (UNTITLED TYPE_MENU) ====================
+        if (!WindowTracker.IsWebRenderedPopupWindow(masterPopupHwnd))
+        {
+            TransitionHoverSurface(ActiveHoverSurface.ChromeUi);
+
+            // Omnibox right-click native menu ("粘贴" / "粘贴并转到") — NEVER clear _omniboxFocused or route to extensions!
+            if (_omniboxContextMenuOpen)
+            {
+                if (msg == Win32.WM_LBUTTONUP && Win32.GetWindowRect(masterPopupHwnd, out var menuWinRc) && menuWinRc.Height > 20)
+                {
+                    _omniboxContextMenuOpen = false;
+                    string? clipSnapshot = Win32.TryGetClipboardUnicodeText();
+                    string? preUrlSnapshot = _omniboxPreContextMenuMasterUrl;
+                    double menuNy = Math.Clamp((hs.pt.Y - menuWinRc.Top) / (double)menuWinRc.Height, 0.0, 1.0);
+                    _ = HandleOmniboxContextMenuSelectionAsync(master, preUrlSnapshot, clipSnapshot, menuNy);
+                }
+                return;
+            }
+
+            // Other native Chrome Views menus (e.g. ⋮ Menu): forward proportionally only if Slave already has a native menu open
+            var mOrigin = new Win32.POINT { X = 0, Y = 0 };
+            if (!Win32.ClientToScreen(masterPopupHwnd, ref mOrigin)) return;
+            double mNx = Math.Clamp((hs.pt.X - mOrigin.X) / (double)Math.Max(1, rawPopClient.Width), 0.0, 1.0);
+            double mNy = Math.Clamp((hs.pt.Y - mOrigin.Y) / (double)Math.Max(1, rawPopClient.Height), 0.0, 1.0);
+
+            DispatchToSlaves(isClickAction: false, slave =>
+            {
+                IntPtr sMenuHwnd = WindowTracker.FindTopSecondaryPopupWindow(slave.Pid, slave.Hwnd, preferUntitledBubble: true, requireRenderWidget: false);
+                if (sMenuHwnd != IntPtr.Zero && !WindowTracker.IsWebRenderedPopupWindow(sMenuHwnd) &&
+                    Win32.GetClientRect(sMenuHwnd, out var sMenuRc) && sMenuRc.Width > 10)
+                {
+                    int tx = (int)Math.Round(mNx * sMenuRc.Width);
+                    int ty = (int)Math.Round(mNy * sMenuRc.Height);
+                    PostWin32ClientMouse(sMenuHwnd, msg, tx, ty, hs.mouseData, _leftButtonDownInMaster);
+                }
+                return Task.CompletedTask;
+            });
+            return;
+        }
+
+        // ==================== WEB-RENDERED EXTENSION POPUP / STANDALONE NOTIFICATION WINDOW ====================
+        TransitionHoverSurface(ActiveHoverSurface.ExtensionPopup);
+
+        double dpiScale = Math.Max(1.0, Win32.GetDpiForWindow(masterPopupHwnd) / 96.0);
+        bool preferBubble = string.IsNullOrWhiteSpace(Win32.GetWindowTitle(masterPopupHwnd));
+
+        if (!preferBubble && Win32.GetWindowRect(masterPopupHwnd, out var popWinRc))
+        {
+            int ncHit = Win32.SendMessage(masterPopupHwnd, Win32.WM_NCHITTEST, IntPtr.Zero, Win32.MakeLParam(hs.pt.X, hs.pt.Y)).ToInt32();
+            int capBtnW = (int)Math.Round(48 * dpiScale);
+            int capH = (int)Math.Round(42 * dpiScale);
+            bool inTopRightClose = hs.pt.Y >= popWinRc.Top && hs.pt.Y <= popWinRc.Top + capH && hs.pt.X >= popWinRc.Right - capBtnW;
+
+            if (ncHit == Win32.HTCLOSE || inTopRightClose)
+            {
+                if (msg == Win32.WM_LBUTTONUP)
+                {
+                    _extensionPopupMode = false;
+                    _activeMasterPopupHwnd = IntPtr.Zero;
+                    _activeMasterPopupTarget = null;
+                    foreach (var slave in _getOrderedSlaves())
+                    {
+                        IntPtr sPop = WindowTracker.FindTopSecondaryPopupWindow(slave.Pid, slave.Hwnd, preferUntitledBubble: false);
+                        if (sPop != IntPtr.Zero)
+                            Win32.PostMessage(sPop, Win32.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                    }
+                }
+                return;
+            }
+        }
+
+        var (popCssW, popCssH) = _cdp.GetCachedPopupViewportCssSize(master.DebugPort, masterPopupHwnd);
+        if (!WindowTracker.TryGetPopupViewportScreenRect(masterPopupHwnd, popCssW, popCssH, out var popVpRect))
+            return;
+
+        if (hs.pt.Y < popVpRect.Top)
+            return;
+
+        _extensionPopupMode = true;
+        _activeMasterPopupHwnd = masterPopupHwnd;
+        _activeMasterPopupPreferBubble = preferBubble;
+        if (isButtonDown)
+        {
+            _chromeUiMode = false;
+            _omniboxFocused = false;
+            _omniboxUsedIme = false;
+            _sidePanelFocused = false;
+            _surfaceFocusKnownSinceStart = true;
+        }
+
+        double popScale = _cdp.GetEffectiveRenderScale(master.DebugPort, CdpSurfaceKind.ExtensionPopup, popVpRect, masterPopupHwnd);
+        double normX = Math.Clamp((hs.pt.X - popVpRect.Left) / (double)Math.Max(1, popVpRect.Width), 0.0, 1.0);
+        double normY = Math.Clamp((hs.pt.Y - popVpRect.Top) / (double)Math.Max(1, popVpRect.Height), 0.0, 1.0);
+        double masterCssX = (hs.pt.X - popVpRect.Left) / popScale;
+        double masterCssY = (hs.pt.Y - popVpRect.Top) / popScale;
+        double effCssW = popCssW > 30 ? popCssW : popVpRect.Width / popScale;
+        double effCssH = popCssH > 30 ? popCssH : popVpRect.Height / popScale;
+        int modifiers = CurrentCdpModifiers();
+
+        Task<CdpTargetInfo?> popupTargetTask = _cdp.TryGetCachedMasterPopupTarget(master.DebugPort, masterPopupHwnd, out var fastTarget) && fastTarget != null
+            ? Task.FromResult<CdpTargetInfo?>(fastTarget)
+            : _cdp.ResolveMasterPopupTargetAsync(master.DebugPort, master.Hwnd, masterPopupHwnd);
+
+        if (isWheel)
+        {
+            short wheelDelta = unchecked((short)((hs.mouseData >> 16) & 0xFFFF));
+            double cdpDeltaY = -wheelDelta;
+            DispatchToSlaves(isClickAction: false, async slave =>
+            {
+                var popTarget = await popupTargetTask;
+                if (popTarget != null)
+                {
+                    _activeMasterPopupTarget = popTarget;
+                    await _cdp.DispatchSmartPopupMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, popTarget, preferBubble,
+                        "mouseWheel", masterCssX, masterCssY, effCssW, effCssH, normX, normY, "none", 0, 0, modifiers, null, false, 0, cdpDeltaY);
+                }
+            });
+            return;
+        }
+
+        var (cdpType, button, buttonsMask, clickCount) = MapCdpMouseAction(msg, hs.pt);
+
+        if (_config.EnableClickDelay && (isButtonDown || isButtonUp))
+        {
+            if (isButtonDown)
+            {
+                double capX = masterCssX, capY = masterCssY;
+                Task<MasterHitElement?> prePopHit = Task.Run(async () =>
+                {
+                    var pt = await popupTargetTask;
+                    if (pt == null) return null;
+                    _activeMasterPopupTarget = pt;
+                    return await _cdp.ResolveMasterPopupHitElementAsync(master.DebugPort, master.Hwnd, masterPopupHwnd, pt, capX, capY, isHover: false);
+                });
+                _pendingDelayedPress = new PendingDelayedPress(CdpSurfaceKind.ExtensionPopup, masterCssX, masterCssY, effCssW, effCssH, normX, normY, hs.pt, button, buttonsMask, clickCount, modifiers, popupTargetTask, prePopHit);
+                return;
+            }
+
+            var press = _pendingDelayedPress;
+            _pendingDelayedPress = null;
+            bool matchedKind = press?.SurfaceKind == CdpSurfaceKind.ExtensionPopup;
+            double dCssX = matchedKind ? press!.MasterCssX : masterCssX;
+            double dCssY = matchedKind ? press!.MasterCssY : masterCssY;
+            double dCssW = matchedKind ? press!.MasterCssW : effCssW;
+            double dCssH = matchedKind ? press!.MasterCssH : effCssH;
+            double dNx = matchedKind ? press!.DownNormX : normX;
+            double dNy = matchedKind ? press!.DownNormY : normY;
+            string btn = press?.Button ?? MapReleaseButtonName(msg);
+            int mask = press?.ButtonsMask ?? 1;
+            int cc = press?.ClickCount ?? 1;
+            int mods = press?.Modifiers ?? modifiers;
+
+            Task<(CdpTargetInfo? Target, MasterHitElement? Hit)> sharedPopupHit = Task.Run(async () =>
+            {
+                var pt = (matchedKind && press?.PreTargetTask != null ? await press.PreTargetTask : null) ?? await popupTargetTask;
+                if (pt == null) return ((CdpTargetInfo?)null, (MasterHitElement?)null);
+                _activeMasterPopupTarget = pt;
+                var hit = (matchedKind && press?.PreHitTask != null ? await press.PreHitTask : null)
+                       ?? await _cdp.ResolveMasterPopupHitElementAsync(master.DebugPort, master.Hwnd, masterPopupHwnd, pt, dCssX, dCssY, isHover: false);
+                return (pt, hit);
+            });
+
+            DispatchToSlaves(isClickAction: true, async slave =>
+            {
+                var (pt, hit) = await sharedPopupHit;
+                if (pt == null) return;
+                await _cdp.DispatchSmartPopupMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble,
+                    "mousePressed", dCssX, dCssY, dCssW, dCssH, dNx, dNy, btn, mask, cc, mods, hit);
+                await Task.Delay(Random.Shared.Next(32, 68));
+                await _cdp.DispatchSmartPopupMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble,
+                    "mouseReleased", masterCssX, masterCssY, effCssW, effCssH, normX, normY, btn, 0, cc, mods, null, isClickReleaseWithoutDrag: true);
+            });
+            return;
+        }
+
+        Task<(CdpTargetInfo? Target, MasterHitElement? Hit)> livePopupHit = Task.Run(async () =>
+        {
+            var pt = await popupTargetTask;
+            if (pt == null) return ((CdpTargetInfo?)null, (MasterHitElement?)null);
+            _activeMasterPopupTarget = pt;
+            MasterHitElement? hit = null;
+            if (isButtonDown || (isMove && buttonsMask == 0))
+            {
+                hit = await _cdp.ResolveMasterPopupHitElementAsync(master.DebugPort, master.Hwnd, masterPopupHwnd, pt, masterCssX, masterCssY, isHover: isMove);
+            }
+            return (pt, hit);
+        });
+
+        DispatchToSlaves(isClickAction: false, async slave =>
+        {
+            var (pt, hit) = await livePopupHit;
+            if (pt == null) return;
+            if (msg == Win32.WM_LBUTTONUP && wasDraggingBeforeUp)
+            {
+                await _cdp.DispatchSmartPopupMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble,
+                    "mouseMoved", masterCssX, masterCssY, effCssW, effCssH, normX, normY, "left", 1, 0, modifiers);
+            }
+            await _cdp.DispatchSmartPopupMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble,
+                cdpType, masterCssX, masterCssY, effCssW, effCssH, normX, normY, button, buttonsMask, clickCount, modifiers,
+                hit, isClickReleaseWithoutDrag: isButtonUp && !wasDraggingBeforeUp);
+        });
+    }
+
+    private async Task HandleOmniboxContextMenuSelectionAsync(
+        ProfileItem master,
+        string? preMenuMasterUrl,
+        string? clipBeforeClick,
+        double menuRelativeY)
+    {
+        try
+        {
+            await Task.Delay(180);
+            if (!_isSyncing || _isPaused) return;
+
+            string? urlCheck1 = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
+            bool navigated = !string.IsNullOrWhiteSpace(urlCheck1) &&
+                             !string.Equals(urlCheck1, preMenuMasterUrl, StringComparison.Ordinal);
+
+            if (!navigated)
+            {
+                await Task.Delay(220);
+                urlCheck1 = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
+                navigated = !string.IsNullOrWhiteSpace(urlCheck1) &&
+                            !string.Equals(urlCheck1, preMenuMasterUrl, StringComparison.Ordinal);
+            }
+
+            if (navigated && !string.IsNullOrWhiteSpace(urlCheck1))
+            {
+                // User clicked "粘贴并转到 / 粘贴并搜索"!
+                _chromeUiMode = false;
+                _omniboxFocused = false;
+                string navUrl = urlCheck1;
+                DispatchToSlaves(isClickAction: false, async slave =>
+                {
+                    await _cdp.OpenUrlAsync(slave.DebugPort, navUrl, inNewTab: false, slave.Hwnd);
+                    await Task.Delay(220);
+                    await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
+                });
+                return;
+            }
+
+            // Check if user clicked "粘贴" (Paste without Go): clipboard did not change (not Copy/Cut) and click was in the Paste band!
+            string? clipAfterClick = Win32.TryGetClipboardUnicodeText();
+            if (!string.IsNullOrEmpty(clipBeforeClick) &&
+                string.Equals(clipBeforeClick, clipAfterClick, StringComparison.Ordinal) &&
+                menuRelativeY is >= 0.24 and <= 0.72)
+            {
+                string sanitized = SanitizeOmniboxPasteText(clipBeforeClick);
+                if (!string.IsNullOrEmpty(sanitized))
+                {
+                    _chromeUiMode = true;
+                    _omniboxFocused = true;
+                    _omniboxNeedsUrlReconcile = true;
+                    _lastOmniboxPastedText = sanitized;
+                    DispatchToSlaves(isClickAction: false, slave =>
+                    {
+                        FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
+                        PasteClipboardIntoSlaveOmnibox(slave.Hwnd);
+                        return Task.CompletedTask;
+                    });
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void DispatchDelayedPopupReleaseAfterClose(PendingDelayedPress press, bool preferBubble)
+    {
+        if (press.PreTargetTask == null) return;
+        DispatchToSlaves(isClickAction: true, async slave =>
+        {
+            var pt = await press.PreTargetTask;
+            if (pt == null) return;
+            var hit = press.PreHitTask != null ? await press.PreHitTask : null;
+            await _cdp.DispatchSmartPopupMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble,
+                "mousePressed", press.MasterCssX, press.MasterCssY, press.MasterCssW, press.MasterCssH,
+                press.DownNormX, press.DownNormY, press.Button, press.ButtonsMask, press.ClickCount, press.Modifiers, hit);
+            await Task.Delay(Random.Shared.Next(32, 68));
+            await _cdp.DispatchSmartPopupMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble,
+                "mouseReleased", press.MasterCssX, press.MasterCssY, press.MasterCssW, press.MasterCssH,
+                press.DownNormX, press.DownNormY, press.Button, 0, press.ClickCount, press.Modifiers, null, isClickReleaseWithoutDrag: true);
+        });
+    }
+
+    private static string SanitizeOmniboxPasteText(string? raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return string.Empty;
+        return raw.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
+    }
+
+    private void FocusAndSelectAllSlaveOmnibox(IntPtr slaveHwnd)
+    {
+        if (slaveHwnd == IntPtr.Zero || !Win32.IsWindow(slaveHwnd)) return;
+
+        Win32.GetWindowThreadProcessId(slaveHwnd, out uint sPid);
+        int sPort = _getOrderedSlaves().FirstOrDefault(s => s.Hwnd == slaveHwnd)?.DebugPort ?? 0;
+        IntPtr sRwh = IntPtr.Zero;
+        double sScale = Math.Max(1.0, Win32.GetDpiForWindow(slaveHwnd) / 96.0);
+        if (sPort > 0 && WindowTracker.TryGetMainWindowSurfaces(slaveHwnd, sPid, ref sRwh, 0, out var sSurf) && sSurf.HasMainWeb)
+        {
+            sScale = _cdp.GetEffectiveRenderScale(sPort, CdpSurfaceKind.MainTab, sSurf.MainWebRect, slaveHwnd);
+        }
+
+        if (Win32.GetClientRect(slaveHwnd, out var sClient) && sClient.Width > 80)
+        {
+            // Click directly inside OmniboxViewViews first so Chromium Aura transfers Views focus out of WebContents
+            // even after a prior Omnibox Enter navigation, then Ctrl+A selects 100% of Omnibox text deterministically!
+            int omniX = Math.Clamp((int)Math.Round(165 * sScale), (int)Math.Round(122 * sScale), Math.Max((int)Math.Round(126 * sScale), sClient.Width / 2));
+            int omniY = (int)Math.Round(58 * sScale);
+            IntPtr lp = Win32.MakeLParam(omniX, omniY);
+            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_INACTIVE, IntPtr.Zero, 0x0002, 150, out _);
+            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 150, out _);
+            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, 0x0002, 150, out _);
+            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_LBUTTONDOWN, (IntPtr)Win32.MK_LBUTTON, lp, 0x0002, 150, out _);
+            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_LBUTTONUP, IntPtr.Zero, lp, 0x0002, 150, out _);
+        }
+
+        Win32.SendWindowModifiedKey(slaveHwnd, 0x41, ctrl: true);
+    }
+
+    private static int PairDownMsg(int upMsg) => upMsg switch
+    {
+        Win32.WM_RBUTTONUP => Win32.WM_RBUTTONDOWN,
+        Win32.WM_MBUTTONUP => Win32.WM_MBUTTONDOWN,
+        _ => Win32.WM_LBUTTONDOWN,
+    };
+
+    private static string MapReleaseButtonName(int upMsg) => upMsg switch
+    {
+        Win32.WM_RBUTTONUP => "right",
+        Win32.WM_MBUTTONUP => "middle",
+        _ => "left",
+    };
+
+    private static void PostWin32ClientMouse(IntPtr hwnd, int msg, int clientX, int clientY, uint mouseData, bool leftDown = false)
+    {
+        IntPtr lParam = Win32.MakeLParam(clientX, clientY);
+        IntPtr wParam = msg switch
+        {
+            Win32.WM_LBUTTONDOWN => (IntPtr)Win32.MK_LBUTTON,
+            Win32.WM_RBUTTONDOWN => (IntPtr)Win32.MK_RBUTTON,
+            Win32.WM_MBUTTONDOWN => (IntPtr)Win32.MK_MBUTTON,
+            Win32.WM_MOUSEMOVE => leftDown ? (IntPtr)Win32.MK_LBUTTON : IntPtr.Zero,
+            Win32.WM_MOUSEWHEEL => (IntPtr)(unchecked((int)mouseData) & ~0xFFFF),
+            _ => IntPtr.Zero,
+        };
+        Win32.PostMessage(hwnd, msg, wParam, lParam);
+    }
+
+    private static void PasteClipboardIntoSlaveOmnibox(IntPtr slaveHwnd)
+    {
+        if (slaveHwnd == IntPtr.Zero || !Win32.IsWindow(slaveHwnd)) return;
+        // Native Ctrl+V inside Chromium Views Omnibox executes OmniboxViewViews::OnPaste() atomically in <1ms,
+        // collapses multi-line whitespace natively, and suppresses inline autocomplete suffixes without flooding WM_CHAR!
+        Win32.SendWindowModifiedKey(slaveHwnd, 0x56, ctrl: true);
+    }
+
+    private static async Task SendOmniboxStringAsync(
+        IntPtr slaveHwnd,
+        string text,
+        Func<int>? perCharDelaySampler = null,
+        bool stripInlineAutocomplete = false)
+    {
+        if (slaveHwnd == IntPtr.Zero || string.IsNullOrEmpty(text)) return;
+        Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 150, out _);
+        Win32.SendMessageTimeout(slaveHwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, 0x0002, 150, out _);
+        foreach (char ch in text)
+        {
+            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_CHAR, (IntPtr)ch, IntPtr.Zero, 0x0002, 150, out _);
+            if (perCharDelaySampler != null)
+            {
+                int d = perCharDelaySampler();
+                if (d > 0) await Task.Delay(d);
+            }
+        }
+        if (stripInlineAutocomplete)
+        {
+            // Deletes any selected per-profile inline autocomplete suffix appended by Chrome Omnibox (no-op if nothing is selected after caret!)
+            uint delScan = Win32.MapVirtualKey(0x2E, 0);
+            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYDOWN, (IntPtr)0x2E, Win32.BuildKeyLParam(delScan, keyUp: false, extended: true), 0x0002, 150, out _);
+            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYUP, (IntPtr)0x2E, Win32.BuildKeyLParam(delScan, keyUp: true, extended: true), 0x0002, 150, out _);
+        }
+    }
+
+    private static void SendOmniboxKey(IntPtr slaveHwnd, int vk, uint scanCode = 0)
+    {
+        if (slaveHwnd == IntPtr.Zero) return;
+        if (scanCode == 0) scanCode = Win32.MapVirtualKey((uint)vk, 0);
+        bool ext = vk is 0x21 or 0x22 or 0x23 or 0x24 or 0x25 or 0x26 or 0x27 or 0x28 or 0x2D or 0x2E;
+        Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 150, out _);
+        Win32.SendMessageTimeout(slaveHwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, 0x0002, 150, out _);
+        if (vk == 0x0D)
+        {
+            Win32.PostMessage(slaveHwnd, Win32.WM_KEYDOWN, (IntPtr)vk, Win32.BuildKeyLParam(scanCode, keyUp: false, extended: ext));
+            Win32.PostMessage(slaveHwnd, Win32.WM_KEYUP, (IntPtr)vk, Win32.BuildKeyLParam(scanCode, keyUp: true, extended: ext));
+        }
+        else
+        {
+            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYDOWN, (IntPtr)vk, Win32.BuildKeyLParam(scanCode, keyUp: false, extended: ext), 0x0002, 150, out _);
+            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYUP, (IntPtr)vk, Win32.BuildKeyLParam(scanCode, keyUp: true, extended: ext), 0x0002, 150, out _);
+        }
+    }
+
+    internal void SimulateMasterMouseForTest(int msg, int screenX, int screenY, uint mouseData = 0)
+    {
+        HandleMouseEvent(msg, new Win32.MSLLHOOKSTRUCT { pt = new Win32.POINT { X = screenX, Y = screenY }, mouseData = mouseData });
+    }
+
+    internal void SimulateMasterKeyForTest(uint vkCode, IntPtr foregroundOverride = default)
+    {
+        uint scan = Win32.MapVirtualKey(vkCode, 0);
+        ProcessMasterKeyCore(new Win32.KBDLLHOOKSTRUCT { vkCode = vkCode, scanCode = scan }, false, false, false, false, foregroundOverride);
+    }
+
+    internal void SimulateMasterKeyWithModsForTest(uint vkCode, bool ctrl = false, bool alt = false, bool shift = false, IntPtr foregroundOverride = default)
+    {
+        uint scan = Win32.MapVirtualKey(vkCode, 0);
+        ProcessMasterKeyCore(new Win32.KBDLLHOOKSTRUCT { vkCode = vkCode, scanCode = scan }, ctrl, alt, shift, false, foregroundOverride);
+    }
+
+    private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0 && _isSyncing && !_isPaused && _config.SyncKeyboard)
+        {
+            int msg = wParam.ToInt32();
+            if (msg is Win32.WM_KEYDOWN or Win32.WM_SYSKEYDOWN)
+            {
+                var kb = Marshal.PtrToStructure<Win32.KBDLLHOOKSTRUCT>(lParam);
+                HandleKeyDown(kb);
+            }
+        }
+        return Win32.CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
+    }
+
+    private void HandleKeyDown(Win32.KBDLLHOOKSTRUCT kb)
+    {
+        var master = _getMaster();
+        if (master == null || !master.IsRunning || master.Hwnd == IntPtr.Zero) return;
+
+        IntPtr fg = Win32.GetForegroundWindow();
+        if (fg == IntPtr.Zero) return;
+        Win32.GetWindowThreadProcessId(fg, out uint fgPid);
+        if (fgPid != master.Pid)
+        {
+            _masterWasDeactivated = true;
+            return;
+        }
+        _masterWasDeactivated = false;
+
+        ProcessMasterKeyCore(kb, null, null, null, null, fg);
+    }
+
+    private void ProcessMasterKeyCore(
+        Win32.KBDLLHOOKSTRUCT kb,
+        bool? ctrlOverride,
+        bool? altOverride,
+        bool? shiftOverride,
+        bool? capsOverride,
+        IntPtr fgHwnd)
+    {
+        var master = _getMaster();
+        if (master == null || !master.IsRunning || master.Hwnd == IntPtr.Zero) return;
+
+        if (fgHwnd != IntPtr.Zero && fgHwnd != master.Hwnd && WindowTracker.IsWebRenderedPopupWindow(fgHwnd))
+        {
+            _extensionPopupMode = true;
+            _activeMasterPopupHwnd = fgHwnd;
+            _activeMasterPopupPreferBubble = string.IsNullOrWhiteSpace(Win32.GetWindowTitle(fgHwnd));
+            _chromeUiMode = false;
+            _omniboxFocused = false;
+            _sidePanelFocused = false;
+        }
+        else if (_extensionPopupMode &&
+                 (_activeMasterPopupHwnd == IntPtr.Zero ||
+                  !Win32.IsWindow(_activeMasterPopupHwnd) ||
+                  !Win32.IsWindowVisible(_activeMasterPopupHwnd) ||
+                  !WindowTracker.IsWebRenderedPopupWindow(_activeMasterPopupHwnd)))
+        {
+            _extensionPopupMode = false;
+            _activeMasterPopupHwnd = IntPtr.Zero;
+            _activeMasterPopupTarget = null;
+        }
+
+        int vk = (int)kb.vkCode;
+
+        if (vk == Win32.VK_PROCESSKEY)
+        {
+            Interlocked.Exchange(ref _lastMasterImeProcessKeyTick, Environment.TickCount64);
+            if (_chromeUiMode && _omniboxFocused)
+                _omniboxUsedIme = true;
+            return;
+        }
+
+        if (vk is Win32.VK_SHIFT or 0xA0 or 0xA1
+               or Win32.VK_CONTROL or 0xA2 or 0xA3
+               or Win32.VK_MENU or 0xA4 or 0xA5)
+        {
+            return;
+        }
+
+        bool ctrl = ctrlOverride ?? ((Win32.GetAsyncKeyState(Win32.VK_CONTROL) & 0x8000) != 0);
+        bool alt = altOverride ?? ((Win32.GetAsyncKeyState(Win32.VK_MENU) & 0x8000) != 0);
+        bool shift = shiftOverride ?? ((Win32.GetAsyncKeyState(Win32.VK_SHIFT) & 0x8000) != 0);
+        bool caps = capsOverride ?? ((Win32.GetKeyState(Win32.VK_CAPITAL) & 0x0001) != 0);
+        bool isPasteChord = (ctrl && !alt && vk == 0x56) || (!ctrl && !alt && shift && vk == 0x2D);
+
+        if (ctrl && alt && vk is 0x53 or 0x48 or 0x56 or 0x41) return;
+
+        if (alt && !ctrl && vk == 0x73) // Alt+F4
+        {
+            if (IsExtensionPopupActive)
+            {
+                foreach (var slave in _getOrderedSlaves())
+                {
+                    IntPtr sPop = WindowTracker.FindTopSecondaryPopupWindow(slave.Pid, slave.Hwnd);
+                    if (sPop != IntPtr.Zero)
+                        Win32.PostMessage(sPop, Win32.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                }
+                return;
+            }
+
+            foreach (var slave in _getOrderedSlaves())
+            {
+                if (slave.IsRunning && slave.Hwnd != IntPtr.Zero && Win32.IsWindow(slave.Hwnd))
+                    Win32.PostMessage(slave.Hwnd, Win32.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+            }
+            return;
+        }
+
+        // ==================== MODE P: BROWSER EXTENSION POPUP / NOTIFICATION WINDOW ====================
+        if (IsExtensionPopupActive)
+        {
+            IntPtr capturedPopHwnd = _activeMasterPopupHwnd;
+            bool preferBubble = _activeMasterPopupPreferBubble;
+            int popMods = (alt ? 1 : 0) | (ctrl ? 2 : 0) | (shift ? 8 : 0);
+
+            Task<CdpTargetInfo?> popTargetTask = _activeMasterPopupTarget != null &&
+                                                 _cdp.TryGetCachedMasterPopupTarget(master.DebugPort, capturedPopHwnd, out var fastPop) && fastPop != null
+                ? Task.FromResult<CdpTargetInfo?>(fastPop)
+                : _cdp.ResolveMasterPopupTargetAsync(master.DebugPort, master.Hwnd, capturedPopHwnd);
+
+            if (vk == Win32.VK_PACKET && kb.scanCode > 0)
+            {
+                string unicodeStr = ((char)kb.scanCode).ToString();
+                Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
+                DispatchToSlaves(false, async slave =>
+                {
+                    var pt = await popTargetTask;
+                    if (pt != null)
+                        await _cdp.InsertPopupTextAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble, unicodeStr, sampler, false);
+                });
+                return;
+            }
+
+            if (isPasteChord)
+            {
+                DispatchToSlaves(false, async slave =>
+                {
+                    var pt = await popTargetTask;
+                    if (pt != null)
+                        await _cdp.DispatchPopupPasteAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble);
+                });
+                return;
+            }
+
+            if (ctrl && !alt)
+            {
+                switch (vk)
+                {
+                    case 0x41:
+                        DispatchToSlaves(false, async slave => { var pt = await popTargetTask; if (pt != null) await _cdp.DispatchPopupSpecialKeyAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble, 0x41, "a", "KeyA", popMods, new[] { "selectAll" }); });
+                        return;
+                    case 0x58:
+                        DispatchToSlaves(false, async slave => { var pt = await popTargetTask; if (pt != null) await _cdp.DispatchPopupSpecialKeyAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble, 0x58, "x", "KeyX", popMods, new[] { "cut" }); });
+                        return;
+                    case 0x5A:
+                        DispatchToSlaves(false, async slave => { var pt = await popTargetTask; if (pt != null) await _cdp.DispatchPopupSpecialKeyAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble, 0x5A, "z", "KeyZ", popMods, new[] { "undo" }); });
+                        return;
+                    case 0x59:
+                        DispatchToSlaves(false, async slave => { var pt = await popTargetTask; if (pt != null) await _cdp.DispatchPopupSpecialKeyAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble, 0x59, "y", "KeyY", popMods, new[] { "redo" }); });
+                        return;
+                    case 0x08:
+                        DispatchToSlaves(false, async slave => { var pt = await popTargetTask; if (pt != null) await _cdp.DispatchPopupSpecialKeyAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble, 0x08, "Backspace", "Backspace", popMods, new[] { "deleteWordBackward" }); });
+                        return;
+                }
+            }
+
+            if (TryMapSpecialKey(vk, out string popKeyName, out string popKeyCode))
+            {
+                DispatchToSlaves(false, async slave =>
+                {
+                    var pt = await popTargetTask;
+                    if (pt != null)
+                        await _cdp.DispatchPopupSpecialKeyAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble, vk, popKeyName, popKeyCode, popMods);
+                });
+                return;
+            }
+
+            if (!ctrl && !alt)
+            {
+                string? ch = Win32.TranslateVirtualKeyToChar((uint)vk, kb.scanCode, shift, caps);
+                if (!string.IsNullOrEmpty(ch))
+                {
+                    string chCopy = ch;
+                    Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
+                    DispatchToSlaves(false, async slave =>
+                    {
+                        var pt = await popTargetTask;
+                        if (pt == null) return;
+                        if (sampler != null)
+                        {
+                            int d = sampler();
+                            if (d > 0) await Task.Delay(d);
+                        }
+                        await _cdp.InsertPopupTextAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble, chCopy, null, false);
+                    });
+                }
+            }
+            return;
+        }
+
+        // Ctrl+L / Ctrl+K / Ctrl+E / F6 / Alt+D focuses & selects-all Omnibox across all windows (even if SidePanel was previously active)
+        if ((ctrl && !alt && !shift && vk is 0x4C or 0x4B or 0x45) || (!ctrl && !alt && vk == 0x75) || (!ctrl && alt && vk == 0x44))
+        {
+            _chromeUiMode = true;
+            _omniboxFocused = true;
+            _omniboxUsedIme = false;
+            _sidePanelFocused = false;
+            _surfaceFocusKnownSinceStart = true;
+            DispatchToSlaves(isClickAction: false, slave =>
+            {
+                FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
+                return Task.CompletedTask;
+            });
+            return;
+        }
+
+        // ==================== MODE S: DOCKED CHROMIUM SIDE PANEL (OKX WALLET sidepanel.html + ses.html OOPIF) ====================
+        if (_sidePanelFocused && !_omniboxFocused)
+        {
+            if (!HasMasterSidePanelPhysicallyOpen(master))
+            {
+                _sidePanelFocused = false;
+            }
+            else
+            {
+                int spMods = (alt ? 1 : 0) | (ctrl ? 2 : 0) | (shift ? 8 : 0);
+                Task<CdpTargetInfo?> spTargetTask = _cdp.TryGetCachedMasterSidePanelTarget(master.DebugPort, out var fastSp) && fastSp != null
+                    ? Task.FromResult<CdpTargetInfo?>(fastSp)
+                    : _cdp.ResolveMasterSidePanelTargetAsync(master.DebugPort, master.Hwnd);
+
+                if (vk == Win32.VK_PACKET && kb.scanCode > 0)
+                {
+                    string unicodeStr = ((char)kb.scanCode).ToString();
+                    Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
+                    DispatchToSlaves(false, async slave =>
+                    {
+                        var st = await spTargetTask;
+                        if (st != null)
+                            await _cdp.InsertSidePanelTextAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st, unicodeStr, sampler, false);
+                    });
+                    return;
+                }
+
+                if (isPasteChord)
+                {
+                    DispatchToSlaves(false, async slave =>
+                    {
+                        var st = await spTargetTask;
+                        if (st != null)
+                            await _cdp.DispatchSidePanelPasteAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st);
+                    });
+                    return;
+                }
+
+                if (ctrl && !alt)
+                {
+                    switch (vk)
+                    {
+                        case 0x41:
+                            DispatchToSlaves(false, async slave => { var st = await spTargetTask; if (st != null) await _cdp.DispatchSidePanelSpecialKeyAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st, 0x41, "a", "KeyA", spMods, new[] { "selectAll" }); });
+                            return;
+                        case 0x58:
+                            DispatchToSlaves(false, async slave => { var st = await spTargetTask; if (st != null) await _cdp.DispatchSidePanelSpecialKeyAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st, 0x58, "x", "KeyX", spMods, new[] { "cut" }); });
+                            return;
+                        case 0x5A:
+                            DispatchToSlaves(false, async slave => { var st = await spTargetTask; if (st != null) await _cdp.DispatchSidePanelSpecialKeyAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st, 0x5A, "z", "KeyZ", spMods, new[] { "undo" }); });
+                            return;
+                        case 0x59:
+                            DispatchToSlaves(false, async slave => { var st = await spTargetTask; if (st != null) await _cdp.DispatchSidePanelSpecialKeyAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st, 0x59, "y", "KeyY", spMods, new[] { "redo" }); });
+                            return;
+                        case 0x08:
+                            DispatchToSlaves(false, async slave => { var st = await spTargetTask; if (st != null) await _cdp.DispatchSidePanelSpecialKeyAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st, 0x08, "Backspace", "Backspace", spMods, new[] { "deleteWordBackward" }); });
+                            return;
+                    }
+                }
+
+                if (TryMapSpecialKey(vk, out string spKeyName, out string spKeyCode))
+                {
+                    DispatchToSlaves(false, async slave =>
+                    {
+                        var st = await spTargetTask;
+                        if (st != null)
+                            await _cdp.DispatchSidePanelSpecialKeyAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st, vk, spKeyName, spKeyCode, spMods);
+                    });
+                    return;
+                }
+
+                if (!ctrl && !alt)
+                {
+                    string? ch = Win32.TranslateVirtualKeyToChar((uint)vk, kb.scanCode, shift, caps);
+                    if (!string.IsNullOrEmpty(ch))
+                    {
+                        string chCopy = ch;
+                        Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
+                        DispatchToSlaves(false, async slave =>
+                        {
+                            var st = await spTargetTask;
+                            if (st == null) return;
+                            if (sampler != null)
+                            {
+                                int d = sampler();
+                                if (d > 0) await Task.Delay(d);
+                            }
+                            await _cdp.InsertSidePanelTextAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st, chCopy, null, false);
+                        });
+                    }
+                }
+                return;
+            }
+        }
+
+        if (vk == Win32.VK_PACKET && kb.scanCode > 0)
+        {
+            string unicodeStr = ((char)kb.scanCode).ToString();
+            Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
+            if (_chromeUiMode)
+                DispatchToSlaves(false, slave => SendOmniboxStringAsync(slave.Hwnd, unicodeStr, sampler));
+            else
+                DispatchToSlaves(false, slave => _cdp.InsertTextAsync(slave.DebugPort, unicodeStr, sampler, false, slave.Hwnd));
+            return;
+        }
+
+        // Browser-wide tab & reload shortcuts
+        if (ctrl && !alt)
+        {
+            if (vk is >= 0x31 and <= 0x39)
+            {
+                _chromeUiMode = false;
+                _omniboxFocused = false;
+                _surfaceFocusKnownSinceStart = true;
+                int tabIdx = vk == 0x39 ? -1 : (vk - 0x31);
+                _cdp.MarkPortNeedsTabRefresh(master.DebugPort);
+                DispatchToSlaves(false, slave => _cdp.SwitchTabByIndexAsync(slave.DebugPort, tabIdx));
+                return;
+            }
+            if (vk == 0x52) // Ctrl+R
+            {
+                _chromeUiMode = false;
+                _omniboxFocused = false;
+                DispatchToSlaves(false, slave => _cdp.ReloadAsync(slave.DebugPort, slave.Hwnd));
+                return;
+            }
+            if (vk == 0x54) // Ctrl+T (opens a New Tab AND auto-focuses Omnibox in Chrome!)
+            {
+                _chromeUiMode = true;
+                _omniboxFocused = true;
+                _omniboxUsedIme = false;
+                _sidePanelFocused = false;
+                _surfaceFocusKnownSinceStart = true;
+                DispatchToSlaves(false, async slave =>
+                {
+                    await _cdp.OpenUrlAsync(slave.DebugPort, "about:blank", inNewTab: true, slave.Hwnd);
+                    await Task.Delay(50);
+                    FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
+                });
+                return;
+            }
+            if (vk == 0x57) // Ctrl+W
+            {
+                _cdp.MarkPortNeedsTabRefresh(master.DebugPort);
+                DispatchToSlaves(false, slave => _cdp.CloseCurrentTabAsync(slave.DebugPort, slave.Hwnd));
+                return;
+            }
+        }
+
+        // ==================== MODE A: CHROME TOP UI / OMNIBOX ADDRESS BAR ====================
+        if (_chromeUiMode)
+        {
+            if (isPasteChord)
+            {
+                string? clip = Win32.TryGetClipboardUnicodeText();
+                string sanitized = SanitizeOmniboxPasteText(clip);
+                if (!string.IsNullOrEmpty(sanitized))
+                {
+                    _omniboxNeedsUrlReconcile = true;
+                    _lastOmniboxPastedText = sanitized;
+                    DispatchToSlaves(false, slave =>
+                    {
+                        PasteClipboardIntoSlaveOmnibox(slave.Hwnd);
+                        return Task.CompletedTask;
+                    });
+                }
+                return;
+            }
+
+            if (ctrl && !alt)
+            {
+                if (vk is 0x41 or 0x5A or 0x58 or 0x08)
+                {
+                    int modVk = vk;
+                    DispatchToSlaves(false, slave =>
+                    {
+                        Win32.SendWindowModifiedKey(slave.Hwnd, modVk, ctrl: true);
+                        return Task.CompletedTask;
+                    });
+                    return;
+                }
+            }
+
+            if (vk == 0x0D) // Enter in Omnibox!
+            {
+                bool usedImeInOmnibox = _omniboxUsedIme;
+                bool needsUrlReconcile = _omniboxNeedsUrlReconcile;
+                string? pastedOmniText = _lastOmniboxPastedText;
+                _chromeUiMode = false;
+                _omniboxFocused = false;
+                _omniboxUsedIme = false;
+                _omniboxContextMenuOpen = false;
+                _omniboxNeedsUrlReconcile = false;
+                _lastOmniboxPastedText = null;
+
+                if (usedImeInOmnibox)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(320);
+                        string? masterUrl = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
+                        if (!string.IsNullOrWhiteSpace(masterUrl) && !masterUrl.StartsWith("chrome://newtab", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string navUrl = masterUrl;
+                            DispatchToSlaves(false, async slave =>
+                            {
+                                await _cdp.OpenUrlAsync(slave.DebugPort, navUrl, inNewTab: false, slave.Hwnd);
+                                await Task.Delay(250);
+                                await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
+                            });
+                        }
+                    });
+                }
+                else
+                {
+                    uint enterScan = kb.scanCode;
+                    var preEnterUrls = new ConcurrentDictionary<int, string>();
+                    Task<string?> masterBeforeEnterTask = _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
+                    foreach (var s in _getOrderedSlaves())
+                    {
+                        if (s.IsRunning && s.DebugPort > 0)
+                            _ = Task.Run(async () => preEnterUrls[s.DebugPort] = await _cdp.GetActiveTabUrlAsync(s.DebugPort, s.Hwnd) ?? "");
+                    }
+
+                    DispatchToSlaves(false, async slave =>
+                    {
+                        SendOmniboxKey(slave.Hwnd, 0x0D, enterScan);
+                        await Task.Delay(300);
+                        await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
+                    });
+
+                    if (needsUrlReconcile)
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            string? masterBeforeEnterUrl = await masterBeforeEnterTask;
+                            await Task.Delay(60);
+                            await ReconcileOmniboxNavigationAfterPasteAsync(master, masterBeforeEnterUrl, pastedOmniText, preEnterUrls);
+                        });
+                    }
+                }
+                return;
+            }
+
+            if (vk is 0x08 or 0x2E or 0x1B or 0x25 or 0x26 or 0x27 or 0x28 or 0x23 or 0x24 or 0x09)
+            {
+                DispatchToSlaves(false, slave => { SendOmniboxKey(slave.Hwnd, vk, kb.scanCode); return Task.CompletedTask; });
+                return;
+            }
+
+            if (!ctrl && !alt)
+            {
+                string? ch = Win32.TranslateVirtualKeyToChar((uint)vk, kb.scanCode, shift, caps);
+                if (!string.IsNullOrEmpty(ch))
+                {
+                    string chCopy = ch;
+                    Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
+                    DispatchToSlaves(false, slave => SendOmniboxStringAsync(slave.Hwnd, chCopy, sampler));
+                }
+            }
+            return;
+        }
+
+        // ==================== MODE B: MAIN WEB PAGE / FULL-TAB EXTENSION VIEWPORT ====================
+        int modifiers = (alt ? 1 : 0) | (ctrl ? 2 : 0) | (shift ? 8 : 0);
+
+        if (isPasteChord)
+        {
+            // If no surface click has occurred yet since StartSync/Resume and Master's Omnibox was already focused,
+            // route the paste cleanly to Slaves' Omniboxes instead of dropping it on an unfocused web body!
+            if (!_surfaceFocusKnownSinceStart)
+            {
+                string? clipPre = Win32.TryGetClipboardUnicodeText();
+                string sanitizedPre = SanitizeOmniboxPasteText(clipPre);
+                _ = Task.Run(async () =>
+                {
+                    bool mainHasFocus = await _cdp.ProbeMainPageHasFocusAsync(master.DebugPort, master.Hwnd);
+                    if (!mainHasFocus && !_surfaceFocusKnownSinceStart)
+                    {
+                        _chromeUiMode = true;
+                        _omniboxFocused = true;
+                        _surfaceFocusKnownSinceStart = true;
+                        if (!string.IsNullOrEmpty(sanitizedPre))
+                        {
+                            _omniboxNeedsUrlReconcile = true;
+                            _lastOmniboxPastedText = sanitizedPre;
+                            DispatchToSlaves(false, slave =>
+                            {
+                                FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
+                                PasteClipboardIntoSlaveOmnibox(slave.Hwnd);
+                                return Task.CompletedTask;
+                            });
+                        }
+                    }
+                    else
+                    {
+                        _surfaceFocusKnownSinceStart = true;
+                        DispatchToSlaves(false, slave => _cdp.DispatchPasteAsync(slave.DebugPort, slave.Hwnd));
+                    }
+                });
+                return;
+            }
+
+            DispatchToSlaves(false, slave => _cdp.DispatchPasteAsync(slave.DebugPort, slave.Hwnd));
+            return;
+        }
+
+        if (ctrl && !alt)
+        {
+            switch (vk)
+            {
+                case 0x41: // Ctrl+A
+                    DispatchToSlaves(false, slave => _cdp.DispatchSpecialKeyAsync(slave.DebugPort, 0x41, "a", "KeyA", modifiers, new[] { "selectAll" }, slave.Hwnd));
+                    return;
+                case 0x58: // Ctrl+X
+                    DispatchToSlaves(false, slave => _cdp.DispatchSpecialKeyAsync(slave.DebugPort, 0x58, "x", "KeyX", modifiers, new[] { "cut" }, slave.Hwnd));
+                    return;
+                case 0x5A: // Ctrl+Z
+                    DispatchToSlaves(false, slave => _cdp.DispatchSpecialKeyAsync(slave.DebugPort, 0x5A, "z", "KeyZ", modifiers, new[] { "undo" }, slave.Hwnd));
+                    return;
+                case 0x59: // Ctrl+Y
+                    DispatchToSlaves(false, slave => _cdp.DispatchSpecialKeyAsync(slave.DebugPort, 0x59, "y", "KeyY", modifiers, new[] { "redo" }, slave.Hwnd));
+                    return;
+                case 0x08: // Ctrl+Backspace
+                    DispatchToSlaves(false, slave => _cdp.DispatchSpecialKeyAsync(slave.DebugPort, 0x08, "Backspace", "Backspace", modifiers, new[] { "deleteWordBackward" }, slave.Hwnd));
+                    return;
+            }
+        }
+
+        if (TryMapSpecialKey(vk, out string keyName, out string keyCode))
+        {
+            if (vk == 0x74) // F5
+            {
+                DispatchToSlaves(false, slave => _cdp.ReloadAsync(slave.DebugPort, slave.Hwnd));
+                return;
+            }
+            if (vk == 0x0D && !_surfaceFocusKnownSinceStart)
+            {
+                uint entScan = kb.scanCode;
+                _ = Task.Run(async () =>
+                {
+                    bool mainHasFocus = await _cdp.ProbeMainPageHasFocusAsync(master.DebugPort, master.Hwnd);
+                    if (!mainHasFocus)
+                    {
+                        _chromeUiMode = false;
+                        _omniboxFocused = false;
+                        _surfaceFocusKnownSinceStart = true;
+                        DispatchToSlaves(false, async slave =>
+                        {
+                            await Task.Delay(35);
+                            SendOmniboxKey(slave.Hwnd, 0x0D, entScan);
+                            await Task.Delay(300);
+                            await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
+                        });
+                    }
+                    else
+                    {
+                        _surfaceFocusKnownSinceStart = true;
+                        DispatchToSlaves(false, slave => _cdp.DispatchSpecialKeyAsync(slave.DebugPort, vk, keyName, keyCode, modifiers, null, slave.Hwnd));
+                    }
+                });
+                return;
+            }
+            DispatchToSlaves(false, slave => _cdp.DispatchSpecialKeyAsync(slave.DebugPort, vk, keyName, keyCode, modifiers, null, slave.Hwnd));
+            return;
+        }
+
+        if (!ctrl && !alt)
+        {
+            string? ch = Win32.TranslateVirtualKeyToChar((uint)vk, kb.scanCode, shift, caps);
+            if (!string.IsNullOrEmpty(ch))
+            {
+                string chCopy = ch;
+                Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
+
+                if (!_surfaceFocusKnownSinceStart)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        bool mainHasFocus = await _cdp.ProbeMainPageHasFocusAsync(master.DebugPort, master.Hwnd);
+                        if (!mainHasFocus && !_surfaceFocusKnownSinceStart)
+                        {
+                            _chromeUiMode = true;
+                            _omniboxFocused = true;
+                            _surfaceFocusKnownSinceStart = true;
+                            DispatchToSlaves(false, async slave =>
+                            {
+                                FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
+                                await Task.Delay(15);
+                                await SendOmniboxStringAsync(slave.Hwnd, chCopy, sampler);
+                            });
+                        }
+                        else
+                        {
+                            _surfaceFocusKnownSinceStart = true;
+                            DispatchToSlaves(false, async slave =>
+                            {
+                                if (sampler != null)
+                                {
+                                    int d = sampler();
+                                    if (d > 0) await Task.Delay(d);
+                                }
+                                await _cdp.InsertTextAsync(slave.DebugPort, chCopy, null, false, slave.Hwnd);
+                            });
+                        }
+                    });
+                    return;
+                }
+
+                DispatchToSlaves(false, async slave =>
+                {
+                    if (sampler != null)
+                    {
+                        int d = sampler();
+                        if (d > 0) await Task.Delay(d);
+                    }
+                    await _cdp.InsertTextAsync(slave.DebugPort, chCopy, null, false, slave.Hwnd);
+                });
+            }
+        }
+    }
+
+    private async Task ReconcileOmniboxNavigationAfterPasteAsync(
+        ProfileItem master,
+        string? masterBeforeEnterUrl,
+        string? pastedText,
+        ConcurrentDictionary<int, string> preEnterSlaveUrls)
+    {
+        try
+        {
+            string? masterAfterUrl = null;
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                await Task.Delay(320);
+                if (!_isSyncing || _isPaused) return;
+                masterAfterUrl = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
+                if (!string.IsNullOrWhiteSpace(masterAfterUrl) &&
+                    !string.Equals(masterAfterUrl, masterBeforeEnterUrl, StringComparison.Ordinal))
+                {
+                    break;
+                }
+            }
+
+            // Never reconcile against a stale pre-Enter Master URL if Master is still resolving slow DNS/TLS!
+            if (string.IsNullOrWhiteSpace(masterAfterUrl) ||
+                string.Equals(masterAfterUrl, masterBeforeEnterUrl, StringComparison.Ordinal) ||
+                masterAfterUrl.StartsWith("chrome://newtab", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            bool masterIsSearch = IsSearchEngineResultsUrl(masterAfterUrl);
+
+            DispatchToSlaves(false, async slave =>
+            {
+                string? slaveAfterUrl = await _cdp.GetActiveTabUrlAsync(slave.DebugPort, slave.Hwnd);
+                preEnterSlaveUrls.TryGetValue(slave.DebugPort, out string? slaveBeforeUrl);
+
+                bool slaveStuck = !string.IsNullOrEmpty(slaveBeforeUrl) &&
+                                  string.Equals(slaveAfterUrl, slaveBeforeUrl, StringComparison.Ordinal) &&
+                                  !string.Equals(masterAfterUrl, slaveAfterUrl, StringComparison.Ordinal);
+                bool searchMismatch = !string.IsNullOrEmpty(slaveAfterUrl) &&
+                                      IsSearchEngineResultsUrl(slaveAfterUrl) != masterIsSearch;
+
+                if (slaveStuck || searchMismatch)
+                {
+                    // Always navigate to Master's actual final URL (preserving any post-paste edits such as Backspace/suffix changes!)
+                    await _cdp.OpenUrlAsync(slave.DebugPort, masterAfterUrl, inNewTab: false, slave.Hwnd);
+                    await Task.Delay(220);
+                    await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
+                }
+            });
+        }
+        catch { }
+    }
+
+    private static bool IsSearchEngineResultsUrl(string url)
+        => url.Contains("google.com/search", StringComparison.OrdinalIgnoreCase) ||
+           url.Contains("bing.com/search", StringComparison.OrdinalIgnoreCase) ||
+           url.Contains("baidu.com/s?", StringComparison.OrdinalIgnoreCase) ||
+           url.Contains("duckduckgo.com/?q=", StringComparison.OrdinalIgnoreCase);
+
+    private (string Type, string Button, int ButtonsMask, int ClickCount) MapCdpMouseAction(int msg, Win32.POINT pt)
+    {
+        if (msg == Win32.WM_LBUTTONDOWN)
+        {
+            long now = Environment.TickCount64;
+            uint dblMs = Math.Clamp(Win32.GetDoubleClickTime(), 250u, 800u);
+            if (now - _lastLeftClickTick <= dblMs &&
+                Math.Abs(pt.X - _lastLeftClickPt.X) <= 6 &&
+                Math.Abs(pt.Y - _lastLeftClickPt.Y) <= 6)
+            {
+                _currentClickStreak = Math.Min(3, _currentClickStreak + 1);
+            }
+            else
+            {
+                _currentClickStreak = 1;
+            }
+            _lastLeftClickTick = now;
+            _lastLeftClickPt = pt;
+            return ("mousePressed", "left", 1, _currentClickStreak);
+        }
+        return msg switch
+        {
+            Win32.WM_LBUTTONUP => ("mouseReleased", "left", 0, _currentClickStreak),
+            Win32.WM_RBUTTONDOWN => ("mousePressed", "right", 2, 1),
+            Win32.WM_RBUTTONUP => ("mouseReleased", "right", 0, 1),
+            Win32.WM_MBUTTONDOWN => ("mousePressed", "middle", 4, 1),
+            Win32.WM_MBUTTONUP => ("mouseReleased", "middle", 0, 1),
+            _ => ("mouseMoved", _leftButtonDownInMaster ? "left" : "none", _leftButtonDownInMaster ? 1 : 0, 0),
+        };
+    }
+
+    private static int CurrentCdpModifiers()
+    {
+        bool alt = (Win32.GetAsyncKeyState(Win32.VK_MENU) & 0x8000) != 0;
+        bool ctrl = (Win32.GetAsyncKeyState(Win32.VK_CONTROL) & 0x8000) != 0;
+        bool shift = (Win32.GetAsyncKeyState(Win32.VK_SHIFT) & 0x8000) != 0;
+        return (alt ? 1 : 0) | (ctrl ? 2 : 0) | (shift ? 8 : 0);
+    }
+
+    private static bool TryMapSpecialKey(int vk, out string key, out string code)
+    {
+        (key, code) = vk switch
+        {
+            0x08 => ("Backspace", "Backspace"),
+            0x09 => ("Tab", "Tab"),
+            0x0D => ("Enter", "Enter"),
+            0x1B => ("Escape", "Escape"),
+            0x20 => (" ", "Space"),
+            0x21 => ("PageUp", "PageUp"),
+            0x22 => ("PageDown", "PageDown"),
+            0x23 => ("End", "End"),
+            0x24 => ("Home", "Home"),
+            0x25 => ("ArrowLeft", "ArrowLeft"),
+            0x26 => ("ArrowUp", "ArrowUp"),
+            0x27 => ("ArrowRight", "ArrowRight"),
+            0x28 => ("ArrowDown", "ArrowDown"),
+            0x2D => ("Insert", "Insert"),
+            0x2E => ("Delete", "Delete"),
+            0x74 => ("F5", "F5"),
+            _ => ("", ""),
+        };
+        return !string.IsNullOrEmpty(key);
+    }
+
+    public void Dispose()
+    {
+        StopSync();
+        _serialChannel.Writer.TryComplete();
+        foreach (var kv in _parallelSlaveChannels)
+            kv.Value.Writer.TryComplete();
+    }
+}

@@ -1,0 +1,404 @@
+using System.IO;
+using AliasModeSync.Native;
+using AliasModeSync.Services;
+
+namespace AliasModeSync;
+
+public partial class App : System.Windows.Application
+{
+    private Mutex? _singleInstanceMutex;
+    private SidecarHost? _sidecarHost;
+
+    protected override async void OnStartup(System.Windows.StartupEventArgs e)
+    {
+        if (e.Args.Contains("--sidecar", StringComparer.OrdinalIgnoreCase))
+        {
+            ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+            int parentPid = ParseParentPidArg(e.Args);
+            _sidecarHost = new SidecarHost(this, parentPid);
+            _sidecarHost.Start();
+            return;
+        }
+
+        if (e.Args.Contains("--audit", StringComparer.OrdinalIgnoreCase))
+        {
+            ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+            string round = e.Args.LastOrDefault(a => !a.StartsWith("--")) ?? "round1";
+            int fails = await AuditTestRunner.RunFullSuiteAsync(round);
+            Shutdown(fails == 0 ? 0 : 2);
+            return;
+        }
+
+        if (e.Args.Contains("--e2etest", StringComparer.OrdinalIgnoreCase))
+        {
+            int code = await RunLiveDualBrowserE2ETestAsync();
+            Shutdown(code);
+            return;
+        }
+
+        if (e.Args.Contains("--selftest", StringComparer.OrdinalIgnoreCase))
+        {
+            int code = await RunSelfTestAsync(smokeUi: e.Args.Contains("--ui", StringComparer.OrdinalIgnoreCase));
+            Shutdown(code);
+            return;
+        }
+
+        _singleInstanceMutex = new Mutex(true, @"Local\AliasModeSynchronizerPro_SingleInstance", out bool createdNew);
+        if (!createdNew)
+        {
+            System.Windows.MessageBox.Show("AliasMode 同步器已在运行中！\n（如已隐藏控制栏，可按 Ctrl + Alt + H 显示）",
+                "AliasMode 同步器", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+            Shutdown();
+            return;
+        }
+
+        base.OnStartup(e);
+        var main = new MainWindow();
+        MainWindow = main;
+        main.Show();
+    }
+
+    private async Task<int> RunSelfTestAsync(bool smokeUi)
+    {
+        var lines = new List<string>();
+        try
+        {
+            string? selfCmd = Win32.TryGetProcessCommandLine((uint)Environment.ProcessId);
+            lines.Add($"[OK] Win32.TryGetProcessCommandLine len={(selfCmd?.Length ?? -1)}");
+
+            var area = LayoutEngine.GetPrimaryWorkingArea();
+            lines.Add($"[OK] PrimaryWorkingArea={area.Width}x{area.Height} at ({area.Left},{area.Top})");
+
+            var tracker = new WindowTracker();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var running = tracker.ScanRunningWindows();
+            sw.Stop();
+            lines.Add($"[OK] WindowTracker.ScanRunningWindows found={running.Count} in {sw.ElapsedMilliseconds}ms");
+
+            var api = new AliasModeClient();
+            bool healthy = await api.CheckHealthAsync();
+            lines.Add($"[OK] AliasModeClient.CheckHealthAsync={healthy}");
+            if (healthy)
+            {
+                var profiles = await api.FetchAllProfilesAsync();
+                lines.Add($"[OK] FetchAllProfilesAsync count={profiles.Count}, first={profiles.FirstOrDefault()?.DisplaySerial}, last={profiles.LastOrDefault()?.DisplaySerial}");
+            }
+
+            if (smokeUi)
+            {
+                var main = new MainWindow();
+                MainWindow = main;
+                main.Show();
+                await Task.Delay(800);
+
+                var bar = new FloatingBarWindow(main);
+                bar.RefreshStatus(3, isPaused: false);
+                bar.Show();
+
+                using var dummyCdp = new CdpController();
+                using var dummySync = new GlobalInputSyncService(() => null, () => Array.Empty<Models.ProfileItem>(), main.Config, dummyCdp, _ => { });
+                var batch = new BatchInputDialog(() => Array.Empty<Models.ProfileItem>(), dummySync, dummyCdp);
+                batch.Show();
+
+                var settings = new SettingsDialog(main.Config);
+                settings.Show();
+
+                await Task.Delay(350);
+                settings.Close();
+                batch.Close();
+                bar.Close();
+                main.Close();
+                lines.Add("[OK] V2 MainWindow + FloatingBarWindow + BatchInputDialog + SettingsDialog UI smoke test passed");
+            }
+
+            await VerifySidecarJsonLinesIpcAsync(lines);
+
+            File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, "selftest.log"), lines);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            lines.Add($"[FAIL] {ex}");
+            File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, "selftest.log"), lines);
+            return 1;
+        }
+    }
+
+    private async Task<int> RunLiveDualBrowserE2ETestAsync()
+    {
+        var log = new List<string>();
+        string logPath = @"E:\Antigravity_Acc2\Home\.gemini\antigravity\brain\09f18c86-748d-49e6-b1df-3bbb3d2dff94\scratch\e2e_v2_result.log";
+        System.Diagnostics.Process? p1 = null, p2 = null;
+        string dir1 = @"E:\Antigravity_Acc2\Home\.gemini\antigravity\brain\09f18c86-748d-49e6-b1df-3bbb3d2dff94\scratch\lab_p1";
+        string dir2 = @"E:\Antigravity_Acc2\Home\.gemini\antigravity\brain\09f18c86-748d-49e6-b1df-3bbb3d2dff94\scratch\lab_p2";
+        string htmlPath = @"E:\Antigravity_Acc2\Home\.gemini\antigravity\brain\09f18c86-748d-49e6-b1df-3bbb3d2dff94\scratch\test_sync_form.html";
+
+        try
+        {
+            Directory.CreateDirectory(dir1);
+            Directory.CreateDirectory(dir2);
+            File.WriteAllText(htmlPath, @"<!DOCTYPE html><html><body style='margin:0;padding:0;background:#eef2ff;display:flex;align-items:center;justify-content:center;height:100vh'>
+                <input id='q' style='width:70vw;height:22vh;font-size:28px;padding:12px;border:3px solid #386bff;border-radius:10px' placeholder='Type here...' />
+            </body></html>");
+
+            string chromeExe = @"C:\Users\ZhiHao\AppData\Roaming\com.aliasmode.desktop\runtimes\chromium-155.0.8059.85-aliasmode.5\chrome.exe";
+            string fileUrl = new Uri(htmlPath).AbsoluteUri;
+
+            p1 = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(chromeExe,
+                $"--user-data-dir=\"{dir1}\" --remote-debugging-port=59411 --no-first-run --no-default-browser-check --window-position=60,80 --window-size=1050,760 \"{fileUrl}\"") { UseShellExecute = false });
+            p2 = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(chromeExe,
+                $"--user-data-dir=\"{dir2}\" --remote-debugging-port=59412 --no-first-run --no-default-browser-check --window-position=1150,80 --window-size=680,560 \"{fileUrl}\"") { UseShellExecute = false });
+
+            await Task.Delay(2600);
+
+            var tracker = new WindowTracker();
+            var wins = tracker.ScanRunningWindows();
+            if (!wins.TryGetValue("lab_p1", out var w1) || !wins.TryGetValue("lab_p2", out var w2))
+                throw new Exception($"Could not find lab_p1/lab_p2 windows. Found: {string.Join(",", wins.Keys)}");
+
+            IntPtr rwh1 = w1.RenderHwnd, rwh2 = w2.RenderHwnd;
+            bool okVp1 = WindowTracker.TryGetWebViewportScreenRect(w1.MainHwnd, w1.Pid, ref rwh1, out var r1);
+            bool okVp2 = WindowTracker.TryGetWebViewportScreenRect(w2.MainHwnd, w2.Pid, ref rwh2, out var r2);
+            log.Add($"[CHECK 1] Master VP=({r1.Left},{r1.Top} {r1.Width}x{r1.Height} rwh=0x{rwh1:X}), Slave VP=({r2.Left},{r2.Top} {r2.Width}x{r2.Height} rwh=0x{rwh2:X})");
+            if (!okVp1 || !okVp2 || r1.Width < 300 || r2.Width < 300)
+                throw new Exception("Viewport geometry resolver failed!");
+
+            var mItem = new Models.ProfileItem { ProfileId = "lab_p1", Name = "lab_p1", SerialNumber = 1, IsRunning = true, IsMaster = true, IsSelected = true, IsSynced = true, Pid = w1.Pid, DebugPort = w1.DebugPort, Hwnd = w1.MainHwnd, RenderHwnd = w1.RenderHwnd };
+            var sItem = new Models.ProfileItem { ProfileId = "lab_p2", Name = "lab_p2", SerialNumber = 2, IsRunning = true, IsMaster = false, IsSelected = true, IsSynced = true, Pid = w2.Pid, DebugPort = w2.DebugPort, Hwnd = w2.MainHwnd, RenderHwnd = w2.RenderHwnd };
+
+            var cfg = new Models.SyncConfig();
+            using var cdp = new CdpController();
+            await cdp.EnsureMasterImeListenerAsync(mItem.DebugPort);
+            using var sync = new GlobalInputSyncService(() => mItem, () => new[] { sItem }, cfg, cdp, s => log.Add("[LOG] " + s));
+            if (!sync.StartSync()) throw new Exception("Failed to install hooks");
+
+            // Ensure Master window sits at top of Z-order so WindowFromPoint hits Master cleanly!
+            Win32.SetWindowPos(mItem.Hwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_SHOWWINDOW);
+            await Task.Delay(150);
+
+            // TEST A: Click center of Master's Web Page <input> & type "hello"
+            int webCenterX = (r1.Left + r1.Right) / 2;
+            int webCenterY = (r1.Top + r1.Bottom) / 2;
+            sync.SimulateMasterMouseForTest(Win32.WM_LBUTTONDOWN, webCenterX, webCenterY);
+            sync.SimulateMasterMouseForTest(Win32.WM_LBUTTONUP, webCenterX, webCenterY);
+            await Task.Delay(350);
+
+            foreach (uint vk in new uint[] { 0x48, 0x45, 0x4C, 0x4C, 0x4F }) // H E L L O
+            {
+                sync.SimulateMasterKeyForTest(vk);
+                await Task.Delay(45);
+            }
+            await Task.Delay(400);
+
+            string slaveInputVal = await EvalJsOnPortAsync(59412, "document.activeElement?.tagName + ':' + document.getElementById('q').value");
+            log.Add($"[CHECK 2 - Web Input Real-Time Sync] Slave='{slaveInputVal}'");
+
+            // TEST B: BatchInput overwrite into Slave ("0.00027")
+            await sync.SendBatchTextToProfileAsync(sItem, "0.00027", clearFirst: true, useInputDelay: false);
+            await Task.Delay(250);
+            string slaveBatchVal = await EvalJsOnPortAsync(59412, "document.getElementById('q').value");
+            log.Add($"[CHECK 3 - Batch Input Overwrite] Slave #q.value = '{slaveBatchVal}'");
+
+            // TEST C: Click Master's Address Bar (Omnibox) & type "about:blank" + Enter!
+            double dpi = Math.Max(1.0, Win32.GetDpiForWindow(mItem.Hwnd) / 96.0);
+            var omniPt = new Win32.POINT { X = (int)(240 * dpi), Y = (int)(62 * dpi) };
+            Win32.ClientToScreen(mItem.Hwnd, ref omniPt);
+            sync.SimulateMasterMouseForTest(Win32.WM_LBUTTONDOWN, omniPt.X, omniPt.Y);
+            sync.SimulateMasterMouseForTest(Win32.WM_LBUTTONUP, omniPt.X, omniPt.Y);
+            await Task.Delay(250);
+            log.Add($"[DIAG] after omniClick IsOmniboxFocused={sync.IsOmniboxFocused}");
+
+            // Type "https://example.com" via real key taps (e x a m p l e . c o m) + Enter!
+            foreach (uint vk in new uint[] { 0x45, 0x58, 0x41, 0x4D, 0x50, 0x4C, 0x45, 0xBE, 0x43, 0x4F, 0x4D })
+            {
+                sync.SimulateMasterKeyForTest(vk);
+                await Task.Delay(35);
+            }
+            await Task.Delay(150);
+            sync.SimulateMasterKeyForTest(0x0D); // Enter!
+            await Task.Delay(1800);
+
+            var slaveTabs = await cdp.GetPageTargetsAsync(59412);
+            string slaveNavUrl = slaveTabs.FirstOrDefault()?.Url ?? "";
+            log.Add($"[CHECK 4 - Omnibox Click + Real-Time Type + Enter] Slave URL='{slaveNavUrl}'");
+
+            sync.StopSync();
+            File.WriteAllLines(logPath, log);
+
+            bool ok = slaveInputVal.EndsWith(":hello", StringComparison.OrdinalIgnoreCase) &&
+                      slaveBatchVal == "0.00027" &&
+                      slaveNavUrl.Contains("example.com", StringComparison.OrdinalIgnoreCase);
+            return ok ? 0 : 2;
+        }
+        catch (Exception ex)
+        {
+            log.Add($"[ERROR] {ex}");
+            File.WriteAllLines(logPath, log);
+            return 1;
+        }
+        finally
+        {
+            try { p1?.Kill(true); } catch { }
+            try { p2?.Kill(true); } catch { }
+        }
+    }
+
+    private static async Task<string> EvalJsOnPortAsync(int port, string expr)
+    {
+        using var http = new System.Net.Http.HttpClient(new System.Net.Http.SocketsHttpHandler { UseProxy = false });
+        string listJson = await http.GetStringAsync($"http://127.0.0.1:{port}/json/list");
+        using var doc = System.Text.Json.JsonDocument.Parse(listJson);
+        string wsUrl = "";
+        foreach (var el in doc.RootElement.EnumerateArray())
+        {
+            if (el.GetProperty("type").GetString() == "page" &&
+                !el.GetProperty("url").GetString()!.StartsWith("chrome://omnibox", StringComparison.OrdinalIgnoreCase))
+            {
+                wsUrl = el.GetProperty("webSocketDebuggerUrl").GetString()!;
+                break;
+            }
+        }
+        using var ws = new System.Net.WebSockets.ClientWebSocket();
+        await ws.ConnectAsync(new Uri(wsUrl), CancellationToken.None);
+        byte[] sendBytes = System.Text.Encoding.UTF8.GetBytes(
+            System.Text.Json.JsonSerializer.Serialize(new { id = 1, method = "Runtime.evaluate", @params = new { expression = expr, returnByValue = true } }));
+        await ws.SendAsync(sendBytes, System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None);
+        var buf = new byte[16384];
+        while (true)
+        {
+            var r = await ws.ReceiveAsync(buf, CancellationToken.None);
+            using var rDoc = System.Text.Json.JsonDocument.Parse(buf.AsMemory(0, r.Count));
+            if (rDoc.RootElement.TryGetProperty("id", out var idEl) && idEl.GetInt32() == 1)
+            {
+                return rDoc.RootElement.GetProperty("result").GetProperty("result").GetProperty("value").GetString() ?? "";
+            }
+        }
+    }
+
+    private static int ParseParentPidArg(string[] args)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (string.Equals(arg, "--parent-pid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                if (int.TryParse(args[i + 1], out int pid) && pid > 0)
+                    return pid;
+            }
+            else if (arg.StartsWith("--parent-pid=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (int.TryParse(arg.AsSpan("--parent-pid=".Length), out int pid) && pid > 0)
+                    return pid;
+            }
+        }
+        return 0;
+    }
+
+    private static async Task VerifySidecarJsonLinesIpcAsync(List<string> lines)
+    {
+        string exePath = Environment.ProcessPath
+                         ?? throw new InvalidOperationException("Environment.ProcessPath is null.");
+        var utf8NoBom = new System.Text.UTF8Encoding(false);
+        var psi = new System.Diagnostics.ProcessStartInfo(exePath)
+        {
+            Arguments = $"--sidecar --parent-pid {Environment.ProcessId}",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            StandardInputEncoding = utf8NoBom,
+            StandardOutputEncoding = utf8NoBom,
+        };
+
+        using var proc = System.Diagnostics.Process.Start(psi)
+                         ?? throw new InvalidOperationException("Failed to start sidecar child process.");
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            // 1. Verify startup ready event
+            string? readyLine = await proc.StandardOutput.ReadLineAsync(cts.Token);
+            if (string.IsNullOrWhiteSpace(readyLine))
+                throw new InvalidOperationException("Sidecar exited without emitting ready event.");
+            using (var readyDoc = System.Text.Json.JsonDocument.Parse(readyLine))
+            {
+                var r = readyDoc.RootElement;
+                if (r.GetProperty("type").GetString() != "event" ||
+                    r.GetProperty("event").GetString() != "ready" ||
+                    r.GetProperty("state").GetProperty("status").GetString() != "stopped")
+                {
+                    throw new InvalidOperationException($"Unexpected ready payload: {readyLine}");
+                }
+            }
+
+            // 2. Verify status command
+            await proc.StandardInput.WriteLineAsync("{\"id\":\"t-status\",\"cmd\":\"status\",\"params\":{}}");
+            await proc.StandardInput.FlushAsync();
+            string? statusLine = await proc.StandardOutput.ReadLineAsync(cts.Token);
+            using (var statusDoc = System.Text.Json.JsonDocument.Parse(statusLine ?? ""))
+            {
+                var r = statusDoc.RootElement;
+                if (r.GetProperty("id").GetString() != "t-status" || !r.GetProperty("ok").GetBoolean())
+                    throw new InvalidOperationException($"Status check failed: {statusLine}");
+            }
+
+            // 3. Verify updateConfig partial merge & camelCase round-trip
+            await proc.StandardInput.WriteLineAsync("{\"id\":\"t-cfg\",\"cmd\":\"updateConfig\",\"params\":{\"config\":{\"enableClickDelay\":true,\"clickDelayMinSec\":0.12,\"delayRule\":\"Random\",\"autoTileOnStart\":\"MasterLeft\",\"showFloatingBar\":false}}}");
+            await proc.StandardInput.FlushAsync();
+            string? cfgLine = await proc.StandardOutput.ReadLineAsync(cts.Token);
+            using (var cfgDoc = System.Text.Json.JsonDocument.Parse(cfgLine ?? ""))
+            {
+                var r = cfgDoc.RootElement;
+                var cfg = r.GetProperty("state").GetProperty("config");
+                if (!r.GetProperty("ok").GetBoolean() ||
+                    !cfg.GetProperty("enableClickDelay").GetBoolean() ||
+                    Math.Abs(cfg.GetProperty("clickDelayMinSec").GetDouble() - 0.12) > 1e-6 ||
+                    cfg.GetProperty("delayRule").GetString() != "Random" ||
+                    cfg.GetProperty("autoTileOnStart").GetString() != "MasterLeft" ||
+                    cfg.GetProperty("showFloatingBar").GetBoolean())
+                {
+                    throw new InvalidOperationException($"updateConfig round-trip mismatch: {cfgLine}");
+                }
+            }
+
+            // 4. Verify structured error response on unknown command
+            await proc.StandardInput.WriteLineAsync("{\"id\":\"t-err\",\"cmd\":\"nonExistentCmd\",\"params\":{}}");
+            await proc.StandardInput.FlushAsync();
+            string? errLine = await proc.StandardOutput.ReadLineAsync(cts.Token);
+            using (var errDoc = System.Text.Json.JsonDocument.Parse(errLine ?? ""))
+            {
+                var r = errDoc.RootElement;
+                if (r.GetProperty("id").GetString() != "t-err" ||
+                    r.GetProperty("ok").GetBoolean() ||
+                    string.IsNullOrWhiteSpace(r.GetProperty("error").GetString()))
+                {
+                    throw new InvalidOperationException($"Expected ok:false error response, got: {errLine}");
+                }
+            }
+
+            // 5. Verify clean exit 0 on stdin EOF
+            proc.StandardInput.Close();
+            await proc.WaitForExitAsync(cts.Token);
+            if (proc.ExitCode != 0)
+                throw new InvalidOperationException($"Sidecar exited with non-zero code {proc.ExitCode} on stdin EOF.");
+
+            lines.Add("[OK] Sidecar JSON-Lines IPC (ready, status, updateConfig, error handling, stdin EOF exit=0) passed");
+        }
+        finally
+        {
+            try
+            {
+                if (!proc.HasExited) proc.Kill(true);
+            }
+            catch { }
+        }
+    }
+
+    protected override void OnExit(System.Windows.ExitEventArgs e)
+    {
+        _sidecarHost?.Dispose();
+        _singleInstanceMutex?.ReleaseMutex();
+        _singleInstanceMutex?.Dispose();
+        base.OnExit(e);
+    }
+}

@@ -35,3 +35,9 @@ extensions/
 
 # Per-install device identity
 .operator-id
+
+# Sync engine build artifacts
+sync-engine/bin/
+sync-engine/obj/
+sync-engine/publish/
+

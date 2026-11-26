@@ -1,0 +1,254 @@
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+
+namespace AliasModeSync.Models;
+
+public enum ClickDelayRule
+{
+    Parallel,
+    Serial
+}
+
+public enum WindowSortOrder
+{
+    ByLaunchOrder,
+    BySerialDesc,
+    BySerialAsc,
+    Random
+}
+
+public enum MasterWindowPosition
+{
+    AlwaysFirst,
+    FollowSortOrder,
+    FixedIndex
+}
+
+public class ProfileItem : INotifyPropertyChanged
+{
+    private string _profileId = "";
+    private string _name = "";
+    private int _serialNumber;
+    private string _displayNo = "";
+    private string _groupId = "";
+    private bool _isRunning;
+    private string _statusText = "未启动";
+    private bool _isSelected;
+    private bool _isSynced = true;
+    private bool _isMaster;
+    private uint _pid;
+    private IntPtr _hwnd;
+    private IntPtr _renderHwnd;
+    private IntPtr _popupHwnd;
+    private int _debugPort;
+    private string _windowTitle = "";
+    private long _launchSequence;
+    private int _maxFpWidthPx;
+    private int _maxFpHeightPx;
+
+    public string ProfileId { get => _profileId; set => SetField(ref _profileId, value); }
+    public string Name { get => _name; set { if (SetField(ref _name, value)) OnPropertyChanged(nameof(DisplayLabel)); } }
+    public int SerialNumber { get => _serialNumber; set { if (SetField(ref _serialNumber, value)) { OnPropertyChanged(nameof(DisplaySerial)); OnPropertyChanged(nameof(ShortNo)); OnPropertyChanged(nameof(DisplayLabel)); } } }
+    public string DisplayNo { get => _displayNo; set { if (SetField(ref _displayNo, value)) OnPropertyChanged(nameof(ShortNo)); } }
+
+    public string DisplaySerial => SerialNumber > 0 ? $"P-{SerialNumber}" : $"P-{ProfileId}";
+    public string ShortNo => !string.IsNullOrWhiteSpace(DisplayNo)
+        ? DisplayNo
+        : (SerialNumber > 0 ? SerialNumber.ToString("D2") : ProfileId);
+    public string DisplayLabel => string.IsNullOrWhiteSpace(Name) || Name == ProfileId || Name == SerialNumber.ToString()
+        ? $"P-{SerialNumber}"
+        : $"P-{SerialNumber} ({Name})";
+
+    public string GroupId { get => _groupId; set => SetField(ref _groupId, value); }
+    public long LaunchSequence { get => _launchSequence; set => SetField(ref _launchSequence, value); }
+
+    public bool IsRunning
+    {
+        get => _isRunning;
+        set
+        {
+            if (SetField(ref _isRunning, value))
+            {
+                StatusText = value ? "运行中" : "未启动";
+                OnPropertyChanged(nameof(CanSetMaster));
+            }
+        }
+    }
+
+    public string StatusText { get => _statusText; set => SetField(ref _statusText, value); }
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetField(ref _isSelected, value);
+    }
+
+    public bool IsSynced
+    {
+        get => _isSynced;
+        set => SetField(ref _isSynced, value);
+    }
+
+    public bool IsMaster
+    {
+        get => _isMaster;
+        set
+        {
+            if (SetField(ref _isMaster, value))
+                OnPropertyChanged(nameof(CanSetMaster));
+        }
+    }
+
+    public bool CanSetMaster => IsRunning && !IsMaster;
+
+    public uint Pid { get => _pid; set => SetField(ref _pid, value); }
+    public IntPtr Hwnd { get => _hwnd; set => SetField(ref _hwnd, value); }
+    public IntPtr RenderHwnd { get => _renderHwnd; set => SetField(ref _renderHwnd, value); }
+    public IntPtr PopupHwnd { get => _popupHwnd; set => SetField(ref _popupHwnd, value); }
+    public int DebugPort { get => _debugPort; set => SetField(ref _debugPort, value); }
+    public string WindowTitle { get => _windowTitle; set => SetField(ref _windowTitle, value); }
+    public int MaxFpWidthPx { get => _maxFpWidthPx; set => SetField(ref _maxFpWidthPx, value); }
+    public int MaxFpHeightPx { get => _maxFpHeightPx; set => SetField(ref _maxFpHeightPx, value); }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    protected void OnPropertyChanged([CallerMemberName] string? name = null)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+    protected bool SetField<T>(ref T field, T value, [CallerMemberName] string? name = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+        field = value;
+        OnPropertyChanged(name);
+        return true;
+    }
+}
+
+public class DistinctTextRow : INotifyPropertyChanged
+{
+    private string _text = "";
+    public string ProfileId { get; init; } = "";
+    public string EnvName { get; init; } = "";
+    public int DebugPort { get; init; }
+    public IntPtr Hwnd { get; init; }
+
+    public string Text
+    {
+        get => _text;
+        set
+        {
+            if (_text == value) return;
+            _text = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Text)));
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+}
+
+/// <summary>
+/// Full MoreLogin-aligned Synchronizer Settings model.
+/// </summary>
+public class SyncConfig : INotifyPropertyChanged
+{
+    // 同步开关
+    private bool _syncKeyboard = true;
+    private bool _syncMouseClick = true;
+    private bool _syncMouseWheel = true;
+    private bool _syncMouseMove = true; // MoreLogin defaults 轨迹=checked!
+
+    // 悬浮控制栏实时切换：点击延迟总开关（默认关闭 = 0ms 毫秒级实时同步；打开 = 走仿真延迟）
+    private bool _enableClickDelay = false;
+    private bool _enableLiveInputDelay = false;
+
+    // 仿真操作（单位：秒，支持小数，1:1 对齐 MoreLogin 设置）
+    private double _inputDelayMinSec = 0.01;
+    private double _inputDelayMaxSec = 0.20;
+    private double _clickDelayMinSec = 0.01;
+    private double _clickDelayMaxSec = 0.50;
+    private ClickDelayRule _delayRule = ClickDelayRule.Serial;
+
+    // 环境排列规则
+    private WindowSortOrder _sortOrder = WindowSortOrder.BySerialAsc;
+    private MasterWindowPosition _masterPos = MasterWindowPosition.AlwaysFirst;
+    private int _masterFixedIndex = 1;
+    private string _autoTileOnStart = "Uniform";
+    private bool _showFloatingBar = true;
+
+    public bool SyncKeyboard { get => _syncKeyboard; set => SetField(ref _syncKeyboard, value); }
+    public bool SyncMouseClick { get => _syncMouseClick; set => SetField(ref _syncMouseClick, value); }
+    public bool SyncMouseWheel { get => _syncMouseWheel; set => SetField(ref _syncMouseWheel, value); }
+    public bool SyncMouseMove { get => _syncMouseMove; set => SetField(ref _syncMouseMove, value); }
+
+    public bool EnableClickDelay { get => _enableClickDelay; set => SetField(ref _enableClickDelay, value); }
+    public bool EnableLiveInputDelay { get => _enableLiveInputDelay; set => SetField(ref _enableLiveInputDelay, value); }
+
+    public double InputDelayMinSec { get => _inputDelayMinSec; set => SetField(ref _inputDelayMinSec, Math.Clamp(value, 0, 30)); }
+    public double InputDelayMaxSec { get => _inputDelayMaxSec; set => SetField(ref _inputDelayMaxSec, Math.Clamp(value, 0, 30)); }
+    public double ClickDelayMinSec { get => _clickDelayMinSec; set => SetField(ref _clickDelayMinSec, Math.Clamp(value, 0, 60)); }
+    public double ClickDelayMaxSec { get => _clickDelayMaxSec; set => SetField(ref _clickDelayMaxSec, Math.Clamp(value, 0, 60)); }
+    public ClickDelayRule DelayRule { get => _delayRule; set => SetField(ref _delayRule, value); }
+
+    public WindowSortOrder SortOrder { get => _sortOrder; set => SetField(ref _sortOrder, value); }
+    public MasterWindowPosition MasterPosition { get => _masterPos; set => SetField(ref _masterPos, value); }
+    public int MasterFixedIndex { get => _masterFixedIndex; set => SetField(ref _masterFixedIndex, Math.Max(1, value)); }
+    public string AutoTileOnStart { get => _autoTileOnStart; set => SetField(ref _autoTileOnStart, value); }
+    public bool ShowFloatingBar { get => _showFloatingBar; set => SetField(ref _showFloatingBar, value); }
+
+    public int SampleClickDelayMs()
+    {
+        if (!EnableClickDelay) return 0;
+        int minMs = (int)Math.Round(Math.Min(ClickDelayMinSec, ClickDelayMaxSec) * 1000.0);
+        int maxMs = (int)Math.Round(Math.Max(ClickDelayMinSec, ClickDelayMaxSec) * 1000.0);
+        if (maxMs <= 0) return 0;
+        return Random.Shared.Next(minMs, maxMs + 1);
+    }
+
+    public int SampleInputDelayMs()
+    {
+        int minMs = (int)Math.Round(Math.Min(InputDelayMinSec, InputDelayMaxSec) * 1000.0);
+        int maxMs = (int)Math.Round(Math.Max(InputDelayMinSec, InputDelayMaxSec) * 1000.0);
+        if (maxMs <= 0) return 10;
+        return Random.Shared.Next(minMs, maxMs + 1);
+    }
+
+    private static string ConfigFilePath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AliasModeSync", "settings.json");
+
+    public static SyncConfig LoadOrDefault()
+    {
+        try
+        {
+            if (File.Exists(ConfigFilePath))
+            {
+                string json = File.ReadAllText(ConfigFilePath);
+                var loaded = JsonSerializer.Deserialize<SyncConfig>(json);
+                if (loaded != null) return loaded;
+            }
+        }
+        catch { }
+        return new SyncConfig();
+    }
+
+    public void SaveToDisk()
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(ConfigFilePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            string json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(ConfigFilePath, json);
+        }
+        catch { }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private bool SetField<T>(ref T field, T value, [CallerMemberName] string? name = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+        field = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+        return true;
+    }
+}

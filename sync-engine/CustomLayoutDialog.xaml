@@ -1,0 +1,73 @@
+<Window x:Class="AliasModeSync.CustomLayoutDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="自定义排列" Width="390" Height="320"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize" WindowStyle="None" AllowsTransparency="True" Background="Transparent" Topmost="True">
+    <Border Margin="10" Background="#FFFFFF" CornerRadius="12" BorderBrush="#E5E7EB" BorderThickness="1">
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="16" ShadowDepth="4" Opacity="0.18" Color="#000000"/>
+        </Border.Effect>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="48"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="58"/>
+            </Grid.RowDefinitions>
+
+            <Border Grid.Row="0" BorderBrush="#F0F1F4" BorderThickness="0,0,0,1" MouseLeftButtonDown="Header_MouseLeftButtonDown">
+                <Grid Margin="20,0,12,0">
+                    <TextBlock Text="自定义窗口排列" FontSize="15" FontWeight="SemiBold" Foreground="#1F2329" VerticalAlignment="Center"/>
+                    <Button Style="{StaticResource MlIconBtn}" Content="✕" HorizontalAlignment="Right" Click="BtnCancel_Click"/>
+                </Grid>
+            </Border>
+
+            <StackPanel Grid.Row="1" Margin="22,16,22,10">
+                <Grid Margin="0,0,0,12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="14"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="行数（0=自动）" FontSize="12.5" Foreground="#646A73" Margin="0,0,0,5"/>
+                        <TextBox x:Name="TxtRows" Style="{StaticResource MlTextBox}" Text="0"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="每行列数（0=自动）" FontSize="12.5" Foreground="#646A73" Margin="0,0,0,5"/>
+                        <TextBox x:Name="TxtCols" Style="{StaticResource MlTextBox}" Text="3"/>
+                    </StackPanel>
+                </Grid>
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="起始 X" FontSize="12.5" Foreground="#646A73" Margin="0,0,0,5"/>
+                        <TextBox x:Name="TxtStartX" Style="{StaticResource MlTextBox}" Text="0"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="起始 Y" FontSize="12.5" Foreground="#646A73" Margin="0,0,0,5"/>
+                        <TextBox x:Name="TxtStartY" Style="{StaticResource MlTextBox}" Text="0"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="4">
+                        <TextBlock Text="窗口间距(px)" FontSize="12.5" Foreground="#646A73" Margin="0,0,0,5"/>
+                        <TextBox x:Name="TxtGap" Style="{StaticResource MlTextBox}" Text="0"/>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+
+            <Border Grid.Row="2" BorderBrush="#F0F1F4" BorderThickness="0,1,0,0" Padding="20,0">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button Style="{StaticResource MlSecondaryBtn}" Content="取消" Width="74" Margin="0,0,10,0" Click="BtnCancel_Click"/>
+                    <Button Style="{StaticResource MlPrimaryBtn}" Content="立即排列" Width="92" Click="BtnApply_Click"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Border>
+</Window>

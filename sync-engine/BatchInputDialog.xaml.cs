@@ -1,0 +1,366 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Globalization;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
+using AliasModeSync.Models;
+using AliasModeSync.Native;
+using AliasModeSync.Services;
+
+namespace AliasModeSync;
+
+public class BatchRowVm : INotifyPropertyChanged
+{
+    private string _text = "";
+    private string _text2 = "";
+    private bool _showSecond;
+
+    public required ProfileItem Profile { get; init; }
+    public string EnvName => Profile.ShortNo;
+
+    public string Text
+    {
+        get => _text;
+        set { if (_text != value) { _text = value; OnPropertyChanged(nameof(Text)); } }
+    }
+
+    public string Text2
+    {
+        get => _text2;
+        set { if (_text2 != value) { _text2 = value; OnPropertyChanged(nameof(Text2)); } }
+    }
+
+    public bool ShowSecond
+    {
+        get => _showSecond;
+        set
+        {
+            if (_showSecond != value)
+            {
+                _showSecond = value;
+                OnPropertyChanged(nameof(ShowSecond));
+                OnPropertyChanged(nameof(SecondColVisibility));
+                OnPropertyChanged(nameof(SecondColGridWidth));
+            }
+        }
+    }
+
+    public Visibility SecondColVisibility => _showSecond ? Visibility.Visible : Visibility.Collapsed;
+    public GridLength SecondColGridWidth => _showSecond ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void OnPropertyChanged(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}
+
+public partial class BatchInputDialog : Window
+{
+    private readonly Func<IReadOnlyList<ProfileItem>> _getOrderedSyncedProfiles;
+    private readonly GlobalInputSyncService _syncService;
+    private readonly CdpController _cdp;
+    private readonly ObservableCollection<BatchRowVm> _rows = new();
+
+    private int _activeTab;
+    private bool _seqSecondColEnabled;
+    private bool _expanded;
+
+    public BatchInputDialog(
+        Func<IReadOnlyList<ProfileItem>> getOrderedSyncedProfiles,
+        GlobalInputSyncService syncService,
+        CdpController cdp)
+    {
+        InitializeComponent();
+        _getOrderedSyncedProfiles = getOrderedSyncedProfiles;
+        _syncService = syncService;
+        _cdp = cdp;
+        ListDistinctRows.ItemsSource = _rows;
+        ReloadTargetRows();
+    }
+
+    public void ReloadTargetRows()
+    {
+        var existing = _rows.ToDictionary(r => r.Profile.ProfileId, StringComparer.Ordinal);
+        _rows.Clear();
+        foreach (var p in _getOrderedSyncedProfiles())
+        {
+            if (existing.TryGetValue(p.ProfileId, out var old))
+            {
+                _rows.Add(new BatchRowVm
+                {
+                    Profile = p,
+                    Text = old.Text,
+                    Text2 = old.Text2,
+                    ShowSecond = _seqSecondColEnabled,
+                });
+            }
+            else
+            {
+                _rows.Add(new BatchRowVm { Profile = p, ShowSecond = _seqSecondColEnabled });
+            }
+        }
+    }
+
+    private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.LeftButton == MouseButtonState.Pressed) DragMove();
+    }
+
+    private void BtnClose_Click(object sender, RoutedEventArgs e) => Hide();
+
+    private void SwitchTab(int idx)
+    {
+        _activeTab = idx;
+        var blue = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#386BFF"));
+        var transparent = System.Windows.Media.Brushes.Transparent;
+        var dark = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#1F2329"));
+        var gray = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#646A73"));
+
+        TabInd0.BorderBrush = idx == 0 ? blue : transparent;
+        TabInd1.BorderBrush = idx == 1 ? blue : transparent;
+        TabInd2.BorderBrush = idx == 2 ? blue : transparent;
+
+        TabTxt0.Foreground = idx == 0 ? dark : gray;
+        TabTxt1.Foreground = idx == 1 ? dark : gray;
+        TabTxt2.Foreground = idx == 2 ? dark : gray;
+        TabTxt0.FontWeight = idx == 0 ? FontWeights.SemiBold : FontWeights.Normal;
+        TabTxt1.FontWeight = idx == 1 ? FontWeights.SemiBold : FontWeights.Normal;
+        TabTxt2.FontWeight = idx == 2 ? FontWeights.SemiBold : FontWeights.Normal;
+
+        PanelDistinct.Visibility = idx == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PanelSame.Visibility = idx == 1 ? Visibility.Visible : Visibility.Collapsed;
+        PanelRandom.Visibility = idx == 2 ? Visibility.Visible : Visibility.Collapsed;
+        RowDelimiterOpt.Visibility = idx == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void Tab0_Click(object sender, MouseButtonEventArgs e) => SwitchTab(0);
+    private void Tab1_Click(object sender, MouseButtonEventArgs e) => SwitchTab(1);
+    private void Tab2_Click(object sender, MouseButtonEventArgs e) => SwitchTab(2);
+
+    private void ChkCustomDelimiter_Changed(object sender, RoutedEventArgs e)
+    {
+        TxtDelimiter.Visibility = ChkCustomDelimiter.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void BtnExpandWidth_Click(object sender, RoutedEventArgs e)
+    {
+        _expanded = !_expanded;
+        Width = _expanded ? 680 : 500;
+    }
+
+    private void BtnToggleSequentialCol_Click(object sender, MouseButtonEventArgs e)
+    {
+        _seqSecondColEnabled = !_seqSecondColEnabled;
+        ColHdrSeq2.Width = _seqSecondColEnabled ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        TxtCol1Title.Text = _seqSecondColEnabled ? "文本 1" : "文本";
+        TxtSeqPlus.Text = _seqSecondColEnabled ? "✓" : "＋";
+        if (_seqSecondColEnabled && Width < 600) Width = 620;
+        foreach (var r in _rows) r.ShowSecond = _seqSecondColEnabled;
+    }
+
+    private void BtnClearAllRows_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var r in _rows)
+        {
+            r.Text = "";
+            r.Text2 = "";
+        }
+        ShowHint("已清空表格文本");
+    }
+
+    private void BtnPasteClipboard_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (System.Windows.Clipboard.ContainsText())
+                DistributePastedText(System.Windows.Clipboard.GetText(), startIndex: 0);
+        }
+        catch { }
+    }
+
+    private void RowTextBox_Pasting(object sender, DataObjectPastingEventArgs e)
+    {
+        if (!e.DataObject.GetDataPresent(System.Windows.DataFormats.UnicodeText)) return;
+        string raw = e.DataObject.GetData(System.Windows.DataFormats.UnicodeText) as string ?? "";
+        bool hasMultiLine = raw.Contains('\n');
+        bool hasCustomDelim = ChkCustomDelimiter.IsChecked == true && !string.IsNullOrEmpty(TxtDelimiter.Text) && raw.Contains(TxtDelimiter.Text);
+
+        if (hasMultiLine || hasCustomDelim)
+        {
+            int startIdx = 0;
+            if (sender is FrameworkElement fe && fe.DataContext is BatchRowVm vm)
+                startIdx = Math.Max(0, _rows.IndexOf(vm));
+
+            DistributePastedText(raw, startIdx);
+            e.CancelCommand();
+        }
+    }
+
+    private void DistributePastedText(string raw, int startIndex)
+    {
+        string customDelim = ChkCustomDelimiter.IsChecked == true ? TxtDelimiter.Text : "";
+        List<string> lines;
+
+        if (!raw.Contains('\n') && !string.IsNullOrEmpty(customDelim) && !_seqSecondColEnabled)
+        {
+            lines = raw.Split(customDelim, StringSplitOptions.None).ToList();
+        }
+        else
+        {
+            lines = raw.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries).ToList();
+        }
+
+        for (int i = 0; i < lines.Count && (startIndex + i) < _rows.Count; i++)
+        {
+            string line = lines[i];
+            var row = _rows[startIndex + i];
+
+            string? colSep = !string.IsNullOrEmpty(customDelim) && line.Contains(customDelim) ? customDelim
+                           : line.Contains('\t') ? "\t" : null;
+
+            if (colSep != null)
+            {
+                var parts = line.Split(colSep, 2, StringSplitOptions.None);
+                row.Text = parts[0].Trim();
+                if (parts.Length > 1)
+                {
+                    if (!_seqSecondColEnabled)
+                    {
+                        _seqSecondColEnabled = true;
+                        ColHdrSeq2.Width = new GridLength(1, GridUnitType.Star);
+                        TxtCol1Title.Text = "文本 1";
+                        TxtSeqPlus.Text = "✓";
+                        foreach (var r in _rows) r.ShowSecond = true;
+                    }
+                    row.Text2 = parts[1].Trim();
+                }
+            }
+            else
+            {
+                row.Text = line;
+            }
+        }
+        ShowHint($"已自动填充 {Math.Min(lines.Count, _rows.Count - startIndex)} 行");
+    }
+
+    private async void BtnExecuteInput_Click(object sender, RoutedEventArgs e)
+    {
+        ReloadTargetRows();
+        var targets = _getOrderedSyncedProfiles();
+        if (targets.Count == 0)
+        {
+            ShowHint("⚠️ 当前没有正在同步的环境");
+            return;
+        }
+
+        bool clearFirst = ChkOverwrite.IsChecked == true;
+        bool useDelay = ChkUseInputDelay.IsChecked == true;
+        bool autoEnter = ChkAutoEnterAfter.IsChecked == true;
+        BtnExecuteInput.IsEnabled = false;
+
+        try
+        {
+            if (_activeTab == 0)
+            {
+                // 不同文本（支持 1 列或 2 列连续 Tab 输入！）
+                await Task.WhenAll(_rows.Select(async row =>
+                {
+                    if (!string.IsNullOrEmpty(row.Text) || clearFirst)
+                        await _syncService.SendBatchTextToProfileAsync(row.Profile, row.Text, clearFirst, useDelay);
+
+                    if (_seqSecondColEnabled && !string.IsNullOrEmpty(row.Text2))
+                    {
+                        await Task.Delay(45);
+                        await _syncService.SendBatchSpecialKeyToProfileAsync(row.Profile, 0x09, "Tab", "Tab");
+                        await Task.Delay(45);
+                        await _syncService.SendBatchTextToProfileAsync(row.Profile, row.Text2, clearFirst, useDelay);
+                    }
+                }));
+                ShowHint($"✓ 已向 {_rows.Count} 个环境分别填入不同文本");
+            }
+            else if (_activeTab == 1)
+            {
+                // 相同文本
+                string text = TxtSameText.Text;
+                await Task.WhenAll(targets.Select(p => _syncService.SendBatchTextToProfileAsync(p, text, clearFirst, useDelay)));
+                ShowHint($"✓ 已向 {targets.Count} 个环境同步填入相同文本");
+            }
+            else
+            {
+                // 随机数字（最多支持小数点后 10 位，1:1 复刻 MoreLogin Screenshot 6）
+                if (!TryParseDecimalWithScale(TxtRandomMin.Text, out decimal minVal, out int scale1) ||
+                    !TryParseDecimalWithScale(TxtRandomMax.Text, out decimal maxVal, out int scale2))
+                {
+                    ShowHint("⚠️ 请输入有效的数字区间（最多支持小数点后 10 位）");
+                    return;
+                }
+                if (maxVal < minVal) (minVal, maxVal) = (maxVal, minVal);
+                int decimals = Math.Clamp(Math.Max(scale1, scale2), 0, 10);
+
+                await Task.WhenAll(targets.Select(p =>
+                {
+                    string randStr = SampleRandomDecimalString(minVal, maxVal, decimals);
+                    return _syncService.SendBatchTextToProfileAsync(p, randStr, clearFirst, useDelay);
+                }));
+                ShowHint($"✓ 已向 {targets.Count} 个环境填入 [{minVal} ~ {maxVal}] 随机数字");
+            }
+
+            if (autoEnter)
+            {
+                await Task.Delay(40);
+                await Task.WhenAll(targets.Select(p => _syncService.SendBatchSpecialKeyToProfileAsync(p, 0x0D, "Enter", "Enter")));
+            }
+
+            // Return foreground focus to Master's active Extension Popup (if open) or Master browser window so bubble doesn't auto-dismiss!
+            var master = targets.FirstOrDefault(p => p.IsMaster);
+            if (master != null && master.Hwnd != IntPtr.Zero)
+            {
+                IntPtr pop = WindowTracker.FindTopSecondaryPopupWindow(master.Pid, master.Hwnd);
+                Win32.SetForegroundWindow(pop != IntPtr.Zero ? pop : master.Hwnd);
+            }
+        }
+        finally
+        {
+            BtnExecuteInput.IsEnabled = true;
+        }
+    }
+
+    private static bool TryParseDecimalWithScale(string raw, out decimal value, out int decimals)
+    {
+        decimals = 0;
+        string s = raw.Trim();
+        if (!decimal.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+            return false;
+        int dot = s.IndexOf('.');
+        if (dot >= 0)
+            decimals = Math.Clamp(s.Length - dot - 1, 0, 10);
+        return true;
+    }
+
+    private static string SampleRandomDecimalString(decimal min, decimal max, int decimals)
+    {
+        if (max <= min) return min.ToString($"F{decimals}", CultureInfo.InvariantCulture);
+        decimal factor = 1m;
+        for (int i = 0; i < decimals; i++) factor *= 10m;
+
+        decimal minStepsDec = Math.Ceiling(min * factor);
+        decimal maxStepsDec = Math.Floor(max * factor);
+        if (maxStepsDec >= minStepsDec && maxStepsDec - minStepsDec <= long.MaxValue - 2)
+        {
+            long lo = (long)minStepsDec;
+            long hi = (long)maxStepsDec;
+            long pick = Random.Shared.NextInt64(lo, hi + 1);
+            decimal res = pick / factor;
+            return res.ToString($"F{decimals}", CultureInfo.InvariantCulture);
+        }
+
+        double u = Random.Shared.NextDouble();
+        decimal val = min + (decimal)u * (max - min);
+        return Math.Round(val, decimals).ToString($"F{decimals}", CultureInfo.InvariantCulture);
+    }
+
+    private void ShowHint(string msg)
+    {
+        TxtStatusHint.Text = msg;
+        TxtStatusHint.Visibility = Visibility.Visible;
+    }
+}

@@ -1,0 +1,1792 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using AliasModeSync.Models;
+using AliasModeSync.Native;
+using AliasModeSync.Services;
+
+namespace AliasModeSync;
+
+public sealed class SidecarWireConfig
+{
+    public bool SyncKeyboard { get; set; } = true;
+    public bool SyncMouseClick { get; set; } = true;
+    public bool SyncMouseWheel { get; set; } = true;
+    public bool SyncMouseMove { get; set; } = true;
+    public bool EnableClickDelay { get; set; }
+    public double ClickDelayMinSec { get; set; } = 0.05;
+    public double ClickDelayMaxSec { get; set; } = 0.30;
+    public string DelayRule { get; set; } = "Serial";
+    public bool EnableTypeDelay { get; set; }
+    public double TypeDelayMinSec { get; set; } = 0.02;
+    public double TypeDelayMaxSec { get; set; } = 0.10;
+    public string SortRule { get; set; } = "SerialAsc";
+    public string AutoTileOnStart { get; set; } = "Uniform";
+    public bool ShowFloatingBar { get; set; } = true;
+}
+
+public sealed class SyncRosterEntryDto
+{
+    public string ProfileId { get; set; } = "";
+    public int SerialNumber { get; set; }
+    public string DisplayNo { get; set; } = "";
+    public string Name { get; set; } = "";
+    public int Pid { get; set; }
+    public int DebugPort { get; set; }
+    public int FpMaxWidthDip { get; set; }
+    public int FpMaxHeightDip { get; set; }
+}
+
+public sealed class SyncStateSnapshotDto
+{
+    public string Status { get; set; } = "stopped";
+    public string? MasterProfileId { get; set; }
+    public List<string> SlaveProfileIds { get; set; } = new();
+    public int ActiveSlaveCount { get; set; }
+    public bool FloatingBarVisible { get; set; }
+    public SidecarWireConfig Config { get; set; } = new();
+    public string? LastError { get; set; }
+}
+
+public sealed class BatchInputEntryDto
+{
+    public string ProfileId { get; set; } = "";
+    public string Text { get; set; } = "";
+}
+
+internal sealed class SidecarResponseEnvelope
+{
+    public string Type => "response";
+    public string Id { get; init; } = "";
+    public bool Ok { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Error { get; init; }
+
+    public required SyncStateSnapshotDto State { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public object? Data { get; init; }
+}
+
+internal sealed class SidecarEventEnvelope
+{
+    public string Type => "event";
+    public required string Event { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Reason { get; init; }
+
+    public required SyncStateSnapshotDto State { get; init; }
+}
+
+/// <summary>
+/// Headless STA UI Sidecar Host for AliasMode (`--sidecar [--parent-pid &lt;pid&gt;]`).
+/// Runs WH_MOUSE_LL / WH_KEYBOARD_LL hooks, FloatingBarWindow (WS_EX_NOACTIVATE), and auxiliary dialogs
+/// cleanly on the WPF STA dispatcher while communicating over UTF-8 JSON-Lines stdin/stdout.
+/// </summary>
+public sealed class SidecarHost : ISyncBarHost, IDisposable
+{
+    private const int HOTKEY_START_PAUSE = 9101; // Ctrl + Alt + S
+    private const int HOTKEY_HIDE_BAR = 9102;    // Ctrl + Alt + H
+    private const int HOTKEY_SHOW_WINS = 9103;   // Ctrl + Alt + V
+    private static readonly IntPtr HWND_MESSAGE = new(-3);
+
+    private static readonly JsonSerializerOptions JsonOutOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+        WriteIndented = false,
+    };
+
+    private static readonly JsonSerializerOptions JsonInOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private readonly System.Windows.Application _app;
+    private readonly int _parentPid;
+    private readonly WindowTracker _tracker = new();
+    private readonly CdpController _cdp = new();
+    private readonly GlobalInputSyncService _syncService;
+    private readonly DispatcherTimer _windowMonitorTimer;
+    private readonly CancellationTokenSource _shutdownCts = new();
+    private readonly object _stdoutLock = new();
+    private readonly StreamReader _stdinReader;
+    private readonly StreamWriter _stdoutWriter;
+
+    private HwndSource? _hotkeySink;
+    private FloatingBarWindow? _floatingBar;
+    private BatchInputDialog? _batchInputDialog;
+    private ProfileItem? _master;
+    private List<ProfileItem> _slaves = new();
+    private string? _lastError;
+    private int _suppressConfigEventDepth;
+    private int _shuttingDown;
+    private int _monitorBusy;
+
+    public SyncConfig Config { get; }
+
+    public SidecarHost(System.Windows.Application app, int parentPid)
+    {
+        _app = app;
+        _parentPid = parentPid;
+
+        var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        try
+        {
+            Console.InputEncoding = utf8NoBom;
+            Console.OutputEncoding = utf8NoBom;
+        }
+        catch (IOException)
+        {
+            // Expected on WinExe without an attached console buffer when spawned with redirected pipes.
+        }
+
+        _stdinReader = new StreamReader(Console.OpenStandardInput(), utf8NoBom, detectEncodingFromByteOrderMarks: false);
+        _stdoutWriter = new StreamWriter(Console.OpenStandardOutput(), utf8NoBom)
+        {
+            NewLine = "\n",
+            AutoFlush = true,
+        };
+
+        Config = new SyncConfig
+        {
+            SyncKeyboard = true,
+            SyncMouseClick = true,
+            SyncMouseWheel = true,
+            SyncMouseMove = true,
+            EnableClickDelay = false,
+            ClickDelayMinSec = 0.05,
+            ClickDelayMaxSec = 0.30,
+            DelayRule = ClickDelayRule.Serial,
+            EnableLiveInputDelay = false,
+            InputDelayMinSec = 0.02,
+            InputDelayMaxSec = 0.10,
+            SortOrder = WindowSortOrder.BySerialAsc,
+            AutoTileOnStart = "Uniform",
+            ShowFloatingBar = true,
+        };
+        Config.PropertyChanged += OnConfigPropertyChanged;
+
+        _syncService = new GlobalInputSyncService(
+            GetMasterProfile,
+            GetOrderedActiveSlaves,
+            Config,
+            _cdp,
+            _ => { });
+
+        _windowMonitorTimer = new DispatcherTimer(DispatcherPriority.Background, _app.Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(600),
+        };
+        _windowMonitorTimer.Tick += (_, _) => ReconcileLiveWindowsTick();
+    }
+
+    public void Start()
+    {
+        RegisterMessageOnlyHotkeys();
+        WriteEvent("ready", reason: null);
+
+        if (_parentPid > 0)
+        {
+            _ = Task.Run(() => MonitorParentProcessAsync(_parentPid, _shutdownCts.Token));
+        }
+
+        _ = Task.Run(() => ReadStdinLoopAsync(_shutdownCts.Token));
+    }
+
+    private void OnConfigPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (Volatile.Read(ref _suppressConfigEventDepth) > 0 || Volatile.Read(ref _shuttingDown) != 0)
+            return;
+
+        _app.Dispatcher.BeginInvoke(() =>
+        {
+            if (Volatile.Read(ref _shuttingDown) != 0) return;
+            _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
+            WriteEvent("stateChanged", "floatingBarConfigChanged");
+        });
+    }
+
+    private void RegisterMessageOnlyHotkeys()
+    {
+        try
+        {
+            var parameters = new HwndSourceParameters("AliasModeSyncSidecarHotkeySink")
+            {
+                Width = 0,
+                Height = 0,
+                WindowStyle = 0,
+                ParentWindow = HWND_MESSAGE,
+            };
+            _hotkeySink = new HwndSource(parameters);
+            _hotkeySink.AddHook(HotkeyWndProc);
+
+            IntPtr hwnd = _hotkeySink.Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                uint mods = Win32.MOD_CONTROL | Win32.MOD_ALT | Win32.MOD_NOREPEAT;
+                Win32.RegisterHotKey(hwnd, HOTKEY_START_PAUSE, mods, 0x53); // Ctrl+Alt+S
+                Win32.RegisterHotKey(hwnd, HOTKEY_HIDE_BAR, mods, 0x48);    // Ctrl+Alt+H
+                Win32.RegisterHotKey(hwnd, HOTKEY_SHOW_WINS, mods, 0x56);   // Ctrl+Alt+V
+            }
+        }
+        catch { }
+    }
+
+    private void UnregisterMessageOnlyHotkeys()
+    {
+        try
+        {
+            if (_hotkeySink != null)
+            {
+                IntPtr hwnd = _hotkeySink.Handle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    Win32.UnregisterHotKey(hwnd, HOTKEY_START_PAUSE);
+                    Win32.UnregisterHotKey(hwnd, HOTKEY_HIDE_BAR);
+                    Win32.UnregisterHotKey(hwnd, HOTKEY_SHOW_WINS);
+                }
+                _hotkeySink.RemoveHook(HotkeyWndProc);
+                _hotkeySink.Dispose();
+                _hotkeySink = null;
+            }
+        }
+        catch { }
+    }
+
+    private IntPtr HotkeyWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == Win32.WM_HOTKEY && Volatile.Read(ref _shuttingDown) == 0)
+        {
+            int id = wParam.ToInt32();
+            if (id == HOTKEY_START_PAUSE)
+            {
+                if (_syncService.IsSyncing)
+                {
+                    _syncService.PauseResumeSync();
+                    _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
+                    WriteEvent("stateChanged", _syncService.IsPaused ? "hotkeyPaused" : "hotkeyResumed");
+                }
+                handled = true;
+            }
+            else if (id == HOTKEY_HIDE_BAR)
+            {
+                bool nextVis = !IsFloatingBarVisible();
+                SetFloatingBarVisibleCore(nextVis, updateConfigPref: true);
+                WriteEvent("stateChanged", "hotkeyFloatingBar");
+                handled = true;
+            }
+            else if (id == HOTKEY_SHOW_WINS)
+            {
+                var synced = GetOrderedSyncedProfiles();
+                if (synced.Count > 0)
+                {
+                    LayoutEngine.BringAllToFront(synced, FloatingBarHwnd);
+                    WriteEvent("stateChanged", "hotkeyBringToFront");
+                }
+                handled = true;
+            }
+        }
+        return IntPtr.Zero;
+    }
+
+    private async Task MonitorParentProcessAsync(int parentPid, CancellationToken ct)
+    {
+        try
+        {
+            Process? proc = null;
+            try
+            {
+                proc = Process.GetProcessById(parentPid);
+            }
+            catch (ArgumentException)
+            {
+                await InitiateShutdownAsync(writeResponseId: null);
+                return;
+            }
+
+            using (proc)
+            {
+                try
+                {
+                    await proc.WaitForExitAsync(ct);
+                    if (!ct.IsCancellationRequested)
+                        await InitiateShutdownAsync(writeResponseId: null);
+                    return;
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch
+                {
+                    // Fallback polling if process wait handle is restricted
+                }
+            }
+
+            while (!ct.IsCancellationRequested)
+            {
+                if (!Win32.IsProcessAlive((uint)parentPid))
+                {
+                    await InitiateShutdownAsync(writeResponseId: null);
+                    return;
+                }
+                await Task.Delay(500, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            if (!ct.IsCancellationRequested)
+                await InitiateShutdownAsync(writeResponseId: null);
+        }
+    }
+
+    private async Task ReadStdinLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                string? line = await _stdinReader.ReadLineAsync();
+                if (line == null)
+                {
+                    await InitiateShutdownAsync(writeResponseId: null);
+                    return;
+                }
+
+                if (string.IsNullOrWhiteSpace(line))
+                    continue;
+
+                await ProcessRequestLineAsync(line);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            if (!ct.IsCancellationRequested)
+                await InitiateShutdownAsync(writeResponseId: null);
+        }
+    }
+
+    private async Task ProcessRequestLineAsync(string rawLine)
+    {
+        string reqId = "";
+        string cmd = "";
+        JsonElement paramsEl = default;
+        bool hasParams = false;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(rawLine);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                await WriteErrorFromDispatcherAsync("", "Request root must be a JSON object.");
+                return;
+            }
+
+            if (root.TryGetProperty("id", out var idProp))
+            {
+                reqId = idProp.ValueKind == JsonValueKind.String
+                    ? (idProp.GetString() ?? "")
+                    : idProp.GetRawText();
+            }
+
+            if (root.TryGetProperty("cmd", out var cmdProp) && cmdProp.ValueKind == JsonValueKind.String)
+            {
+                cmd = cmdProp.GetString() ?? "";
+            }
+
+            if (root.TryGetProperty("params", out var pProp) && pProp.ValueKind == JsonValueKind.Object)
+            {
+                paramsEl = pProp.Clone();
+                hasParams = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            await WriteErrorFromDispatcherAsync(reqId, $"Invalid JSON request: {ex.Message}");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(cmd))
+        {
+            await WriteErrorFromDispatcherAsync(reqId, "Missing 'cmd' field in request.");
+            return;
+        }
+
+        if (string.Equals(cmd, "shutdown", StringComparison.OrdinalIgnoreCase))
+        {
+            await InitiateShutdownAsync(writeResponseId: reqId);
+            return;
+        }
+
+        try
+        {
+            var op = await _app.Dispatcher.InvokeAsync(() => DispatchCommandOnStaAsync(reqId, cmd, hasParams ? paramsEl : null));
+            await op;
+        }
+        catch (Exception ex)
+        {
+            await WriteErrorFromDispatcherAsync(reqId, ex.Message);
+        }
+    }
+
+    private async Task WriteErrorFromDispatcherAsync(string reqId, string errorMsg)
+    {
+        try
+        {
+            var snap = await _app.Dispatcher.InvokeAsync(BuildStateSnapshot);
+            WriteJsonLine(new SidecarResponseEnvelope
+            {
+                Id = reqId,
+                Ok = false,
+                Error = errorMsg,
+                State = snap,
+            });
+        }
+        catch { }
+    }
+
+    private async Task DispatchCommandOnStaAsync(string id, string cmd, JsonElement? paramsEl)
+    {
+        try
+        {
+            switch (cmd)
+            {
+                case "status":
+                {
+                    ReconcileSyncedWindowsSilent();
+                    WriteOkResponse(id);
+                    return;
+                }
+
+                case "start":
+                {
+                    await HandleStartCommandAsync(id, paramsEl);
+                    return;
+                }
+
+                case "updateRoster":
+                {
+                    await HandleUpdateRosterCommandAsync(id, paramsEl);
+                    return;
+                }
+
+                case "pause":
+                {
+                    if (!_syncService.IsSyncing)
+                    {
+                        FailCommand(id, "Synchronizer is not currently running.");
+                        return;
+                    }
+                    if (!_syncService.IsPaused)
+                        _syncService.PauseResumeSync();
+
+                    _lastError = null;
+                    _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
+                    WriteOkResponse(id);
+                    return;
+                }
+
+                case "resume":
+                {
+                    if (!_syncService.IsSyncing)
+                    {
+                        FailCommand(id, "Synchronizer is not currently paused or running.");
+                        return;
+                    }
+                    if (_syncService.IsPaused)
+                        _syncService.PauseResumeSync();
+
+                    _lastError = null;
+                    _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
+                    WriteOkResponse(id);
+                    return;
+                }
+
+                case "stop":
+                {
+                    StopSyncCore();
+                    _lastError = null;
+                    WriteOkResponse(id);
+                    return;
+                }
+
+                case "updateConfig":
+                {
+                    HandleUpdateConfigCommand(id, paramsEl);
+                    return;
+                }
+
+                case "layout":
+                {
+                    await HandleLayoutCommandAsync(id, paramsEl);
+                    return;
+                }
+
+                case "batchInput":
+                {
+                    await HandleBatchInputCommandAsync(id, paramsEl);
+                    return;
+                }
+
+                case "tabs":
+                {
+                    await HandleTabsCommandAsync(id, paramsEl);
+                    return;
+                }
+
+                case "floatingBar":
+                {
+                    HandleFloatingBarCommand(id, paramsEl);
+                    return;
+                }
+
+                default:
+                {
+                    WriteJsonLine(new SidecarResponseEnvelope
+                    {
+                        Id = id,
+                        Ok = false,
+                        Error = $"Unknown command: '{cmd}'.",
+                        State = BuildStateSnapshot(),
+                    });
+                    return;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            FailCommand(id, ex.Message);
+        }
+    }
+
+    // ==================== COMMAND IMPLEMENTATIONS ====================
+
+    private async Task HandleStartCommandAsync(string id, JsonElement? paramsEl)
+    {
+        if (paramsEl is not { ValueKind: JsonValueKind.Object } pObj)
+        {
+            FailCommand(id, "Missing params object for 'start'.");
+            return;
+        }
+
+        if (!TryGetPropertyCaseInsensitive(pObj, "master", out var masterEl) || masterEl.ValueKind != JsonValueKind.Object)
+        {
+            FailCommand(id, "Missing valid 'master' roster entry.");
+            return;
+        }
+
+        if (!TryGetPropertyCaseInsensitive(pObj, "slaves", out var slavesEl) || slavesEl.ValueKind != JsonValueKind.Array)
+        {
+            FailCommand(id, "Missing valid 'slaves' roster array.");
+            return;
+        }
+
+        var masterEntry = JsonSerializer.Deserialize<SyncRosterEntryDto>(masterEl.GetRawText(), JsonInOptions);
+        var slaveEntries = JsonSerializer.Deserialize<List<SyncRosterEntryDto>>(slavesEl.GetRawText(), JsonInOptions) ?? new();
+
+        if (masterEntry == null || string.IsNullOrWhiteSpace(masterEntry.ProfileId))
+        {
+            FailCommand(id, "Master profileId is required.");
+            return;
+        }
+
+        slaveEntries = slaveEntries
+            .Where(s => !string.IsNullOrWhiteSpace(s.ProfileId) && !string.Equals(s.ProfileId, masterEntry.ProfileId, StringComparison.Ordinal))
+            .ToList();
+
+        if (slaveEntries.Count == 0)
+        {
+            FailCommand(id, "At least one slave browser profile is required to start synchronization.");
+            return;
+        }
+
+        if (TryGetPropertyCaseInsensitive(pObj, "config", out var cfgEl) && cfgEl.ValueKind == JsonValueKind.Object)
+        {
+            MergePartialConfig(cfgEl);
+        }
+
+        var masterItem = await BindProfileAsync(masterEntry, isMaster: true, maxWaitMs: 1500);
+        if (masterItem == null || !masterItem.IsRunning || masterItem.Hwnd == IntPtr.Zero)
+        {
+            FailCommand(id, $"Could not resolve live browser window for master profile '{masterEntry.ProfileId}' (PID {masterEntry.Pid}).");
+            return;
+        }
+
+        var boundSlaves = await Task.WhenAll(slaveEntries.Select(s => BindProfileAsync(s, isMaster: false, maxWaitMs: 1500)));
+        var liveSlaves = boundSlaves.Where(s => s != null && s.IsRunning && s.Hwnd != IntPtr.Zero).Cast<ProfileItem>().ToList();
+        if (liveSlaves.Count == 0)
+        {
+            FailCommand(id, "Could not resolve any live slave browser windows.");
+            return;
+        }
+
+        _master = masterItem;
+        _slaves = liveSlaves;
+
+        var synced = GetOrderedSyncedProfiles();
+        foreach (var item in synced)
+        {
+            item.RenderHwnd = WindowTracker.FindLargestRenderWidgetForProcess(item.Pid);
+        }
+
+        SetFloatingBarVisibleCore(Config.ShowFloatingBar, updateConfigPref: false);
+        IntPtr barHwnd = FloatingBarHwnd;
+
+        ApplyAutoTileMode(Config.AutoTileOnStart, synced, barHwnd);
+
+        _cdp.PruneClosedPorts(synced.Select(p => p.DebugPort).Where(port => port > 0));
+
+        if (!_syncService.StartSync())
+        {
+            SetFloatingBarVisibleCore(false, updateConfigPref: false);
+            _master = null;
+            _slaves.Clear();
+            FailCommand(id, "Failed to install global Windows low-level keyboard/mouse hooks.");
+            return;
+        }
+
+        _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
+        _floatingBar?.RefreshStatus(synced.Count, _syncService.IsPaused);
+        _windowMonitorTimer.Start();
+        _lastError = null;
+        WriteOkResponse(id);
+    }
+
+    private async Task HandleUpdateRosterCommandAsync(string id, JsonElement? paramsEl)
+    {
+        if (paramsEl is not { ValueKind: JsonValueKind.Object } pObj)
+        {
+            FailCommand(id, "Missing params object for 'updateRoster'.");
+            return;
+        }
+
+        SyncRosterEntryDto? masterEntry = null;
+        if (TryGetPropertyCaseInsensitive(pObj, "master", out var masterEl) && masterEl.ValueKind == JsonValueKind.Object)
+        {
+            masterEntry = JsonSerializer.Deserialize<SyncRosterEntryDto>(masterEl.GetRawText(), JsonInOptions);
+        }
+
+        var slaveEntries = new List<SyncRosterEntryDto>();
+        if (TryGetPropertyCaseInsensitive(pObj, "slaves", out var slavesEl) && slavesEl.ValueKind == JsonValueKind.Array)
+        {
+            slaveEntries = JsonSerializer.Deserialize<List<SyncRosterEntryDto>>(slavesEl.GetRawText(), JsonInOptions) ?? new();
+        }
+
+        if (masterEntry == null || string.IsNullOrWhiteSpace(masterEntry.ProfileId) || slaveEntries.Count == 0)
+        {
+            StopSyncCore();
+            _lastError = null;
+            WriteOkResponse(id);
+            return;
+        }
+
+        slaveEntries = slaveEntries
+            .Where(s => !string.IsNullOrWhiteSpace(s.ProfileId) && !string.Equals(s.ProfileId, masterEntry.ProfileId, StringComparison.Ordinal))
+            .ToList();
+
+        if (slaveEntries.Count == 0)
+        {
+            StopSyncCore();
+            _lastError = null;
+            WriteOkResponse(id);
+            return;
+        }
+
+        var masterItem = await BindProfileAsync(masterEntry, isMaster: true, maxWaitMs: 600);
+        var boundSlaves = await Task.WhenAll(slaveEntries.Select(s => BindProfileAsync(s, isMaster: false, maxWaitMs: 600)));
+        var liveSlaves = boundSlaves.Where(s => s != null && s.IsRunning && s.Hwnd != IntPtr.Zero).Cast<ProfileItem>().ToList();
+
+        if (masterItem == null || !masterItem.IsRunning || liveSlaves.Count == 0)
+        {
+            StopSyncCore();
+            _lastError = null;
+            WriteOkResponse(id);
+            return;
+        }
+
+        _master = masterItem;
+        _slaves = liveSlaves;
+
+        var synced = GetOrderedSyncedProfiles();
+        _cdp.PruneClosedPorts(synced.Select(p => p.DebugPort).Where(port => port > 0));
+
+        if (_syncService.IsSyncing && !_syncService.IsPaused)
+        {
+            _syncService.AttachMasterImeIfPossible();
+            _syncService.WarmUpAllConnections();
+        }
+
+        _floatingBar?.RefreshStatus(synced.Count, _syncService.IsPaused);
+        _batchInputDialog?.ReloadTargetRows();
+        _lastError = null;
+        WriteOkResponse(id);
+    }
+
+    private void HandleUpdateConfigCommand(string id, JsonElement? paramsEl)
+    {
+        if (paramsEl is not { ValueKind: JsonValueKind.Object } pObj)
+        {
+            FailCommand(id, "Missing params object for 'updateConfig'.");
+            return;
+        }
+
+        JsonElement cfgEl = pObj;
+        if (TryGetPropertyCaseInsensitive(pObj, "config", out var nestedCfg) && nestedCfg.ValueKind == JsonValueKind.Object)
+        {
+            cfgEl = nestedCfg;
+        }
+
+        bool hadShowBar = TryGetPropertyCaseInsensitive(cfgEl, "showFloatingBar", out _);
+        MergePartialConfig(cfgEl);
+
+        if (hadShowBar && _syncService.IsSyncing)
+        {
+            SetFloatingBarVisibleCore(Config.ShowFloatingBar, updateConfigPref: false);
+        }
+
+        _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
+        _lastError = null;
+        WriteOkResponse(id);
+    }
+
+    private async Task HandleLayoutCommandAsync(string id, JsonElement? paramsEl)
+    {
+        if (paramsEl is not { ValueKind: JsonValueKind.Object } pObj)
+        {
+            FailCommand(id, "Missing params object for 'layout'.");
+            return;
+        }
+
+        string mode = GetStringProp(pObj, "mode") ?? "Uniform";
+        string? masterProfileId = GetStringProp(pObj, "masterProfileId");
+        int? rows = GetIntProp(pObj, "rows");
+        int? cols = GetIntProp(pObj, "cols");
+        int? startX = GetIntProp(pObj, "startX");
+        int? startY = GetIntProp(pObj, "startY");
+        int? gapX = GetIntProp(pObj, "gapX");
+        int? gapY = GetIntProp(pObj, "gapY");
+
+        List<ProfileItem> items = await ResolveTargetItemsAsync(pObj, masterProfileId, maxWaitMs: 1200);
+        if (items.Count == 0)
+        {
+            FailCommand(id, "No live browser windows found to arrange.");
+            return;
+        }
+
+        EnsureOneMasterMarked(items, masterProfileId ?? _master?.ProfileId);
+        IntPtr barHwnd = FloatingBarHwnd;
+
+        switch (mode.Trim().ToLowerInvariant())
+        {
+            case "uniform":
+                LayoutEngine.TileUniform(items, Config, floatingBarHwnd: barHwnd);
+                break;
+
+            case "cascade":
+                LayoutEngine.CascadeStack(items, Config, floatingBarHwnd: barHwnd);
+                break;
+
+            case "masterleft":
+                LayoutEngine.TileMasterLeftSlavesRight(items, Config, gapPx: Math.Max(0, gapX ?? 0), floatingBarHwnd: barHwnd);
+                break;
+
+            case "custom":
+                LayoutEngine.TileUniform(
+                    items,
+                    Config,
+                    customRows: Math.Max(0, rows ?? 0),
+                    customCols: Math.Max(0, cols ?? 0),
+                    gapPx: Math.Max(0, gapX ?? 0),
+                    startXOverride: startX ?? -1,
+                    startYOverride: startY ?? -1,
+                    floatingBarHwnd: barHwnd,
+                    gapYPx: gapY.HasValue ? Math.Max(0, gapY.Value) : -1);
+                break;
+
+            case "unifysize":
+                LayoutEngine.UnifySizeToMaster(items, floatingBarHwnd: barHwnd);
+                break;
+
+            case "bringalltofront":
+                LayoutEngine.BringAllToFront(items, barHwnd);
+                break;
+
+            default:
+                FailCommand(id, $"Unsupported layout mode: '{mode}'.");
+                return;
+        }
+
+        _cdp.InvalidateAllMetrics(items.Select(p => (p.DebugPort, p.Hwnd)));
+        _lastError = null;
+        WriteOkResponse(id);
+    }
+
+    private async Task HandleBatchInputCommandAsync(string id, JsonElement? paramsEl)
+    {
+        if (paramsEl is not { ValueKind: JsonValueKind.Object } pObj)
+        {
+            FailCommand(id, "Missing params object for 'batchInput'.");
+            return;
+        }
+
+        string mode = GetStringProp(pObj, "mode") ?? "Same";
+        bool clearFirst = GetBoolProp(pObj, "clearFirst") ?? false;
+        bool pressEnter = GetBoolProp(pObj, "pressEnter") ?? false;
+        bool useDelay = Config.EnableLiveInputDelay;
+
+        List<ProfileItem> targets = await ResolveTargetItemsAsync(pObj, _master?.ProfileId, maxWaitMs: 1000);
+        targets = LayoutEngine.OrderForLayout(targets, Config);
+        if (targets.Count == 0)
+        {
+            FailCommand(id, "No running browser windows available for batch input.");
+            return;
+        }
+
+        // Ensure active page tab connection + focus emulation + fallback input focus if activeElement is body
+        if (!(_syncService.IsOmniboxFocused || _syncService.IsSidePanelFocused || _syncService.IsExtensionPopupActive))
+        {
+            await Task.WhenAll(targets.Select(t => _cdp.PrepareBatchInputTargetAsync(t.DebugPort, t.Hwnd)));
+        }
+
+        switch (mode.Trim().ToLowerInvariant())
+        {
+            case "sequential":
+            {
+                var entries = new List<BatchInputEntryDto>();
+                if (TryGetPropertyCaseInsensitive(pObj, "entries", out var entriesEl) && entriesEl.ValueKind == JsonValueKind.Array)
+                {
+                    entries = JsonSerializer.Deserialize<List<BatchInputEntryDto>>(entriesEl.GetRawText(), JsonInOptions) ?? new();
+                }
+
+                var byProfileId = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var e in entries)
+                {
+                    if (!string.IsNullOrWhiteSpace(e.ProfileId))
+                        byProfileId[e.ProfileId] = e.Text ?? "";
+                }
+
+                var tasks = new List<Task>(targets.Count);
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    var target = targets[i];
+                    string? text = null;
+                    if (byProfileId.TryGetValue(target.ProfileId, out var matchedText))
+                    {
+                        text = matchedText;
+                    }
+                    else if (i < entries.Count && string.IsNullOrWhiteSpace(entries[i].ProfileId))
+                    {
+                        text = entries[i].Text ?? "";
+                    }
+
+                    if (text != null && (!string.IsNullOrEmpty(text) || clearFirst))
+                    {
+                        tasks.Add(SendBatchTextWithTabsAsync(target, text, clearFirst, useDelay));
+                    }
+                }
+                await Task.WhenAll(tasks);
+                break;
+            }
+
+            case "same":
+            {
+                string sameText = GetStringProp(pObj, "sameText") ?? "";
+                await Task.WhenAll(targets.Select(t => SendBatchTextWithTabsAsync(t, sameText, clearFirst, useDelay)));
+                break;
+            }
+
+            case "randomnumber":
+            {
+                double rMin = GetDoubleProp(pObj, "randomMin") ?? 0.0;
+                double rMax = GetDoubleProp(pObj, "randomMax") ?? 1.0;
+                int decimals = Math.Clamp(GetIntProp(pObj, "randomDecimals") ?? 2, 0, 10);
+                decimal minDec = (decimal)Math.Min(rMin, rMax);
+                decimal maxDec = (decimal)Math.Max(rMin, rMax);
+
+                await Task.WhenAll(targets.Select(t =>
+                {
+                    string randText = SampleRandomDecimalString(minDec, maxDec, decimals);
+                    return _syncService.SendBatchTextToProfileAsync(t, randText, clearFirst, useDelay);
+                }));
+                break;
+            }
+
+            default:
+                FailCommand(id, $"Unsupported batchInput mode: '{mode}'.");
+                return;
+        }
+
+        if (pressEnter)
+        {
+            await Task.Delay(40);
+            await Task.WhenAll(targets.Select(t => _syncService.SendBatchSpecialKeyToProfileAsync(t, 0x0D, "Enter", "Enter")));
+        }
+
+        _lastError = null;
+        WriteOkResponse(id);
+    }
+
+    private async Task SendBatchTextWithTabsAsync(ProfileItem target, string text, bool clearFirst, bool useDelay)
+    {
+        if (!text.Contains('\t'))
+        {
+            await _syncService.SendBatchTextToProfileAsync(target, text, clearFirst, useDelay);
+            return;
+        }
+
+        string[] segments = text.Split('\t');
+        for (int i = 0; i < segments.Length; i++)
+        {
+            if (i > 0)
+            {
+                await Task.Delay(45);
+                await _syncService.SendBatchSpecialKeyToProfileAsync(target, 0x09, "Tab", "Tab");
+                await Task.Delay(45);
+            }
+            if (!string.IsNullOrEmpty(segments[i]) || clearFirst)
+            {
+                await _syncService.SendBatchTextToProfileAsync(target, segments[i], clearFirst, useDelay);
+            }
+        }
+    }
+
+    private async Task HandleTabsCommandAsync(string id, JsonElement? paramsEl)
+    {
+        if (paramsEl is not { ValueKind: JsonValueKind.Object } pObj)
+        {
+            FailCommand(id, "Missing params object for 'tabs'.");
+            return;
+        }
+
+        string action = GetStringProp(pObj, "action") ?? "";
+        if (string.IsNullOrWhiteSpace(action))
+        {
+            FailCommand(id, "Missing 'action' for 'tabs'.");
+            return;
+        }
+
+        ProfileItem? masterItem = _master;
+        if (TryGetPropertyCaseInsensitive(pObj, "master", out var masterEl) && masterEl.ValueKind == JsonValueKind.Object)
+        {
+            var dto = JsonSerializer.Deserialize<SyncRosterEntryDto>(masterEl.GetRawText(), JsonInOptions);
+            if (dto != null && !string.IsNullOrWhiteSpace(dto.ProfileId))
+                masterItem = await BindProfileAsync(dto, isMaster: true, maxWaitMs: 1000);
+        }
+
+        List<ProfileItem> targets = await ResolveTargetItemsAsync(pObj, masterItem?.ProfileId, maxWaitMs: 1000);
+        targets = LayoutEngine.OrderForLayout(targets, Config);
+
+        switch (action.Trim().ToLowerInvariant())
+        {
+            case "unifytomaster":
+            {
+                masterItem ??= targets.FirstOrDefault(t => t.IsMaster) ?? targets.FirstOrDefault();
+                if (masterItem == null || masterItem.DebugPort <= 0)
+                {
+                    FailCommand(id, "Master browser profile is required for UnifyToMaster.");
+                    return;
+                }
+                var slaves = targets
+                    .Where(t => t.DebugPort > 0 && t.DebugPort != masterItem.DebugPort && !string.Equals(t.ProfileId, masterItem.ProfileId, StringComparison.Ordinal))
+                    .ToList();
+                await _cdp.UnifyTabsToMasterAsync(masterItem.DebugPort, masterItem.Hwnd, slaves.Select(s => (s.DebugPort, s.Hwnd)));
+                break;
+            }
+
+            case "closeother":
+            {
+                if (targets.Count == 0) { FailCommand(id, "No target windows for CloseOther."); return; }
+                await Task.WhenAll(targets.Select(t => _cdp.CloseOtherTabsAsync(t.DebugPort, t.Hwnd)));
+                break;
+            }
+
+            case "closecurrent":
+            {
+                if (targets.Count == 0) { FailCommand(id, "No target windows for CloseCurrent."); return; }
+                await Task.WhenAll(targets.Select(t => _cdp.CloseCurrentTabAsync(t.DebugPort, t.Hwnd)));
+                break;
+            }
+
+            case "closeblank":
+            {
+                if (targets.Count == 0) { FailCommand(id, "No target windows for CloseBlank."); return; }
+                await Task.WhenAll(targets.Select(t => _cdp.CloseBlankTabsAsync(t.DebugPort)));
+                break;
+            }
+
+            case "opensameurl":
+            {
+                if (targets.Count == 0) { FailCommand(id, "No target windows for OpenSameUrl."); return; }
+                string? url = GetStringProp(pObj, "url");
+                var urls = GetStringListProp(pObj, "urls");
+                if (!string.IsNullOrWhiteSpace(url))
+                {
+                    string cleanUrl = url.Trim();
+                    await Task.WhenAll(targets.Select(t => _cdp.OpenUrlAsync(t.DebugPort, cleanUrl, inNewTab: true, t.Hwnd)));
+                    await Task.WhenAll(targets.Select(t => _cdp.WaitForTabReadyAfterOpenAsync(t.DebugPort)));
+                }
+                else if (urls.Count > 0)
+                {
+                    foreach (string u in urls.Where(x => !string.IsNullOrWhiteSpace(x)))
+                    {
+                        await Task.WhenAll(targets.Select(t => _cdp.OpenUrlAsync(t.DebugPort, u.Trim(), inNewTab: true, t.Hwnd)));
+                    }
+                    await Task.WhenAll(targets.Select(t => _cdp.WaitForTabReadyAfterOpenAsync(t.DebugPort)));
+                }
+                else
+                {
+                    FailCommand(id, "URL is required for OpenSameUrl.");
+                    return;
+                }
+                break;
+            }
+
+            case "opendifferenturls":
+            {
+                if (targets.Count == 0) { FailCommand(id, "No target windows for OpenDifferentUrls."); return; }
+                var urls = GetStringListProp(pObj, "urls").Where(u => !string.IsNullOrWhiteSpace(u)).Select(u => u.Trim()).ToList();
+                if (urls.Count == 0)
+                {
+                    FailCommand(id, "Non-empty 'urls' array is required for OpenDifferentUrls.");
+                    return;
+                }
+                int count = Math.Min(targets.Count, urls.Count);
+                var openTasks = new List<Task>(count);
+                var waitPorts = new List<int>(count);
+                for (int i = 0; i < count; i++)
+                {
+                    openTasks.Add(_cdp.OpenUrlAsync(targets[i].DebugPort, urls[i], inNewTab: true, targets[i].Hwnd));
+                    waitPorts.Add(targets[i].DebugPort);
+                }
+                await Task.WhenAll(openTasks);
+                await Task.WhenAll(waitPorts.Select(port => _cdp.WaitForTabReadyAfterOpenAsync(port)));
+                break;
+            }
+
+            default:
+                FailCommand(id, $"Unsupported tabs action: '{action}'.");
+                return;
+        }
+
+        _lastError = null;
+        WriteOkResponse(id);
+    }
+
+    private void HandleFloatingBarCommand(string id, JsonElement? paramsEl)
+    {
+        if (paramsEl is not { ValueKind: JsonValueKind.Object } pObj || GetBoolProp(pObj, "visible") is not { } vis)
+        {
+            FailCommand(id, "Missing boolean 'visible' field for 'floatingBar'.");
+            return;
+        }
+
+        SetFloatingBarVisibleCore(vis, updateConfigPref: true);
+        _lastError = null;
+        WriteOkResponse(id);
+    }
+
+    // ==================== ROSTER & LIVE WINDOW RECONCILIATION ====================
+
+    private async Task<ProfileItem?> BindProfileAsync(SyncRosterEntryDto entry, bool isMaster, int maxWaitMs)
+    {
+        if (string.IsNullOrWhiteSpace(entry.ProfileId))
+            return null;
+
+        uint pid = entry.Pid > 0 ? (uint)entry.Pid : 0u;
+        var win = await _tracker.ResolveRosterWindowWithRetryAsync(
+            entry.ProfileId,
+            pid,
+            entry.DebugPort,
+            entry.FpMaxWidthDip,
+            entry.FpMaxHeightDip,
+            maxWaitMs);
+
+        if (win == null && entry.DebugPort <= 0)
+            return null;
+
+        return new ProfileItem
+        {
+            ProfileId = entry.ProfileId,
+            SerialNumber = entry.SerialNumber,
+            DisplayNo = entry.DisplayNo ?? "",
+            Name = string.IsNullOrWhiteSpace(entry.Name) ? entry.ProfileId : entry.Name,
+            IsRunning = win != null && win.MainHwnd != IntPtr.Zero && Win32.IsWindow(win.MainHwnd),
+            IsMaster = isMaster,
+            IsSelected = true,
+            IsSynced = true,
+            Pid = win?.Pid ?? pid,
+            DebugPort = win != null && win.DebugPort > 0 ? win.DebugPort : entry.DebugPort,
+            Hwnd = win?.MainHwnd ?? IntPtr.Zero,
+            RenderHwnd = win?.RenderHwnd ?? IntPtr.Zero,
+            PopupHwnd = win?.PopupHwnd ?? IntPtr.Zero,
+            WindowTitle = win?.Title ?? "",
+            LaunchSequence = win?.FirstSeenSequence ?? 0,
+            MaxFpWidthPx = win != null && win.MaxFpWidthDip > 0 ? win.MaxFpWidthDip : entry.FpMaxWidthDip,
+            MaxFpHeightPx = win != null && win.MaxFpHeightDip > 0 ? win.MaxFpHeightDip : entry.FpMaxHeightDip,
+        };
+    }
+
+    private async Task<List<ProfileItem>> ResolveTargetItemsAsync(JsonElement pObj, string? masterProfileId, int maxWaitMs)
+    {
+        if (TryGetPropertyCaseInsensitive(pObj, "targets", out var targetsEl) && targetsEl.ValueKind == JsonValueKind.Array)
+        {
+            var entries = JsonSerializer.Deserialize<List<SyncRosterEntryDto>>(targetsEl.GetRawText(), JsonInOptions) ?? new();
+            if (entries.Count > 0)
+            {
+                var bound = await Task.WhenAll(entries.Select(e =>
+                    BindProfileAsync(e, isMaster: !string.IsNullOrEmpty(masterProfileId) && string.Equals(e.ProfileId, masterProfileId, StringComparison.Ordinal), maxWaitMs)));
+                return bound.Where(b => b != null && b.IsRunning && b.Hwnd != IntPtr.Zero).Cast<ProfileItem>().ToList();
+            }
+        }
+
+        ReconcileSyncedWindowsSilent();
+        return GetOrderedSyncedProfiles().ToList();
+    }
+
+    private static void EnsureOneMasterMarked(List<ProfileItem> items, string? preferredMasterId)
+    {
+        if (items.Count == 0) return;
+        ProfileItem? chosen = !string.IsNullOrEmpty(preferredMasterId)
+            ? items.FirstOrDefault(p => string.Equals(p.ProfileId, preferredMasterId, StringComparison.Ordinal))
+            : null;
+        chosen ??= items.FirstOrDefault(p => p.IsMaster) ?? items[0];
+
+        foreach (var item in items)
+            item.IsMaster = ReferenceEquals(item, chosen);
+    }
+
+    private void ReconcileLiveWindowsTick()
+    {
+        if (Volatile.Read(ref _shuttingDown) != 0 || !_syncService.IsSyncing)
+            return;
+
+        if (Interlocked.Exchange(ref _monitorBusy, 1) == 1)
+            return;
+
+        try
+        {
+            int prevSlaves = _slaves.Count(s => s.IsRunning);
+            bool masterAlive = RefreshProfileWindowLive(_master);
+
+            foreach (var s in _slaves)
+                RefreshProfileWindowLive(s);
+
+            _slaves = _slaves.Where(s => s.IsRunning).ToList();
+
+            if (!masterAlive || _slaves.Count == 0)
+            {
+                StopSyncCore();
+                WriteEvent("stateChanged", "windowsClosed");
+                return;
+            }
+
+            if (_slaves.Count != prevSlaves)
+            {
+                var synced = GetOrderedSyncedProfiles();
+                _cdp.PruneClosedPorts(synced.Select(p => p.DebugPort).Where(port => port > 0));
+                _floatingBar?.RefreshStatus(synced.Count, _syncService.IsPaused);
+                _batchInputDialog?.ReloadTargetRows();
+                WriteEvent("stateChanged", "slaveWindowClosed");
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _monitorBusy, 0);
+        }
+    }
+
+    private void ReconcileSyncedWindowsSilent()
+    {
+        if (!_syncService.IsSyncing)
+            return;
+
+        bool masterAlive = RefreshProfileWindowLive(_master);
+        foreach (var s in _slaves)
+            RefreshProfileWindowLive(s);
+        _slaves = _slaves.Where(s => s.IsRunning).ToList();
+
+        if (!masterAlive || _slaves.Count == 0)
+            StopSyncCore();
+    }
+
+    private bool RefreshProfileWindowLive(ProfileItem? item)
+    {
+        if (item == null) return false;
+        if (item.Hwnd != IntPtr.Zero && Win32.IsWindow(item.Hwnd) && (Win32.IsWindowVisible(item.Hwnd) || Win32.IsIconic(item.Hwnd)))
+        {
+            item.IsRunning = true;
+            return true;
+        }
+
+        var reResolved = _tracker.ResolveRosterWindow(item.ProfileId, item.Pid, item.DebugPort, item.MaxFpWidthPx, item.MaxFpHeightPx);
+        if (reResolved != null && reResolved.MainHwnd != IntPtr.Zero && Win32.IsWindow(reResolved.MainHwnd))
+        {
+            item.Pid = reResolved.Pid;
+            item.Hwnd = reResolved.MainHwnd;
+            item.RenderHwnd = reResolved.RenderHwnd;
+            item.PopupHwnd = reResolved.PopupHwnd;
+            item.IsRunning = true;
+            return true;
+        }
+
+        item.IsRunning = false;
+        item.Hwnd = IntPtr.Zero;
+        item.RenderHwnd = IntPtr.Zero;
+        item.PopupHwnd = IntPtr.Zero;
+        return false;
+    }
+
+    private void ApplyAutoTileMode(string? mode, IReadOnlyList<ProfileItem> synced, IntPtr barHwnd)
+    {
+        string normalized = NormalizeAutoTile(mode);
+        if (synced.Count == 0) return;
+
+        switch (normalized)
+        {
+            case "Uniform":
+                LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd);
+                break;
+            case "MasterLeft":
+                LayoutEngine.TileMasterLeftSlavesRight(synced, Config, floatingBarHwnd: barHwnd);
+                break;
+            case "Cascade":
+                LayoutEngine.CascadeStack(synced, Config, floatingBarHwnd: barHwnd);
+                break;
+            default:
+                LayoutEngine.BringAllToFront(synced, barHwnd);
+                break;
+        }
+    }
+
+    private void StopSyncCore()
+    {
+        _windowMonitorTimer.Stop();
+        _syncService.StopSync();
+        _cdp.CloseAllPools();
+        _master = null;
+        _slaves.Clear();
+        _batchInputDialog?.Hide();
+        if (_floatingBar != null && _floatingBar.IsVisible)
+            _floatingBar.Hide();
+    }
+
+    private ProfileItem? GetMasterProfile()
+        => _master is { IsRunning: true } m ? m : null;
+
+    private IReadOnlyList<ProfileItem> GetOrderedSyncedProfiles()
+    {
+        var raw = new List<ProfileItem>();
+        if (_master is { IsRunning: true }) raw.Add(_master);
+        raw.AddRange(_slaves.Where(s => s.IsRunning));
+        return LayoutEngine.OrderForLayout(raw, Config);
+    }
+
+    private IReadOnlyList<ProfileItem> GetOrderedActiveSlaves()
+        => GetOrderedSyncedProfiles().Where(p => !p.IsMaster).ToList();
+
+    private IntPtr FloatingBarHwnd
+        => _floatingBar is { IsVisible: true } fb ? new WindowInteropHelper(fb).Handle : IntPtr.Zero;
+
+    private bool IsFloatingBarVisible()
+        => _floatingBar is { IsVisible: true };
+
+    private void SetFloatingBarVisibleCore(bool visible, bool updateConfigPref)
+    {
+        Interlocked.Increment(ref _suppressConfigEventDepth);
+        try
+        {
+            if (updateConfigPref)
+                Config.ShowFloatingBar = visible;
+
+            if (visible)
+            {
+                if (_floatingBar == null)
+                {
+                    _floatingBar = new FloatingBarWindow(this);
+                    _floatingBar.Closed += (_, _) => _floatingBar = null;
+                }
+                _floatingBar.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
+                if (!_floatingBar.IsVisible)
+                    _floatingBar.Show();
+            }
+            else
+            {
+                if (_floatingBar is { IsVisible: true })
+                    _floatingBar.Hide();
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _suppressConfigEventDepth);
+        }
+    }
+
+    // ==================== ISyncBarHost (FLOATING BAR INTERACTIVE CALLBACKS) ====================
+
+    public void OpenBatchInputDialog()
+    {
+        if (_batchInputDialog == null)
+        {
+            _batchInputDialog = new BatchInputDialog(GetOrderedSyncedProfiles, _syncService, _cdp);
+            _batchInputDialog.Closed += (_, _) => _batchInputDialog = null;
+        }
+        _batchInputDialog.ReloadTargetRows();
+        _batchInputDialog.Show();
+        _batchInputDialog.Activate();
+    }
+
+    public void BringSyncedWindowsToFront()
+    {
+        LayoutEngine.BringAllToFront(GetOrderedSyncedProfiles(), FloatingBarHwnd);
+        WriteEvent("stateChanged", "floatingBarBringToFront");
+    }
+
+    public void PauseOrResumeSync()
+    {
+        if (!_syncService.IsSyncing) return;
+        _syncService.PauseResumeSync();
+        _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
+        WriteEvent("stateChanged", _syncService.IsPaused ? "floatingBarPaused" : "floatingBarResumed");
+    }
+
+    public void OpenSettingsDialog()
+    {
+        Interlocked.Increment(ref _suppressConfigEventDepth);
+        bool saved;
+        try
+        {
+            var dlg = new SettingsDialog(Config);
+            saved = dlg.ShowDialog() == true;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _suppressConfigEventDepth);
+        }
+
+        if (saved)
+        {
+            _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
+            WriteEvent("stateChanged", "floatingBarSettingsSaved");
+        }
+    }
+
+    public void StopSyncFromBar()
+    {
+        StopSyncCore();
+        _lastError = null;
+        WriteEvent("stateChanged", "floatingBarStopped");
+    }
+
+    public void ApplyUniformTile()
+    {
+        var synced = GetOrderedSyncedProfiles();
+        LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: FloatingBarHwnd);
+        _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
+        WriteEvent("stateChanged", "floatingBarLayoutUniform");
+    }
+
+    public void ApplyCascadeStack()
+    {
+        var synced = GetOrderedSyncedProfiles();
+        LayoutEngine.CascadeStack(synced, Config, floatingBarHwnd: FloatingBarHwnd);
+        _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
+        WriteEvent("stateChanged", "floatingBarLayoutCascade");
+    }
+
+    public void ApplyMasterLeftTile()
+    {
+        var synced = GetOrderedSyncedProfiles();
+        LayoutEngine.TileMasterLeftSlavesRight(synced, Config, floatingBarHwnd: FloatingBarHwnd);
+        _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
+        WriteEvent("stateChanged", "floatingBarLayoutMasterLeft");
+    }
+
+    public void OpenCustomLayoutDialog()
+    {
+        var dlg = new CustomLayoutDialog();
+        if (dlg.ShowDialog() == true)
+        {
+            var synced = GetOrderedSyncedProfiles();
+            LayoutEngine.TileUniform(synced, Config, dlg.Rows, dlg.Cols, dlg.GapPx, dlg.StartX, dlg.StartY, FloatingBarHwnd);
+            _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
+            WriteEvent("stateChanged", "floatingBarLayoutCustom");
+        }
+    }
+
+    public void ApplyUnifyWindowSize()
+    {
+        var synced = GetOrderedSyncedProfiles();
+        LayoutEngine.UnifySizeToMaster(synced, floatingBarHwnd: FloatingBarHwnd);
+        _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
+        WriteEvent("stateChanged", "floatingBarLayoutUnifySize");
+    }
+
+    public async Task UnifyTabsToMasterAsync()
+    {
+        var master = GetMasterProfile();
+        if (master == null) return;
+        var slaves = GetOrderedActiveSlaves();
+        await _cdp.UnifyTabsToMasterAsync(master.DebugPort, master.Hwnd, slaves.Select(s => (s.DebugPort, s.Hwnd)));
+    }
+
+    public async Task CloseOtherTabsAsync()
+    {
+        var targets = GetOrderedSyncedProfiles();
+        await Task.WhenAll(targets.Select(t => _cdp.CloseOtherTabsAsync(t.DebugPort, t.Hwnd)));
+    }
+
+    public async Task CloseCurrentTabAsync()
+    {
+        var targets = GetOrderedSyncedProfiles();
+        await Task.WhenAll(targets.Select(t => _cdp.CloseCurrentTabAsync(t.DebugPort, t.Hwnd)));
+    }
+
+    public async Task CloseBlankTabsAsync()
+    {
+        var targets = GetOrderedSyncedProfiles();
+        await Task.WhenAll(targets.Select(t => _cdp.CloseBlankTabsAsync(t.DebugPort)));
+    }
+
+    public async Task OpenBatchUrlDialogAsync()
+    {
+        var dlg = new BatchUrlDialog();
+        if (dlg.ShowDialog() != true) return;
+        var targets = GetOrderedSyncedProfiles();
+        if (targets.Count == 0) return;
+
+        if (dlg.PerEnvironmentMode)
+        {
+            int n = Math.Min(targets.Count, dlg.Urls.Count);
+            var tasks = new List<Task>(n);
+            for (int i = 0; i < n; i++)
+                tasks.Add(_cdp.OpenUrlAsync(targets[i].DebugPort, dlg.Urls[i], dlg.OpenInNewTab, targets[i].Hwnd));
+            await Task.WhenAll(tasks);
+        }
+        else
+        {
+            foreach (string url in dlg.Urls)
+            {
+                await Task.WhenAll(targets.Select(t => _cdp.OpenUrlAsync(t.DebugPort, url, dlg.OpenInNewTab, t.Hwnd)));
+            }
+        }
+    }
+
+    // ==================== CONFIG & SNAPSHOT SERIALIZATION ====================
+
+    private void MergePartialConfig(JsonElement cfgEl)
+    {
+        Interlocked.Increment(ref _suppressConfigEventDepth);
+        try
+        {
+            if (GetBoolProp(cfgEl, "syncKeyboard") is { } sk) Config.SyncKeyboard = sk;
+            if (GetBoolProp(cfgEl, "syncMouseClick") is { } smc) Config.SyncMouseClick = smc;
+            if (GetBoolProp(cfgEl, "syncMouseWheel") is { } smw) Config.SyncMouseWheel = smw;
+            if (GetBoolProp(cfgEl, "syncMouseMove") is { } smm) Config.SyncMouseMove = smm;
+            if (GetBoolProp(cfgEl, "enableClickDelay") is { } ecd) Config.EnableClickDelay = ecd;
+            if (GetDoubleProp(cfgEl, "clickDelayMinSec") is { } cdMin) Config.ClickDelayMinSec = cdMin;
+            if (GetDoubleProp(cfgEl, "clickDelayMaxSec") is { } cdMax) Config.ClickDelayMaxSec = cdMax;
+            if (GetStringProp(cfgEl, "delayRule") is { } dr)
+            {
+                Config.DelayRule = string.Equals(dr.Trim(), "Random", StringComparison.OrdinalIgnoreCase) ||
+                                   string.Equals(dr.Trim(), "Parallel", StringComparison.OrdinalIgnoreCase)
+                    ? ClickDelayRule.Parallel
+                    : ClickDelayRule.Serial;
+            }
+            if (GetBoolProp(cfgEl, "enableTypeDelay") is { } etd) Config.EnableLiveInputDelay = etd;
+            if (GetDoubleProp(cfgEl, "typeDelayMinSec") is { } tdMin) Config.InputDelayMinSec = tdMin;
+            if (GetDoubleProp(cfgEl, "typeDelayMaxSec") is { } tdMax) Config.InputDelayMaxSec = tdMax;
+            if (GetStringProp(cfgEl, "sortRule") is { } sr)
+            {
+                Config.SortOrder = string.Equals(sr.Trim(), "SerialDesc", StringComparison.OrdinalIgnoreCase)
+                    ? WindowSortOrder.BySerialDesc
+                    : WindowSortOrder.BySerialAsc;
+            }
+            if (GetStringProp(cfgEl, "autoTileOnStart") is { } tile)
+            {
+                Config.AutoTileOnStart = NormalizeAutoTile(tile);
+            }
+            if (GetBoolProp(cfgEl, "showFloatingBar") is { } sfb)
+            {
+                Config.ShowFloatingBar = sfb;
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _suppressConfigEventDepth);
+        }
+    }
+
+    private static string NormalizeAutoTile(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "Uniform";
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "none" => "None",
+            "masterleft" => "MasterLeft",
+            "cascade" => "Cascade",
+            _ => "Uniform",
+        };
+    }
+
+    private SidecarWireConfig BuildWireConfig()
+        => new()
+        {
+            SyncKeyboard = Config.SyncKeyboard,
+            SyncMouseClick = Config.SyncMouseClick,
+            SyncMouseWheel = Config.SyncMouseWheel,
+            SyncMouseMove = Config.SyncMouseMove,
+            EnableClickDelay = Config.EnableClickDelay,
+            ClickDelayMinSec = Config.ClickDelayMinSec,
+            ClickDelayMaxSec = Config.ClickDelayMaxSec,
+            DelayRule = Config.DelayRule == ClickDelayRule.Parallel ? "Random" : "Serial",
+            EnableTypeDelay = Config.EnableLiveInputDelay,
+            TypeDelayMinSec = Config.InputDelayMinSec,
+            TypeDelayMaxSec = Config.InputDelayMaxSec,
+            SortRule = Config.SortOrder == WindowSortOrder.BySerialDesc ? "SerialDesc" : "SerialAsc",
+            AutoTileOnStart = NormalizeAutoTile(Config.AutoTileOnStart),
+            ShowFloatingBar = Config.ShowFloatingBar,
+        };
+
+    private SyncStateSnapshotDto BuildStateSnapshot()
+    {
+        string status = !_syncService.IsSyncing
+            ? "stopped"
+            : (_syncService.IsPaused ? "paused" : "running");
+
+        var master = status == "stopped" ? null : GetMasterProfile();
+        var activeSlaves = status == "stopped"
+            ? Array.Empty<ProfileItem>()
+            : GetOrderedActiveSlaves();
+
+        return new SyncStateSnapshotDto
+        {
+            Status = status,
+            MasterProfileId = master?.ProfileId,
+            SlaveProfileIds = activeSlaves.Select(s => s.ProfileId).ToList(),
+            ActiveSlaveCount = activeSlaves.Count,
+            FloatingBarVisible = IsFloatingBarVisible(),
+            Config = BuildWireConfig(),
+            LastError = _lastError,
+        };
+    }
+
+    private void WriteOkResponse(string id, object? data = null)
+    {
+        WriteJsonLine(new SidecarResponseEnvelope
+        {
+            Id = id,
+            Ok = true,
+            State = BuildStateSnapshot(),
+            Data = data,
+        });
+    }
+
+    private void FailCommand(string id, string error)
+    {
+        _lastError = error;
+        WriteJsonLine(new SidecarResponseEnvelope
+        {
+            Id = id,
+            Ok = false,
+            Error = error,
+            State = BuildStateSnapshot(),
+        });
+    }
+
+    private void WriteEvent(string eventName, string? reason)
+    {
+        WriteJsonLine(new SidecarEventEnvelope
+        {
+            Event = eventName,
+            Reason = reason,
+            State = BuildStateSnapshot(),
+        });
+    }
+
+    private void WriteJsonLine<T>(T payload)
+    {
+        try
+        {
+            string json = JsonSerializer.Serialize(payload, JsonOutOptions);
+            lock (_stdoutLock)
+            {
+                _stdoutWriter.WriteLine(json);
+                _stdoutWriter.Flush();
+            }
+        }
+        catch { }
+    }
+
+    // ==================== CLEAN SHUTDOWN & TEARDOWN ====================
+
+    private async Task InitiateShutdownAsync(string? writeResponseId)
+    {
+        if (Interlocked.Exchange(ref _shuttingDown, 1) == 1)
+            return;
+
+        try { _shutdownCts.Cancel(); } catch { }
+
+        // Always unhook low-level hooks immediately even before STA dispatch completes so zero orphan hooks can remain
+        try { _syncService.StopSync(); } catch { }
+
+        try
+        {
+            var staCleanup = _app.Dispatcher.InvokeAsync(() =>
+            {
+                try { _windowMonitorTimer.Stop(); } catch { }
+                UnregisterMessageOnlyHotkeys();
+                try { _batchInputDialog?.Close(); } catch { }
+                try { _floatingBar?.Close(); } catch { }
+                try
+                {
+                    foreach (Window win in _app.Windows.Cast<Window>().ToList())
+                    {
+                        try { win.Close(); } catch { }
+                    }
+                }
+                catch { }
+
+                _master = null;
+                _slaves.Clear();
+                _lastError = null;
+
+                if (writeResponseId != null)
+                {
+                    WriteJsonLine(new SidecarResponseEnvelope
+                    {
+                        Id = writeResponseId,
+                        Ok = true,
+                        State = BuildStateSnapshot(),
+                    });
+                }
+
+                try { _syncService.Dispose(); } catch { }
+                try { _cdp.Dispose(); } catch { }
+                _app.Shutdown(0);
+            }, DispatcherPriority.Send);
+
+            await Task.WhenAny(staCleanup.Task, Task.Delay(1200));
+        }
+        catch { }
+
+        try { _syncService.Dispose(); } catch { }
+        try { _cdp.Dispose(); } catch { }
+        Environment.Exit(0);
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _shuttingDown, 1) == 0)
+        {
+            try { _shutdownCts.Cancel(); } catch { }
+        }
+        try { _windowMonitorTimer.Stop(); } catch { }
+        UnregisterMessageOnlyHotkeys();
+        try { _batchInputDialog?.Close(); } catch { }
+        try { _floatingBar?.Close(); } catch { }
+        try { _syncService.Dispose(); } catch { }
+        try { _cdp.Dispose(); } catch { }
+        try { _shutdownCts.Dispose(); } catch { }
+    }
+
+    // ==================== JSON & RANDOM HELPERS ====================
+
+    private static bool TryGetPropertyCaseInsensitive(JsonElement obj, string name, out JsonElement value)
+    {
+        if (obj.ValueKind == JsonValueKind.Object)
+        {
+            if (obj.TryGetProperty(name, out value))
+                return true;
+            foreach (var prop in obj.EnumerateObject())
+            {
+                if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = prop.Value;
+                    return true;
+                }
+            }
+        }
+        value = default;
+        return false;
+    }
+
+    private static string? GetStringProp(JsonElement obj, string name)
+    {
+        if (!TryGetPropertyCaseInsensitive(obj, name, out var el)) return null;
+        return el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+    }
+
+    private static bool? GetBoolProp(JsonElement obj, string name)
+    {
+        if (!TryGetPropertyCaseInsensitive(obj, name, out var el)) return null;
+        return el.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => null,
+        };
+    }
+
+    private static int? GetIntProp(JsonElement obj, string name)
+    {
+        if (!TryGetPropertyCaseInsensitive(obj, name, out var el)) return null;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out int v)) return v;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double d)) return (int)Math.Round(d);
+        return null;
+    }
+
+    private static double? GetDoubleProp(JsonElement obj, string name)
+    {
+        if (!TryGetPropertyCaseInsensitive(obj, name, out var el)) return null;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double d) && double.IsFinite(d)) return d;
+        return null;
+    }
+
+    private static List<string> GetStringListProp(JsonElement obj, string name)
+    {
+        var list = new List<string>();
+        if (!TryGetPropertyCaseInsensitive(obj, name, out var el) || el.ValueKind != JsonValueKind.Array)
+            return list;
+        foreach (var item in el.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
+                list.Add(s);
+        }
+        return list;
+    }
+
+    private static string SampleRandomDecimalString(decimal min, decimal max, int decimals)
+    {
+        if (max <= min) return min.ToString($"F{decimals}", CultureInfo.InvariantCulture);
+        decimal factor = 1m;
+        for (int i = 0; i < decimals; i++) factor *= 10m;
+
+        decimal minStepsDec = Math.Ceiling(min * factor);
+        decimal maxStepsDec = Math.Floor(max * factor);
+        if (maxStepsDec >= minStepsDec && maxStepsDec - minStepsDec <= long.MaxValue - 2)
+        {
+            long lo = (long)minStepsDec;
+            long hi = (long)maxStepsDec;
+            long pick = Random.Shared.NextInt64(lo, hi + 1);
+            decimal res = pick / factor;
+            return res.ToString($"F{decimals}", CultureInfo.InvariantCulture);
+        }
+
+        double u = Random.Shared.NextDouble();
+        decimal val = min + (decimal)u * (max - min);
+        return Math.Round(val, decimals).ToString($"F{decimals}", CultureInfo.InvariantCulture);
+    }
+}
