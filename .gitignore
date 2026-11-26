@@ -40,4 +40,6 @@ extensions/
 sync-engine/bin/
 sync-engine/obj/
 sync-engine/publish/
+resources/sync/
+src-tauri/resources/sync/
 
