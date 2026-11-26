@@ -32,7 +32,7 @@ import {
 import { lstat, readdir, rm } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { dlopen, ptr } from "bun:ffi";
-import type { CookieRecord, LaunchInfo, LaunchPersona, Profile, ProxySpec } from "./types.ts";
+import type { CookieRecord, LaunchInfo, LaunchPersona, Profile, ProxySpec, StoredWindowBounds } from "./types.ts";
 import { cookiesForEngine } from "./parse.ts";
 import type { ProfileStore } from "./store.ts";
 import { lookupProxyExitLocation, type ExitLocation } from "./geoip.ts";
@@ -52,6 +52,16 @@ import { dpapiKeysReadable, localStateDpapiKey } from "./dpapi.ts";
 import { captureFingerprint, recordCapture } from "./fingerprint-capture.ts";
 import type { FingerprintSample } from "./diagnose.ts";
 import { claimedScreenArea, watchWindowFit } from "./window-fit.ts";
+import { applyWindowsTaskbarIcon, type TaskbarIconApplier } from "./taskbar-icon.ts";
+import {
+  captureCdpWindowBounds,
+  isWindowBoundsVisible,
+  queryHostVirtualScreen,
+  readChromiumPrefsWindowBounds,
+  restoreCdpWindowBounds,
+  watchBrowserWindowBounds,
+  writeChromiumPrefsWindowBounds,
+} from "./window-bounds.ts";
 import { applySessionToEndpoint, bundleTabUrls, canonicalUserPageUrl, parseCapturedSessionBundle, readSessionInSubprocess, sessionCaptureSeed, SessionRestoreError, telegramHomeClient } from "./session.ts";
 import { resolvePlaywrightRuntime, runPlaywrightWorker } from "./playwright-runtime.ts";
 import { callFirefoxOwner, closeFirefoxOwner, firefoxEndpoint, FirefoxOwnerError, forgetFirefoxOwner, reserveFirefoxOwner, startFirefoxOwner, type FirefoxOwner } from "./firefox-runtime.ts";
@@ -597,6 +607,10 @@ export interface LauncherOptions {
   labelWindow?: WindowLabeler;
   /** Keep a Chromium 155 window no larger than the profile's screen. Injectable for tests. */
   watchWindowFit?: typeof watchWindowFit;
+  /** F6: Applies per-profile numbered icon badge to the Windows taskbar button. */
+  applyTaskbarIcon?: TaskbarIconApplier;
+  /** F7: Watches and persists browser window bounds so next launch opens at last closed position. */
+  watchWindowBounds?: typeof watchBrowserWindowBounds;
   /** Cross-platform kill-by-pid for the no-handle (post-restart) path. Injectable for tests. */
   killPid?: (pid: number) => Promise<void>;
   /** Linux-only dedicated process-group signal. Injectable for tests. */
@@ -955,6 +969,9 @@ export class Launcher {
   private skipDefaultWindowLabel: boolean;
   private watchWindowFitFn?: typeof watchWindowFit;
   private windowFits = new Map<string, { stop(): void }>();
+  private applyTaskbarIconFn?: TaskbarIconApplier;
+  private watchWindowBoundsFn?: typeof watchBrowserWindowBounds;
+  private windowBoundsWatchers = new Map<string, { stop(): void }>();
   private killPidFn: (pid: number) => Promise<void>;
   private killProcessGroupFn: (processGroupId: number) => Promise<void>;
   private readProcessSnapshotFn?: () => Promise<HostProcessSnapshot | null>;
@@ -1077,6 +1094,8 @@ export class Launcher {
     this.labelWindowFn = opts.labelWindow ?? defaultLabelWindow;
     this.skipDefaultWindowLabel = this.unsafeDisableIdentityGates && opts.labelWindow === undefined;
     this.watchWindowFitFn = opts.watchWindowFit ?? (this.unsafeDisableIdentityGates ? undefined : watchWindowFit);
+    this.applyTaskbarIconFn = opts.applyTaskbarIcon ?? (this.unsafeDisableIdentityGates ? undefined : applyWindowsTaskbarIcon);
+    this.watchWindowBoundsFn = opts.watchWindowBounds ?? (this.unsafeDisableIdentityGates ? undefined : watchBrowserWindowBounds);
     this.killPidFn = opts.killPid ?? killByPid;
     this.killProcessGroupFn = opts.killProcessGroup ?? killProcessGroup;
     this.readProcessSnapshotFn = opts.readProcessSnapshot
@@ -1484,13 +1503,18 @@ export class Launcher {
     // that drew a small seed resolution (e.g. 1366 -> 683px) from opening as an unusable sliver.
     // Chromium 155 on a scaled Windows display measures both in CSS pixels; see pageScreen.
     const screen = this.pageScreen(profile);
-    const [winW, winH] = launchWindowSize(screen.screenWidth, screen.screenHeight, this.windowWidthScale, this.windowHeightScale);
+    const [defaultWinW, defaultWinH] = launchWindowSize(screen.screenWidth, screen.screenHeight, this.windowWidthScale, this.windowHeightScale);
+    // F7: Use remembered window position & size (SQLite or Chromium Default/Preferences) when valid on current monitor setup; else default (0,0).
+    const validSaved = this.resolveSavedWindowBounds(profile, userDataDir);
+    const winW = validSaved ? Math.min(validSaved.width, screen.screenWidth) : defaultWinW;
+    const winH = validSaved ? Math.min(validSaved.height, screen.screenHeight) : defaultWinH;
+    const winPos = validSaved ? `${validSaved.left},${validSaved.top}` : "0,0";
     const args = [
       `--remote-debugging-port=${port}`,
       `--remote-debugging-address=127.0.0.1`,
       `--user-data-dir=${userDataDir}`,
       `--window-size=${winW},${winH}`,
-      `--window-position=0,0`,
+      `--window-position=${winPos}`,
       `--no-first-run`,
       `--no-default-browser-check`,
       // The session launcher opens the window MINIMIZED (/MIN) so it doesn't steal focus, and
@@ -1679,14 +1703,55 @@ export class Launcher {
     this.windowFits.set(profileId, fit);
   }
 
+  /** Resolve valid remembered window bounds from SQLite or Chromium's Default/Preferences. */
+  private resolveSavedWindowBounds(profile: Profile, userDataDir: string): StoredWindowBounds | null {
+    const screen = queryHostVirtualScreen(Math.max(1, this.deviceScale(profile), this.hostScale));
+    const fromStore = this.store.getWindowBounds?.(profile.id) ?? null;
+    if (fromStore && isWindowBoundsVisible(fromStore, screen)) return fromStore;
+    const fromPrefs = readChromiumPrefsWindowBounds(userDataDir);
+    if (fromPrefs && isWindowBoundsVisible(fromPrefs, screen)) {
+      try { this.store.setWindowBounds(profile.id, fromPrefs); } catch {}
+      return fromPrefs;
+    }
+    return null;
+  }
+
   /** A browser adopted from before an app restart gets the same window watch as a fresh launch. */
-  private async watchSurvivorWindow(profileId: string): Promise<void> {
-    if (!this.watchWindowFitFn || this.windowFits.has(profileId)) return;
+  private async watchSurvivorWindow(profileId: string, knownWs?: string): Promise<void> {
     const profile = this.store.getProfile(profileId);
     const launch = this.store.getLaunch(profileId);
-    if (!profile?.chromiumRuntime || !launch || launch.headless || launch.engine === "firefox") return;
-    const ws = await this.probeLaunchCdp(launch);
-    if (ws && !this.windowFits.has(profileId)) this.startWindowFit(launchedProfile(profile, launch), ws, null);
+    if (!profile || !launch || launch.headless || launch.engine === "firefox") return;
+    const needsFitProbe = !!profile.chromiumRuntime && !!this.watchWindowFitFn && !this.windowFits.has(profileId);
+    const ws = knownWs || (needsFitProbe ? await this.probeLaunchCdp(launch) : launch.ws);
+    if (!ws) return;
+    if (needsFitProbe && !this.windowFits.has(profileId)) {
+      this.startWindowFit(launchedProfile(profile, launch), ws, null);
+    }
+    if (this.watchWindowBoundsFn && !this.windowBoundsWatchers.has(profileId)) {
+      const watcher = this.watchWindowBoundsFn(
+        ws,
+        (bounds) => { try { this.store.setWindowBounds(profileId, bounds); } catch {} },
+        {
+          intervalMs: 500,
+          userDataDir: launch.userDataDir,
+          onClose: () => { if (this.windowBoundsWatchers.get(profileId) === watcher) this.windowBoundsWatchers.delete(profileId); },
+        },
+      );
+      this.windowBoundsWatchers.set(profileId, watcher);
+    }
+    if (this.applyTaskbarIconFn) {
+      const displayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profileId));
+      void this.applyTaskbarIconFn({
+        profileId,
+        pid: launch.pid,
+        displayNo,
+        engine: "chromium",
+        cacheDir: join(this.dataRoot, "_taskbar-icons"),
+        titleLabel: buildWindowLabel(profile.name, displayNo).trimEnd(),
+        singleShot: true,
+        log: (m) => this.log(m),
+      });
+    }
   }
 
   private markIdentityCertified(profileId: string): void {
@@ -2057,7 +2122,7 @@ export class Launcher {
               : `profile ${profileId} already running on port ${existing.debugPort} (reattached after restart)`,
           );
           this.liveReserved.add(existing.debugPort);
-          void this.watchSurvivorWindow(profileId);
+          void this.watchSurvivorWindow(profileId, currentWs);
           return {
             ws: currentWs,
             port: existing.debugPort,
@@ -2299,6 +2364,10 @@ export class Launcher {
         headless,
         searchBootstrapRevision,
       };
+      const initialSavedBounds = !headless ? this.resolveSavedWindowBounds(profile, userDataDir) : null;
+      if (initialSavedBounds && !this.unsafeDisableIdentityGates) {
+        writeChromiumPrefsWindowBounds(userDataDir, initialSavedBounds);
+      }
       this.store.recordLaunch(provisionalLaunch);
       this.autofill?.install(provisionalLaunch);
       spawnAttempted = true;
@@ -2312,6 +2381,7 @@ export class Launcher {
         throw new BrowserLaunchError("process_spawn");
       }
       this.procs.set(profileId, proc);
+      const earlyPid = proc.pid;
       this.log(`${profileId}: launch stage browser spawned`);
       this.store.recordLaunch({
         ...provisionalLaunch,
@@ -2323,6 +2393,48 @@ export class Launcher {
       const ws = await this.waitForCdp(port, proc);
       this.log(`${profileId}: launch stage CDP ready`);
       profile = this.requireUnchangedProfile(profileId, profileSnapshot, "browser startup");
+
+      // F6 & F7: Restore remembered window position immediately when CDP comes up, start
+      // watching window movements right away (before page navigation), and stamp the numbered
+      // taskbar icon as soon as the window maps.
+      if (!headless) {
+        if (initialSavedBounds && this.watchWindowBoundsFn) {
+          const pScreenEarly = this.pageScreen(profile);
+          await restoreCdpWindowBounds(ws, initialSavedBounds, {
+            width: pScreenEarly.screenWidth,
+            height: pScreenEarly.screenHeight,
+          }).catch(() => {});
+        }
+        if (this.watchWindowBoundsFn) {
+          this.windowBoundsWatchers.get(profileId)?.stop();
+          const watcher = this.watchWindowBoundsFn(
+            ws,
+            (bounds) => { try { this.store.setWindowBounds(profileId, bounds); } catch {} },
+            {
+              intervalMs: 500,
+              userDataDir,
+              onClose: () => {
+                if (this.windowBoundsWatchers.get(profileId) === watcher) {
+                  this.windowBoundsWatchers.delete(profileId);
+                }
+              },
+            },
+          );
+          this.windowBoundsWatchers.set(profileId, watcher);
+        }
+        if (this.applyTaskbarIconFn) {
+          const earlyDisplayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profileId));
+          void this.applyTaskbarIconFn({
+            profileId,
+            pid: proc.pid,
+            displayNo: earlyDisplayNo,
+            engine: "chromium",
+            cacheDir: join(this.dataRoot, "_taskbar-icons"),
+            titleLabel: buildWindowLabel(profile.name, earlyDisplayNo).trimEnd(),
+            log: (m) => this.log(m),
+          });
+        }
+      }
 
       // Record what this browser actually reports, and check it against any
       // attestation an import supplied. Best-effort by construction — see
@@ -2373,6 +2485,13 @@ export class Launcher {
         )
         : { userUrls: [], profileCardPresent: false, firstRunPresent: false };
       const nativeSessionRestored = restoreLastSession && !!startupTargets?.userUrls.length;
+      if (!headless && restoreLastSession && initialSavedBounds && this.watchWindowBoundsFn) {
+        const pScreenSession = this.pageScreen(profile);
+        await restoreCdpWindowBounds(ws, initialSavedBounds, {
+          width: pScreenSession.screenWidth,
+          height: pScreenSession.screenHeight,
+        }).catch(() => {});
+      }
 
       if (startupTargets?.firstRunPresent) {
         try {
@@ -2549,6 +2668,33 @@ export class Launcher {
       // larger display would be bigger than that screen. Keep the window no larger than it.
       if (profile.chromiumRuntime && !headless && this.watchWindowFitFn) {
         this.startWindowFit(profile, ws, sample);
+      }
+      // F7: Ensure live window bounds watcher is active if not started earlier.
+      if (!headless && this.watchWindowBoundsFn && !this.windowBoundsWatchers.has(profileId)) {
+        const watcher = this.watchWindowBoundsFn(
+          ws,
+          (bounds) => { try { this.store.setWindowBounds(profileId, bounds); } catch {} },
+          {
+            intervalMs: 500,
+            userDataDir,
+            onClose: () => { if (this.windowBoundsWatchers.get(profileId) === watcher) this.windowBoundsWatchers.delete(profileId); },
+          },
+        );
+        this.windowBoundsWatchers.set(profileId, watcher);
+      }
+      // F6: Re-confirm MoreLogin-style numbered badge icon once launch commits (especially if PID was recovered after spawn).
+      if (!headless && this.applyTaskbarIconFn && (proc.pid > 0 || earlyPid <= 0)) {
+        const displayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profileId));
+        void this.applyTaskbarIconFn({
+          profileId,
+          pid: proc.pid,
+          displayNo,
+          engine: "chromium",
+          cacheDir: join(this.dataRoot, "_taskbar-icons"),
+          titleLabel: buildWindowLabel(profile.name, displayNo).trimEnd(),
+          singleShot: earlyPid > 0,
+          log: (m) => this.log(m),
+        });
       }
       return { ws, port, nativeSessionRestored, ...(restoreLastSession ? { nativeSessionLoaded: true } : {}) };
     } catch (err) {
@@ -2823,6 +2969,18 @@ export class Launcher {
       this.requireUnchangedProfile(profileId, snapshot, "Firefox launch commit");
       this.markIdentityCertified(profileId);
       if (pendingSession) this.store.markSessionRestored(profileId, pendingSession);
+      // F6: Apply MoreLogin-style numbered badge icon on Windows taskbar for Firefox too.
+      if (!headless && this.applyTaskbarIconFn && running.browserPid > 0) {
+        const displayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profileId));
+        void this.applyTaskbarIconFn({
+          profileId,
+          pid: running.browserPid,
+          displayNo,
+          engine: "firefox",
+          cacheDir: join(this.dataRoot, "_taskbar-icons"),
+          log: (m) => this.log(m),
+        });
+      }
       return { ws: launch.ws, port, nativeSessionRestored, ...(nativeSessionLoaded ? { nativeSessionLoaded: true } : {}) };
     } catch (error) {
       if (reserved) {
@@ -3232,6 +3390,16 @@ export class Launcher {
     // in-memory resource intact so a later retry still knows what it owns.
     this.store.clearLaunch(profileId);
     this.windowFits.get(profileId)?.stop();
+    this.windowBoundsWatchers.get(profileId)?.stop();
+    this.windowBoundsWatchers.delete(profileId);
+    // F7: Harvest Chromium's freshly flushed Default/Preferences window_placement on exit
+    // (covers both native OS 'X' button closes discovered by reconciliation and stop()).
+    if (launch.engine !== "firefox" && !launch.headless && launch.userDataDir && !this.unsafeDisableIdentityGates) {
+      const prefBounds = readChromiumPrefsWindowBounds(launch.userDataDir);
+      if (prefBounds && isWindowBoundsVisible(prefBounds, queryHostVirtualScreen(this.hostScale))) {
+        try { this.store.setWindowBounds(profileId, prefBounds); } catch {}
+      }
+    }
     if (launch.firefoxOwner) forgetFirefoxOwner(launch.firefoxOwner);
     this.autofill?.retire(profileId, launch);
     this.liveReserved.delete(launch.debugPort);
@@ -3609,6 +3777,13 @@ export class Launcher {
       const hasLinuxTreeProof = !requiresLinuxProof || !!linuxProof;
       if (wasAlive && hasLinuxTreeProof && launch?.ws) {
         if (!this.launchGenerationMatches(profileId, launch)) return false;
+        // F7: Snapshot final window bounds right before graceful close so any last-second move is saved.
+        if (launch.engine !== "firefox" && !launch.headless && !this.unsafeDisableIdentityGates) {
+          const finalBounds = await captureCdpWindowBounds(launch.ws).catch(() => null);
+          if (finalBounds) {
+            try { this.store.setWindowBounds(profileId, finalBounds); } catch {}
+          }
+        }
         try {
           const closed = launch.engine === "firefox" && launch.firefoxOwner
             ? await this.firefoxRuntime.close(launch.firefoxOwner, { timeoutMs: this.gracefulStopMs }).then(() => true)

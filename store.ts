@@ -20,6 +20,9 @@ import type {
   Profile,
   ProfileEngine,
   ProxySpec,
+  SavedProxyRecord,
+  StoredProxyCheckStatus,
+  StoredWindowBounds,
 } from "./types.ts";
 import { completeProfileFingerprint, normalizeChromiumRuntime, normalizeProfileEngine } from "./firefox-config.ts";
 import { normalizeProfileHardware } from "./fingerprint.ts";
@@ -259,9 +262,48 @@ export class ProfileStore {
     // Migrations for stores predating the AdsPower-parity bookkeeping columns
     // (created_at: profile creation; last_open_at: most recent launch). Both
     // surface through the AdsPower /api/v1/user/list facade.
-    for (const col of ["created_at INTEGER NOT NULL DEFAULT 0", "last_open_at INTEGER NOT NULL DEFAULT 0"]) {
+    for (const col of [
+      "created_at INTEGER NOT NULL DEFAULT 0",
+      "last_open_at INTEGER NOT NULL DEFAULT 0",
+      "notes TEXT NOT NULL DEFAULT ''",
+      "window_bounds_json TEXT NOT NULL DEFAULT ''",
+      "proxy_check_json TEXT NOT NULL DEFAULT ''",
+    ]) {
       try {
         this.db.exec(`ALTER TABLE profiles ADD COLUMN ${col}`);
+      } catch {
+        /* column already exists */
+      }
+    }
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS saved_proxies (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL DEFAULT 'http',
+        host TEXT NOT NULL,
+        port TEXT NOT NULL,
+        user TEXT NOT NULL DEFAULT '',
+        pass TEXT NOT NULL DEFAULT '',
+        refresh_url TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        last_status TEXT NOT NULL DEFAULT 'untested',
+        last_ip TEXT NOT NULL DEFAULT '',
+        last_country TEXT NOT NULL DEFAULT '',
+        last_region TEXT NOT NULL DEFAULT '',
+        last_city TEXT NOT NULL DEFAULT '',
+        last_checked_at INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS profile_notes_local (
+        profile_id TEXT PRIMARY KEY,
+        notes TEXT NOT NULL DEFAULT ''
+      );
+    `);
+    for (const col of [
+      "last_region TEXT NOT NULL DEFAULT ''",
+      "last_city TEXT NOT NULL DEFAULT ''",
+    ]) {
+      try {
+        this.db.exec(`ALTER TABLE saved_proxies ADD COLUMN ${col}`);
       } catch {
         /* column already exists */
       }
@@ -350,13 +392,13 @@ export class ProfileStore {
     this.db
       .query(
         `INSERT INTO profiles
-           (id, engine, chromium_runtime, hardware_json, firefox_config_json, acc_id, name, "group", platform, username, password, email, email_password, twofa, proxy_json, proxy_error, extensions_json, tags_json, custom_no, ua, timezone, timezone_manual, locale,
+           (id, engine, chromium_runtime, hardware_json, firefox_config_json, acc_id, name, "group", platform, username, password, email, email_password, twofa, proxy_json, proxy_error, extensions_json, tags_json, notes, custom_no, ua, timezone, timezone_manual, locale,
             screen_width, screen_height, fingerprint_seed, platform_os, fp_observed_json, fp_expected_json, fp_verdict_json, cookies_json, seeded, created_at)
          -- fp_verdict_json is literal '': a verdict is a COMPUTED fact, written
          -- only by saveObservedFingerprint from a real measurement. If a caller
          -- could supply one, an import could hand itself a "verified" badge and
          -- the badge would mean nothing.
-         VALUES ($id,$engine,$chromiumRuntime,$hardware,$firefox,$acc,$name,$group,$platform,$user,$pass,$email,$emailPass,$twofa,$proxy,$proxyError,$ext,$tags,$customNo,$ua,$tz,$tzManual,$locale,$w,$h,$seed,$platformOs,$fpObserved,$fpExpected,'',$cookies,$seeded,$created)
+         VALUES ($id,$engine,$chromiumRuntime,$hardware,$firefox,$acc,$name,$group,$platform,$user,$pass,$email,$emailPass,$twofa,$proxy,$proxyError,$ext,$tags,$notes,$customNo,$ua,$tz,$tzManual,$locale,$w,$h,$seed,$platformOs,$fpObserved,$fpExpected,'',$cookies,$seeded,$created)
          ON CONFLICT(id) DO UPDATE SET
            engine=$engine, firefox_config_json=$firefox, hardware_json=$hardware, timezone_manual=$tzManual,
            acc_id=$acc, name=$name, "group"=$group, platform=$platform, username=$user, password=$pass,
@@ -366,7 +408,12 @@ export class ProfileStore {
            -- explicit clear removes the quarantine and writes the new value.
            proxy_json = CASE WHEN $proxyError <> '' THEN proxy_json ELSE $proxy END,
            proxy_error = CASE WHEN $proxyError <> '' THEN $proxyError ELSE NULL END,
-           extensions_json=$ext, tags_json=$tags, custom_no=$customNo, ua=$ua,
+           proxy_check_json = CASE
+             WHEN $proxyError <> '' THEN proxy_check_json
+             WHEN proxy_json IS $proxy THEN proxy_check_json
+             ELSE ''
+           END,
+           extensions_json=$ext, tags_json=$tags, notes=$notes, custom_no=$customNo, ua=$ua,
            -- Timezone on re-import:
            --   * new lookup resolved one ($tz<>'')       -> use it
            --   * else proxy UNCHANGED                     -> keep stored value
@@ -418,6 +465,7 @@ export class ProfileStore {
         $proxyError: proxyError || null,
         $ext: JSON.stringify(p.extensions ?? []),
         $tags: JSON.stringify(p.tags ?? []),
+        $notes: p.notes ?? "",
         $customNo: p.customNo ?? "",
         $ua: p.ua,
         $tz: p.timezone ?? "",
@@ -1051,6 +1099,221 @@ export class ProfileStore {
       this.completeClosedFingerprints(profileId);
     })();
   }
+
+  // --- Window Bounds Memory (F7) -------------------------------------------
+
+  getWindowBounds(profileId: string): StoredWindowBounds | null {
+    const row = this.db
+      .query<{ raw: string }, [string]>(`SELECT window_bounds_json AS raw FROM profiles WHERE id = ?`)
+      .get(profileId);
+    if (!row?.raw) return null;
+    const parsed = safeParse<Partial<StoredWindowBounds> | null>(row.raw, null);
+    if (
+      !parsed ||
+      typeof parsed.left !== "number" || !Number.isFinite(parsed.left) ||
+      typeof parsed.top !== "number" || !Number.isFinite(parsed.top) ||
+      typeof parsed.width !== "number" || !Number.isFinite(parsed.width) || parsed.width < 200 ||
+      typeof parsed.height !== "number" || !Number.isFinite(parsed.height) || parsed.height < 200
+    ) {
+      return null;
+    }
+    return {
+      left: Math.round(parsed.left),
+      top: Math.round(parsed.top),
+      width: Math.round(parsed.width),
+      height: Math.round(parsed.height),
+      ...(parsed.windowState === "maximized" || parsed.windowState === "normal" ? { windowState: parsed.windowState } : {}),
+    };
+  }
+
+  setWindowBounds(profileId: string, bounds: StoredWindowBounds | null): void {
+    this.db
+      .query(`UPDATE profiles SET window_bounds_json = ? WHERE id = ?`)
+      .run(bounds ? JSON.stringify(bounds) : "", profileId);
+  }
+
+  // --- Per-Profile Proxy Check Status (F4) ---------------------------------
+
+  getProxyCheckStatus(profileId: string): StoredProxyCheckStatus | null {
+    const raw = this.db
+      .query<{ proxy_check_json: string }, [string]>(`SELECT proxy_check_json FROM profiles WHERE id = ?`)
+      .get(profileId)?.proxy_check_json;
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as StoredProxyCheckStatus;
+      if (!parsed || typeof parsed !== "object" || !["working", "unstable", "failed", "unavailable"].includes(parsed.status)) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  setProxyCheckStatus(profileId: string, check: StoredProxyCheckStatus | null): void {
+    this.db
+      .query(`UPDATE profiles SET proxy_check_json = ? WHERE id = ?`)
+      .run(check ? JSON.stringify(check) : "", profileId);
+  }
+
+  listProxyCheckStatuses(): Map<string, StoredProxyCheckStatus> {
+    const out = new Map<string, StoredProxyCheckStatus>();
+    const rows = this.db
+      .query<{ id: string; proxy_check_json: string }, []>(
+        `SELECT id, proxy_check_json FROM profiles WHERE proxy_check_json <> '' AND trashed_at = 0`,
+      )
+      .all();
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.proxy_check_json) as StoredProxyCheckStatus;
+        if (parsed && ["working", "unstable", "failed", "unavailable"].includes(parsed.status)) {
+          out.set(row.id, parsed);
+        }
+      } catch {}
+    }
+    return out;
+  }
+
+  // --- Cloud Local Notes Fallback (F3) -------------------------------------
+
+  getLocalNote(profileId: string): string {
+    return this.db
+      .query<{ notes: string }, [string]>(`SELECT notes FROM profile_notes_local WHERE profile_id = ?`)
+      .get(profileId)?.notes ?? "";
+  }
+
+  setLocalNote(profileId: string, notes: string): void {
+    const trimmed = notes.trim();
+    if (!trimmed) {
+      this.db.query(`DELETE FROM profile_notes_local WHERE profile_id = ?`).run(profileId);
+      return;
+    }
+    this.db
+      .query(`INSERT INTO profile_notes_local (profile_id, notes) VALUES (?, ?) ON CONFLICT(profile_id) DO UPDATE SET notes = excluded.notes`)
+      .run(profileId, trimmed);
+  }
+
+  listLocalNotes(): Map<string, string> {
+    return new Map(
+      this.db
+        .query<{ profile_id: string; notes: string }, []>(`SELECT profile_id, notes FROM profile_notes_local WHERE notes <> ''`)
+        .all()
+        .map((r) => [r.profile_id, r.notes] as const),
+    );
+  }
+
+  // --- Saved Proxy Library (F5) --------------------------------------------
+
+  listSavedProxies(): SavedProxyRecord[] {
+    return this.db
+      .query<any, []>(`SELECT * FROM saved_proxies ORDER BY created_at DESC, rowid DESC`)
+      .all()
+      .map(rowToSavedProxy);
+  }
+
+  getSavedProxy(id: string): SavedProxyRecord | null {
+    const row = this.db.query<any, [string]>(`SELECT * FROM saved_proxies WHERE id = ?`).get(id);
+    return row ? rowToSavedProxy(row) : null;
+  }
+
+  importSavedProxies(
+    items: Array<{ type: ProxySpec["type"]; host: string; port: string; user: string; pass: string; refreshUrl?: string; notes?: string }>,
+    skipDuplicates = true,
+  ): { imported: SavedProxyRecord[]; skippedDuplicates: number } {
+    return this.transaction(() => {
+      const existingKeys = new Set(
+        this.listSavedProxies().map((p) => `${p.type}://${p.host.toLowerCase()}:${p.port}:${p.user}:${p.pass}`),
+      );
+      const imported: SavedProxyRecord[] = [];
+      let skippedDuplicates = 0;
+      const insert = this.db.query(
+        `INSERT INTO saved_proxies (id, type, host, port, user, pass, refresh_url, notes, last_status, created_at)
+         VALUES ($id, $type, $host, $port, $user, $pass, $refreshUrl, $notes, 'untested', $createdAt)`,
+      );
+      const now = Date.now();
+      for (let idx = 0; idx < items.length; idx++) {
+        const item = items[idx]!;
+        const spec = normalizeProxySpec({
+          type: item.type,
+          host: item.host,
+          port: item.port,
+          user: item.user,
+          pass: item.pass,
+        });
+        if (!spec) continue;
+        const key = `${spec.type}://${spec.host.toLowerCase()}:${spec.port}:${spec.user}:${spec.pass}`;
+        if (skipDuplicates && existingKeys.has(key)) {
+          skippedDuplicates++;
+          continue;
+        }
+        existingKeys.add(key);
+        const id = `px_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+        const createdAt = now + idx;
+        insert.run({
+          $id: id,
+          $type: spec.type,
+          $host: spec.host,
+          $port: spec.port,
+          $user: spec.user,
+          $pass: spec.pass,
+          $refreshUrl: item.refreshUrl?.trim() ?? "",
+          $notes: item.notes?.trim() ?? "",
+          $createdAt: createdAt,
+        });
+        imported.push({
+          id,
+          type: spec.type,
+          host: spec.host,
+          port: spec.port,
+          user: spec.user,
+          pass: spec.pass,
+          ...(item.refreshUrl?.trim() ? { refreshUrl: item.refreshUrl.trim() } : {}),
+          ...(item.notes?.trim() ? { notes: item.notes.trim() } : {}),
+          status: "untested",
+          createdAt,
+        });
+      }
+      return { imported, skippedDuplicates };
+    })();
+  }
+
+  updateSavedProxyStatus(
+    id: string,
+    check: {
+      status: NonNullable<SavedProxyRecord["status"]>;
+      ip?: string;
+      country?: string;
+      region?: string;
+      city?: string;
+      checkedAt: number;
+    },
+  ): void {
+    this.db
+      .query(
+        `UPDATE saved_proxies SET last_status = ?, last_ip = ?, last_country = ?, last_region = ?, last_city = ?, last_checked_at = ? WHERE id = ?`,
+      )
+      .run(
+        check.status,
+        check.ip ?? "",
+        check.country ?? "",
+        check.region ?? "",
+        check.city ?? "",
+        check.checkedAt,
+        id,
+      );
+  }
+
+  deleteSavedProxies(ids: string[]): number {
+    if (!ids.length) return 0;
+    return this.transaction(() => {
+      let deleted = 0;
+      const del = this.db.query(`DELETE FROM saved_proxies WHERE id = ?`);
+      for (const id of ids) {
+        deleted += Number(del.run(id).changes);
+      }
+      return deleted;
+    })();
+  }
 }
 
 function normalizeExtensionIds(ids: string[]): string[] {
@@ -1107,6 +1370,7 @@ function rowToProfile(row: any): Profile {
     ...(stored.error ? { proxyError: stored.error } : {}),
     extensions: safeParse<string[]>(row.extensions_json, []),
     tags: safeParse<string[]>(row.tags_json, []),
+    ...(typeof row.notes === "string" && row.notes ? { notes: row.notes } : {}),
     customNo: typeof row.custom_no === "string" ? row.custom_no : "",
     ua: row.ua ?? "",
     timezone: row.timezone ?? "",
@@ -1199,4 +1463,28 @@ function readStoredFirefoxOwner(raw: unknown): unknown {
   } catch {
     throw new Error("invalid stored Firefox owner JSON");
   }
+}
+
+function rowToSavedProxy(row: any): SavedProxyRecord {
+  const type = row.type === "socks5" ? "socks5" : row.type === "https" ? "https" : "http";
+  const status = ["working", "unstable", "failed", "unavailable", "untested"].includes(row.last_status)
+    ? row.last_status
+    : "untested";
+  return {
+    id: String(row.id),
+    type,
+    host: String(row.host ?? ""),
+    port: String(row.port ?? ""),
+    user: String(row.user ?? ""),
+    pass: String(row.pass ?? ""),
+    ...(row.refresh_url ? { refreshUrl: String(row.refresh_url) } : {}),
+    ...(row.notes ? { notes: String(row.notes) } : {}),
+    status,
+    ...(row.last_ip ? { ip: String(row.last_ip) } : {}),
+    ...(row.last_country ? { country: String(row.last_country) } : {}),
+    ...(row.last_region ? { region: String(row.last_region) } : {}),
+    ...(row.last_city ? { city: String(row.last_city) } : {}),
+    ...(row.last_checked_at > 0 ? { checkedAt: Number(row.last_checked_at) } : {}),
+    createdAt: Number(row.created_at ?? 0),
+  };
 }

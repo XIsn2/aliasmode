@@ -31,8 +31,10 @@ import {
 } from "./cloud-profile-editor.ts";
 import type { PendingSyncRuntime } from "./pending-sync.ts";
 import type { StatePaths } from "./paths.ts";
-import type { ChromiumRuntime, FingerprintVerdict, Profile, CookieRecord, ProxySpec } from "./types.ts";
+import type { ChromiumRuntime, FingerprintVerdict, Profile, CookieRecord, ProxySpec, SavedProxyRecord, StoredProxyCheckStatus } from "./types.ts";
 import { checkProxy as runProxyCheck, type ProxyCheckResult } from "./proxy-check.ts";
+import { fetchDirectEgress, type EgressInfo } from "./egress.ts";
+import { parseMoreLoginProxy, type ProxyProtocolChoice } from "./morelogin-proxy.ts";
 import { handleProxyToolsRequest } from "./proxy-tools.ts";
 import { handleTrashRequest } from "./trash.ts";
 import { importInbox, importBuffers, prepareImportBuffers, ProfileImportError, type ImportOverrides } from "./inbox.ts";
@@ -93,6 +95,8 @@ export interface UiProfile {
   proxy: string | null;
   /** Safe validation message for a quarantined legacy proxy. */
   proxyError?: string;
+  /** Last inline proxy check status persisted for this profile (F4). */
+  proxyCheck?: StoredProxyCheckStatus;
   timezone: string;
   cookieCount: number;
   seeded: boolean;
@@ -108,6 +112,8 @@ export interface UiProfile {
   lastOpenAt: number;
   /** Operator-chosen "custom NO.", or "" when the serial is used instead. */
   customNo: string;
+  /** Operator notes/remarks (F3). */
+  notes?: string;
   running: boolean;
   /** The open browser runs with an older proxy or fingerprint than the saved one. */
   restartPending?: boolean;
@@ -156,8 +162,10 @@ export function listUiProfiles(store: ProfileStore): UiProfile[] {
   const launches = new Map(store.listLaunches().map((l) => [l.profileId, l]));
   const meta = store.listProfileMeta();
   const pendingCookies = store.pendingCookieCounts();
+  const proxyChecks = store.listProxyCheckStatuses();
   return store.listProfiles().map((p) => {
     const l = launches.get(p.id);
+    const proxyCheck = proxyChecks.get(p.id);
     return {
       id: p.id,
       name: p.name,
@@ -168,6 +176,7 @@ export function listUiProfiles(store: ProfileStore): UiProfile[] {
       tags: p.tags ?? [],
       proxy: p.proxy ? proxyHostPort(p.proxy) : null,
       ...(p.proxyError ? { proxyError: p.proxyError } : {}),
+      ...(proxyCheck ? { proxyCheck } : {}),
       timezone: p.timezone,
       cookieCount: p.cookies.length,
       seeded: p.seeded,
@@ -177,6 +186,7 @@ export function listUiProfiles(store: ProfileStore): UiProfile[] {
       createdAt: meta.get(p.id)?.createdAt ?? 0,
       lastOpenAt: meta.get(p.id)?.lastOpenAt ?? 0,
       customNo: p.customNo ?? "",
+      ...(p.notes ? { notes: p.notes } : {}),
       mobilePersona: isMobileUserAgent(p.ua),
       running: !!l,
       ...(l && launchIdentityChanged(p, l) ? { restartPending: true } : {}),
@@ -201,6 +211,63 @@ async function readLatestDiagnose(reportsRoot = "reports"): Promise<unknown | nu
 }
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+let cachedDirectEgress: { value: EgressInfo | null; expiresAt: number } | null = null;
+async function getSharedDirectEgress(): Promise<EgressInfo | null> {
+  const now = Date.now();
+  if (cachedDirectEgress && cachedDirectEgress.expiresAt > now) {
+    return cachedDirectEgress.value;
+  }
+  const value = await fetchDirectEgress({ timeoutMs: 6_000 }).catch(() => null);
+  cachedDirectEgress = { value, expiresAt: now + 60_000 };
+  return value;
+}
+
+function formatHttpsProxyUrl(spec: ProxySpec): string {
+  const host = spec.host.includes(":") ? `[${spec.host}]` : spec.host;
+  const auth = spec.user
+    ? `${encodeURIComponent(spec.user)}:${encodeURIComponent(spec.pass)}@`
+    : "";
+  return `https://${auth}${host}:${spec.port}`;
+}
+
+/** Check HTTP, SOCKS5, or HTTPS proxy specs with shared direct-IP caching for fast sequential checks. */
+async function checkAnyProxySpec(spec: ProxySpec): Promise<ProxyCheckResult> {
+  const direct = await getSharedDirectEgress();
+  if (spec.type === "https") {
+    const proxyUrl = formatHttpsProxyUrl(spec);
+    let authFailed = false;
+    const info = await fetchDirectEgress(
+      { timeoutMs: 8_000 },
+      ((input: RequestInfo | URL, init?: RequestInit) =>
+        fetch(input, { ...init, proxy: proxyUrl })) as typeof fetch,
+      (failure) => {
+        if (failure === "proxy_authentication_failed") authFailed = true;
+      },
+    ).catch(() => null);
+    if (!info) {
+      return {
+        status: "failed",
+        attempts: 1,
+        successes: 0,
+        reason: authFailed ? "authentication_failed" : "connection_failed",
+      };
+    }
+    if (direct && info.ip === direct.ip) {
+      return { status: "failed", attempts: 1, successes: 0, reason: "proxy_bypassed" };
+    }
+    return {
+      status: "working",
+      attempts: 1,
+      successes: 1,
+      ip: info.ip,
+      ...(info.country ? { country: info.country } : {}),
+      ...(info.region ? { region: info.region } : {}),
+      ...(info.city ? { city: info.city } : {}),
+    };
+  }
+  return runProxyCheck(spec, { direct, timeoutMs: 8_000 });
+}
 
 /**
  * Below 2 GB free Chromium gives sites no new storage and below 1 GB it evicts their data;
@@ -500,6 +567,7 @@ function profileEditView(p: Profile) {
     extensions: p.extensions ?? [],
     tags: (p.tags ?? []).join(", "),
     customNo: p.customNo ?? "",
+    ...(p.notes ? { notes: p.notes } : {}),
     platformOs: p.platformOs ?? "",
     timezone: p.timezone,
     ...(p.timezoneManual ? { timezoneManual: true } : {}),
@@ -590,6 +658,11 @@ function applyEdits(p: Profile, set: Record<string, unknown>): boolean {
       : String(set.tags ?? "").split(",").map((t) => t.trim()).filter(Boolean);
   }
   if ("customNo" in set) p.customNo = parseStrictCustomNo(set.customNo);
+  if ("notes" in set) {
+    const notes = String(set.notes ?? "").trim();
+    if (notes) p.notes = notes;
+    else delete p.notes;
+  }
   return proxyChanged;
 }
 
@@ -1455,6 +1528,221 @@ export async function handleUiRequest(
     return handleTrashRequest(req, store, launcher, options);
   }
 
+  // --- Saved Proxy Library (F5) + Batch Proxy Modify (F4) ---
+  if (pathname === "/ui/api/saved-proxies" && req.method === "GET") {
+    return noStoreJson({
+      ok: true,
+      proxies: store.listSavedProxies().map((item) => ({
+        id: item.id,
+        type: item.type,
+        host: item.host,
+        port: item.port,
+        hasAuth: !!(item.user || item.pass),
+        display: `${item.type}://${item.host.includes(":") ? `[${item.host}]` : item.host}:${item.port}`,
+        legacyProxy: item.user
+          ? `${item.host.includes(":") ? `[${item.host}]` : item.host}:${item.port}:${item.user}:${item.pass}`
+          : `${item.host.includes(":") ? `[${item.host}]` : item.host}:${item.port}`,
+        ...(item.refreshUrl ? { refreshUrl: item.refreshUrl } : {}),
+        ...(item.notes ? { notes: item.notes } : {}),
+        status: item.status ?? "untested",
+        ...(item.ip ? { ip: item.ip } : {}),
+        ...(item.country ? { country: item.country } : {}),
+        ...(item.region ? { region: item.region } : {}),
+        ...(item.city ? { city: item.city } : {}),
+        ...(item.checkedAt ? { checkedAt: item.checkedAt } : {}),
+        createdAt: item.createdAt,
+      })),
+    });
+  }
+
+  if (pathname === "/ui/api/saved-proxies/import" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json()) as {
+        text?: unknown;
+        protocol?: unknown;
+        skipDuplicates?: unknown;
+      };
+      const text = typeof body.text === "string" ? body.text : "";
+      const protocol = (["auto", "http", "https", "socks5", "ssh"].includes(String(body.protocol))
+        ? String(body.protocol)
+        : "auto") as ProxyProtocolChoice;
+      const skipDuplicates = body.skipDuplicates !== false;
+      const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      const valid: Array<{ type: ProxySpec["type"]; host: string; port: string; user: string; pass: string; refreshUrl?: string }> = [];
+      const parseErrors: Array<{ line: number; error: string }> = [];
+      const seenBatch = new Set<string>();
+      let batchDuplicates = 0;
+
+      lines.forEach((line, index) => {
+        try {
+          const parsed = parseMoreLoginProxy(line, protocol);
+          if (skipDuplicates && seenBatch.has(parsed.dedupeKey)) {
+            batchDuplicates++;
+            return;
+          }
+          seenBatch.add(parsed.dedupeKey);
+          valid.push({
+            type: parsed.type,
+            host: parsed.host,
+            port: parsed.port,
+            user: parsed.user,
+            pass: parsed.pass,
+            ...(parsed.refreshUrl ? { refreshUrl: parsed.refreshUrl } : {}),
+          });
+        } catch (err) {
+          parseErrors.push({ line: index + 1, error: msg(err) });
+        }
+      });
+
+      const saved = store.importSavedProxies(valid, skipDuplicates);
+      return noStoreJson({
+        ok: true,
+        importedCount: saved.imported.length,
+        importedIds: saved.imported.map((p) => p.id),
+        skippedDuplicates: saved.skippedDuplicates + batchDuplicates,
+        invalidCount: parseErrors.length,
+        errors: parseErrors.slice(0, 20),
+      });
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 400);
+    }
+  }
+
+  if (pathname === "/ui/api/saved-proxies/check" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json()) as { ids?: unknown };
+      const requestedIds = Array.isArray(body.ids) ? new Set(body.ids.map(String)) : null;
+      const targets = store.listSavedProxies().filter((p) => !requestedIds || requestedIds.has(p.id));
+      const checker = options.proxyCheck ?? ((spec: ProxySpec) => checkAnyProxySpec(spec));
+      const results: Array<{ id: string; status: SavedProxyRecord["status"]; ip?: string; country?: string; region?: string; city?: string }> = [];
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < targets.length) {
+          const item = targets[cursor++]!;
+          const checkedAt = Date.now();
+          try {
+            const res = await checker({ type: item.type, host: item.host, port: item.port, user: item.user, pass: item.pass });
+            store.updateSavedProxyStatus(item.id, {
+              status: res.status,
+              ip: res.ip,
+              country: res.country,
+              region: res.region,
+              city: res.city,
+              checkedAt,
+            });
+            results.push({
+              id: item.id,
+              status: res.status,
+              ...(res.ip ? { ip: res.ip } : {}),
+              ...(res.country ? { country: res.country } : {}),
+              ...(res.region ? { region: res.region } : {}),
+              ...(res.city ? { city: res.city } : {}),
+            });
+          } catch {
+            store.updateSavedProxyStatus(item.id, { status: "failed", checkedAt });
+            results.push({ id: item.id, status: "failed" });
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(5, Math.max(1, targets.length)) }, worker));
+      return noStoreJson({ ok: true, results });
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
+  if (pathname === "/ui/api/saved-proxies/delete" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json()) as { ids?: unknown };
+      const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
+      return noStoreJson({ ok: true, deleted: store.deleteSavedProxies(ids) });
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 400);
+    }
+  }
+
+  if (pathname === "/ui/api/profiles/batch-proxy" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    if (remote) return noStoreJson({ ok: false, error: "remote mode: update via the hub" }, 400);
+    try {
+      const body = (await req.json()) as {
+        assignments?: Array<{ id?: unknown; proxy?: unknown; proxyType?: unknown }>;
+      };
+      const assignments = Array.isArray(body.assignments) ? body.assignments : [];
+      if (!assignments.length) return noStoreJson({ ok: false, error: "no profile assignments provided" }, 400);
+      let updated = 0;
+      const errors: Array<{ id: string; error: string }> = [];
+
+      for (const item of assignments) {
+        const id = String(item.id ?? "");
+        if (!isSafeProfileId(id)) {
+          errors.push({ id, error: PROFILE_ID_ERROR });
+          continue;
+        }
+        const rawProxy = String(item.proxy ?? "").trim();
+        const rawType = String(item.proxyType ?? "http");
+        const set: Record<string, unknown> = { proxy: rawProxy, proxyType: rawType };
+        try {
+          if (options.cloudBrowser) {
+            if (options.cloudBrowser.canEditLive?.(id) === true) {
+              const live = store.getProfile(id);
+              if (!live) { errors.push({ id, error: "no such profile" }); continue; }
+              const changed = applyEdits(live, set) && !live.timezoneManual;
+              if (changed && live.proxy) {
+                const location = await lookupExitLocation(live.proxy, options.timezoneFetch).catch(() => null);
+                if (location) live.timezone = location.timezone;
+                syncFirefoxTimezone(live);
+              } else if (changed) {
+                live.timezone = "";
+                syncFirefoxTimezone(live);
+              }
+              await options.cloudBrowser.commitLiveEdit?.(live);
+              updated++;
+              continue;
+            }
+            if (!options.cloudConnection) {
+              errors.push({ id, error: "AliasMode Cloud connection is unavailable" });
+              continue;
+            }
+            const editor = new CloudProfileEditor(options.cloudConnection.client, store, options.timezoneFetch);
+            const expectedVersion = await editor.closedProfileVersion(id);
+            await editor.save(id, expectedVersion, set);
+            updated++;
+            continue;
+          }
+
+          let p = store.getProfile(id);
+          if (!p) { errors.push({ id, error: "no such profile" }); continue; }
+          const changed = applyEdits(p, set);
+          if (changed && p.proxy && !p.timezoneManual) {
+            const location = await lookupExitLocation(p.proxy, options.timezoneFetch).catch(() => null);
+            p = store.getProfile(id);
+            if (!p) { errors.push({ id, error: "no such profile" }); continue; }
+            applyEdits(p, set);
+            if (location) {
+              p.timezone = location.timezone;
+              syncFirefoxTimezone(p);
+            }
+          }
+          store.upsertProfile(p);
+          updated++;
+        } catch (err) {
+          errors.push({ id, error: msg(err) });
+        }
+      }
+      return noStoreJson({ ok: errors.length === 0, updated, errors });
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 400);
+    }
+  }
+
   const cloudLifecycleRoute =
     (pathname === "/ui/api/profiles" && (req.method === "GET" || req.method === "POST")) ||
     (pathname === "/ui/api/profiles/move" && req.method === "POST") ||
@@ -1464,7 +1752,7 @@ export async function handleUiRequest(
     (pathname === "/ui/api/import/upload" && req.method === "POST") ||
     (pathname === "/ui/api/groups/rename" && req.method === "POST") ||
     (req.method === "POST" &&
-      /^\/ui\/api\/profiles\/[^/]+\/(open|close|clear-cache|raise|cookies|restore-session|check-fingerprint)$/.test(pathname)) ||
+      /^\/ui\/api\/profiles\/[^/]+\/(open|close|clear-cache|raise|cookies|restore-session|check-fingerprint|check-proxy)$/.test(pathname)) ||
     (pathname === "/ui/api/profiles/cookies" && req.method === "POST");
   const cloudEditorRoute =
     (req.method === "GET" && /^\/ui\/api\/profiles\/[^/]+$/.test(pathname)) ||
@@ -1494,7 +1782,21 @@ export async function handleUiRequest(
   if (pathname === "/ui/api/profiles" && req.method === "GET") {
     try {
       if (options.cloudBrowser) {
-        return Response.json(await options.cloudBrowser.listRoster());
+        const roster = await options.cloudBrowser.listRoster();
+        const localNotes = store.listLocalNotes();
+        const proxyChecks = store.listProxyCheckStatuses();
+        return Response.json({
+          ...roster,
+          profiles: roster.profiles.map((p: any) => {
+            const note = localNotes.get(p.id);
+            const proxyCheck = proxyChecks.get(p.id);
+            return {
+              ...p,
+              ...(note ? { notes: note } : {}),
+              ...(proxyCheck ? { proxyCheck } : {}),
+            };
+          }),
+        });
       }
       if (remote) {
         // Remote mode: the roster is the hub's (with lock + session status); layer
@@ -2357,6 +2659,66 @@ export async function handleUiRequest(
     return noStoreJson({ ok: true, cookies: pending.map(({ domain, name }) => ({ domain, name })) });
   }
 
+  // Check a single profile's stored proxy (with full stored credentials) sequentially for Batch Check (F4).
+  const singleProxyCheck = pathname.match(/^\/ui\/api\/profiles\/([^/]+)\/check-proxy$/);
+  if (singleProxyCheck && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    let id: string;
+    try {
+      id = decodeURIComponent(singleProxyCheck[1]!);
+    } catch {
+      return noStoreJson({ ok: false, error: PROFILE_ID_ERROR }, 400);
+    }
+    if (!isSafeProfileId(id)) return noStoreJson({ ok: false, error: PROFILE_ID_ERROR }, 400);
+
+    let p = store.getProfile(id);
+    if (!p && options.cloudBrowser && options.cloudConnection) {
+      try {
+        const editor = new CloudProfileEditor(options.cloudConnection.client, store, options.timezoneFetch);
+        const detail = await editor.get(id);
+        if (detail.proxy) {
+          const parsed = parseMoreLoginProxy(`${detail.proxyType || "http"}://${detail.proxy}`, "auto");
+          p = { proxy: { type: parsed.type, host: parsed.host, port: parsed.port, user: parsed.user, pass: parsed.pass } } as Profile;
+        } else {
+          p = { proxy: null, ...(detail.proxyError ? { proxyError: detail.proxyError } : {}) } as Profile;
+        }
+      } catch (error) {
+        return noStoreJson({ ok: false, error: msg(error) }, cloudProfileEditorErrorStatus(error));
+      }
+    }
+    if (!p) return noStoreJson({ ok: false, error: "no such profile" }, 404);
+    const checkedAt = Date.now();
+    if (p.proxyError) {
+      const result: StoredProxyCheckStatus = { status: "failed", reason: "invalid_proxy", checkedAt };
+      store.setProxyCheckStatus(id, result);
+      return noStoreJson({ ok: true, result });
+    }
+    if (!p.proxy) {
+      store.setProxyCheckStatus(id, null);
+      return noStoreJson({ ok: true, missing: true });
+    }
+    try {
+      const checker = options.proxyCheck ?? ((spec: ProxySpec) => checkAnyProxySpec(spec));
+      const res = await checker(p.proxy);
+      const result: StoredProxyCheckStatus = {
+        status: res.status,
+        ...(res.ip ? { ip: res.ip } : {}),
+        ...(res.country ? { country: res.country } : {}),
+        ...(res.region ? { region: res.region } : {}),
+        ...(res.city ? { city: res.city } : {}),
+        ...(res.reason ? { reason: res.reason } : {}),
+        checkedAt: Date.now(),
+      };
+      store.setProxyCheckStatus(id, result);
+      return noStoreJson({ ok: true, result });
+    } catch (error) {
+      const result: StoredProxyCheckStatus = { status: "failed", reason: "connection_failed", checkedAt: Date.now() };
+      store.setProxyCheckStatus(id, result);
+      return noStoreJson({ ok: true, result, detail: msg(error) });
+    }
+  }
+
   // Open the AliasMode fingerprint test in a new tab of a running profile. Only these pages can be opened.
   const fingerprintCheck = pathname.match(/^\/ui\/api\/profiles\/([^/]+)\/check-fingerprint$/);
   if (fingerprintCheck && req.method === "POST") {
@@ -2419,14 +2781,17 @@ export async function handleUiRequest(
       if (options.cloudBrowser.canEditLive?.(id) === true) {
         const live = store.getProfile(id);
         if (!live) return Response.json({ ok: false, error: "no such profile" }, { status: 404 });
-        return Response.json({ ok: true, profile: { ...profileEditView(live), liveEdit: true } });
+        const localNote = store.getLocalNote(id);
+        return Response.json({ ok: true, profile: { ...profileEditView(live), ...(localNote ? { notes: localNote } : {}), liveEdit: true } });
       }
       if (!options.cloudConnection) {
         return Response.json({ ok: false, error: "AliasMode Cloud connection is unavailable" }, { status: 503 });
       }
       try {
         const editor = new CloudProfileEditor(options.cloudConnection.client, store, options.timezoneFetch);
-        return Response.json({ ok: true, profile: await editor.get(id) });
+        const detail = await editor.get(id);
+        const localNote = store.getLocalNote(id);
+        return Response.json({ ok: true, profile: localNote ? { ...detail, notes: localNote } : detail });
       } catch (error) {
         return Response.json(
           { ok: false, error: msg(error) },
@@ -2454,6 +2819,11 @@ export async function handleUiRequest(
         const set = body.set && typeof body.set === "object" && !Array.isArray(body.set)
           ? body.set as Record<string, unknown>
           : {};
+        if ("notes" in set) {
+          store.setLocalNote(id, String(set.notes ?? ""));
+          delete set.notes;
+          if (Object.keys(set).length === 0) return Response.json({ ok: true });
+        }
         // Open on this device → live edit of the local cached copy; the running
         // session's checkpoint/close sync carries the change to Cloud. The
         // coordinator commits through the same transition fence as close.

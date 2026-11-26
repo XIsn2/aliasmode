@@ -1,0 +1,401 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseMoreLoginProxy } from "./morelogin-proxy.ts";
+import { ProfileStore } from "./store.ts";
+import { handleUiRequest, listUiProfiles } from "./ui.ts";
+import { Launcher } from "./launcher.ts";
+import { buildNumberedIcoBuffer, ensureNumberedIconFile, ensureTaskbarHelperExe, formatBadgeNumber } from "./taskbar-icon.ts";
+import {
+  captureCdpWindowBounds,
+  isWindowBoundsVisible,
+  normalizeCdpWindowBounds,
+  readChromiumPrefsWindowBounds,
+  restoreCdpWindowBounds,
+  watchBrowserWindowBounds,
+  writeChromiumPrefsWindowBounds,
+} from "./window-bounds.ts";
+import type { Profile } from "./types.ts";
+
+function makeProfile(overrides: Partial<Profile> = {}): Profile {
+  return {
+    id: "prof01",
+    accId: "",
+    name: "Account 01",
+    group: "Warmup",
+    platform: "x.com",
+    username: "user1",
+    password: "pw1",
+    twofa: "",
+    proxy: null,
+    ua: "",
+    timezone: "America/New_York",
+    screenWidth: 1920,
+    screenHeight: 1080,
+    fingerprintSeed: 12345,
+    cookies: [],
+    seeded: false,
+    ...overrides,
+  };
+}
+
+describe("F3: Notes persistence & UI API", () => {
+  test("persists notes in SQLite and exposes them in roster & edit APIs without mutating legacy rows", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "alias-f3-"));
+    const store = new ProfileStore(join(dir, "profiles.sqlite"));
+    try {
+      store.upsertProfile(makeProfile({ id: "p1", notes: "Main TikTok account" }));
+      store.upsertProfile(makeProfile({ id: "p2" }));
+
+      expect(store.getProfile("p1")?.notes).toBe("Main TikTok account");
+      expect("notes" in (store.getProfile("p2") ?? {})).toBe(false);
+
+      const uiRows = listUiProfiles(store);
+      expect(uiRows.find((r) => r.id === "p1")?.notes).toBe("Main TikTok account");
+
+      const launcher = new Launcher({ store, unsafeDisableIdentityGates: true });
+      const res = await handleUiRequest(
+        new Request("http://127.0.0.1/ui/api/profiles/p2/update", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ set: { notes: "Updated inline remark" } }),
+        }),
+        launcher,
+        store,
+      );
+      expect((await res!.json()).ok).toBe(true);
+      expect(store.getProfile("p2")?.notes).toBe("Updated inline remark");
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("F4 & F5: MoreLogin proxy parser, Batch Proxy Modify, and Proxy Library", () => {
+  test("parses all MoreLogin proxy formats including refresh URLs and IPv6", () => {
+    // Format 1: protocol://host:port:user:pass[refreshUrl]
+    const p1 = parseMoreLoginProxy("socks5://isp.decodo.com:10001:myuser:my:pass[https://api.example.com/refresh?id=1]", "auto");
+    expect(p1).toMatchObject({
+      type: "socks5",
+      host: "isp.decodo.com",
+      port: "10001",
+      user: "myuser",
+      pass: "my:pass",
+      refreshUrl: "https://api.example.com/refresh?id=1",
+      legacyString: "isp.decodo.com:10001:myuser:my:pass",
+    });
+
+    // Format 2: protocol://user:pass@host:port[refreshUrl]
+    const p2 = parseMoreLoginProxy("http://alice:p%40ss@1.2.3.4:8080[http://rotate.local/r]", "auto");
+    expect(p2).toMatchObject({
+      type: "http",
+      host: "1.2.3.4",
+      port: "8080",
+      user: "alice",
+      pass: "p@ss",
+      refreshUrl: "http://rotate.local/r",
+      legacyString: "1.2.3.4:8080:alice:p@ss",
+    });
+
+    // Format 3: bare host:port:user:pass defaults to SOCKS5 in auto mode (MoreLogin Rule #2)
+    const p3 = parseMoreLoginProxy("192.168.0.1:8000:u:p{分组}(代理名称)", "auto");
+    expect(p3).toMatchObject({
+      type: "socks5",
+      host: "192.168.0.1",
+      port: "8000",
+      user: "u",
+      pass: "p",
+      proxyGroup: "分组",
+      proxyName: "代理名称",
+      legacyString: "192.168.0.1:8000:u:p",
+    });
+
+    // Format 4: bracketed IPv6 + uppercase HTTP + [refreshURL]{group}(name)
+    const p4 = parseMoreLoginProxy("HTTP://[2001:db8:2de:0:0:0:0:e13]:8000:u6:p6[https://r.example/1]{G1}(N1)", "auto");
+    expect(p4).toMatchObject({
+      type: "http",
+      host: "2001:db8:2de:0:0:0:0:e13",
+      port: "8000",
+      user: "u6",
+      pass: "p6",
+      refreshUrl: "https://r.example/1",
+      proxyGroup: "G1",
+      proxyName: "N1",
+      legacyString: "[2001:db8:2de:0:0:0:0:e13]:8000:u6:p6",
+    });
+
+    // Format 5: IPv6 user:pass@[host]:port[refreshURL]{group}(name)
+    const p5 = parseMoreLoginProxy("socks5://user6:pass6@[2001:db8::9]:1080[http://r]{组}(名)", "auto");
+    expect(p5).toMatchObject({
+      type: "socks5",
+      host: "2001:db8::9",
+      port: "1080",
+      user: "user6",
+      pass: "pass6",
+      refreshUrl: "http://r",
+      proxyGroup: "组",
+      proxyName: "名",
+    });
+  });
+
+  test("checks individual profile proxies sequentially and persists status/country/city/ip across roster reloads", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "alias-seqcheck-"));
+    const store = new ProfileStore(join(dir, "profiles.sqlite"));
+    try {
+      store.upsertProfile(makeProfile({
+        id: "p1",
+        proxy: { type: "socks5", host: "82.22.73.2", port: "7208", user: "u", pass: "p" },
+      }));
+      const launcher = new Launcher({ store, unsafeDisableIdentityGates: true });
+      const res = await handleUiRequest(
+        new Request("http://127.0.0.1/ui/api/profiles/p1/check-proxy", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
+          body: "{}",
+        }),
+        launcher,
+        store,
+        null,
+        {
+          proxyCheck: async () => ({
+            status: "working",
+            attempts: 1,
+            successes: 1,
+            ip: "82.22.89.99",
+            country: "JP",
+            city: "Tokyo",
+          }),
+        },
+      );
+      const json = await res!.json();
+      expect(json.ok).toBe(true);
+      expect(json.result).toMatchObject({ status: "working", ip: "82.22.89.99", country: "JP", city: "Tokyo" });
+
+      const roster = listUiProfiles(store);
+      expect(roster[0]?.proxyCheck).toMatchObject({ status: "working", ip: "82.22.89.99", country: "JP", city: "Tokyo" });
+
+      // Changing the profile's proxy automatically clears the stale check status
+      store.upsertProfile(makeProfile({
+        id: "p1",
+        proxy: { type: "socks5", host: "99.99.99.99", port: "7208", user: "u", pass: "p" },
+      }));
+      expect(store.getProxyCheckStatus("p1")).toBeNull();
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("imports proxies into Proxy Library, skips duplicates, checks status, and batch-assigns to profiles", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "alias-f4f5-"));
+    const store = new ProfileStore(join(dir, "profiles.sqlite"));
+    try {
+      store.upsertProfile(makeProfile({ id: "p1" }));
+      store.upsertProfile(makeProfile({ id: "p2" }));
+      const launcher = new Launcher({ store, unsafeDisableIdentityGates: true });
+
+      const importRes = await handleUiRequest(
+        new Request("http://127.0.0.1/ui/api/saved-proxies/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
+          body: JSON.stringify({
+            text: "http://1.1.1.1:8080:u1:p1\nsocks5://u2:p2@2.2.2.2:1080\nhttp://1.1.1.1:8080:u1:p1",
+            protocol: "auto",
+            skipDuplicates: true,
+          }),
+        }),
+        launcher,
+        store,
+      );
+      const imported = await importRes!.json();
+      expect(imported).toMatchObject({ ok: true, importedCount: 2, skippedDuplicates: 1, invalidCount: 0 });
+
+      const checkRes = await handleUiRequest(
+        new Request("http://127.0.0.1/ui/api/saved-proxies/check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
+          body: JSON.stringify({ ids: imported.importedIds }),
+        }),
+        launcher,
+        store,
+        null,
+        {
+          proxyCheck: async (spec) => ({
+            status: "working",
+            attempts: 1,
+            successes: 1,
+            ip: spec.host,
+            country: "US",
+          }),
+        },
+      );
+      expect((await checkRes!.json()).ok).toBe(true);
+      expect(store.listSavedProxies()[0]?.status).toBe("working");
+
+      const batchRes = await handleUiRequest(
+        new Request("http://127.0.0.1/ui/api/profiles/batch-proxy", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
+          body: JSON.stringify({
+            assignments: [
+              { id: "p1", proxy: "1.1.1.1:8080:u1:p1", proxyType: "http" },
+              { id: "p2", proxy: "2.2.2.2:1080:u2:p2", proxyType: "socks5" },
+            ],
+          }),
+        }),
+        launcher,
+        store,
+        null,
+        { timezoneFetch: async () => new Response("{}", { status: 500 }) },
+      );
+      expect(await batchRes!.json()).toMatchObject({ ok: true, updated: 2 });
+      expect(store.getProfile("p1")?.proxy).toEqual({ type: "http", host: "1.1.1.1", port: "8080", user: "u1", pass: "p1" });
+      expect(store.getProfile("p2")?.proxy).toEqual({ type: "socks5", host: "2.2.2.2", port: "1080", user: "u2", pass: "p2" });
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("F6: Numbered Windows Taskbar Icon Generator", () => {
+  test("formats profile numbers like MoreLogin and builds valid multi-size .ico files", async () => {
+    expect(formatBadgeNumber(1)).toBe("01");
+    expect(formatBadgeNumber("5")).toBe("05");
+    expect(formatBadgeNumber("26")).toBe("26");
+    expect(formatBadgeNumber("150")).toBe("150");
+
+    const ico = buildNumberedIcoBuffer("26", "chromium");
+    expect(ico.readUInt16LE(0)).toBe(0); // Reserved
+    expect(ico.readUInt16LE(2)).toBe(1); // Type = ICON
+    expect(ico.readUInt16LE(4)).toBe(5); // 5 sizes: 16, 24, 32, 48, 64
+    expect(ico.readUInt8(6)).toBe(16);
+    expect(ico.readUInt8(6 + 16)).toBe(24);
+    expect(ico.readUInt8(6 + 32)).toBe(32);
+    expect(ico.readUInt8(6 + 48)).toBe(48);
+    expect(ico.readUInt8(6 + 64)).toBe(64);
+
+    const dir = mkdtempSync(join(tmpdir(), "alias-f6-"));
+    try {
+      const path = ensureNumberedIconFile(dir, 5, "chromium");
+      expect(existsSync(path)).toBe(true);
+      expect(readFileSync(path).length).toBe(ico.length);
+      if (process.platform === "win32") {
+        const helperExe = await ensureTaskbarHelperExe(dir);
+        expect(helperExe).toBeTruthy();
+        expect(existsSync(helperExe!)).toBe(true);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("F7: Browser Window Position & Size Memory", () => {
+  test("persists window bounds per profile, reads/writes Chromium Default/Preferences, validates visibility, and passes --window-position in buildArgs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "alias-f7-"));
+    const store = new ProfileStore(join(dir, "profiles.sqlite"));
+    try {
+      const p = makeProfile({ id: "prof05" });
+      store.upsertProfile(p);
+      const launcher = new Launcher({ store, unsafeDisableIdentityGates: true });
+      const userDir = join(dir, "u");
+
+      // First launch without saved bounds uses default (0,0)
+      const defaultArgs = launcher.buildArgs(p, 9222, userDir, []);
+      expect(defaultArgs).toContain("--window-position=0,0");
+
+      // Simulate Chromium flushing window_placement on fast native 'X' close before CDP tick
+      mkdirSync(join(userDir, "Default"), { recursive: true });
+      writeFileSync(
+        join(userDir, "Default", "Preferences"),
+        JSON.stringify({
+          browser: {
+            window_placement: { left: 180, top: 540, right: 1200, bottom: 1180, maximized: false },
+          },
+        }),
+      );
+      expect(readChromiumPrefsWindowBounds(userDir)).toEqual({
+        left: 180,
+        top: 540,
+        width: 1020,
+        height: 640,
+        windowState: "normal",
+      });
+
+      // Next buildArgs automatically harvests Preferences bounds so it never overwrites with 0,0!
+      const fromPrefsArgs = launcher.buildArgs(p, 9222, userDir, []);
+      expect(fromPrefsArgs).toContain("--window-position=180,540");
+      expect(fromPrefsArgs).toContain("--window-size=1020,640");
+
+      // Save updated bottom-left position for #05 and sync back to Preferences
+      store.setWindowBounds("prof05", { left: 40, top: 420, width: 1020, height: 620, windowState: "normal" });
+      writeChromiumPrefsWindowBounds(userDir, { left: 40, top: 420, width: 1020, height: 620, windowState: "normal" });
+      expect(readChromiumPrefsWindowBounds(userDir)).toEqual({
+        left: 40,
+        top: 420,
+        width: 1020,
+        height: 620,
+        windowState: "normal",
+      });
+
+      const restoredArgs = launcher.buildArgs(p, 9222, userDir, []);
+      expect(restoredArgs).toContain("--window-position=40,420");
+      expect(restoredArgs).toContain("--window-size=1020,620");
+
+      // Disconnected monitor bounds fail visibility check and fall back to (0,0)
+      expect(
+        isWindowBoundsVisible(
+          { left: 3800, top: 100, width: 900, height: 700 },
+          { left: 0, top: 0, width: 1920, height: 1080 },
+        ),
+      ).toBe(false);
+      expect(normalizeCdpWindowBounds({ windowState: "minimized", left: 0, top: 0, width: 800, height: 600 })).toBeNull();
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("captures, watches, and restores window bounds over CDP WebSocket", async () => {
+    let currentBounds = { left: 120, top: 340, width: 980, height: 700, windowState: "normal" };
+    const server = Bun.serve({
+      port: 0,
+      fetch: (req, srv) => (srv.upgrade(req) ? undefined : new Response("no", { status: 400 })),
+      websocket: {
+        message(ws, raw) {
+          const { id, method, params } = JSON.parse(String(raw));
+          if (method === "Target.getTargets") {
+            ws.send(JSON.stringify({ id, result: { targetInfos: [{ targetId: "t1", type: "page" }] } }));
+          } else if (method === "Browser.getWindowForTarget") {
+            ws.send(JSON.stringify({ id, result: { windowId: 7 } }));
+          } else if (method === "Browser.getWindowBounds") {
+            ws.send(JSON.stringify({ id, result: { bounds: currentBounds } }));
+          } else if (method === "Browser.setWindowBounds") {
+            currentBounds = { ...currentBounds, ...params.bounds };
+            ws.send(JSON.stringify({ id, result: {} }));
+          }
+        },
+      },
+    });
+    const wsUrl = `ws://127.0.0.1:${server.port}/devtools/browser/mock`;
+    try {
+      const captured = await captureCdpWindowBounds(wsUrl);
+      expect(captured).toEqual({ left: 120, top: 340, width: 980, height: 700, windowState: "normal" });
+
+      const restored = await restoreCdpWindowBounds(wsUrl, { left: 15, top: 500, width: 900, height: 640, windowState: "normal" });
+      expect(restored).toBe(true);
+      expect(currentBounds).toMatchObject({ left: 15, top: 500, width: 900, height: 640 });
+
+      const savedEvents: unknown[] = [];
+      const watcher = watchBrowserWindowBounds(wsUrl, (b) => savedEvents.push(b), { intervalMs: 30 });
+      await Bun.sleep(80);
+      watcher.stop();
+      expect(savedEvents.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      server.stop(true);
+    }
+  });
+});

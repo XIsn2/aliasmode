@@ -42,6 +42,8 @@ export interface NewProfileInput {
   platformOs?: string;
   /** Operator-chosen serial shown in the roster and the browser window title. */
   customNo?: string;
+  /** Operator notes/remarks shown in the Notes column. */
+  notes?: string;
 }
 
 // Realistic desktop resolutions, so each created profile gets a varied screen.
@@ -146,6 +148,7 @@ export function buildNewProfile(input: NewProfileInput, exists: (id: string) => 
     twofa: (input.twofa || "").trim(),
     proxy,
     customNo: parseStrictCustomNo(input.customNo),
+    ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
     ua: typeof firefoxUa === "string" ? firefoxUa : "", // Firefox's UA is generated with its persisted Camoufox config
     // ...but the platform must be pinned, or a blank UA means no
     // --fingerprint-platform flag and the browser inherits whatever host it

@@ -2,6 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "./i18n.tsx";
 import { folderScope, type FolderInfo } from "../folders.ts";
 import { ProxyProviderOffer } from "./proxy-offer.tsx";
+import {
+  checkSavedProxies,
+  deleteSavedProxies,
+  fetchSavedProxies,
+  importSavedProxies,
+  type SavedProxyView,
+} from "./api.ts";
 import type {
   ProxyCheckView,
   ProxyPreview,
@@ -195,7 +202,7 @@ export function ProxiesPage({ groups, folders = [], onChanged, active, profilesW
   const { t } = useTranslation();
   const [all, setAll] = useState(true);
   const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
-  const [task, setTask] = useState<"check" | "replace">("check");
+  const [task, setTask] = useState<"check" | "replace" | "import">("check");
   const [mode, setMode] = useState<ProxyReplacementMode>("list");
   const [input, setInput] = useState("");
   const [perProxy, setPerProxy] = useState(1);
@@ -210,6 +217,18 @@ export function ProxiesPage({ groups, folders = [], onChanged, active, profilesW
   const [checkPage, setCheckPage] = useState(0);
   const [replacementFailures, setReplacementFailures] = useState(false);
   const [checkFailures, setCheckFailures] = useState(false);
+
+  // F5: Standalone Proxy Pool / Bulk Import & Check state
+  const [savedProxies, setSavedProxies] = useState<SavedProxyView[]>([]);
+  const [savedSelected, setSavedSelected] = useState<Set<string>>(new Set());
+  const [importText, setImportText] = useState("");
+  const [importProtocol, setImportProtocol] = useState<"auto" | "http" | "https" | "socks5" | "ssh">("auto");
+  const [importSkipDup, setImportSkipDup] = useState(true);
+  const [importAutoCheck, setImportAutoCheck] = useState(true);
+  const [poolBusy, setPoolBusy] = useState<"import" | "check" | "delete" | null>(null);
+  const [poolNotice, setPoolNotice] = useState<string | null>(null);
+  const [poolError, setPoolError] = useState<string | null>(null);
+
   const controller = useRef<AbortController | null>(null);
   const scope = proxyScope(all, selectedGroups);
   const scopeReady = all || selectedGroups.length > 0;
@@ -221,6 +240,17 @@ export function ProxiesPage({ groups, folders = [], onChanged, active, profilesW
   const ready = preview?.rows.filter((row) => row.status === "ready").length ?? 0;
 
   useEffect(() => () => { controller.current?.abort(); controller.current = null; }, []);
+
+  const reloadSavedProxies = async () => {
+    try {
+      const list = await fetchSavedProxies();
+      setSavedProxies(list);
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (active && task === "import") void reloadSavedProxies();
+  }, [active, task]);
 
   const invalidatePreview = () => {
     setPreview(null); setReplacementPage(0); setError(null); setNotice(null);
@@ -314,28 +344,112 @@ export function ProxiesPage({ groups, folders = [], onChanged, active, profilesW
     finally { finish(current); }
   };
 
+  // F5: Bulk import into proxy library + optional auto check
+  const submitBulkImport = async () => {
+    if (!importText.trim() || poolBusy) return;
+    setPoolBusy("import");
+    setPoolError(null);
+    setPoolNotice(null);
+    try {
+      const res = await importSavedProxies({
+        text: importText,
+        protocol: importProtocol,
+        skipDuplicates: importSkipDup,
+      });
+      if (!res.ok) {
+        setPoolError(res.error || t("Import failed"));
+        return;
+      }
+      const summary = t("Imported {imported} proxies · Skipped {skipped} duplicates · {invalid} invalid", {
+        imported: res.importedCount,
+        skipped: res.skippedDuplicates,
+        invalid: res.invalidCount,
+      });
+      setPoolNotice(summary);
+      if (res.invalidCount > 0 && res.errors.length > 0) {
+        setPoolError(res.errors.map((e) => `Line ${e.line}: ${e.error}`).join(" · "));
+      } else {
+        setImportText("");
+      }
+      await reloadSavedProxies();
+      if (importAutoCheck && res.importedIds.length > 0) {
+        setPoolBusy("check");
+        await checkSavedProxies(res.importedIds);
+        await reloadSavedProxies();
+      }
+    } catch (err) {
+      setPoolError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPoolBusy(null);
+    }
+  };
+
+  const runPoolCheck = async (ids?: string[]) => {
+    if (poolBusy) return;
+    setPoolBusy("check");
+    setPoolError(null);
+    setPoolNotice(null);
+    try {
+      const res = await checkSavedProxies(ids);
+      if (!res.ok) {
+        setPoolError(res.error || t("Proxy check failed."));
+        return;
+      }
+      await reloadSavedProxies();
+      const alive = (res.results ?? []).filter((r) => r.status === "working").length;
+      const dead = (res.results ?? []).length - alive;
+      setPoolNotice(t("Proxy check finished: {alive} alive, {dead} dead or unavailable", { alive, dead }));
+    } catch (err) {
+      setPoolError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPoolBusy(null);
+    }
+  };
+
+  const removePoolProxies = async (ids: string[]) => {
+    if (!ids.length || poolBusy) return;
+    setPoolBusy("delete");
+    setPoolError(null);
+    try {
+      await deleteSavedProxies(ids);
+      setSavedSelected((prev) => {
+        const next = new Set(prev);
+        ids.forEach((id) => next.delete(id));
+        return next;
+      });
+      await reloadSavedProxies();
+    } catch (err) {
+      setPoolError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPoolBusy(null);
+    }
+  };
+
   const hasFailedChecks = !busy && checks.some((row) => row.status === "failed" || row.status === "unstable");
 
   const tools = <>
     <div className="tools-tabs" aria-label={t("Proxy tools")}>
       <button className={task === "check" ? "selected" : ""} aria-pressed={task === "check"} onClick={() => setTask("check")}>{t("Check proxies")} <small>{t("Find connection problems")}</small></button>
       <button className={task === "replace" ? "selected" : ""} aria-pressed={task === "replace"} onClick={() => setTask("replace")}>{t("Replace proxies")} <small>{t("Assign new connections")}</small></button>
+      <button className={task === "import" ? "selected" : ""} aria-pressed={task === "import"} onClick={() => setTask("import")}>{t("Batch import proxies")} <small>{t("Import and test new proxies")}</small></button>
     </div>
-    <section className="tools-panel proxy-scope">
-      <div className="tools-panel-head"><div><h3>{task === "replace" && <span className="tools-step">1</span>}{t("Choose folders")}</h3><p>{t("Includes every profile in these folders, across all pages.")}</p></div><span className="tools-folder-tag">{all ? t("All folders") : t("{count} selected", { count: selectedGroups.length })}</span></div>
-      <div className="proxy-folder-list">
-        <label className={`folder-chip${all ? " selected" : ""}`}><input type="checkbox" checked={all} disabled={!!busy} onChange={(event) => { setAll(event.target.checked); setSelectedGroups([]); invalidateScope(); }} />{t("All folders")}</label>
-        {folderNames.map((name) => <label className={`folder-chip${!all && selectedGroups.includes(name) ? " selected" : ""}`} key={name}>
-          <input type="checkbox" checked={all || selectedGroups.includes(name)} disabled={!!busy} onChange={(event) => {
-            const branch = new Set([name, ...folderScope(folders, name)]);
-            const current = all ? folderNames : selectedGroups;
-            setSelectedGroups(event.target.checked ? [...new Set([...current, ...branch])] : current.filter((group) => !branch.has(group)));
-            setAll(false); invalidateScope();
-          }} />{name || t("Ungrouped")}
-        </label>)}
-      </div>
-      {!scopeReady && <p className="tools-hint">{t("Select at least one folder to continue.")}</p>}
-    </section>
+    {task !== "import" && (
+      <section className="tools-panel proxy-scope">
+        <div className="tools-panel-head"><div><h3>{task === "replace" && <span className="tools-step">1</span>}{t("Choose folders")}</h3><p>{t("Includes every profile in these folders, across all pages.")}</p></div><span className="tools-folder-tag">{all ? t("All folders") : t("{count} selected", { count: selectedGroups.length })}</span></div>
+        <div className="proxy-folder-list">
+          <label className={`folder-chip${all ? " selected" : ""}`}><input type="checkbox" checked={all} disabled={!!busy} onChange={(event) => { setAll(event.target.checked); setSelectedGroups([]); invalidateScope(); }} />{t("All folders")}</label>
+          {folderNames.map((name) => <label className={`folder-chip${!all && selectedGroups.includes(name) ? " selected" : ""}`} key={name}>
+            <input type="checkbox" checked={all || selectedGroups.includes(name)} disabled={!!busy} onChange={(event) => {
+              const branch = new Set([name, ...folderScope(folders, name)]);
+              const current = all ? folderNames : selectedGroups;
+              setSelectedGroups(event.target.checked ? [...new Set([...current, ...branch])] : current.filter((group) => !branch.has(group)));
+              setAll(false); invalidateScope();
+            }} />{name || t("Ungrouped")}
+          </label>)}
+        </div>
+        {!scopeReady && <p className="tools-hint">{t("Select at least one folder to continue.")}</p>}
+      </section>
+    )}
     {error && <div className="tools-alert" role="alert">{error}</div>}
     {notice && <div className="tools-notice" role="status">{notice}</div>}
     {busy && <div className="tools-progress" role="status">
@@ -369,7 +483,7 @@ export function ProxiesPage({ groups, folders = [], onChanged, active, profilesW
         </> : <div className="tools-empty"><span className="tools-empty-symbol" aria-hidden="true">↗</span><h3>{busy === "check" ? t("Checking selected folders…") : t("Ready when you are")}</h3><p>{t("Choose your folders above, then check which proxies are alive, dead, or need attention.")}</p></div>}
       </section>
       <p className="tools-footnote">{t("Supports HTTP and SOCKS5. HTTPS checks are not supported. Unknown means a result could not be confirmed.")}</p>
-    </> : <>
+    </> : task === "replace" ? <>
       <section className="tools-panel proxy-input-panel">
         <div className="tools-panel-head"><div><h3><span className="tools-step">2</span>{t("Add replacement proxies")}</h3><p>{t("Nothing changes until you review and apply the assignments.")}</p></div></div>
         <div className="tools-panel-body">
@@ -407,6 +521,196 @@ export function ProxiesPage({ groups, folders = [], onChanged, active, profilesW
             </tr>)}</tbody></table></div>
           <Pager {...replacements} onPage={setReplacementPage} />
         </> : <div className="tools-empty compact"><p>{t("Your preview will appear here. Saved sessions and fingerprints stay unchanged.")}</p></div>}
+      </section>
+    </> : <>
+      {/* F5: Standalone Proxy Pool — Batch Import & Check (MoreLogin-style) */}
+      {poolError && <div className="tools-alert" role="alert">{poolError}</div>}
+      {poolNotice && <div className="tools-notice" role="status">{poolNotice}</div>}
+      <section className="tools-panel proxy-input-panel">
+        <div className="tools-panel-head">
+          <div>
+            <h3>{t("Batch import proxies")}</h3>
+            <p>{t("Import new proxies in bulk (paste or TXT/CSV file), test connectivity, and manage your proxy library.")}</p>
+          </div>
+        </div>
+        <div className="tools-panel-body">
+          <div className="fld-row">
+            <label className="fld" style={{ maxWidth: 220 }}>
+              <span>{t("Protocol type")}</span>
+              <select
+                value={importProtocol}
+                disabled={!!poolBusy}
+                onChange={(e) => setImportProtocol(e.target.value as typeof importProtocol)}
+              >
+                <option value="auto">{t("Auto detect")}</option>
+                <option value="http">HTTP</option>
+                <option value="https">HTTPS</option>
+                <option value="socks5">SOCKS5</option>
+              </select>
+            </label>
+          </div>
+          <label className="fld">
+            <span>{t("Proxy info (one per line)")}</span>
+            <textarea
+              rows={7}
+              value={importText}
+              disabled={!!poolBusy}
+              spellCheck={false}
+              autoComplete="off"
+              placeholder={"192.168.0.1:8000\n192.168.0.1:8000:username:password{group}(name)\nsocks5://192.168.0.1:8000[refreshURL]{group}(name)\nHTTP://192.168.0.1:8000:username:password[refreshURL]{group}(name)\nHTTP://[2001:db8:2de::e13]:8000:username:password[refreshURL]{group}(name)"}
+              onChange={(e) => setImportText(e.target.value)}
+            />
+          </label>
+          <details className="morelogin-format-guide">
+            <summary>{t("Supported proxy formats (IPv4 / IPv6 / SOCKS5 default)")}</summary>
+            <div style={{ marginTop: 6 }}>
+              <div><b>IPv4:</b> <code>type://host:port:user:pass[refreshURL]&#123;group&#125;(name)</code> · <code>type://user:pass@host:port</code> · <code>host:port:user:pass</code></div>
+              <div><b>IPv6:</b> <code>type://[host]:port:user:pass[refreshURL]&#123;group&#125;(name)</code> · <code>type://user:pass@[host]:port</code></div>
+              <div>{t("When protocol type is omitted in Auto detect mode, SOCKS5 is used by default.")}</div>
+            </div>
+          </details>
+          <div style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "center" }}>
+            <label className="proxy-choice">
+              <input type="checkbox" checked={importSkipDup} disabled={!!poolBusy} onChange={(e) => setImportSkipDup(e.target.checked)} />
+              {t("Skip duplicate proxies")}
+            </label>
+            <label className="proxy-choice">
+              <input type="checkbox" checked={importAutoCheck} disabled={!!poolBusy} onChange={(e) => setImportAutoCheck(e.target.checked)} />
+              {t("Auto-check imported proxies")}
+            </label>
+          </div>
+          <div className="tools-result-bar">
+            <label className="proxy-upload">
+              {t("Or upload a file")}
+              <input
+                type="file"
+                accept=".csv,.txt,text/csv,text/plain"
+                disabled={!!poolBusy}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) {
+                    file.text().then((txt) => setImportText(txt)).catch(() => setPoolError(t("The selected file could not be read.")));
+                  }
+                }}
+              />
+            </label>
+            <div className="proxy-actions">
+              {importText.trim() && (
+                <button type="button" className="btn ghost" disabled={!!poolBusy} onClick={() => setImportText("")}>{t("Clear")}</button>
+              )}
+              <button
+                type="button"
+                className="btn primary"
+                disabled={!!poolBusy || !importText.trim()}
+                onClick={() => void submitBulkImport()}
+              >
+                {poolBusy === "import" ? t("Importing…") : poolBusy === "check" ? t("Checking…") : t("Import proxies")}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="tools-panel">
+        <div className="tools-panel-head">
+          <div>
+            <h3>{t("Saved proxy library")} ({savedProxies.length})</h3>
+            <p>{t("Proxies saved here can be batch-tested anytime and selected when editing or batch-modifying profiles.")}</p>
+          </div>
+          <div className="proxy-actions">
+            <button
+              type="button"
+              className="btn"
+              disabled={!!poolBusy || savedProxies.length === 0}
+              onClick={() => void runPoolCheck(savedSelected.size > 0 ? [...savedSelected] : undefined)}
+            >
+              {poolBusy === "check" ? t("Checking…") : savedSelected.size > 0 ? t("Batch check ({count})", { count: savedSelected.size }) : t("Check all")}
+            </button>
+            {savedSelected.size > 0 && (
+              <button
+                type="button"
+                className="btn danger"
+                disabled={!!poolBusy}
+                onClick={() => void removePoolProxies([...savedSelected])}
+              >
+                {t("Delete ({count})", { count: savedSelected.size })}
+              </button>
+            )}
+          </div>
+        </div>
+        {savedProxies.length > 0 ? (
+          <div className="proxy-table-wrap">
+            <table className="profile-table proxy-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 42 }}>
+                    <input
+                      type="checkbox"
+                      checked={savedProxies.length > 0 && savedProxies.every((p) => savedSelected.has(p.id))}
+                      onChange={(e) => setSavedSelected(e.target.checked ? new Set(savedProxies.map((p) => p.id)) : new Set())}
+                    />
+                  </th>
+                  <th>{t("Protocol")}</th>
+                  <th>{t("Proxy address")}</th>
+                  <th>{t("Status")}</th>
+                  <th>{t("Exit IP")}</th>
+                  <th>{t("Checked")}</th>
+                  <th>{t("Action")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {savedProxies.map((item) => (
+                  <tr key={item.id}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={savedSelected.has(item.id)}
+                        onChange={(e) => setSavedSelected((prev) => {
+                          const next = new Set(prev);
+                          if (e.target.checked) next.add(item.id);
+                          else next.delete(item.id);
+                          return next;
+                        })}
+                      />
+                    </td>
+                    <td className="tools-mono">{item.type.toUpperCase()}</td>
+                    <td className="tools-mono">{item.host}:{item.port}{item.hasAuth ? " (auth)" : ""}</td>
+                    <td>
+                      <span className={`tools-status ${item.status === "untested" ? "unavailable" : item.status}`}>
+                        {item.status === "working" ? t("Alive")
+                          : item.status === "failed" ? t("Dead")
+                          : item.status === "unstable" ? t("Unstable")
+                          : t("Untested")}
+                      </span>
+                    </td>
+                    <td className="tools-mono">
+                      {item.ip
+                        ? [item.country, item.city || item.region, item.ip].filter(Boolean).join(",")
+                        : "—"}
+                    </td>
+                    <td>{item.checkedAt ? new Date(item.checkedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : "—"}</td>
+                    <td>
+                      <div className="proxy-actions">
+                        <button type="button" className="btn xs" disabled={!!poolBusy} onClick={() => void runPoolCheck([item.id])}>{t("Check")}</button>
+                        <button type="button" className="btn xs" onClick={() => {
+                          setInput((prev) => (prev ? `${prev}\n${item.type}://${item.legacyProxy}` : `${item.type}://${item.legacyProxy}`));
+                          setMode("list");
+                          setTask("replace");
+                        }}>{t("Assign")}</button>
+                        <button type="button" className="btn xs danger" disabled={!!poolBusy} onClick={() => void removePoolProxies([item.id])}>{t("Delete")}</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="tools-empty compact">
+            <p>{t("No proxies in library yet. Paste or upload proxies above to import and check them.")}</p>
+          </div>
+        )}
       </section>
     </>}
   </>;

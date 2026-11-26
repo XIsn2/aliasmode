@@ -4547,9 +4547,9 @@ test("Cloud profile routes use the Cloud browser coordinator without local fallb
   );
   expect(created!.status).toBe(200);
   const createdBody = await created!.json();
-  expect(createdBody).toMatchObject({ ok: true, id: expect.any(String) });
+  expect({ ...createdBody }).toMatchObject({ ok: true, id: expect.any(String) });
   expect(calls).toEqual(["list", "open:cloud1", "create:New Cloud profile"]);
-  expect(createdProfile).toMatchObject({ engine: "firefox", firefox: expect.any(Object) });
+  expect({ ...createdProfile }).toMatchObject({ engine: "firefox", firefox: expect.any(Object) });
   expect(s.getProfile(createdBody.id)).toBeNull();
   s.close();
 });

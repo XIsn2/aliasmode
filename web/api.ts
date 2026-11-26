@@ -30,6 +30,16 @@ export type { RuntimeDownload } from "../runtime-download.ts";
 
 export type HealthStatus = "suspended" | "alive" | "no_data";
 
+export interface UiProfileProxyCheck {
+  status: "working" | "unstable" | "failed" | "unavailable";
+  ip?: string;
+  country?: string;
+  region?: string;
+  city?: string;
+  reason?: string;
+  checkedAt: number;
+}
+
 export interface UiProfile {
   id: string;
   name: string;
@@ -44,6 +54,8 @@ export interface UiProfile {
   tags: string[];
   proxy: string | null;
   proxyError?: string;
+  /** Persisted result of the most recent inline proxy check on this profile (F4). */
+  proxyCheck?: UiProfileProxyCheck;
   timezone: string;
   cookieCount: number;
   seeded: boolean;
@@ -58,6 +70,8 @@ export interface UiProfile {
   lastOpenAt?: number;
   /** Operator-chosen "custom NO."; "" when the serial is used instead. */
   customNo?: string;
+  /** Operator notes/remarks (F3). */
+  notes?: string;
   running: boolean;
   /** The open browser runs with an older proxy or fingerprint than the saved one. */
   restartPending?: boolean;
@@ -822,6 +836,8 @@ export interface NewProfileInput {
   platformOs?: string;
   /** Operator-chosen serial shown in the roster and the browser window title. */
   customNo?: string;
+  /** Operator notes/remarks (F3). */
+  notes?: string;
   username?: string;
   password?: string;
   email?: string;
@@ -873,6 +889,8 @@ export interface EditProfile {
   tags: string;
   /** Operator-chosen "custom NO."; "" falls back to the store serial. Local mode only. */
   customNo?: string;
+  /** Operator notes/remarks (F3). */
+  notes?: string;
   /** Stored timezone; blank uses the browser default. */
   timezone: string;
   /** Stored language tag, e.g. "en-GB"; blank when unset. */
@@ -1250,4 +1268,114 @@ export async function stopAgentConversation(id: string): Promise<AgentConversati
 
 export async function deleteAgentConversation(id: string): Promise<void> {
   await agentRequest(`/ui/api/agent/conversations/${encodeURIComponent(id)}`, { method: "DELETE", body: "{}" });
+}
+
+// ---- Saved Proxy Library (F5) + Batch Proxy Modify (F4) --------------------
+
+export interface SavedProxyView {
+  id: string;
+  type: "http" | "https" | "socks5";
+  host: string;
+  port: string;
+  hasAuth: boolean;
+  display: string;
+  legacyProxy: string;
+  refreshUrl?: string;
+  notes?: string;
+  status: "working" | "unstable" | "failed" | "unavailable" | "untested";
+  ip?: string;
+  country?: string;
+  region?: string;
+  city?: string;
+  checkedAt?: number;
+  createdAt: number;
+}
+
+export async function fetchSavedProxies(): Promise<SavedProxyView[]> {
+  const path = "/ui/api/saved-proxies";
+  const body = await apiJson(await fetch(path, { cache: "no-store" }), path);
+  if (body.ok !== true || !Array.isArray(body.proxies)) return [];
+  return body.proxies as SavedProxyView[];
+}
+
+export async function importSavedProxies(input: {
+  text: string;
+  protocol: "auto" | "http" | "https" | "socks5" | "ssh";
+  skipDuplicates: boolean;
+}): Promise<{
+  ok: boolean;
+  importedCount: number;
+  importedIds: string[];
+  skippedDuplicates: number;
+  invalidCount: number;
+  errors: Array<{ line: number; error: string }>;
+  error?: string;
+}> {
+  const path = "/ui/api/saved-proxies/import";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+    path,
+  );
+}
+
+export async function checkSavedProxies(ids?: string[]): Promise<{
+  ok: boolean;
+  results?: Array<{ id: string; status: SavedProxyView["status"]; ip?: string; country?: string }>;
+  error?: string;
+}> {
+  const path = "/ui/api/saved-proxies/check";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(ids ? { ids } : {}),
+    }),
+    path,
+  );
+}
+
+export async function deleteSavedProxies(ids: string[]): Promise<{ ok: boolean; deleted?: number; error?: string }> {
+  const path = "/ui/api/saved-proxies/delete";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    }),
+    path,
+  );
+}
+
+export async function batchModifyProfileProxies(
+  assignments: Array<{ id: string; proxy: string; proxyType: string }>,
+): Promise<{ ok: boolean; updated?: number; errors?: Array<{ id: string; error: string }>; error?: string }> {
+  const path = "/ui/api/profiles/batch-proxy";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ assignments }),
+    }),
+    path,
+  );
+}
+
+export async function checkProfileProxy(
+  id: string,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; missing?: boolean; result?: UiProfileProxyCheck; error?: string }> {
+  const path = `/ui/api/profiles/${encodeURIComponent(id)}/check-proxy`;
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal,
+    }),
+    path,
+  );
 }

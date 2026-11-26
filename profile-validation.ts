@@ -79,6 +79,9 @@ export function assertValidProfile(value: unknown): asserts value is Profile {
   if (profile.platform !== undefined && typeof profile.platform !== "string") {
     throw new Error("profile platform must be a string");
   }
+  if (profile.notes !== undefined && typeof profile.notes !== "string") {
+    throw new Error("profile notes must be a string");
+  }
   if (profile.proxy !== null && (typeof profile.proxy !== "object" || Array.isArray(profile.proxy))) {
     throw new Error("profile proxy must be an object or null");
   }

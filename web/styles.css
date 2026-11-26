@@ -851,6 +851,135 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 /* Only the text columns clip: applying this to every cell makes Chrome paint a
    stray ellipsis next to the checkbox cell. */
 td.col-no, td.col-name, td.col-group, td.col-tags, td.col-proxy { overflow: hidden; text-overflow: ellipsis; }
+td.col-notes { overflow: hidden; text-overflow: ellipsis; }
+
+/* F3: Column resize handle (preserve sticky on col-action) */
+.profile-table thead th:not(.col-action) { position: relative; }
+.col-resize-handle {
+  position: absolute; right: 0; top: 0; bottom: 0; width: 6px;
+  cursor: col-resize; z-index: 2; background: transparent; transition: background .15s;
+}
+.col-resize-handle:hover, .col-resize-handle.active { background: var(--accent); opacity: 0.45; }
+
+/* F3: Notes column cell + inline edit */
+.notes-cell {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  color: var(--ink-2); font-size: 12.5px; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.notes-cell:hover { color: var(--ink); }
+.notes-empty { color: var(--muted); cursor: pointer; font-size: 12px; }
+.notes-empty:hover { color: var(--accent); }
+.notes-inline-input {
+  width: 100%; height: 28px; padding: 0 8px; font-size: 12.5px;
+  border: 1px solid var(--accent); border-radius: 6px;
+  background: var(--surface); color: var(--ink); outline: none;
+}
+
+/* F4: MoreLogin-style 2-line inline proxy check cell & floating dark tooltip */
+.proxy-cell-wrap { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; overflow: hidden; vertical-align: middle; }
+.morelogin-proxy-status-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; flex: 0 0 18px; border-radius: 50%; cursor: pointer;
+}
+.morelogin-proxy-status-icon.working { color: #16a34a; }
+.morelogin-proxy-status-icon.unstable { color: #d97706; }
+.morelogin-proxy-status-icon.failed { color: #dc2626; }
+.morelogin-proxy-status-icon.checking {
+  border: 2px solid var(--line); border-top-color: var(--accent);
+  animation: am-spin 0.75s linear infinite;
+}
+@keyframes am-spin { to { transform: rotate(360deg); } }
+
+.morelogin-proxy-lines {
+  display: flex; flex-direction: column; min-width: 0; line-height: 1.28; gap: 1px;
+}
+.morelogin-proxy-host {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--ink-soft); font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.morelogin-proxy-geo {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted); font-size: 11px; font-family: var(--font);
+}
+.morelogin-proxy-geo.failed { color: var(--danger); }
+.morelogin-proxy-geo.checking { color: var(--accent); }
+.morelogin-flag {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 14px; height: 10px; flex: 0 0 14px; border-radius: 2px;
+  overflow: hidden; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,.18);
+  font-size: 8px; font-weight: 700; line-height: 1; background: var(--surface-hover); color: var(--ink);
+}
+.morelogin-proxy-float-tip {
+  position: fixed; z-index: 9999; transform: translate(-50%, -100%);
+  padding: 7px 11px; border-radius: 7px; background: #26262b; color: #ffffff;
+  font-size: 12px; line-height: 1.45; box-shadow: 0 6px 20px rgba(0,0,0,.28);
+  pointer-events: none; white-space: pre-line; min-width: 116px;
+}
+.morelogin-proxy-float-tip::after {
+  content: ""; position: absolute; left: 50%; top: 100%; transform: translateX(-50%);
+  border: 5px solid transparent; border-top-color: #26262b;
+}
+
+.proxy-badge {
+  display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
+  padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600;
+}
+.proxy-badge.checking { background: var(--surface-hover); color: var(--muted); }
+.proxy-badge.working { background: var(--accent-soft); color: var(--success); }
+.proxy-badge.unstable { background: var(--surface-hover); color: var(--warn); }
+.proxy-badge.failed { background: var(--danger-soft, rgba(220,38,38,.12)); color: var(--danger); }
+
+.archiving-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  color: var(--accent); font-family: var(--font); font-size: 11.5px; font-weight: 600;
+}
+.archiving-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  border: 1.6px solid var(--accent-line); border-top-color: var(--accent);
+  animation: am-spin 0.75s linear infinite;
+}
+
+/* F4: Unlimited-scroll MoreLogin 1-to-1 numbered proxy editor */
+.morelogin-editor {
+  display: flex; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); overflow-y: auto; overflow-x: hidden; height: 280px;
+}
+.morelogin-editor:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
+.morelogin-gutter {
+  flex-shrink: 0; min-width: 86px; padding: 8px 8px 8px 10px;
+  background: var(--surface-sunken); border-right: 1px solid var(--line-soft);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px; line-height: 24px; color: var(--muted);
+  user-select: none; overflow: visible; text-align: left;
+}
+.morelogin-gutter-row { display: flex; justify-content: space-between; gap: 8px; height: 24px; align-items: center; }
+.morelogin-gutter-idx { opacity: 0.65; min-width: 22px; }
+.morelogin-gutter-no { color: var(--ink-2); font-weight: 600; }
+.morelogin-textarea {
+  flex: 1; min-width: 0; border: none !important; outline: none !important; box-shadow: none !important;
+  padding: 8px 10px; resize: none; background: transparent; color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px; line-height: 24px; white-space: pre; overflow-y: hidden; overflow-x: auto;
+}
+.morelogin-format-guide {
+  border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface-sunken);
+  padding: 8px 12px; font-size: 11.5px; line-height: 1.6; color: var(--muted);
+}
+.morelogin-format-guide summary {
+  cursor: pointer; font-weight: 600; color: var(--ink-soft); user-select: none;
+}
+.morelogin-format-guide code {
+  font-family: var(--mono); font-size: 11px; color: var(--accent-ink);
+  background: var(--accent-soft); padding: 1px 4px; border-radius: 4px;
+}
+.batch-launch-float {
+  position: fixed; bottom: 52px; left: 50%; transform: translateX(-50%);
+  z-index: 999; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; padding: 8px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.16);
+  display: flex; align-items: center; gap: 10px; font-size: 13px;
+}
 .profile-table tbody tr { transition: background .1s ease; }
 .profile-table tbody tr:hover td { background: var(--surface-sunken); }
 .profile-table tbody tr.selected td { background: var(--accent-soft); }

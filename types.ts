@@ -119,6 +119,8 @@ export interface Profile {
   extensions?: string[];
   /** Free-form custom tags/labels for this profile. Optional so older literals stay valid; treated as []. */
   tags?: string[];
+  /** Free-form operator notes/remarks shown in the Notes column (F3). */
+  notes?: string;
   /**
    * Operator-chosen serial ("custom NO.") shown in the roster and prefixed onto
    * the launched browser's window title / identity bookmark. Digits only, so it
@@ -262,4 +264,43 @@ export interface LaunchInfo {
   processGroupId?: number;
   /** Linux /proc start-time token for the exact browser root PID. */
   rootStartTime?: string;
+}
+
+/** Remembered browser window position & size per profile (F7). */
+export interface StoredWindowBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  windowState?: "normal" | "maximized";
+}
+
+/** Last per-profile proxy check result shown inline in the roster Proxy column (F4). */
+export interface StoredProxyCheckStatus {
+  status: "working" | "unstable" | "failed" | "unavailable";
+  ip?: string;
+  country?: string;
+  region?: string;
+  city?: string;
+  reason?: string;
+  checkedAt: number;
+}
+
+/** Standalone proxy entry in the Proxy Library (F5). */
+export interface SavedProxyRecord {
+  id: string;
+  type: ProxyType;
+  host: string;
+  port: string;
+  user: string;
+  pass: string;
+  refreshUrl?: string;
+  notes?: string;
+  status?: "working" | "unstable" | "failed" | "unavailable" | "untested";
+  ip?: string;
+  country?: string;
+  region?: string;
+  city?: string;
+  checkedAt?: number;
+  createdAt: number;
 }
