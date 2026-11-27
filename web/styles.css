@@ -161,7 +161,7 @@
 
   --sidebar-w: 232px;
   --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
-    Roboto, Helvetica, Arial, sans-serif;
+    "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", Roboto, Helvetica, Arial, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", SFMono-Regular, "SF Mono", "JetBrains Mono",
     Menlo, Consolas, "Liberation Mono", monospace;
 
@@ -320,11 +320,13 @@ button:disabled { cursor: default; }
 .input:disabled, .select:disabled { opacity: .5; background: var(--surface-sunken); }
 
 .select {
-  padding-right: 28px; cursor: pointer;
-  appearance: none; -webkit-appearance: none;
+  display: inline-flex; align-items: center;
+  padding: 0 28px 0 10px; line-height: 1; vertical-align: middle; cursor: pointer;
+  -webkit-appearance: none; -moz-appearance: none; appearance: none;
   background-image: var(--chevron);
   background-repeat: no-repeat; background-position: right 7px center;
 }
+.select::picker-icon, .fld select::picker-icon { display: none; }
 
 /* Search field with a leading glyph. */
 .searchfield { position: relative; display: flex; align-items: center; flex: 1; min-width: 140px; }
@@ -469,11 +471,11 @@ button:disabled { cursor: default; }
 .sidebar.collapsed .navitem .cnt { display: none; }
 .sidebar.collapsed .brandrow { justify-content: center; padding: 0 0 14px; }
 .sidebar.collapsed .brand { font-size: 0; gap: 0; }
-.sidebar.collapsed .newrow { flex-direction: column; gap: 8px; padding: 0 0 14px; }
+.sidebar.collapsed .newrow { flex-direction: column; gap: 8px; margin-top: 10px; padding: 0 0 14px; }
 /* .newrow becomes a column here, so the row-axis `flex: 1` would start
    controlling height and squash the button. */
-.sidebar.collapsed .newrow .newbtn { flex: 0 0 36px; width: 100%; padding: 0; }
-.sidebar.collapsed .newrow .importbtn { width: 100%; }
+.sidebar.collapsed .newrow .newbtn { flex: 0 0 40px; height: 40px; width: 100%; padding: 0; }
+.sidebar.collapsed .newrow .importbtn { width: 100%; height: 40px; padding: 0; }
 .sidebar.collapsed .navitem { justify-content: center; padding: 8px 0; }
 .sidebar.collapsed .sidefoot { padding-top: 10px; }
 /* The rail is too narrow for a label, so the tooltip carries it — and it has to
@@ -519,9 +521,9 @@ button:disabled { cursor: default; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
-.newrow { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px 14px; }
-.newrow .newbtn { flex: 1; height: 36px; gap: 7px; font-size: 13px; }
-.newrow .importbtn { width: 100%; height: 36px; padding: 0; }
+.newrow { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; padding: 0 2px 16px; }
+.newrow .newbtn { flex: 1; height: 44px; gap: 8px; font-size: 14px; }
+.newrow .importbtn { width: 100%; height: 42px; gap: 7px; padding: 0 12px; font-size: 13.5px; }
 
 /* Primary navigation. */
 .sidenav { display: flex; flex-direction: column; gap: 2px; padding: 0 2px; min-height: 0; overflow-y: auto; }
@@ -550,18 +552,6 @@ a.navitem { box-sizing: border-box; text-decoration: none; cursor: pointer; }
   font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums;
 }
 .navitem.active .cnt { color: var(--accent-ink); background: var(--raised); }
-/* Buy-proxies cart beside the Proxies item. A sibling of the button, since a
-   link cannot nest inside one. */
-.navrow { position: relative; }
-.navbuy {
-  position: absolute; top: 50%; right: 6px; transform: translateY(-50%);
-  display: grid; place-items: center; width: 26px; height: 26px;
-  color: var(--accent); border-radius: var(--r-sm);
-  transition: background .12s ease, color .12s ease;
-}
-.navbuy:hover { color: var(--on-fill); background: var(--accent-fill); }
-.navbuy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.sidebar.collapsed .navbuy { display: none; }
 
 .sidesection { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; margin-top: 16px; padding: 0 2px; }
 /* Keep two folder rows usable; navigation gives up height first. */
@@ -645,7 +635,7 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 
 .pagehead {
   display: flex; align-items: center; gap: 10px;
-  padding: 0 18px; height: 60px; flex: 0 0 auto;
+  padding: 0 20px; height: 74px; flex: 0 0 auto;
   background: var(--surface); border-bottom: 1px solid var(--line);
 }
 .pagehead h1 { margin: 0; font-size: var(--t-lg); font-weight: 700; letter-spacing: -0.035em; }
@@ -776,6 +766,10 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 /* Table -------------------------------------------------------------------- */
 
 .tablewrap { flex: 1; min-height: 0; overflow: auto; }
+.tablewrap { container-type: size; }
+/* An empty roster has nothing to scroll to sideways; hiding the bar keeps the
+   empty state from being measured against the full column width. */
+.tablewrap:has(td.empty) { overflow-x: hidden; }
 /* Fixed layout, with every width declared once in the COLUMNS registry (app.tsx)
    and applied inline — one list drives the header cells and the table's
    min-width. No column can be squeezed below its declared width: past that the
@@ -1007,6 +1001,16 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 .proxy-cell.bad { color: var(--danger-ink); font-family: var(--font); font-weight: 550; }
 
 .empty { height: 280px; text-align: center; vertical-align: middle; }
+/* Empty roster: the cell spans every column (wider than the window when the
+   columns overflow), so the message pins to the VISIBLE area instead — sticky to
+   the left edge, as wide as the scroller (100cqw), and as tall as the space under
+   the 38px header (100cqh), centered both ways. No divider under it. */
+.profile-table tbody td.empty { height: auto; padding: 0; border-bottom: 0; }
+.profile-table tbody td.empty .emptystate {
+  position: sticky; left: 0;
+  width: 100cqw; min-height: max(280px, calc(100cqh - 40px));
+  justify-content: center; padding: 40px 24px 56px;
+}
 .emptystate { display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--muted); }
 .emptystate .glyph {
   display: inline-flex; align-items: center; justify-content: center;
@@ -1233,9 +1237,13 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   box-shadow: var(--sh-field);
   transition: border-color .13s var(--ease), box-shadow .13s var(--ease);
 }
-.fld select { padding-right: 28px; cursor: pointer; appearance: none; -webkit-appearance: none;
+.fld select {
+  display: inline-flex; align-items: center;
+  padding: 0 28px 0 10px; line-height: 1; cursor: pointer;
+  -webkit-appearance: none; -moz-appearance: none; appearance: none;
   background-image: var(--chevron);
-  background-repeat: no-repeat; background-position: right 8px center; }
+  background-repeat: no-repeat; background-position: right 8px center;
+}
 .fld textarea {
   width: 100%; min-height: 104px; padding: 10px; resize: vertical;
   color: var(--ink); background: var(--surface);
@@ -2891,3 +2899,186 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 .clear-cache-preview table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .clear-cache-preview th, .clear-cache-preview td { padding: 6px 10px; text-align: left; border-top: 1px solid var(--line); white-space: nowrap; }
 .clear-cache-preview td:last-child { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+
+/* ============================================================================
+   Typography polish & restrained text hover transitions
+   ========================================================================== */
+
+/* Brand title: clean accent sheen on hover without layout shift. */
+.brand {
+  transition: color .18s var(--ease), text-shadow .22s var(--ease);
+}
+.brand:hover {
+  color: var(--accent);
+  text-shadow: 0 0 16px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* Sidebar navigation & folders: crisp ink brightening + subtle 2px label glide. */
+.navitem .navlabel,
+.navitem .icon,
+.navitem .cnt {
+  transition: color .18s var(--ease), transform .18s var(--ease), background-color .18s var(--ease);
+}
+.navitem .navlabel { display: inline-block; }
+.navitem:hover:not(:disabled) .navlabel {
+  color: var(--ink);
+  transform: translateX(2px);
+}
+.navitem:hover:not(:disabled) .icon {
+  color: var(--accent);
+}
+.navitem:hover:not(:disabled) .cnt {
+  color: var(--accent-ink);
+}
+.navitem.active:hover:not(:disabled) .navlabel {
+  color: var(--accent-ink);
+  transform: none;
+}
+
+.folder .fname,
+.folder .icon {
+  transition: color .16s var(--ease), transform .16s var(--ease);
+}
+.folder:hover .fname {
+  color: var(--ink);
+  transform: translateX(2px);
+}
+.folder:hover .icon { color: var(--accent); }
+.folder.active:hover .fname { color: var(--accent-ink); transform: none; }
+
+.sidehead {
+  transition: color .16s var(--ease), letter-spacing .18s var(--ease);
+}
+.sidehead:hover {
+  color: var(--ink-soft);
+  letter-spacing: 0.09em;
+}
+
+button.newgroup {
+  transition: color .16s var(--ease), background .16s var(--ease), border-color .16s var(--ease), letter-spacing .16s var(--ease);
+}
+button.newgroup:hover:not(:disabled) {
+  color: var(--accent);
+  letter-spacing: 0.01em;
+}
+
+/* Top-right account chip typography & directional chevron. */
+.account-button .who b,
+.account-button .who span,
+.account-button > .icon {
+  transition: color .16s var(--ease), transform .16s var(--ease);
+}
+.account-button:hover .who b { color: var(--accent-ink); }
+.account-button:hover .who span { color: var(--muted); }
+.account-button:hover > .icon {
+  color: var(--accent);
+  transform: translateX(2px);
+}
+
+/* Table column headers: understated accent underline sweep on hover. */
+.profile-table thead th.sortable .th-inner {
+  position: relative;
+  transition: color .16s var(--ease);
+}
+.profile-table thead th.sortable .th-inner::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  transition: transform .2s var(--ease), opacity .2s var(--ease);
+}
+.profile-table thead th.sortable:hover .th-inner {
+  color: var(--accent-ink);
+}
+.profile-table thead th.sortable:hover .th-inner::after {
+  transform: scaleX(1);
+  opacity: .85;
+}
+.profile-table thead th.sortable:hover .sortglyph {
+  color: var(--accent);
+  opacity: .85;
+}
+
+/* Table row name & inline editable notes typography cues. */
+.name-cell .n {
+  transition: color .16s var(--ease);
+}
+.profile-table tbody tr:hover .name-cell .n {
+  color: var(--accent-ink);
+}
+.notes-cell,
+.notes-empty {
+  transition: color .16s var(--ease);
+}
+.notes-cell:hover,
+.notes-empty:hover {
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--accent-line);
+}
+
+/* Settings tabs & statusbar interactive labels. */
+.tab::after {
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform .2s var(--ease), background .16s var(--ease);
+}
+.tab:hover::after {
+  background: var(--line-strong);
+  transform: scaleX(1);
+}
+.tab.active::after {
+  background: var(--accent);
+  transform: scaleX(1);
+}
+
+.statusbar .stat,
+.statusbar .stat b {
+  transition: color .16s var(--ease);
+}
+.statusbar .stat:hover { color: var(--ink); }
+.statusbar .stat:hover b { color: var(--accent-ink); }
+
+.statusbar .diag {
+  position: relative;
+  transition: color .16s var(--ease);
+}
+.statusbar .diag::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 1px;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform .18s var(--ease);
+}
+.statusbar .diag:hover { color: var(--accent-ink); }
+.statusbar .diag:hover::after { transform: scaleX(1); }
+
+@media (prefers-reduced-motion: reduce) {
+  .brand,
+  .navitem .navlabel, .navitem .icon, .navitem .cnt,
+  .folder .fname, .folder .icon,
+  .sidehead, button.newgroup,
+  .account-button .who b, .account-button .who span, .account-button > .icon,
+  .profile-table thead th.sortable .th-inner,
+  .profile-table thead th.sortable .th-inner::after,
+  .name-cell .n, .notes-cell, .notes-empty,
+  .tab::after, .statusbar .stat, .statusbar .stat b,
+  .statusbar .diag, .statusbar .diag::after {
+    transition: none;
+    transform: none;
+  }
+}

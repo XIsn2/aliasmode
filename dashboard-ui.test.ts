@@ -246,17 +246,15 @@ test("New and Edit profile dialogs check proxies and show only relevant provider
   }
   expect(styles).toContain(".proxy-referral {");
   expect(styles).toContain(".proxy-referral:focus-visible");
-  // Local mode shows one offer above both Proxies tools: it names how many
-  // profiles have no proxy, or offers proxies (replacements after failed checks).
+  // Proxies page and sidebar stay clean with no proxy purchase links or cart button.
   const proxiesPage = readFileSync(join(import.meta.dir, "web", "proxies.tsx"), "utf8");
-  expect(proxiesPage.match(/<ProxyProviderOffer /g)).toHaveLength(2);
-  expect(proxiesPage).toContain('<ProxyProviderOffer placement="proxies-no-proxy" missing={profilesWithoutProxy} />');
+  expect(proxiesPage).not.toContain("<ProxyProviderOffer");
+  expect(proxiesPage).not.toContain("nobleproxy");
   expect(app).toContain("const profilesWithoutProxy = isCloudMode ? 0 : profiles.filter((p) => !p.proxy?.trim()).length;");
   expect(app).toContain('<ProxyProviderOffer placement="import-no-proxy" missing={profilesWithoutProxy} />');
-  // Sidebar cart beside Proxies opens the same offer; the icon rail hides it.
-  expect(app).toContain('className="navbuy"');
-  expect(app).toContain('href={proxyOfferUrl("sidebar-cart", language)}');
-  expect(styles).toContain(".sidebar.collapsed .navbuy { display: none; }");
+  expect(app).not.toContain('className="navbuy"');
+  expect(app).not.toContain('sidebar-cart');
+  expect(app).not.toContain("<StorePage");
 });
 
 test("dashboard selects browser for new profiles", () => {

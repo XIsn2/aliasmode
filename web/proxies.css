@@ -355,4 +355,3 @@ button.proxy-referral { width: 100%; font: inherit; text-align: left; cursor: po
   .store-section-head, .store-order { padding-left: 16px; padding-right: 16px; }
   .store-crypto { justify-content: center; }
 }
-button.navbuy { padding: 0; border: 0; background: none; cursor: pointer; }

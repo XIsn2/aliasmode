@@ -1227,7 +1227,7 @@
   "Max": "最大值",
   "Serial": "串行依次",
   "sec": "秒",
-  "Window Synchronizer": "窗口同步器",
+  "Window Synchronizer": "同步器",
   "Clear cache": "清除缓存",
   "Clear cache for selected profiles": "清除所选环境的缓存",
   "Clear cache for {profile}": "清除 {profile} 的缓存",

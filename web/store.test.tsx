@@ -836,11 +836,10 @@ test("purposes keep the server order and never show an Xreacher purpose", () => 
   expect(render(<ProxyShop {...shopProps} catalog={only} balanceCents={5000} />)).toContain("Store temporarily unavailable.");
 });
 
-test("one Proxies page with tabs: Buy proxies (owners start here), My proxies (N) and Tools; the balance sits in the corner", async () => {
+test("StorePage component tabs: Buy proxies (owners start here), My proxies (N) and Tools; the balance sits in the corner", async () => {
   liveCloud();
   const state = await loadStoreState() as StoreSnapshot;
-  const page = (role: string) => render(<ProxiesPage active groups={["", "Team"]} onChanged={noop}
-    store={(tools) => <StorePage state={state} role={role} tools={tools} selectedProfileIds={[]} onReload={noop} onProfilesChanged={noop} />} />);
+  const page = (role: string) => render(<StorePage state={state} role={role} tools={<><div>Check proxies</div><div>Replace proxies</div></>} selectedProfileIds={[]} onReload={noop} onProfilesChanged={noop} />);
   const tabsOf = (html: string) => [...html.matchAll(/role="tab"[^>]*aria-selected="(true|false)"[^>]*>([^<]+)</g)].map((match) => [match[2], match[1]]);
   const owner = page("owner");
   expect(tabsOf(owner)).toEqual([["Buy proxies", "true"], ["My proxies (2)", "false"], ["Tools", "false"]]);
@@ -888,31 +887,30 @@ test("My proxies without any order shows one calm empty state; owners get a Buy 
   expect(member).not.toContain('class="btn primary">Buy proxies</button>');
 });
 
-test("Local mode keeps the Proxies page as before: the tools and the NobleProxy link", () => {
-  const local = render(<ProxiesPage active groups={["", "Team"]} onChanged={noop} profilesWithoutProxy={3} />);
+test("Proxies page renders only proxy tools with no NobleProxy recommendation or buy buttons", () => {
+  const local = render(<ProxiesPage active groups={["", "Team"]} onChanged={noop} />);
   expect(local).toContain("PROXY TOOLS");
   expect(local).toContain("Keep your profiles connected.");
-  expect(local).toContain('href="https://nobleproxy.com/t/aliasmode?src=proxies-no-proxy&amp;qty=3"');
-  expect(local).toContain("3 profiles have no proxy");
+  expect(local).toContain("Check proxies");
+  expect(local).toContain("Replace proxies");
+  expect(local).not.toContain("nobleproxy");
+  expect(local).not.toContain("proxy-referral");
+  expect(local).not.toContain("Buy Static Residential Proxy");
   expect(local).not.toContain("store-page");
-  expect(local).not.toContain("Proxy tools<");
-  // One NobleProxy card, also with no profile missing a proxy.
-  expect(local.match(/class="proxy-referral"/g)).toHaveLength(1);
-  const allSet = render(<ProxiesPage active groups={[""]} onChanged={noop} profilesWithoutProxy={0} />);
-  expect(allSet.match(/class="proxy-referral"/g)).toHaveLength(1);
-  expect(allSet).toContain("src=proxies-check");
 });
 
-test("the sidebar has one Proxies item and no Wallet or Logs item; logs open from Settings", async () => {
+test("the sidebar has one Proxies item with no cart link, Wallet or Logs item; logs open from Settings", async () => {
   const app = await Bun.file(new URL("./app.tsx", import.meta.url)).text();
   const start = app.indexOf('<nav className="sidenav"');
   const sidebar = app.slice(start, app.indexOf("</nav>", start));
   expect(sidebar).toContain('<span className="navlabel">{t("Proxies")}</span>');
+  expect(sidebar).not.toContain("navbuy");
+  expect(sidebar).not.toContain("sidebar-cart");
   expect(sidebar).not.toContain('t("Wallet")');
   expect(sidebar).not.toContain('t("Logs")');
   expect(sidebar).not.toContain("fetchLogs");
   expect(app).not.toContain('"store"');
-  expect(app).toContain('setView("proxies");\n    void cloudStore.reload();');
+  expect(app).toContain('onClick={() => setView("proxies")}');
   // Settings → Advanced keeps the detailed log, in Local and Cloud mode.
   const advanced = app.slice(app.indexOf('settingsTab === "advanced"'));
   expect(advanced).toContain('{t("View detailed logs")}</button>');
@@ -970,22 +968,18 @@ test("buttons inside the store open the shop as my-proxies-buy-more and success-
   expect(findAll(capture(() => StorePage({ state: snapshot(), role: "owner", selectedProfileIds: [], onReload: noop, onProfilesChanged: noop })), (element) => element.type === ProxyShop)[0]!.props.src).toBe("direct");
 });
 
-test("the Buy tab view and the app's entry points record their src (wiring in the page and the app)", async () => {
+test("the Buy tab view records store_view in store.tsx and Proxies page has no sidebar cart or store link", async () => {
   const store = await Bun.file(new URL("./store.tsx", import.meta.url)).text();
   const app = await Bun.file(new URL("./app.tsx", import.meta.url)).text();
   // store_view: each time the Buy tab is on screen for an owner with a catalog, with the src that opened it.
   expect(store).toContain('const shopShown = active && tab === "buy" && owner && !!state.catalog;');
   expect(store).toContain('useEffect(() => { if (shopShown) trackStoreEvent("store_view", src); }, [shopShown, src, entryKey]);');
   expect(store).toContain("onDone={() => { onBuyMore?.(); setOutcome(null); }}");
-  // entry_click: one function records every way in and makes it the store's src.
-  expect(app).toContain('trackStoreEvent("entry_click", src);\n    setStoreEntry((current) => ({ src, key: current.key + 1 }));');
-  expect(app).toContain("const openStore = useCallback((quantity: number, src: ProxySrc) => {\n    enterStore(src);");
-  expect(app).toContain('onClick={() => openStore(0, "sidebar-cart")}><CartIcon /></button>');
-  expect(app).toContain('if (storeSnapshot) { enterStore("proxies-tab"); void cloudStore.reload(); }');
-  expect(app).toContain('active={view === "proxies"} src={storeEntry.src} entryKey={storeEntry.key}\n            onEnter={enterStore}');
-  // Events go to Cloud only while the Cloud store is available; Local mode keeps the NobleProxy link.
+  // Sidebar cart and in-app proxy shop are removed from the main Proxies entry.
+  expect(app).not.toContain("sidebar-cart");
+  expect(app).not.toContain('className="navbuy"');
+  expect(app).not.toContain("<StorePage");
   expect(app).toContain("useStoreEvents(!!storeSnapshot);");
-  expect(app).toContain('href={proxyOfferUrl("sidebar-cart", language)}');
 });
 
 test("Buy records pay_click with the opening src, and the purchase sends that src to Cloud", async () => {

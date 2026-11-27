@@ -165,7 +165,9 @@ test("the desktop shell accepts every proxy offer link the dashboard can build",
   for (const match of sources.join("\n").matchAll(/placement=("[^"]+"|\{[^}]+\})|proxyOfferUrl\(("[^"]+")/g)) {
     for (const literal of (match[1] ?? match[2])!.matchAll(/"([^"]+)"/g)) placements.add(literal[1] as ProxySrc);
   }
-  expect(placements.size).toBeGreaterThan(4);
+  expect(placements.size).toBeGreaterThan(0);
+  expect(sources[1]).not.toContain("ProxyProviderOffer");
+  expect(sources[0]).not.toContain("sidebar-cart");
   for (const placement of placements) {
     expect(PROXY_SRC).toContain(placement);
     for (const language of Object.keys(catalogs)) {
