@@ -828,7 +828,7 @@ test("the roster keeps only the columns that matter and stays compact", () => {
     expect(app).not.toContain(`key: "${key}"`);
   }
   expect(app).toContain('{ key: "proxy", label: "Proxy", sort: true, width: 160 }');
-  expect(app).toContain('{ key: "action", label: "Action", sort: false, width: 200 }');
+  expect(app).toContain('{ key: "action", label: "Action", sort: false, width: 276 }');
   expect(app).not.toContain("healthFilter");
 });
 

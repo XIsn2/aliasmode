@@ -198,9 +198,9 @@ const MAX_CUSTOM_NO = 12;
  * Only the checkbox column is fixed; everything else can be hidden.
  */
 const COLUMNS = [
-  { key: "no", label: "No.", sort: true, width: 96 },
+  { key: "no", label: "No.", sort: true, width: 76 },
   { key: "name", label: "Name", sort: true, width: 220 },
-  { key: "action", label: "Action", sort: false, width: 200 },
+  { key: "action", label: "Action", sort: false, width: 276 },
   { key: "platform", label: "Platform", sort: true, width: 128 },
   { key: "tags", label: "Tags", sort: false, width: 140 },
   { key: "proxy", label: "Proxy", sort: true, width: 160 },
@@ -445,6 +445,7 @@ const ICONS = {
   settings: <><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></>,
   columns: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 4v16" /></>,
   play: <path d="M7 4.5l12 7.5-12 7.5z" />,
+  stop: <rect x="6.5" y="6.5" width="11" height="11" rx="2.2" />,
   power: <><path d="M12 3v9" /><path d="M6.5 6.5a8 8 0 1011 0" /></>,
   trash: <><path d="M4 7h16M10 7V5a1 1 0 011-1h2a1 1 0 011 1v2" /><path d="M6 7l1 12a2 2 0 002 2h6a2 2 0 002-2l1-12" /></>,
   edit: <><path d="M4 20h4L20 8a2.8 2.8 0 10-4-4L4 16z" /><path d="M14 6l4 4" /></>,
@@ -550,6 +551,16 @@ function FingerprintBadge({ p }: { p: UiProfile }) {
 
 function StatusDot({ running }: { running: boolean }) {
   return <span className={`dot ${running ? "on" : ""}`} title={running ? "running" : "stopped"} />;
+}
+
+/** Morphs smoothly between an action glyph (play/stop) and a fine spinner without changing button width. */
+function LifecycleIcon({ icon, spinning }: { icon: "play" | "stop"; spinning: boolean }) {
+  return (
+    <span className={`lifecycle-icon${spinning ? " spinning" : ""}`} aria-hidden="true">
+      <span className="lifecycle-glyph"><Icon name={icon} className="sm" /></span>
+      <span className="lifecycle-spinner" />
+    </span>
+  );
 }
 
 function HealthSources({ sources }: { sources: HealthSource[] }) {
@@ -1403,6 +1414,7 @@ function App() {
   const [tableScrolled, setTableScrolled] = useState(false);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [rowFailedShake, setRowFailedShake] = useState<Record<string, number>>({});
   const [runtimeDownloads, setRuntimeDownloads] = useState<RuntimeDownload[]>([]);
   // Two error slots so an auto-refresh can't silently wipe why an action failed:
   // actionErr is sticky (Open/Close/move/import), connErr tracks load() only.
@@ -2752,16 +2764,31 @@ function App() {
     ? t("Browser closed, but its latest session could not be read. Cloud keeps the last saved copy, and this device saves the newer session to Cloud the next time you open the profile here.")
     : r.warning;
   const fingerprintPage = language.startsWith("ru") ? "ru" : language.startsWith("zh") ? "zh-cn" : "en";
+  const triggerRowFailedShake = useCallback((id: string) => {
+    setRowFailedShake((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
+    window.setTimeout(() => {
+      setRowFailedShake((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }, 460);
+  }, []);
+
   const act = async (id: string, fn: (id: string) => Promise<any>) => {
     setActionErr(null);
     setBusy((b) => ({ ...b, [id]: true }));
     try {
       const r = await fn(id);
       await load(); // refresh first; load() no longer clears action errors
-      if (r && r.ok === false) setActionErr(r.error || "action failed");
-      else if (r && r.warning) setActionErr(actionWarning(r));
+      if (r && r.ok === false) {
+        triggerRowFailedShake(id);
+        setActionErr(r.error || "action failed");
+      } else if (r && r.warning) setActionErr(actionWarning(r));
     } catch (e) {
       await load().catch(() => {});
+      triggerRowFailedShake(id);
       setActionErr(String(e));
     } finally {
       setBusy((b) => ({ ...b, [id]: false }));
@@ -4838,7 +4865,7 @@ function App() {
                 // session stay read-only — that writer owns the profile.
                 const canEditRow = !isCloudMode || (p.permission === "edit" && !p.lockedBy);
                 return (
-                <tr key={p.id} className={`${p.running ? "running" : ""}${selected.has(p.id) ? " selected" : ""}`}
+                <tr key={p.id} className={`${p.running ? "running" : ""}${!p.running && busy[p.id] ? " launching" : ""}${archivingIds[p.id] ? " closing" : ""}${selected.has(p.id) ? " selected" : ""}`}
                   onClick={(e) => {
                     // F1: Row click with Shift/Ctrl triggers multi-select (skip if clicking interactive elements)
                     const target = e.target as HTMLElement;
@@ -4878,7 +4905,7 @@ function App() {
                           <span title={p.engine === "firefox" ? "Native Firefox profile · Playwright, MCP, and Firefox add-ons" : `${browserLabel(p.engine, p.chromiumRuntime)} · CDP, PDF, and Chrome extensions`}>
                             {browserLabel(p.engine, p.chromiumRuntime)}
                           </span>
-                          {p.running && <span className="live"><StatusDot running />running</span>}
+                          {p.running && <span className="live"><StatusDot running />{t("running")}</span>}
                           {!p.running && archivingIds[p.id] && (
                             <span className="archiving-chip"><span className="archiving-dot" />{t("Archiving…")}</span>
                           )}
@@ -4924,12 +4951,19 @@ function App() {
                     <td className="col-action">
                       <span className="rowactions">
                         {p.running ? (
-                          <button className="btn sm solid-danger" aria-label={`Close ${p.name}`} disabled={busy[p.id]} onClick={() => act(p.id, closeAndArchiveProfile)}>
-                            <Icon name="power" className="sm" />{busy[p.id] ? t("Archiving…") : t("Close")}
+                          <button
+                            className={`btn sm lifecycle-btn ${busy[p.id] ? "is-closing" : "is-running"}${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
+                            aria-label={`Close ${p.name}`}
+                            disabled={busy[p.id]}
+                            onClick={() => act(p.id, closeAndArchiveProfile)}
+                          >
+                            <LifecycleIcon icon="stop" spinning={!!busy[p.id]} />
+                            <span className="lifecycle-label">{busy[p.id] ? t("Closing…") : t("Close")}</span>
                           </button>
                         ) : archivingIds[p.id] ? (
-                          <button className="btn sm" type="button" disabled>
-                            <span className="archiving-dot" />{t("Archiving…")}
+                          <button className="btn sm lifecycle-btn is-closing" type="button" disabled>
+                            <LifecycleIcon icon="stop" spinning />
+                            <span className="lifecycle-label">{t("Closing…")}</span>
                           </button>
                         ) : p.mobilePersona ? (
                           !p.lockedBy && (!isCloudMode || p.permission === "edit") ? (
@@ -4949,23 +4983,25 @@ function App() {
                               <Icon name="refresh" className="sm" />Restore session
                             </button>
                             <button
-                              className="btn sm primary"
+                              className={`btn sm lifecycle-btn ${busy[p.id] ? "is-launching" : "is-idle"}${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
                               aria-label={`Open ${p.name}`}
                               disabled={busy[p.id]}
                               onClick={() => act(p.id, openCountedProfile)}
                             >
-                              <Icon name="play" className="sm" />{openLabel(p)}
+                              <LifecycleIcon icon="play" spinning={!!busy[p.id]} />
+                              <span className="lifecycle-label">{openLabel(p)}</span>
                             </button>
                           </>
                         ) : (
                           <button
-                            className="btn sm primary"
+                            className={`btn sm lifecycle-btn ${busy[p.id] ? "is-launching" : "is-idle"}${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
                             aria-label={`Open ${p.name}`}
                             title={p.lockedBy ? `Open — session writer: ${p.lockedBy}; this browser will not save its session back` : undefined}
                             disabled={busy[p.id]}
                             onClick={() => act(p.id, openCountedProfile)}
                           >
-                            <Icon name="play" className="sm" />{openLabel(p)}
+                            <LifecycleIcon icon="play" spinning={!!busy[p.id]} />
+                            <span className="lifecycle-label">{openLabel(p)}</span>
                           </button>
                         )}
                         {canEditRow && (
@@ -5003,14 +5039,14 @@ function App() {
                         {p.running && (
                           <>
                             <button
-                              className="iconbtn tip"
+                              className="iconbtn tip run-extra"
                               data-tip={t("Bring to front")}
                               aria-label={t("Bring this browser window to the front")}
                               disabled={busy[p.id]}
                               onClick={() => act(p.id, bringToFront)}
                             ><Icon name="raise" className="sm" /></button>
                             <button
-                              className="iconbtn tip"
+                              className="iconbtn tip run-extra"
                               data-tip={t("Check fingerprint")}
                               aria-label={t("Open the fingerprint test in {profile}", { profile: p.name })}
                               disabled={busy[p.id]}
@@ -5162,8 +5198,8 @@ function App() {
         )}
 
         <footer className="statusbar">
-          <span className="stat"><b>{profiles.length}</b> {t("profiles")}</span>
-          <span className="stat"><StatusDot running={runningCount > 0} /><b>{runningCount}</b> {t("running")}</span>
+          <span className="stat"><b key={`total-${profiles.length}`} className="stat-num">{profiles.length}</b> {t("profiles")}</span>
+          <span className="stat"><StatusDot running={runningCount > 0} /><b key={`run-${runningCount}`} className="stat-num">{runningCount}</b> {t("running")}</span>
           {diag && (
             <span className="diag" onClick={() => setShowDiag((s) => !s)}>
               Diagnose · last {diagWhen}

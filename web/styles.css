@@ -158,6 +158,7 @@
   --ring: 0 0 0 3px rgba(51, 102, 230, 0.18);
   --ring-danger: 0 0 0 3px rgba(220, 59, 50, 0.15);
   --ease: cubic-bezier(.2, .8, .3, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
 
   --sidebar-w: 232px;
   --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
@@ -377,8 +378,22 @@ button:disabled { cursor: default; }
 .platform-pill .glyph.pm-etsy { background: #f16521; }
 .platform-pill .glyph.pm-other { background: var(--faint); }
 
-.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; }
-.dot.on { background: var(--success); box-shadow: 0 0 0 3px var(--success-soft); }
+.dot { position: relative; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; transition: background-color 220ms var(--ease-spring), box-shadow 220ms var(--ease-spring); }
+.dot.on { background: var(--success); box-shadow: 0 0 0 2.5px var(--success-soft); }
+.dot.on::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--success);
+  pointer-events: none;
+  animation: dot-breathe 2.2s var(--ease-spring) infinite;
+}
+@keyframes dot-breathe {
+  0% { transform: scale(1); opacity: 0.42; }
+  72% { transform: scale(2.45); opacity: 0; }
+  100% { transform: scale(2.45); opacity: 0; }
+}
 
 /* Tooltip on hover for icon-only controls. */
 .tip { position: relative; }
@@ -945,11 +960,15 @@ td.col-notes { overflow: hidden; text-overflow: ellipsis; }
   border-radius: 10px; padding: 9px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.18);
   display: flex; align-items: center; gap: 10px; font-size: 13px; white-space: nowrap;
 }
-.profile-table tbody tr { transition: background .1s ease; }
+.profile-table tbody tr { transition: background-color 240ms var(--ease-spring); }
+.profile-table tbody tr td { transition: background-color 240ms var(--ease-spring), box-shadow 240ms var(--ease-spring); }
 .profile-table tbody tr:hover td { background: var(--surface-sunken); }
+.profile-table tbody tr.running td { background: color-mix(in srgb, var(--success-soft) 54%, var(--surface)); }
+.profile-table tbody tr.running:hover td { background: color-mix(in srgb, var(--success-soft) 72%, var(--surface-sunken)); }
 .profile-table tbody tr.selected td { background: var(--accent-soft); }
 .profile-table tbody tr.selected:hover td { background: var(--accent-soft-hover); }
-/* An open browser gets a green rail; a selected row gets a blue one. */
+/* An open browser gets a green rail; a launching row gets a soft anticipation rail; a selected row gets blue. */
+.profile-table tbody tr.launching td:first-child { box-shadow: inset 3px 0 0 0 var(--accent-line); }
 .profile-table tbody tr.running td:first-child { box-shadow: inset 3px 0 0 0 var(--success); }
 .profile-table tbody tr.selected td:first-child { box-shadow: inset 3px 0 0 0 var(--accent); }
 
@@ -991,10 +1010,171 @@ td.col-no .no-text.custom { color: var(--accent-2-ink); }
 /* Row actions sit in document order, starting with Open/Close. The Action
    column scrolls with the roster instead of sticking to the right edge. */
 th.col-action, td.col-action { text-align: left; }
-.rowactions { display: inline-flex; align-items: center; justify-content: flex-start; gap: 5px; }
+.rowactions { display: inline-flex; align-items: center; justify-content: flex-start; gap: 4px; }
 .rowactions .iconbtn { width: 28px; height: 28px; border-radius: var(--r-sm); }
 .rowactions .btn { min-width: 76px; justify-content: center; }
 .rowactions .twofa.flash { color: var(--success-ink); background: var(--success-soft); border-color: var(--success-line); }
+.rowactions .run-extra { animation: lifecycle-fade-in 200ms var(--ease-spring); }
+
+/* 4-stage profile lifecycle button (Idle -> Launching -> Running -> Closing).
+   Fixed minimum width guarantees zero layout shift across all 4 labels. */
+.rowactions .lifecycle-btn {
+  min-width: 86px;
+  padding: 0 9px;
+  gap: 5px;
+  justify-content: center;
+  font-weight: 550;
+  box-shadow: none;
+  transform-origin: center;
+  transition:
+    background-color 220ms var(--ease-spring),
+    border-color 220ms var(--ease-spring),
+    color 220ms var(--ease-spring),
+    box-shadow 220ms var(--ease-spring),
+    transform 120ms var(--ease-spring);
+}
+.rowactions .lifecycle-btn:active:not(:disabled) {
+  transform: scale(0.96);
+  transition-duration: 120ms;
+}
+
+/* Stage 1: Idle (restrained soft blue wash; hover deepens tint & glides play glyph). */
+.rowactions .lifecycle-btn.is-idle {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border-color: var(--accent-line);
+}
+.rowactions .lifecycle-btn.is-idle .icon { color: var(--accent); }
+.rowactions .lifecycle-btn.is-idle:hover:not(:disabled) {
+  background: var(--accent-soft-hover);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  box-shadow: none;
+}
+.rowactions .lifecycle-btn.is-idle:hover:not(:disabled) .lifecycle-glyph {
+  transform: translateX(1.5px);
+}
+
+/* Stage 2: Launching (low-saturation translucent blue; locked with cursor-wait, never dull grey). */
+.rowactions .lifecycle-btn.is-launching,
+.rowactions .lifecycle-btn.is-launching:disabled {
+  opacity: 1;
+  filter: none;
+  cursor: wait;
+  background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface-sunken));
+  color: var(--accent-ink);
+  border-color: color-mix(in srgb, var(--accent-line) 74%, var(--line));
+  box-shadow: none;
+}
+
+/* Stage 3: Running (calm low-saturation rose tint so 20 live rows stay composed). */
+.rowactions .lifecycle-btn.is-running {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  border-color: var(--danger-line);
+}
+.rowactions .lifecycle-btn.is-running .icon { color: var(--danger-lift); }
+.rowactions .lifecycle-btn.is-running:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger-soft) 64%, var(--danger-line));
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  box-shadow: none;
+}
+.rowactions .lifecycle-btn.is-running:hover:not(:disabled) .lifecycle-glyph {
+  transform: scale(1.06);
+}
+
+/* Stage 4: Closing (translucent soft rose-neutral with fine spinner, smoothly back to Idle). */
+.rowactions .lifecycle-btn.is-closing,
+.rowactions .lifecycle-btn.is-closing:disabled {
+  opacity: 1;
+  filter: none;
+  cursor: wait;
+  background: color-mix(in srgb, var(--danger-soft) 56%, var(--surface-sunken));
+  color: var(--danger-ink);
+  border-color: color-mix(in srgb, var(--danger-line) 72%, var(--line));
+  box-shadow: none;
+}
+
+/* Morphing icon slot: play/stop glyph cross-scales cleanly into the fine spinner ring. */
+.lifecycle-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+.lifecycle-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 190ms var(--ease-spring), transform 200ms var(--ease-spring);
+}
+.lifecycle-spinner {
+  position: absolute;
+  width: 12.5px;
+  height: 12.5px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-top-color: currentColor;
+  opacity: 0;
+  transform: scale(0.55);
+  pointer-events: none;
+  transition: opacity 200ms var(--ease-spring), transform 200ms var(--ease-spring);
+}
+.lifecycle-icon.spinning .lifecycle-glyph {
+  opacity: 0;
+  transform: scale(0.55);
+}
+.lifecycle-icon.spinning .lifecycle-spinner {
+  opacity: 1;
+  transform: scale(1);
+  animation: lifecycle-spin 0.72s linear infinite;
+}
+.lifecycle-label {
+  white-space: nowrap;
+  transition: opacity 180ms var(--ease-spring);
+}
+
+/* Launch/close failure feedback: subtle 300ms ±4px shake + brief soft red outline. */
+.rowactions .lifecycle-btn.is-error-shake {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+  animation: lifecycle-shake 320ms var(--ease-spring);
+}
+
+@keyframes lifecycle-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes lifecycle-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-4px); }
+  40% { transform: translateX(4px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(2px); }
+}
+@keyframes lifecycle-fade-in {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.name-cell .sub .live {
+  animation: lifecycle-fade-in 220ms var(--ease-spring);
+}
+
+/* Statusbar tabular-nums counter smooth tick. */
+.statusbar .stat .stat-num {
+  display: inline-block;
+  min-width: 1ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  animation: stat-num-pop 220ms var(--ease-spring);
+}
+@keyframes stat-num-pop {
+  from { opacity: 0.4; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 
 td.col-tags .chip + .chip { margin-left: 4px; }
 .proxy-cell { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-soft); font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -3077,8 +3257,14 @@ button.newgroup:hover:not(:disabled) {
   .profile-table thead th.sortable .th-inner::after,
   .name-cell .n, .notes-cell, .notes-empty,
   .tab::after, .statusbar .stat, .statusbar .stat b,
-  .statusbar .diag, .statusbar .diag::after {
+  .statusbar .diag, .statusbar .diag::after,
+  .rowactions .lifecycle-btn, .lifecycle-glyph, .lifecycle-spinner,
+  .profile-table tbody tr, .profile-table tbody tr td {
     transition: none;
     transform: none;
+  }
+  .dot.on::after, .name-cell .sub .live, .statusbar .stat .stat-num,
+  .rowactions .lifecycle-btn.is-error-shake {
+    animation: none;
   }
 }
