@@ -364,16 +364,16 @@ fn present_unexpected_exit(app: &AppHandle, code: Option<i32>) {
         if let Ok(url) = fallback.parse() {
             let _ = window.navigate(url);
         }
-        let _ = window.set_title("AliasMode service stopped");
+        let _ = window.set_title("mlio service stopped");
     }
     let detail = code
         .map(|value| format!(" (exit code {value})"))
         .unwrap_or_default();
     app.dialog()
         .message(format!(
-            "AliasMode's local service stopped unexpectedly{detail}. Restart AliasMode before opening another browser. Browser cleanup could not be confirmed."
+            "mlio's local service stopped unexpectedly{detail}. Restart mlio before opening another browser. Browser cleanup could not be confirmed."
         ))
-        .title("AliasMode service stopped")
+        .title("mlio service stopped")
         .kind(MessageDialogKind::Error)
         .buttons(MessageDialogButtons::Ok)
         .show(|_| {});

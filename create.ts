@@ -16,7 +16,32 @@ import { chromiumDeviceScale, defaultChromiumRuntime, hostDisplayScale, hostDisp
 import { deterministicSeed, generateProfileHardware, hostPlatformOs } from "./fingerprint.ts";
 import { normalizeProxySpec } from "./proxy.ts";
 import { isFirefoxAddonId } from "./extensions.ts";
-import { parseStrictCustomNo, parseStrictResolution, parsePlatformOs } from "./parse.ts";
+import { MAX_CUSTOM_NO_LENGTH, parseStrictCustomNo, parseStrictResolution, parsePlatformOs } from "./parse.ts";
+
+/** One click can create at most this many profiles. */
+export const MAX_BATCH_PROFILES = 100;
+
+/** "Shop" + start 1 + index 0 → "Shop 1". A blank prefix becomes "Profile". */
+export function numberedBatchName(prefix: string, start: number, index: number): string {
+  if (!Number.isInteger(start) || start < 0 || start > 1_000_000) {
+    throw new Error("starting number must be from 0 to 1000000");
+  }
+  if (!Number.isInteger(index) || index < 0) throw new Error("invalid batch index");
+  const base = prefix.trim() || "Profile";
+  return `${base} ${start + index}`;
+}
+
+/** A blank starting NO. stays blank. Digits increment so each profile gets the next number. */
+export function incrementedCustomNo(start: string | undefined, index: number): string {
+  const raw = (start ?? "").trim();
+  if (!raw) return "";
+  if (!/^\d+$/.test(raw)) throw new Error("invalid custom NO.: digits only");
+  const next = (BigInt(raw) + BigInt(index)).toString();
+  if (next.length > MAX_CUSTOM_NO_LENGTH) {
+    throw new Error(`invalid custom NO.: at most ${MAX_CUSTOM_NO_LENGTH} digits`);
+  }
+  return next;
+}
 
 export interface NewProfileInput {
   /** Browser identity engine. Omitted means this computer's default engine. */
@@ -44,6 +69,60 @@ export interface NewProfileInput {
   customNo?: string;
   /** Operator notes/remarks shown in the Notes column. */
   notes?: string;
+}
+
+export interface BatchProfileRequest {
+  count?: unknown;
+  namePrefix?: unknown;
+  startNumber?: unknown;
+  engine?: NewProfileInput["engine"];
+  chromiumRuntime?: string;
+  group?: string;
+  platform?: string;
+  screen?: string;
+  platformOs?: string;
+  customNo?: unknown;
+  notes?: unknown;
+  proxy?: NewProfileInput["proxy"];
+  /** One entry per profile, in order. A shorter list falls back to `proxy`. Null means no proxy. */
+  proxies?: unknown;
+}
+
+/** One shared configuration becomes `count` create inputs. Account secrets are not copied. */
+export function expandBatchProfiles(body: BatchProfileRequest): NewProfileInput[] {
+  const count = body.count;
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > MAX_BATCH_PROFILES) {
+    throw new Error(`quantity must be from 1 to ${MAX_BATCH_PROFILES}`);
+  }
+  const start = body.startNumber === undefined ? 1 : body.startNumber;
+  if (typeof start !== "number") throw new Error("starting number must be from 0 to 1000000");
+  const prefix = body.namePrefix == null ? "" : body.namePrefix;
+  if (typeof prefix !== "string") throw new Error("invalid name prefix");
+  if (body.customNo != null && typeof body.customNo !== "string") throw new Error("invalid custom NO.: digits only");
+  const customStart = typeof body.customNo === "string" ? body.customNo : "";
+  if (body.proxies != null && !Array.isArray(body.proxies)) throw new Error("invalid proxy list");
+  const proxies = Array.isArray(body.proxies) ? body.proxies : undefined;
+  if (proxies && proxies.length > count) throw new Error("more proxy lines than profiles");
+  const notes = typeof body.notes === "string" ? body.notes.trim() : "";
+  const inputs: NewProfileInput[] = [];
+  for (let index = 0; index < count; index++) {
+    const listed = proxies && index < proxies.length ? proxies[index] : undefined;
+    if (listed != null && (typeof listed !== "object" || Array.isArray(listed))) throw new Error("invalid proxy list");
+    const customNo = incrementedCustomNo(customStart, index);
+    inputs.push({
+      ...(body.engine ? { engine: body.engine } : {}),
+      ...(body.chromiumRuntime ? { chromiumRuntime: body.chromiumRuntime } : {}),
+      name: numberedBatchName(prefix, start, index),
+      ...(typeof body.group === "string" ? { group: body.group } : {}),
+      ...(typeof body.platform === "string" ? { platform: body.platform } : {}),
+      ...(typeof body.screen === "string" ? { screen: body.screen } : {}),
+      ...(typeof body.platformOs === "string" ? { platformOs: body.platformOs } : {}),
+      ...(customNo ? { customNo } : {}),
+      ...(notes ? { notes } : {}),
+      proxy: listed !== undefined ? listed as NewProfileInput["proxy"] : (body.proxy ?? null),
+    });
+  }
+  return inputs;
 }
 
 // Realistic desktop resolutions, so each created profile gets a varied screen.

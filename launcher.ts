@@ -4354,6 +4354,24 @@ export class Launcher {
     return this.clearCacheDirs(profileId, dirs, "clearCache");
   }
 
+  /** Deletes selected site data for a closed Chromium profile. A running browser is skipped. */
+  async clearProfileData(profileId: string, types: {
+    localStorage?: boolean;
+    indexedDB?: boolean;
+    extensions?: boolean;
+    extensionData?: boolean;
+    cookie?: boolean;
+  }): Promise<{ cleared: boolean }> {
+    const dirs: string[] = [];
+    if (types.localStorage) dirs.push("Default/Local Storage");
+    if (types.indexedDB) dirs.push("Default/IndexedDB");
+    if (types.extensions) dirs.push("Default/Extensions");
+    if (types.extensionData) dirs.push("Default/Extension State", "Default/Extension Rules");
+    if (types.cookie) dirs.push("Default/Network/Cookies", "Default/Network/Cookies-journal");
+    if (dirs.length === 0) return { cleared: false };
+    return this.clearCacheDirs(profileId, dirs, "clearProfileData");
+  }
+
   private clearPostStopCache(profileId: string, binaryPath?: string): void {
     const firefox = this.store.getProfile(profileId)?.engine === "firefox";
     const dirs = firefox ? FIREFOX_POST_STOP_CACHE_DIRS : POST_STOP_CACHE_DIRS;

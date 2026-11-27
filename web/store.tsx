@@ -69,7 +69,7 @@ async function storeRequest<T>(body?: Record<string, unknown>, context: StoreCon
       ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
       : { cache: "no-store" });
   } catch {
-    throw new StoreError("AliasMode Cloud could not be reached. Check your connection and try again.", "network");
+    throw new StoreError("mlio Cloud could not be reached. Check your connection and try again.", "network");
   }
   let data: any = null;
   try { data = await response.json(); } catch {}
@@ -78,7 +78,7 @@ async function storeRequest<T>(body?: Record<string, unknown>, context: StoreCon
   switch (data?.code) {
     case "insufficient_balance": throw new StoreError("Your balance is too low for this purchase.", "insufficient");
     case "owner_only": throw new StoreError("Only the workspace owner can do this.", "forbidden");
-    case "email_not_verified": throw new StoreError("Verify your email in AliasMode first.", "forbidden");
+    case "email_not_verified": throw new StoreError("Verify your email in mlio first.", "forbidden");
     case "deposit_amount_out_of_range": throw new StoreError("Top-ups must be between $5 and $10,000.", "other");
     case "partner_unavailable":
       if (context === "deposit") throw new StoreError("Top-ups are not available right now. Try again in a few minutes.", "other");
@@ -92,8 +92,8 @@ async function storeRequest<T>(body?: Record<string, unknown>, context: StoreCon
   }
   if (response.status === 402) throw new StoreError("Your balance is too low for this purchase.", "insufficient");
   if (response.status === 403) throw new StoreError("Only the workspace owner can do this.", "forbidden");
-  if (response.status === 404) throw new StoreError("This is not available on your AliasMode Cloud yet.", "unavailable");
-  if (response.status === 502 || response.status === 503 || response.status === 504) throw new StoreError("AliasMode Cloud could not be reached. Check your connection and try again.", "network");
+  if (response.status === 404) throw new StoreError("This is not available on your mlio Cloud yet.", "unavailable");
+  if (response.status === 502 || response.status === 503 || response.status === 504) throw new StoreError("mlio Cloud could not be reached. Check your connection and try again.", "network");
   throw new StoreError("The request failed. Try again.", "other");
 }
 
@@ -423,7 +423,7 @@ function Glyph({ name, className = "" }: { name: keyof typeof GLYPHS; className?
   return <svg className={`store-glyph ${className}`} viewBox="0 0 24 24" aria-hidden="true"><path d={GLYPHS[name]} /></svg>;
 }
 
-/** NobleProxy's shield mark (from nobleproxy.com, the AliasMode team's own proxy brand), drawn without its glow. */
+/** NobleProxy's shield mark (from nobleproxy.com, the mlio team's own proxy brand), drawn without its glow. */
 function NobleProxyMark() {
   return <svg className="store-np-mark" viewBox="0 0 32 32" aria-hidden="true">
     <path d="M16 6l8 3v9q0 4.5-8 9-8-4.5-8-9V9z" />
@@ -517,7 +517,7 @@ export function CryptoPaymentView({ deposit, now = Date.now() }: { deposit: Acti
 }
 
 const ENTRY_LABELS: Record<CloudWalletEntry["kind"], string> = {
-  deposit: "Top-up", purchase: "Proxy purchase", renewal: "Proxy renewal", refund: "Refund", adjustment: "Adjustment", ai_usage: "AI agent", support: "Support AliasMode", support_bonus: "Support bonus",
+  deposit: "Top-up", purchase: "Proxy purchase", renewal: "Proxy renewal", refund: "Refund", adjustment: "Adjustment", ai_usage: "AI agent", support: "Support mlio", support_bonus: "Support bonus",
 };
 
 /** Balance, top-ups and history. Opens from the balance link at the top of the page. */
@@ -527,7 +527,7 @@ export function WalletPanel({ wallet, owner, initialAmount = "20", onClose, onRe
   initialAmount?: string;
   onClose: () => void;
   onReload: () => Promise<void>;
-  /** Opens Support AliasMode, paid from this balance. */
+  /** Opens Support mlio, paid from this balance. */
   onSupport?: () => void;
 }) {
   const { t, language } = useTranslation();
@@ -583,7 +583,7 @@ export function WalletPanel({ wallet, owner, initialAmount = "20", onClose, onRe
         <p>{owner ? t("Pays for proxies and renewals in this workspace.") : t("Only the workspace owner can add funds and buy proxies.")}</p>
         {onSupport && <button type="button" className="store-link store-support-link" onClick={onSupport}>
           <svg className="store-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0112 7a4.3 4.3 0 017.5 2.8C19.5 15.4 12 20 12 20z" /></svg>
-          {t("Support AliasMode from your balance")}
+          {t("Support mlio from your balance")}
         </button>}
       </div>
       <button type="button" className="iconbtn store-close" aria-label={t("Close")} onClick={onClose}><Glyph name="close" /></button>
@@ -730,7 +730,7 @@ export function QuantityPicker({ value, disabled, onChange }: { value: number; d
   </div>;
 }
 
-/** The benefits that are true for every NobleProxy proxy, plus the AliasMode discount when the catalog sends the public price. */
+/** The benefits that are true for every NobleProxy proxy, plus the mlio discount when the catalog sends the public price. */
 export function TrustPoints({ percent }: { percent: number | null }) {
   const { t } = useTranslation();
   return <ul className="store-trust">
@@ -1132,7 +1132,7 @@ export function StorePage({ state, role, selectedProfileIds, requestedQuantity =
   onProfilesChanged: () => Promise<void>;
   /** A button on this page opens the shop: records the entry and makes `src` its placement. */
   onEnter?: (src: ProxySrc) => void;
-  /** Opens Support AliasMode from the wallet. */
+  /** Opens Support mlio from the wallet. */
   onSupport?: () => void;
 }) {
   const { t, language } = useTranslation();

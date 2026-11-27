@@ -1,8 +1,50 @@
 import { test, expect } from "bun:test";
-import { buildNewProfile, defaultProfileEngine, defaultScreen, generateId, hostScreenFloor } from "./create.ts";
+import { buildNewProfile, defaultProfileEngine, defaultScreen, expandBatchProfiles, generateId, hostScreenFloor, incrementedCustomNo, MAX_BATCH_PROFILES, numberedBatchName } from "./create.ts";
 import { graphicsIdentity } from "./firefox-config.ts";
 import { deterministicSeed, deriveFingerprintFlags, hostPlatformOs, platformFromUA } from "./fingerprint.ts";
 import { ProfileStore } from "./store.ts";
+
+test("batch names and custom numbers stay unique for one shared configuration", () => {
+  expect(MAX_BATCH_PROFILES).toBe(100);
+  expect(numberedBatchName("Shop", 1, 0)).toBe("Shop 1");
+  expect(numberedBatchName("  Shop  ", 3, 2)).toBe("Shop 5");
+  expect(numberedBatchName("", 1, 4)).toBe("Profile 5");
+  expect(() => numberedBatchName("Shop", -1, 0)).toThrow("starting number");
+  expect(incrementedCustomNo("", 2)).toBe("");
+  expect(incrementedCustomNo("100", 0)).toBe("100");
+  expect(incrementedCustomNo("100", 2)).toBe("102");
+  expect(incrementedCustomNo("099", 1)).toBe("100");
+  const first = buildNewProfile({ name: numberedBatchName("Shop", 1, 0), engine: "chromium" }, () => false);
+  const second = buildNewProfile({ name: numberedBatchName("Shop", 1, 1), engine: "chromium" }, (id) => id === first.id);
+  expect(first.name).toBe("Shop 1");
+  expect(second.name).toBe("Shop 2");
+  expect(second.id).not.toBe(first.id);
+  expect(second.fingerprintSeed).not.toBe(first.fingerprintSeed);
+});
+
+test("expandBatchProfiles numbers one configuration without copying account secrets", () => {
+  const inputs = expandBatchProfiles({
+    count: 3,
+    namePrefix: " Shop ",
+    startNumber: 5,
+    customNo: "8",
+    group: "g",
+    notes: " hello ",
+    proxy: { host: "shared.example", port: "1" },
+    proxies: [{ host: "one.example", port: "2" }, null],
+  });
+  expect(inputs.map((input) => input.name)).toEqual(["Shop 5", "Shop 6", "Shop 7"]);
+  expect(inputs.map((input) => input.customNo ?? "")).toEqual(["8", "9", "10"]);
+  expect(inputs[0]!.proxy).toEqual({ host: "one.example", port: "2" });
+  expect(inputs[1]!.proxy).toBeNull();
+  expect(inputs[2]!.proxy).toEqual({ host: "shared.example", port: "1" });
+  expect(inputs[0]!.notes).toBe("hello");
+  expect(inputs[0]!.username).toBeUndefined();
+  expect(expandBatchProfiles({ count: 1 })[0]!.name).toBe("Profile 1");
+  expect(() => expandBatchProfiles({ count: 0 })).toThrow("quantity");
+  expect(() => expandBatchProfiles({ count: 101 })).toThrow("quantity");
+  expect(() => expandBatchProfiles({ count: 1, proxies: [{}, {}] })).toThrow("more proxy");
+});
 
 test("buildNewProfile makes a unique id with a seed-derived fingerprint and no forced UA", () => {
   const p = buildNewProfile({ engine: "chromium", name: "sophia", group: "va1" }, () => false);

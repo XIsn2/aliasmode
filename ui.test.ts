@@ -2306,6 +2306,116 @@ test("create (local mode) adds a new profile", async () => {
   s.close();
 });
 
+test("batch create stores each profile with its own fingerprint and one shared timezone lookup", async () => {
+  const s = new ProfileStore(":memory:");
+  const calls: string[][] = [];
+  const prefetched: unknown[][] = [];
+  const res = await handleUiRequest(
+    new Request("http://x/ui/api/profiles/batch", {
+      method: "POST",
+      body: JSON.stringify({
+        count: 2,
+        namePrefix: "Shop",
+        startNumber: 3,
+        customNo: "100",
+        group: "g",
+        username: "secret",
+        password: "pw",
+        notes: "batch",
+        proxy: { type: "http", host: "new-proxy.example", port: "8080" },
+      }),
+    }),
+    { prefetchFirefoxFontPacks: (profiles: unknown[]) => { prefetched.push(profiles); } } as any,
+    s,
+    null,
+    { timezoneFetch: timezoneFetch({ "new-proxy.example": "Europe/Paris" }, calls) },
+  );
+  const body = await res!.json();
+  expect(body.ok).toBe(true);
+  expect(body.created).toBe(2);
+  expect(calls).toEqual(EXIT_LOOKUP_CALLS);
+  const profiles = (body.ids as string[]).map((id) => s.getProfile(id)!);
+  expect(profiles.map((profile) => profile.name)).toEqual(["Shop 3", "Shop 4"]);
+  expect(profiles.map((profile) => profile.customNo)).toEqual(["100", "101"]);
+  expect(profiles[0]!.fingerprintSeed).not.toBe(profiles[1]!.fingerprintSeed);
+  expect(profiles[0]!.id).not.toBe(profiles[1]!.id);
+  expect(profiles.every((profile) => profile.username === "" && profile.password === "" && profile.notes === "batch")).toBe(true);
+  expect(profiles.map((profile) => profile.timezone)).toEqual(["Europe/Paris", "Europe/Paris"]);
+  expect(prefetched).toHaveLength(1);
+  expect(prefetched[0]).toHaveLength(2);
+  s.close();
+});
+
+test("batch create rejects a bad quantity before writing profiles", async () => {
+  const s = new ProfileStore(":memory:");
+  const res = await handleUiRequest(
+    new Request("http://x/ui/api/profiles/batch", { method: "POST", body: JSON.stringify({ count: 0, namePrefix: "Shop" }) }),
+    {} as any,
+    s,
+  );
+  expect(res!.status).toBe(400);
+  const body = await res!.json();
+  expect(body.ok).toBe(false);
+  expect(body.created).toBeUndefined();
+  expect(s.listProfiles()).toEqual([]);
+  s.close();
+});
+
+test("batch create in remote mode creates each numbered profile on the hub", async () => {
+  const s = new ProfileStore(":memory:");
+  const names: string[] = [];
+  const remote = {
+    createProfile: async (input: { name?: string; username?: string; chromiumRuntime?: string }) => {
+      if (input.username || input.chromiumRuntime) throw new Error("unexpected field");
+      names.push(input.name || "");
+      return { id: `remote-${names.length}` };
+    },
+  } as any;
+  const res = await handleUiRequest(
+    new Request("http://x/ui/api/profiles/batch", {
+      method: "POST",
+      body: JSON.stringify({ count: 2, namePrefix: "Shop", username: "secret" }),
+    }),
+    {} as any,
+    s,
+    remote,
+  );
+  const body = await res!.json();
+  expect(body.ok).toBe(true);
+  expect(names).toEqual(["Shop 1", "Shop 2"]);
+  expect(body.ids).toEqual(["remote-1", "remote-2"]);
+  expect(s.listProfiles()).toEqual([]);
+  s.close();
+});
+
+test("batch create reports profiles already saved when a later create fails", async () => {
+  const s = new ProfileStore(":memory:");
+  let n = 0;
+  const res = await handleUiRequest(
+    new Request("http://x/ui/api/profiles/batch", {
+      method: "POST",
+      body: JSON.stringify({ count: 2, namePrefix: "Shop" }),
+    }),
+    {} as any,
+    s,
+    null,
+    {
+      cloudBrowser: {
+        create: async () => {
+          n += 1;
+          if (n === 2) throw new Error("cloud down");
+          return { id: "cloud-1" };
+        },
+      },
+    } as any,
+  );
+  const body = await res!.json();
+  expect(res!.status).toBe(400);
+  expect(body).toMatchObject({ ok: false, error: "cloud down", created: 1, ids: ["cloud-1"] });
+  expect(s.listProfiles()).toEqual([]);
+  s.close();
+});
+
 test("creating a Firefox profile starts the background download of its font pack", async () => {
   const s = new ProfileStore(":memory:");
   const prefetched: Profile[][] = [];

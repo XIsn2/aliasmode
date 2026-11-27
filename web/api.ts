@@ -153,7 +153,7 @@ export async function fetchAppMode(): Promise<AppModeConfig> {
   const response = await fetch(path);
   const body = await apiJson(response, path);
   if (body.mode !== "unconfigured" && body.mode !== "local" && body.mode !== "cloud") {
-    throw new Error(body.error || "AliasMode returned an invalid application mode");
+    throw new Error(body.error || "mlio returned an invalid application mode");
   }
   return body as AppModeConfig;
 }
@@ -206,7 +206,7 @@ export async function selectAppMode(mode: "local" | "cloud"): Promise<any> {
     body: JSON.stringify({ mode }),
   });
   const body = await apiJson(response, path);
-  if (!response.ok || body.ok !== true) throw new Error(body.error || "Could not save AliasMode mode");
+  if (!response.ok || body.ok !== true) throw new Error(body.error || "Could not save mlio mode");
   return body;
 }
 
@@ -442,7 +442,7 @@ export async function cloudWorkspaceAction(action: string, input: Record<string,
   return body;
 }
 
-/** `available: false`: this AliasMode Cloud has no support yet. */
+/** `available: false`: this mlio Cloud has no support yet. */
 export type SupportStatus =
   | { available: false }
   | { available: true; tiers: SupportTier[]; supporter: Supporter | null; canMonthly: boolean };
@@ -457,7 +457,7 @@ async function supportRequest(path: string, init?: RequestInit): Promise<any> {
   try {
     response = await fetch(path, init ?? { cache: "no-store" });
   } catch {
-    throw new SupportRequestError("AliasMode Cloud could not be reached", "network", 0);
+    throw new SupportRequestError("mlio Cloud could not be reached", "network", 0);
   }
   let body: any = null;
   try { body = await response.json(); } catch {}
@@ -504,7 +504,7 @@ export async function fetchHealth(): Promise<HealthResult> {
   const path = "/ui/api/health";
   const response = await fetch(path);
   const body = await apiJson(response, path);
-  if (body.ok !== true) throw new Error(body.error || "AliasMode health check failed");
+  if (body.ok !== true) throw new Error(body.error || "mlio health check failed");
   return { ok: true, version: String(body.version ?? "unknown"), root: String(body.root ?? ""), ...(typeof body.logDir === "string" ? { logDir: body.logDir } : {}) };
 }
 
@@ -525,10 +525,10 @@ async function apiJson(response: Response, path: string): Promise<any> {
   } catch {
     const contentType = response.headers.get("content-type") || "unknown content type";
     const guidance = response.status >= 500
-      ? "The local server failed before it could return JSON; check aliasmode.log, restart AliasMode, then reload this page."
-      : "The dashboard and local server may be on different versions; stop AliasMode, update it, restart it, then reload this page.";
+      ? "The local server failed before it could return JSON; check aliasmode.log, restart mlio, then reload this page."
+      : "The dashboard and local server may be on different versions; stop mlio, update it, restart it, then reload this page.";
     throw new Error(
-      `AliasMode API ${path} returned non-JSON (${response.status}, ${contentType}). ` +
+      `mlio API ${path} returned non-JSON (${response.status}, ${contentType}). ` +
       guidance,
     );
   }
@@ -543,7 +543,7 @@ export async function fetchProfiles(): Promise<UiRoster> {
   const path = "/ui/api/profiles";
   const r = await fetch(path);
   const body = await apiJson(r, path);
-  if (!Array.isArray(body.profiles)) throw new Error(body.error || "AliasMode API returned no profile roster");
+  if (!Array.isArray(body.profiles)) throw new Error(body.error || "mlio API returned no profile roster");
   return {
     profiles: body.profiles.map((profile: UiProfile) => {
       const engine = profile.engine === "firefox" ? "firefox" : "chromium";
@@ -619,7 +619,7 @@ export async function restartProfile(id: string): Promise<any> {
   return opened?.ok === false || opened?.warning ? opened : closed;
 }
 export const raiseProfile = (id: string) => post(`/ui/api/profiles/${encodeURIComponent(id)}/raise`);
-/** Opens the AliasMode fingerprint test (`page`: en, ru or zh-cn) in a new tab of a running profile. */
+/** Opens the mlio fingerprint test (`page`: en, ru or zh-cn) in a new tab of a running profile. */
 export async function checkFingerprint(id: string, page: string): Promise<any> {
   const path = `/ui/api/profiles/${encodeURIComponent(id)}/check-fingerprint`;
   const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ page }) });
@@ -854,6 +854,33 @@ export async function createProfile(input: NewProfileInput): Promise<any> {
   return apiJson(r, "/ui/api/profiles");
 }
 
+export interface BatchProfileInput {
+  count: number;
+  namePrefix?: string;
+  startNumber?: number;
+  engine?: NewProfileInput["engine"];
+  chromiumRuntime?: NewProfileInput["chromiumRuntime"];
+  group?: string;
+  platform?: string;
+  proxy?: ProxyCheckInput | null;
+  /** Parsed proxies in profile order. A shorter list uses `proxy` for the rest. */
+  proxies?: Array<ProxyCheckInput | null>;
+  screen?: string;
+  platformOs?: string;
+  customNo?: string;
+  notes?: string;
+}
+
+export async function createProfilesBatch(input: BatchProfileInput): Promise<any> {
+  const path = "/ui/api/profiles/batch";
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return apiJson(r, path);
+}
+
 export async function fetchDiagnose(): Promise<DiagnoseReport | null> {
   const path = "/ui/api/diagnose/latest";
   const r = await fetch(path);
@@ -1011,7 +1038,7 @@ export async function exportProfiles(
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `aliasmode-export.${format}`;
+  a.download = `mlio-export.${format}`;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -1237,7 +1264,7 @@ export async function fetchAgent(): Promise<{ settings: AgentSettingsView; conve
   return { settings: body.settings, conversations: body.conversations };
 }
 
-/** Free allowance and wallet for AliasMode credits; null in Local mode or on an older Cloud. */
+/** Free allowance and wallet for mlio credits; null in Local mode or on an older Cloud. */
 export async function fetchAgentUsage(): Promise<AiUsageResponse | null> {
   return (await agentRequest("/ui/api/agent/usage")).usage ?? null;
 }
@@ -1568,3 +1595,38 @@ export function setSyncFloatingBar(visible: boolean): Promise<SyncStatus> {
   });
 }
 
+
+export interface ClearCacheTypes {
+  localStorage?: boolean;
+  indexedDB?: boolean;
+  extensions?: boolean;
+  extensionData?: boolean;
+  cookie?: boolean;
+}
+
+export async function clearProfilesCache(ids: string[], types: ClearCacheTypes): Promise<{ results: Record<string, boolean> }> {
+  const path = "/ui/api/profiles/clear-cache";
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids, types }),
+  });
+  const body = await apiJson(response, path);
+  if (!response.ok || body?.ok !== true || !body.results || typeof body.results !== "object") {
+    throw new Error(typeof body?.error === "string" && body.error ? body.error : "Could not clear profile cache");
+  }
+  return { results: body.results as Record<string, boolean> };
+}
+
+export async function openSyncPopupWindow(ids?: string[]): Promise<void> {
+  const path = "/ui/api/sync/open-window";
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids: ids ?? [] }),
+  });
+  const body = await apiJson(response, path);
+  if (!response.ok || body?.ok !== true) {
+    throw new Error(typeof body?.error === "string" && body.error ? body.error : "Could not open the window synchronizer");
+  }
+}

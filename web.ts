@@ -101,7 +101,7 @@ function renderProfileCard(store: ProfileStore, id: string): Response {
   if (!p) return new Response("unknown profile", { status: 404, headers: { "content-type": "text/plain" } });
   const engine = typeof p === "object" && "engine" in p && p.engine === "firefox" ? "firefox" : "chromium";
   // Named as in the dashboard.
-  const browser = engine === "firefox" ? "AliasMode Firefox" : p.chromiumRuntime ? "AliasMode Chromium" : "CloakBrowser";
+  const browser = engine === "firefox" ? "mlio Firefox" : p.chromiumRuntime ? "mlio Chromium" : "CloakBrowser";
   const capabilities = engine === "firefox"
     ? "Native Firefox profile · Playwright, MCP, and Firefox add-ons"
     : "CDP, PDF, and Chrome extensions";
@@ -277,7 +277,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
   const { launcher, store, port = 50400, hostname = "127.0.0.1" } = opts;
   const runtimeMode = opts.appConfig?.read().mode;
   const log = opts.log ?? ((m) => console.log(`[aliasmode] ${m}`));
-  const sync = opts.sync ?? new WindowSyncController({ store, log });
+  const sync = opts.sync ?? new WindowSyncController({ store, log, apiBaseUrl: `http://127.0.0.1:${port}` });
   const admission = opts.lifecycleAdmission ?? new LifecycleAdmissionController(opts.lifecycleAdmissionOptions);
   const lifecycle = { admission };
   const agentNonce = opts.agentNonce;
@@ -430,7 +430,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
     },
   });
   void agentHub?.cleanupTemporaryProfiles();
-  log(`dashboard + API on http://${hostname}:${server.port}  (UI at /, AliasMode Local API under /api; AdsPower-compatible)`);
+  log(`dashboard + API on http://${hostname}:${server.port}  (UI at /, mlio Local API under /api; AdsPower-compatible)`);
   const originalStop = server.stop.bind(server);
   return Object.assign(server, {
     stop: (closeActiveConnections?: boolean): Promise<void> =>

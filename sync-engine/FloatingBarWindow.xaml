@@ -1,7 +1,7 @@
 <Window x:Class="AliasModeSync.FloatingBarWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="AliasMode 控制栏" SizeToContent="WidthAndHeight"
+        Title="mlio 控制栏" SizeToContent="WidthAndHeight"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         Topmost="True" ShowInTaskbar="False">
     <Grid>

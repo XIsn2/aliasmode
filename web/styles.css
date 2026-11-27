@@ -1,7 +1,7 @@
 /* ============================================================================
    Typeface
 
-   Inter is bundled, not fetched: AliasMode is a local-first desktop app that has
+   Inter is bundled, not fetched: mlio is a local-first desktop app that has
    to render correctly with no network, so a webfont CDN is not an option. Both
    files are the variable face (one file covers every weight we use) split by
    unicode-range, so a latin-only roster never downloads the 85KB ext subset.
@@ -31,7 +31,7 @@
 }
 
 /* ============================================================================
-   AliasMode dashboard — light theme design system.
+   mlio dashboard — light theme design system.
 
    One palette, one type scale, one set of control primitives. Every screen
    (shell, roster, modals, onboarding) is built from the tokens below, so a
@@ -61,7 +61,7 @@
   --line-soft: #f0efeb;
   --line-strong: #d3cfc7;
 
-  /* AliasMode brand blue — the exact accent the live beta42 dashboard ships
+  /* mlio brand blue — the exact accent the live beta42 dashboard ships
      (#3366e6 with its #eef3ff wash, #c5d6fb line and #284a9e ink), so the
      redesign keeps the colour operators already know. One accent drives every
      primary action, link and selected state. */
@@ -510,12 +510,8 @@ button:disabled { cursor: default; }
   display: inline-flex; align-items: center; gap: 9px; min-width: 0;
   color: var(--ink); font-size: 16px; font-weight: 700; letter-spacing: -0.03em;
 }
-/* Inline Alias Loop mark: the dark arm rides currentColor so it stays visible
-   on a dark surface; the loop arm follows the accent (the logo's own blue). */
-.alias-loop { flex: 0 0 auto; display: block; fill: none; color: var(--ink); }
-.alias-loop path { stroke-width: 64; stroke-linecap: round; stroke-linejoin: round; }
-.alias-loop .loop-accent { stroke: var(--accent); }
-.brand .alias-loop { width: 22px; height: 22px; }
+.mlio-logo { flex: 0 0 auto; display: block; width: 32px; height: 32px; border-radius: 6px; object-fit: cover; }
+.brand .mlio-logo { width: 32px; height: 32px; }
 .appversion {
   margin-left: auto; padding: 2px 6px; border-radius: var(--r-xs);
   color: var(--faint); background: var(--surface-sunken);
@@ -642,48 +638,6 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 .newgroup > button:not(.newgroup):hover { background: var(--surface-hover); color: var(--ink); }
 
 .sidefoot { display: flex; flex-direction: column; gap: 2px; padding: 10px 2px 0; margin-top: 10px; border-top: 1px solid var(--line-soft); }
-
-/* Credit block: one quiet row of provenance, the two community links beside it,
-   and the wordmark underneath — the site's footer order, scaled to the rail. */
-.sidecredit {
-  display: grid; grid-template-columns: 1fr auto; align-items: center;
-  gap: 2px 6px; margin-top: 10px; padding: 10px 6px 2px;
-  border-top: 1px solid var(--line-soft);
-}
-
-.watermark {
-  display: flex; align-items: baseline; gap: 4px; min-width: 0;
-  color: var(--faint); font-size: 11px; line-height: 1.3;
-}
-.watermark a {
-  color: var(--muted); font-weight: 600; text-decoration: none;
-  transition: color .13s var(--ease);
-}
-.watermark a:hover { color: var(--accent); text-decoration: underline; }
-
-.projectlinks { display: flex; align-items: center; gap: 1px; }
-.projectlink {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 24px; border-radius: var(--r-sm);
-  color: var(--faint); text-decoration: none;
-  transition: color .13s var(--ease), background .13s var(--ease);
-}
-.projectlink .brandmark { width: 13px; height: 13px; }
-.projectlink:hover { color: var(--accent-ink); background: var(--accent-soft); }
-
-/* The site's footer wordmark, scaled to the rail: brand blue clipped to the
-   glyphs. The gradient bottoms out well above zero — fading it to nothing made
-   the word look cut off by the window edge rather than deliberately faint. */
-.footer-mark {
-  grid-column: 1 / -1;
-  margin: 6px 0 0; padding: 0;
-  background-image: linear-gradient(180deg, rgba(51, 102, 230, .34), rgba(51, 102, 230, .12));
-  -webkit-background-clip: text; background-clip: text; color: transparent;
-  font-size: 23px; font-weight: 800; letter-spacing: -.045em; line-height: 1.15;
-  text-align: center; white-space: nowrap; user-select: none;
-}
-
-.sidebar.collapsed .sidecredit { display: none; }
 
 /* Main column -------------------------------------------------------------- */
 
@@ -853,8 +807,8 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 td.col-no, td.col-name, td.col-group, td.col-tags, td.col-proxy { overflow: hidden; text-overflow: ellipsis; }
 td.col-notes { overflow: hidden; text-overflow: ellipsis; }
 
-/* F3: Column resize handle (preserve sticky on col-action) */
-.profile-table thead th:not(.col-action) { position: relative; }
+/* Column resize handle. The Action column scrolls with the roster, so it can be resized too. */
+.profile-table thead th { position: relative; }
 .col-resize-handle {
   position: absolute; right: 0; top: 0; bottom: 0; width: 6px;
   cursor: col-resize; z-index: 2; background: transparent; transition: background .15s;
@@ -1040,28 +994,10 @@ td.col-no .no-text.custom { color: var(--accent-2-ink); }
   color: var(--warn-ink); font-family: var(--font); font-size: 11px; font-weight: 550; white-space: nowrap;
 }
 
-/* Every row action sits together at the row's end: quiet icon buttons for
-   2FA copy, Edit and Bring to front, then the filled Open/Close verb. Right-
-   aligned so Open/Close hugs the same edge on every row.
-   The cell pins to the right edge so Open stays reachable however far a small
-   window scrolls the roster sideways. A sticky cell has no row behind it, so
-   each row state repaints its own background or scrolled content shows through. */
-th.col-action, td.col-action {
-  position: sticky; right: 0; z-index: 1; text-align: right;
-  background: var(--surface);
-}
-.profile-table thead th.col-action { z-index: 3; background: var(--surface-sunken); }
-.profile-table tbody tr:hover td.col-action { background: var(--surface-sunken); z-index: 2; }
-.profile-table tbody tr.selected td.col-action { background: var(--accent-soft); }
-.profile-table tbody tr.selected:hover td.col-action { background: var(--accent-soft-hover); }
-/* Only cast the edge shadow while there is something scrolled underneath. */
-.tablewrap.scrolled th.col-action::before,
-.tablewrap.scrolled td.col-action::before {
-  content: ""; position: absolute; top: 0; bottom: 0; left: -14px; width: 14px;
-  pointer-events: none;
-  background: linear-gradient(to right, rgba(var(--shadow-rgb), 0), rgba(var(--shadow-rgb), .09));
-}
-.rowactions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px; }
+/* Row actions sit in document order, starting with Open/Close. The Action
+   column scrolls with the roster instead of sticking to the right edge. */
+th.col-action, td.col-action { text-align: left; }
+.rowactions { display: inline-flex; align-items: center; justify-content: flex-start; gap: 5px; }
 .rowactions .iconbtn { width: 28px; height: 28px; border-radius: var(--r-sm); }
 .rowactions .btn { min-width: 76px; justify-content: center; }
 .rowactions .twofa.flash { color: var(--success-ink); background: var(--success-soft); border-color: var(--success-line); }
@@ -1586,7 +1522,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   border-radius: 20px; box-shadow: var(--sh-md);
 }
 .onboarding-brand { display: flex; align-items: center; gap: 9px; color: var(--ink); font-size: 15px; font-weight: 700; letter-spacing: -0.025em; }
-.onboarding-brand .alias-loop { width: 24px; height: 24px; }
+.onboarding-brand .mlio-logo { width: 32px; height: 32px; }
 .onboarding-brand span { color: var(--faint); font-size: 12px; font-weight: 500; letter-spacing: 0; }
 .onboarding-card h1 { margin: 26px 0 8px; font-size: 28px; line-height: 1.15; font-weight: 700; letter-spacing: -0.035em; }
 .onboarding-card > p { max-width: 460px; margin: 0 0 24px; color: var(--muted); font-size: 14px; line-height: 1.65; }
@@ -1676,7 +1612,6 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   .sidebar .navitem { padding-top: 6px; padding-bottom: 6px; }
   .sidesection { margin-top: 8px; }
   .sidebar .sidefoot { margin-top: 6px; padding-top: 6px; }
-  .sidecredit { display: none; }
 }
 @media (max-width: 920px) {
   :root { --sidebar-w: 200px; }
@@ -1840,12 +1775,6 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 :root[data-color-scheme="dark"] .sidebar.collapsed .navitem[data-tip]::after,
 :root[data-color-scheme="dark"] .sidebar.collapsed .newrow .btn[data-tip]::after {
   background: var(--surface-active); color: var(--ink);
-}
-
-/* The wordmark reads as a faint glow rather than a faint shadow. */
-:root[data-theme="dark"] .footer-mark,
-:root[data-color-scheme="dark"] .footer-mark {
-  background-image: linear-gradient(180deg, rgba(94, 136, 240, .55), rgba(94, 136, 240, .16));
 }
 
 :root[data-theme="dark"] .onboarding,
@@ -2953,3 +2882,12 @@ td.col-tags .chip + .chip { margin-left: 4px; }
     flex-basis: 110px;
   }
 }
+
+.clear-cache-modal { max-width: 720px; }
+.clear-cache-group { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 6px; }
+.clear-cache-group legend { color: var(--muted); font-size: 11.5px; font-weight: 550; margin-bottom: 2px; }
+.clear-cache-preview { border: 1px solid var(--line); border-radius: var(--r-md); overflow: auto; max-height: 220px; }
+.clear-cache-preview-head { padding: 8px 10px; color: var(--muted); font-size: 11.5px; font-weight: 550; background: var(--surface-sunken); }
+.clear-cache-preview table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.clear-cache-preview th, .clear-cache-preview td { padding: 6px 10px; text-align: left; border-top: 1px solid var(--line); white-space: nowrap; }
+.clear-cache-preview td:last-child { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }

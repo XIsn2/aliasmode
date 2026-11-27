@@ -76,31 +76,31 @@ export function describeDesktopUpdateResult(result: DesktopUpdateResult, t: (key
   if (result.state === "succeeded") {
     return {
       tone: "success",
-      title: t("AliasMode {version} installed successfully.", { version: result.version }),
+      title: t("mlio {version} installed successfully.", { version: result.version }),
       detail: t("Updated from {fromVersion} and verified the installed app after restart.", { fromVersion: result.fromVersion }),
     };
   }
   if (result.state === "installedRelaunchUnconfirmed") {
     return {
       tone: "warning",
-      title: t("AliasMode {version} is installed.", { version: result.version }),
+      title: t("mlio {version} is installed.", { version: result.version }),
       detail: MAC
-        ? t("The automatic restart was not confirmed. Close AliasMode, then open it from the Applications folder.")
-        : t("The automatic restart was not confirmed. Close AliasMode, then launch it from Windows Start."),
+        ? t("The automatic restart was not confirmed. Close mlio, then open it from the Applications folder.")
+        : t("The automatic restart was not confirmed. Close mlio, then launch it from Windows Start."),
     };
   }
 
   const detail = result.reason === "browserCleanup"
-    ? t("AliasMode {fromVersion} remains installed because browser services could not close safely.", { fromVersion: result.fromVersion })
+    ? t("mlio {fromVersion} remains installed because browser services could not close safely.", { fromVersion: result.fromVersion })
     : result.reason === "installerLaunch"
-      ? t("AliasMode {expectedVersion} could not start. AliasMode {fromVersion} remains installed.", { expectedVersion: result.expectedVersion, fromVersion: result.fromVersion })
+      ? t("mlio {expectedVersion} could not start. mlio {fromVersion} remains installed.", { expectedVersion: result.expectedVersion, fromVersion: result.fromVersion })
       : result.reason === "startupMismatch"
         ? MAC
-          ? t("AliasMode could not verify {expectedVersion} at the expected install location. Close AliasMode, then open it from the Applications folder.", { expectedVersion: result.expectedVersion })
-          : t("AliasMode could not verify {expectedVersion} at the expected install location. Close AliasMode, then launch it from Windows Start.", { expectedVersion: result.expectedVersion })
+          ? t("mlio could not verify {expectedVersion} at the expected install location. Close mlio, then open it from the Applications folder.", { expectedVersion: result.expectedVersion })
+          : t("mlio could not verify {expectedVersion} at the expected install location. Close mlio, then launch it from Windows Start.", { expectedVersion: result.expectedVersion })
         : MAC
-          ? t("AliasMode could not confirm {expectedVersion}. If the installed version did not change, run the install command again.", { expectedVersion: result.expectedVersion })
-          : t("AliasMode could not confirm {expectedVersion}. If the installed version did not change, run the full offline installer without uninstalling.", { expectedVersion: result.expectedVersion });
+          ? t("mlio could not confirm {expectedVersion}. If the installed version did not change, run the install command again.", { expectedVersion: result.expectedVersion })
+          : t("mlio could not confirm {expectedVersion}. If the installed version did not change, run the full offline installer without uninstalling.", { expectedVersion: result.expectedVersion });
   return {
     tone: "error",
     title: t("The last update did not finish."),
@@ -112,16 +112,16 @@ export function describeDesktopUpdateResult(result: DesktopUpdateResult, t: (key
 // translation; the dashboard passes the received text through t().
 export const NATIVE_UPDATE_ERRORS = [
   "An update operation is already running.",
-  "AliasMode could not check for updates. Try again.",
+  "mlio could not check for updates. Try again.",
   "The update download was interrupted. Your browsers are still open. Try again.",
   "The update download stopped because no data arrived for 1 minute. Your browsers are still open. Check your connection and try again.",
-  "AliasMode could not verify the downloaded update. Your browsers are still open. Try again.",
-  "AliasMode cannot safely update this installation. Close AliasMode and run the full offline installer from the release page. Do not uninstall.",
-  "AliasMode cannot update this copy. Move AliasMode to the Applications folder and open it again, or run the install command again.",
-  "AliasMode cannot update this copy. Close AliasMode and run the install command from aliasmode.com/download again.",
-  "The update was not installed because AliasMode could not safely close browser services. The current version remains installed.",
-  "AliasMode could not start the verified update. The current version will restart.",
-  "AliasMode updates are not available on this system.",
-  "AliasMode is already up to date.",
-  "AliasMode could not read the last update result.",
+  "mlio could not verify the downloaded update. Your browsers are still open. Try again.",
+  "mlio cannot safely update this installation. Close mlio and run the full offline installer from the release page. Do not uninstall.",
+  "mlio cannot update this copy. Move mlio to the Applications folder and open it again, or run the install command again.",
+  "mlio cannot update this copy. Close mlio and run the install command from aliasmode.com/download again.",
+  "The update was not installed because mlio could not safely close browser services. The current version remains installed.",
+  "mlio could not start the verified update. The current version will restart.",
+  "mlio updates are not available on this system.",
+  "mlio is already up to date.",
+  "mlio could not read the last update result.",
 ] as const;

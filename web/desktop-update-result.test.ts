@@ -77,7 +77,7 @@ test("describes confirmed, unconfirmed, and failed updates without private diagn
     version: "0.1.0-beta.48",
   }, mockT)).toEqual({
     tone: "success",
-    title: "AliasMode 0.1.0-beta.48 installed successfully.",
+    title: "mlio 0.1.0-beta.48 installed successfully.",
     detail: "Updated from 0.1.0-beta.47 and verified the installed app after restart.",
   });
   expect(describeDesktopUpdateResult({
@@ -100,7 +100,7 @@ const tables = {
 
 test("lists every error text the native updater can return", async () => {
   const rust = (await Bun.file(new URL("../src-tauri/src/releases.rs", import.meta.url)).text()).split("#[cfg(test)]")[0]!;
-  const native = [...new Set([...rust.matchAll(/"((?:AliasMode|The update|An update)[^"{}]*\.)"/g)].map((match) => match[1]!))];
+  const native = [...new Set([...rust.matchAll(/"((?:mlio|The update|An update)[^"{}]*\.)"/g)].map((match) => match[1]!))];
   expect(native.toSorted()).toEqual([...NATIVE_UPDATE_ERRORS].toSorted());
 });
 

@@ -2,39 +2,24 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { localeTimezoneMismatch } from "./profile-locale.ts";
-import {
-  SYNC_POLL_MS,
-  buildBatchInputEntryText,
-  formatSyncSerialBadge,
-  parsePastedBatchLines,
-  resolveInitialSyncSelection,
-  sortSyncRunningProfiles,
-} from "./web/synchronizer.tsx";
-
 const app = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8").replaceAll("\r\n", "\n");
 const proxyOffer = readFileSync(join(import.meta.dir, "web", "proxy-offer.tsx"), "utf8");
 const styles = readFileSync(join(import.meta.dir, "web", "styles.css"), "utf8").replaceAll("\r\n", "\n");
 const logo = readFileSync(join(import.meta.dir, "web", "alias-loop.svg"), "utf8").replaceAll("\r\n", "\n");
 const notice = readFileSync(join(import.meta.dir, "NOTICE"), "utf8");
 
-test("dashboard renders the approved Alias Loop logo and it survives dark mode", () => {
-  // The mark is inlined so the dark arm can ride currentColor: the packaged
-  // SVG's #111827 stroke is invisible on a dark surface.
-  expect(app).toContain("function AliasLoop(");
-  expect(app).toContain('stroke="currentColor"');
-  expect(app).toContain('<div className="brand"><AliasLoop />AliasMode</div>');
-  expect(app).toContain('<div className="onboarding-brand"><AliasLoop />AliasMode');
-  expect(styles).toContain(".alias-loop .loop-accent { stroke: var(--accent); }");
+test("dashboard renders the mlio logo", () => {
+  expect(app).not.toContain("function MlioLogo(");
+  expect(app).not.toContain("mlio-logo.png");
+  expect(app).toContain('<div className="brand">mlio</div>');
+  expect(app).not.toContain('<div className="brand"><MlioLogo />mlio</div>');
+  expect(app).toContain('<div className="onboarding-brand">mlio</div>');
+  expect(app).not.toContain("<MlioLogo");
+  expect(app).not.toContain("function AliasLoop(");
+  expect(app).not.toContain("by Xreacher");
+  expect(styles).toContain(".mlio-logo { flex: 0 0 auto; display: block; width: 32px; height: 32px; border-radius: 6px; object-fit: cover; }");
+  expect(styles).not.toContain(".alias-loop");
   expect(styles).not.toContain(".brand::before");
-  // Both marks draw the same approved paths as the packaged asset.
-  const paths = [
-    'd="M152 96H320C380 96 416 136 416 196V316C416 376 376 416 316 416H196C136 416 96 376 96 316V288"',
-    'd="M96 288C96 240 136 208 184 208H280"',
-  ];
-  for (const path of paths) {
-    expect(app).toContain(path);
-    expect(logo).toContain(path);
-  }
 });
 
 test("dashboard exposes account settings and confirms mode switching", () => {
@@ -61,7 +46,7 @@ test("dashboard shows curated desktop update notes and live progress", () => {
   expect(app).toContain('{ ...status, version: message.version, highlights: message.highlights }');
   expect(app).not.toContain('invoke("check_for_updates",');
   expect(app).toContain("desktopUpdateCheckStarted.current = true");
-  expect(app).toContain("AliasMode checks for updates when it starts.");
+  expect(app).toContain("mlio checks for updates when it starts.");
   expect(app).toContain('className="update-highlights"');
   expect(app).toContain('<summary>What’s new in {version}</summary>');
   expect(app).toContain('<progress max={100} value={percent ?? undefined}');
@@ -155,7 +140,7 @@ test("Account settings prepares and protects one app-owned Remote MCP connector"
   expect(app).toContain('remoteMcpTokenVisible ? remoteMcp.token : "••••••••••••••••••••••••"');
   expect(app).toContain('{t("Connect Claude.ai or ChatGPT")}</strong>');
   expect(app).toContain('t("Paste the MCP server URL and select Connect.")');
-  expect(app).toContain('t("Sign into AliasMode and select Allow.")');
+  expect(app).toContain('t("Sign into mlio and select Allow.")');
   expect(app).toContain('t("Claude.ai and ChatGPT use OAuth and do not need the access key.")');
   expect(app).not.toContain('web connectors are not supported');
   expect(app).toContain('t("Regenerate key")');
@@ -241,11 +226,11 @@ test("New and Edit profile dialogs check proxies and show only relevant provider
   // In the desktop app the shell plugin cancels outside-link clicks that reach <body>.
   // The root stops them first, so the shell's allowlist opens the link.
   expect(app).toContain(`if (event.target instanceof Element && event.target.closest('a[target="_blank"]')) event.stopPropagation();`);
-  expect(proxyOffer).toContain('aria-label={t("Buy static residential proxies from NobleProxy at the AliasMode user price (opens externally)")}');
+  expect(proxyOffer).toContain('aria-label={t("Buy static residential proxies from NobleProxy at the mlio user price (opens externally)")}');
   expect(proxyOffer).toContain('replacement ? t("Buy Replacement Proxy") : t("Buy Static Residential Proxy")');
-  // The offer is an AliasMode-only price, not a sale banner.
-  expect(proxyOffer).toContain("AliasMode price");
-  expect(proxyOffer).toContain("Only AliasMode users pay 40% less");
+  // The offer is an mlio-only price, not a sale banner.
+  expect(proxyOffer).toContain("mlio price");
+  expect(proxyOffer).toContain("Only mlio users pay 40% less");
   expect(proxyOffer).not.toContain("40% OFF");
   expect(proxyOffer).not.toContain("Need a proxy?");
   expect(app).toContain('if (k === "proxyType" || k === "host" || k === "port" || k === "user" || k === "pass")');
@@ -300,20 +285,20 @@ test("dashboard selects browser for new profiles", () => {
   expect(editModal).toContain('value={editEngine ? browserLabel(editEngine, editChromiumRuntime) : ""} readOnly');
   expect(editModal).not.toContain('setEF("engine"');
   expect(editModal).not.toContain('setEF("chromiumRuntime"');
-  // New profiles start on this computer's default engine: AliasMode Chromium on Windows, AliasMode
-  // Firefox on macOS and Linux. Chromium 155 is AliasMode Chromium on every computer.
-  expect(app).toContain('return chromiumRuntime ? "AliasMode Chromium" : "CloakBrowser";');
+  // New profiles start on this computer's default engine: mlio Chromium on Windows, mlio
+  // Firefox on macOS and Linux. Chromium 155 is mlio Chromium on every computer.
+  expect(app).toContain('return chromiumRuntime ? "mlio Chromium" : "CloakBrowser";');
   expect(app).not.toContain("155 beta");
   expect(app).toContain('setForm({ ...BLANK_FORM, engine: appMode?.defaultEngine ?? "chromium", chromiumRuntime: appMode?.defaultChromiumRuntime ?? "", group:');
   // Chrome version: 155 is the default where this computer can run it, and 146 stays the default
   // elsewhere. 155 works in Local and Cloud, not legacy Remote. Choosing 146 asks for CloakBrowser.
   expect(createModal).toContain('{form.engine === "chromium" && !appMode?.legacyRemote && !appMode?.chromiumRuntime && (');
-  expect(createModal).toContain('? <><option value="aliasmode">{t("AliasMode Chromium 155 (default)")}</option><option value="">{t("CloakBrowser 146")}</option></>');
-  expect(createModal).toContain(': <><option value="">{t("CloakBrowser 146 (default)")}</option><option value="aliasmode">{t("AliasMode Chromium 155")}</option></>}');
+  expect(createModal).toContain('? <><option value="aliasmode">{t("mlio Chromium 155 (default)")}</option><option value="">{t("CloakBrowser 146")}</option></>');
+  expect(createModal).toContain(': <><option value="">{t("CloakBrowser 146 (default)")}</option><option value="aliasmode">{t("mlio Chromium 155")}</option></>}');
   expect(app).toContain('chromiumRuntime: "" as "" | "aliasmode"');
   expect(app).toContain('...(form.engine === "chromium" && !appMode?.legacyRemote ? { chromiumRuntime: form.chromiumRuntime || "cloakbrowser" } : {}),');
   // A CloakBrowser choice or profile shows the linkability note, in every bundled language.
-  const note = "CloakBrowser profiles on one computer can be linked to each other. Use AliasMode Chromium or AliasMode Firefox for separate identities.";
+  const note = "CloakBrowser profiles on one computer can be linked to each other. Use mlio Chromium or mlio Firefox for separate identities.";
   expect(app).toContain(`const CLOAKBROWSER_NOTE = "${note}";`);
   expect(createModal).toMatch(/<small>\{!form\.chromiumRuntime\s+\? t\(CLOAKBROWSER_NOTE\)/);
   expect(editModal).toContain('{editEngine === "chromium" && !editChromiumRuntime && <small>{t(CLOAKBROWSER_NOTE)}</small>}');
@@ -332,7 +317,7 @@ test("dashboard selects browser for new profiles", () => {
   expect(app).not.toContain("CloakBrowser controls the other values");
   for (const locale of ["ru-RU", "zh-CN"]) {
     const catalog = JSON.parse(readFileSync(join(import.meta.dir, "web", "locales", `${locale}.json`), "utf8"));
-    expect(catalog[note]).toContain("AliasMode Chromium");
+    expect(catalog[note]).toContain("mlio Chromium");
     for (const hint of hints) expect(catalog[hint]).toBeTruthy();
   }
   expect(app).toContain('Native Firefox profile · Playwright, MCP, and Firefox add-ons');
@@ -369,11 +354,14 @@ test("running profile rows expose Bring to front in Local and Cloud mode", () =>
   expect(app).toContain('data-tip={t("Bring to front")}');
   expect(app).toContain('aria-label={t("Bring this browser window to the front")}');
   expect(app).toContain('onClick={() => act(p.id, bringToFront)}');
-  // The running-row branch must stay mode-agnostic: raising a window is a local
-  // action on a browser this machine already opened, in Cloud mode too.
+  // Open/Close stays in the first running branch. Raise sits later, after cookies
+  // and clear cache, and is still a local action with no Cloud-mode gate.
   const runningBranch = app.slice(app.indexOf("{p.running ? ("), app.indexOf(") : p.mobilePersona ? ("));
-  expect(runningBranch).toContain("Bring to front");
+  expect(runningBranch).toContain("Close ${p.name}");
   expect(runningBranch).not.toContain("isCloudMode");
+  const raise = app.slice(app.indexOf('data-tip={t("Bring to front")}'), app.indexOf('data-tip={t("Check fingerprint")}'));
+  expect(raise).toContain("bringToFront");
+  expect(raise).not.toContain("isCloudMode");
 });
 
 test("every editable row and the selection bar can add cookies; closed profiles get them at next start", () => {
@@ -381,10 +369,12 @@ test("every editable row and the selection bar can add cookies; closed profiles 
   expect(app).toContain('aria-label={t("Add cookies to {profile}", { profile: p.name })}');
   expect(app).toContain("onClick={() => openCookie([p])}");
   expect(app).toContain("onClick={() => openCookie(profiles.filter((profile) => selected.has(profile.id)))}");
-  // The row button is not limited to running browsers.
+  // Cookie follows Open/Close and Edit. It is not inside the running-only branch.
   const runningBranch = app.slice(app.indexOf("{p.running ? ("), app.indexOf(") : p.mobilePersona ? ("));
   expect(runningBranch).not.toContain("openCookie");
-  expect(app.indexOf("onClick={() => openCookie([p])}")).toBeLessThan(app.indexOf("{p.running ? ("));
+  expect(app.indexOf("{p.running ? (")).toBeLessThan(app.indexOf("onClick={() => openCookie([p])}"));
+  expect(app.indexOf('data-tip={t("Edit profile")}')).toBeLessThan(app.indexOf("onClick={() => openCookie([p])}"));
+  expect(app.indexOf("onClick={() => openCookie([p])}")).toBeLessThan(app.indexOf('aria-label={t("Clear cache for {profile}"'));
 
   expect(app).toContain('aria-labelledby="add-cookie-title"');
   expect(app).toContain('<span>{t("Paste cookies (JSON export or cookies.txt)")}</span>');
@@ -699,7 +689,7 @@ test("header controls stay reachable and dismissable", () => {
 });
 
 test("the dashboard typeface is bundled, never fetched at runtime", () => {
-  // AliasMode is local-first and must render correctly with no network, so the
+  // mlio is local-first and must render correctly with no network, so the
   // face ships with the app. A CDN @import or an https font URL is a regression.
   expect(styles).toContain('src: url("./fonts/inter-latin.woff2") format("woff2")');
   expect(styles).toContain('src: url("./fonts/inter-latin-ext.woff2") format("woff2")');
@@ -725,8 +715,22 @@ test("the dashboard typeface is bundled, never fetched at runtime", () => {
   expect(notice).toContain("Inter typeface");
 });
 
+test("the main screen can create many profiles from one configuration", () => {
+  expect(app).toContain('onClick={() => openBatchCreate()}');
+  expect(app).toContain('{t("Batch create")}');
+  expect(app).toContain('createBatch ? t("Name prefix") : t("Name")');
+  expect(app).toContain('t("Each profile gets its own fingerprint. Names are the prefix plus a number.")');
+  expect(app).toContain('t("Create {count} profiles", { count: Number(batchCount) || 0 })');
+  expect(app).toContain("createProfilesBatch");
+  expect(app).toContain('t("Created {count} profile(s).", { count: created })');
+  const apiSource = readFileSync(join(import.meta.dir, "web", "api.ts"), "utf8");
+  expect(apiSource).toContain('"/ui/api/profiles/batch"');
+  const uiSource = readFileSync(join(import.meta.dir, "ui.ts"), "utf8");
+  expect(uiSource).toContain('pathname === "/ui/api/profiles/batch" && req.method === "POST"');
+});
+
 test("New profile and Edit are instant dialogs; Scripts, Settings and Extensions are pages", () => {
-  expect(app).toContain('useState<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent" | "synchronizer">("profiles")');
+  expect(app).toContain('useState<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent">("profiles")');
   expect(app).toContain("const [showCreate, setShowCreate] = useState(false);");
   expect(app).toContain('aria-labelledby="create-profile-title"');
   expect(app).toContain('aria-labelledby="edit-profile-title"');
@@ -795,7 +799,8 @@ test("short sidebars keep folder space and let navigation scroll without clippin
   expect(styles.includes(".sidebar.collapsed .sidenav { overflow: visible; }")).toBe(true);
   expect(styles.includes(".sidesection:has(.folders) { min-height: 140px; }")).toBe(true);
   const compact = styles.slice(styles.indexOf("@media (max-height: 720px)"), styles.indexOf("@media (max-width: 920px)"));
-  expect(compact).toContain(".sidecredit { display: none; }");
+  expect(compact).not.toContain(".sidecredit");
+  expect(styles).not.toContain(".sidecredit");
   expect(compact).toContain(".sidebar .navitem { padding-top: 6px; padding-bottom: 6px; }");
   expect(compact).not.toMatch(/\.sidefoot\s*\{[^}]*display:\s*none/);
 });
@@ -825,7 +830,7 @@ test("the roster keeps only the columns that matter and stays compact", () => {
     expect(app).not.toContain(`key: "${key}"`);
   }
   expect(app).toContain('{ key: "proxy", label: "Proxy", sort: true, width: 160 }');
-  expect(app).toContain('{ key: "action", label: "Action", sort: false, width: 230 }');
+  expect(app).toContain('{ key: "action", label: "Action", sort: false, width: 200 }');
   expect(app).not.toContain("healthFilter");
 });
 
@@ -838,19 +843,15 @@ test("every row action sits beside Open in the Action cell — nothing hides on 
   // The hover-revealed overlay is gone: it overlapped the profile name.
   expect(app).not.toContain("rowquick");
   expect(styles).not.toContain(".rowquick");
-  expect(styles).toContain(".rowactions { display: inline-flex; align-items: center; justify-content: flex-end;");
+  expect(styles).toContain(".rowactions { display: inline-flex; align-items: center; justify-content: flex-start;");
 });
 
-test("the Action column stays reachable while the roster scrolls sideways", () => {
-  expect(styles).toContain("position: sticky; right: 0;");
-  // A sticky cell has no row behind it, so every row state repaints its own.
-  expect(styles).toContain(".profile-table tbody tr.selected td.col-action { background: var(--accent-soft); }");
-  expect(styles).toContain(".profile-table thead th.col-action { z-index: 3; background: var(--surface-sunken); }");
-  // Hover labels must paint above the next row's sticky Action cell.
-  expect(styles).toContain(".profile-table tbody tr:hover td.col-action { background: var(--surface-sunken); z-index: 2; }");
-  // The edge shadow only appears once there is content underneath it.
+test("the Action column scrolls with the roster and can be resized", () => {
+  expect(styles).not.toContain("position: sticky; right: 0;");
+  expect(styles).not.toContain(".tablewrap.scrolled td.col-action::before");
+  expect(styles).toContain("th.col-action, td.col-action { text-align: left; }");
+  expect(app).not.toContain('column.key !== "action"');
   expect(app).toContain("onScroll={(event) => setTableScrolled(event.currentTarget.scrollLeft > 0)}");
-  expect(styles).toContain(".tablewrap.scrolled td.col-action::before");
 });
 
 test("small windows keep navigation and dialogs keep typed input", () => {
@@ -910,29 +911,22 @@ test("the second accent marks identity, and the credit matches the website", () 
   expect(styles).not.toContain("#6d4aff");
   expect(styles).not.toContain("#8b6dff");
 
-  // aliasmode.com credits "Developed by Xreacher" — not "Powered by" — and the
-  // name links to its owner, not back to the product it credits.
-  expect(app).toContain("Developed by");
-  expect(app).toContain('<a href="https://xreacher.com/" target="_blank" rel="noreferrer" title="xreacher.com">Xreacher</a>');
-  expect(app).not.toContain('className="watermark" href="https://aliasmode.com/"');
-  expect(styles).toContain(".watermark");
-  // The site paints its footer wordmark as a clipped gradient, not flat text.
-  expect(app).toContain('<p className="footer-mark" aria-hidden="true">AliasMode</p>');
-  expect(styles).toContain("-webkit-background-clip: text; background-clip: text; color: transparent;");
-  // It is a credit, not a control: it must not survive into the icon rail.
-  expect(styles).toContain(".sidebar.collapsed .sidecredit { display: none; }");
+  expect(app).not.toContain("Developed by");
+  // Sidebar credit is gone. The profile editor still links the Xreacher outreach offer.
+  expect(app).toContain("utm_content=profile-editor");
+  expect(app).not.toContain("footer-mark");
+  expect(app).not.toContain("sidecredit");
+  expect(styles).not.toContain(".watermark");
+  expect(styles).not.toContain(".footer-mark");
+  expect(styles).not.toContain(".sidecredit");
 });
 
-test("the project links match the site footer and this repository", () => {
-  // The GitHub URL is this repo's own origin — the two cannot drift apart.
-  expect(app).toContain('href: "https://github.com/aliasmode/aliasmode"');
-  expect(app).toContain('href: "https://t.me/aliasmode"');
-  // Outbound links from a desktop shell must not hand the opener over.
-  const links = app.slice(app.indexOf("const PROJECT_LINKS"), app.indexOf("] as const;", app.indexOf("const PROJECT_LINKS")));
-  expect(links).toContain("github.com");
-  expect(links).toContain("t.me");
-  expect(app).toContain('aria-label={t("AliasMode on {name}", { name: link.label })}');
-  expect(styles).toContain(".projectlink");
+test("the sidebar credit and project links are gone", () => {
+  expect(app).not.toContain("PROJECT_LINKS");
+  expect(app).not.toContain("github.com/aliasmode/aliasmode");
+  expect(app).not.toContain("https://t.me/aliasmode");
+  expect(styles).not.toContain(".projectlink");
+  expect(styles).toContain(".brandmark {");
 });
 
 test("Extensions is a page, consistent with the rest of the shell", () => {
@@ -976,24 +970,24 @@ test("the sidebar offers extension management in both modes and a support link",
   expect(nav).not.toMatch(/\{isCloudMode\s*&&\s*\(?\s*<button[^>]*setView\("extensions"\)/);
   const extensions = nav.slice(nav.lastIndexOf("<button", nav.indexOf('data-tip={t("Manage extensions")}')), nav.indexOf("</button>", nav.indexOf('data-tip={t("Manage extensions")}')));
   expect(extensions).not.toContain("isCloudMode");
-  // Small support entry that opens the support chat on aliasmode.com.
-  expect(app).toContain('href="https://aliasmode.com/support/"');
-  expect(app).toContain('<Icon name="help" /><span className="navlabel">{t("Support")}</span>');
+  expect(app).not.toContain('href="https://aliasmode.com/support/"');
+  expect(app).not.toContain('<Icon name="help" /><span className="navlabel">{t("Support")}</span>');
+  const foot = app.slice(app.indexOf('<div className="sidefoot">'), app.indexOf("</aside>", app.indexOf('<div className="sidefoot">')));
+  expect(foot).toContain('{t("Settings")}');
+  expect(foot).not.toContain("Support");
   expect(styles).toContain("a.navitem");
 });
 
-test("Support AliasMode opens from the sidebar, Settings and the wallet, and the prompt card stays off the Agent page", () => {
-  const foot = app.slice(app.indexOf('<div className="sidefoot">'), app.indexOf('href="https://aliasmode.com/support/"'));
-  expect(foot).toContain('onClick={() => setSupportSource("sidebar")}');
-  expect(foot).toContain('{t("Support AliasMode")}');
-  expect(app).toContain('setSupportSource("settings")');
-  expect(app).toContain('onSupport={() => setSupportSource("wallet")}');
-  expect(app).toContain('setSupportSource("prompt-card")');
-  expect(app).toContain('supportPrompt.visible && !supportSource && view !== "agent"');
-  // Every successful open counts toward the prompt card's 20 opens.
+test("Support is not a shell entry, and profile opens still go through openCountedProfile", () => {
+  expect(app).not.toContain("setSupportSource");
+  expect(app).not.toContain("SupportPanel");
+  expect(app).not.toContain("SupportPromptCard");
+  expect(app).not.toContain('import "./support.css"');
+  expect(app).not.toContain("support-settings");
+  expect(app).not.toContain("onSupport=");
   expect(app).not.toContain("act(p.id, openProfile)");
   expect(app).toContain("bulkRun(openCountedProfile");
-  expect(app).toContain('import "./support.css";');
+  expect(app).toContain("const openCountedProfile = async (id: string) => openProfile(id);");
 });
 
 test("editable Cloud selections expose exports and Edit from file", () => {
@@ -1027,7 +1021,7 @@ test("the existing Extensions page installs from a Chrome Web Store or addons.mo
   expect(app).toContain('t("Edit > Extensions")');
   expect(app).toContain("Upload ZIP/CRX/XPI");
   expect(app).toContain('accept=".zip,.crx,.xpi,application/zip,application/x-chrome-extension,application/x-xpinstall"');
-  expect(app).not.toContain("Chrome Web Store installs are not supported in AliasMode");
+  expect(app).not.toContain("Chrome Web Store installs are not supported in mlio");
   expect(app.match(/setView\("extensions"\)/g)).toHaveLength(1);
 });
 
@@ -1119,19 +1113,18 @@ test("Agent page sits under All profiles, takes selected profiles, and tops up t
   expect(agent).toContain('t("Page content the agent reads is sent to the model you choose.")');
 });
 
-test("Synchronizer page integrates into sidebar, multi-select toolbar, and full /ui/api/sync/* contract", () => {
-  const syncSource = readFileSync(join(import.meta.dir, "web", "synchronizer.tsx"), "utf8").replaceAll("\r\n", "\n");
+test("window sync opens a standalone window instead of an in-app page", () => {
   const apiSource = readFileSync(join(import.meta.dir, "web", "api.ts"), "utf8").replaceAll("\r\n", "\n");
-
-  // Sidebar page + live status dot + multi-select toolbar quick-sync entry
-  expect(app).toContain('synchronizer: "Synchronizer",');
-  expect(app).toContain('data-tip={t("Synchronizer")}');
-  expect(app).toContain('className={`sync-nav-dot ${syncNavStatus}`}');
-  expect(app).toContain('onClick={() => openWindowSync(selectedProfilesInOrder.map((profile) => profile.id))}');
+  const uiSource = readFileSync(join(import.meta.dir, "ui.ts"), "utf8");
+  expect(app).not.toContain("SynchronizerView");
+  expect(app).not.toContain('| "synchronizer"');
+  expect(app).toContain('t("Window Synchronizer")');
+  expect(app).toContain("openSyncPopupWindow");
   expect(app).toContain('{t("Window Sync")}');
-  expect(app).toContain('<SynchronizerView');
-
-  // Exact backend HTTP API endpoints in web/api.ts
+  expect(app).toContain("void openWindowSync([])");
+  expect(apiSource).toContain('"/ui/api/sync/open-window"');
+  expect(uiSource).toContain('pathname === "/ui/api/sync/open-window"');
+  expect(uiSource).toContain("openStandaloneWindow");
   for (const endpoint of [
     "/ui/api/sync/status",
     "/ui/api/sync/start",
@@ -1146,79 +1139,19 @@ test("Synchronizer page integrates into sidebar, multi-select toolbar, and full 
   ]) {
     expect(apiSource).toContain(`"${endpoint}"`);
   }
-
-  // SynchronizerView core sections, 2000ms polling, hotkeys, layouts, tabs, batch input, and delays
-  expect(SYNC_POLL_MS).toBe(2000);
-  expect(syncSource).toContain("Ctrl+Alt+S");
-  expect(syncSource).toContain("Ctrl+Alt+H");
-  expect(syncSource).toContain("Ctrl+Alt+V");
-  expect(syncSource).toContain('t("Start Sync")');
-  expect(syncSource).toContain('t("Stop Sync")');
-  expect(syncSource).toContain('t("Go to Profiles")');
-  expect(syncSource).toContain('t("Chromium only")');
-  expect(syncSource).toContain('t("Set as Master")');
-  expect(syncSource).toContain('t("Uniform Grid")');
-  expect(syncSource).toContain('t("Master Left")');
-  expect(syncSource).toContain('t("Cascade")');
-  expect(syncSource).toContain('t("Unify Size")');
-  expect(syncSource).toContain('t("Custom Grid")');
-  expect(syncSource).toContain('t("Sync Tabs to Master")');
-  expect(syncSource).toContain('t("Open Same URL")');
-  expect(syncSource).toContain('t("Open Different URLs")');
-  expect(syncSource).toContain('t("Close Other Tabs")');
-  expect(syncSource).toContain('t("Close Current Tab")');
-  expect(syncSource).toContain('t("Close Blank Tabs")');
-  expect(syncSource).toContain('t("Same Text")');
-  expect(syncSource).toContain('t("Per-Window Text")');
-  expect(syncSource).toContain('t("Random Number")');
-  expect(syncSource).toContain('t("Send Batch Input")');
-  expect(syncSource).toContain('t("Sync Settings & Anti-Detect Delays")');
-
-  // Theme compatibility: .sync-* styles use semantic CSS variables only (zero hardcoded hex colors)
-  const syncCss = styles.slice(styles.indexOf("Multi-Window Synchronizer (.sync-*)"));
-  expect(syncCss).toContain(".workspace.sync-page");
-  expect(syncCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
 });
 
-test("Synchronizer helpers format serial badges, seed Master + Slaves, and parse Tab dual-field batch input", () => {
-  expect(formatSyncSerialBadge("1", 1)).toBe("#01");
-  expect(formatSyncSerialBadge("9", 9)).toBe("#09");
-  expect(formatSyncSerialBadge("25", 25)).toBe("#25");
-
-  const sorted = sortSyncRunningProfiles(
-    [
-      { id: "ff", serial: 1, displayNo: "1", name: "FF", group: "", engine: "firefox", syncEligible: false, pid: 10, debugPort: 0, proxySummary: "", notes: "" },
-      { id: "c3", serial: 3, displayNo: "3", name: "C3", group: "", engine: "chromium", syncEligible: true, pid: 13, debugPort: 9223, proxySummary: "", notes: "" },
-      { id: "c2", serial: 2, displayNo: "2", name: "C2", group: "", engine: "chromium", syncEligible: true, pid: 12, debugPort: 9222, proxySummary: "", notes: "" },
-    ],
-    "SerialAsc",
-  );
-  expect(sorted.map((p) => p.id)).toEqual(["c2", "c3", "ff"]);
-  expect(sortSyncRunningProfiles(sorted, "SerialDesc").map((p) => p.id)).toEqual(["c3", "c2", "ff"]);
-
-  // Multi-select toolbar seeds first eligible as Master and remaining eligible as Slaves
-  expect(resolveInitialSyncSelection(["c1", "c2", "c3", "c4"], ["ff", "c3", "c1"])).toEqual({
-    masterId: "c3",
-    slaveIds: ["c1"],
-  });
-  expect(resolveInitialSyncSelection(["c1", "c2", "c3"])).toEqual({
-    masterId: "c1",
-    slaveIds: ["c2", "c3"],
-  });
-  expect(resolveInitialSyncSelection([])).toEqual({
-    masterId: null,
-    slaveIds: [],
-  });
-
-  // Tab-separated multi-line paste splits dual-field login/mnemonic cleanly
-  const parsed = parsePastedBatchLines("alice@x.com\tSecret1\nbob@x.com\tSecret2\n");
-  expect(parsed).toEqual({
-    hasTab: true,
-    rows: [
-      { field1: "alice@x.com", field2: "Secret1" },
-      { field1: "bob@x.com", field2: "Secret2" },
-    ],
-  });
-  expect(buildBatchInputEntryText("alice@x.com", "Secret1", true)).toBe("alice@x.com\tSecret1");
-  expect(buildBatchInputEntryText("only-one", "", true)).toBe("only-one");
+test("clear cache is available for one profile and for the selection", () => {
+  expect(app).toContain('t("Clear cache")');
+  expect(app).toContain("openClearCache");
+  expect(app).toContain("<ClearCacheModal");
+  expect(app).toContain('t("Clear cache for {profile}"');
+  expect(app).toContain('t("Clear cache for selected profiles")');
+  const apiSource = readFileSync(join(import.meta.dir, "web", "api.ts"), "utf8");
+  expect(apiSource).toContain("export async function clearProfilesCache");
+  expect(apiSource).toContain('"/ui/api/profiles/clear-cache"');
+  const row = app.slice(app.indexOf('<span className="rowactions">'), app.indexOf("Bring to front"));
+  expect(row.indexOf("Close ${p.name}")).toBeLessThan(row.indexOf("Edit profile"));
+  expect(row.indexOf("Edit profile")).toBeLessThan(row.indexOf("Add cookies"));
+  expect(row.indexOf("Add cookies")).toBeLessThan(row.indexOf('t("Clear cache")'));
 });

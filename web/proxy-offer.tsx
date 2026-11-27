@@ -14,7 +14,7 @@ export const PROXY_SRC = [
 export type ProxySrc = (typeof PROXY_SRC)[number];
 
 /**
- * Set when AliasMode Cloud has the in-app proxy store. Offers then open the
+ * Set when mlio Cloud has the in-app proxy store. Offers then open the
  * store instead of the outside NobleProxy page; without it they stay links.
  */
 export const ProxyStoreContext = createContext<((quantity: number, src: ProxySrc) => void) | null>(null);
@@ -80,17 +80,17 @@ export function ProxyProviderOffer({
       href={proxyOfferUrl(placement, language, missing)}
       target="_blank"
       rel="noreferrer"
-      aria-label={t("Buy static residential proxies from NobleProxy at the AliasMode user price (opens externally)")}
+      aria-label={t("Buy static residential proxies from NobleProxy at the mlio user price (opens externally)")}
     >
       <span className="proxy-referral-icon"><CartIcon /></span>
       <span className="proxy-referral-text">
         <strong>
           {title}
-          <span className="proxy-referral-tag">{t("AliasMode price")}</span>
+          <span className="proxy-referral-tag">{t("mlio price")}</span>
         </strong>
         <small>{missing > 0
-          ? t("Get one static residential IP for each. Only AliasMode users pay 40% less than NobleProxy's public price.")
-          : t("Only AliasMode users pay 40% less than NobleProxy's public price.")}</small>
+          ? t("Get one static residential IP for each. Only mlio users pay 40% less than NobleProxy's public price.")
+          : t("Only mlio users pay 40% less than NobleProxy's public price.")}</small>
       </span>
       <span className="proxy-referral-go" aria-hidden="true">↗</span>
     </a>

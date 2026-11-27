@@ -39,7 +39,7 @@ import { handleProxyToolsRequest } from "./proxy-tools.ts";
 import { handleTrashRequest } from "./trash.ts";
 import { importInbox, importBuffers, prepareImportBuffers, ProfileImportError, type ImportOverrides } from "./inbox.ts";
 import { hostChromiumRuntime, supportsChromium155Host } from "./aliasmode-chromium.ts";
-import { buildNewProfile, defaultProfileEngine, type NewProfileInput } from "./create.ts";
+import { buildNewProfile, defaultProfileEngine, expandBatchProfiles, type BatchProfileRequest, type NewProfileInput } from "./create.ts";
 import { firefoxGraphicsRenderer } from "./firefox-config.ts";
 import { attachTimezones, lookupExitLocation, type FetchLike } from "./geoip.ts";
 import { localeForCountry, localeForTimezone, normalizeProfileLocale } from "./profile-locale.ts";
@@ -963,6 +963,11 @@ export async function handleUiRequest(
       }
       if (pathname === "/ui/api/sync/floating-bar") {
         return noStoreJson({ ok: true, sync: await sync.floatingBar(body.visible) });
+      }
+      if (pathname === "/ui/api/sync/open-window") {
+        const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === "string") : [];
+        await sync.openStandaloneWindow(ids);
+        return noStoreJson({ ok: true });
       }
       return noStoreJson({ ok: false, error: `unknown sync route: ${pathname}` }, 404);
     } catch (error) {
@@ -1899,6 +1904,7 @@ export async function handleUiRequest(
   const cloudLifecycleRoute =
     (pathname === "/ui/api/ui-preferences" && (req.method === "GET" || req.method === "POST")) ||
     (pathname === "/ui/api/profiles" && (req.method === "GET" || req.method === "POST")) ||
+    (pathname === "/ui/api/profiles/batch" && req.method === "POST") ||
     (pathname === "/ui/api/profiles/move" && req.method === "POST") ||
     (pathname === "/ui/api/profiles/delete" && req.method === "POST") ||
     (pathname === "/ui/api/profiles/export" && req.method === "POST") ||
@@ -1981,6 +1987,60 @@ export async function handleUiRequest(
       return Response.json(
         { ok: false, error: `profile roster failed: ${msg(error)}` },
         { status: remote || options.cloudBrowser ? 502 : 500 },
+      );
+    }
+  }
+
+  if (pathname === "/ui/api/profiles/batch" && req.method === "POST") {
+    const ids: string[] = [];
+    let built: Profile[] = [];
+    try {
+      const inputs = expandBatchProfiles((await req.json()) as BatchProfileRequest);
+      if (remote) {
+        if (inputs.some((input) => input.chromiumRuntime)) {
+          throw new Error("AliasMode Chromium is unavailable in legacy Remote mode");
+        }
+        for (const input of inputs) ids.push((await remote.createProfile(input)).id);
+        return Response.json({ ok: true, created: ids.length, ids });
+      }
+      const pending = new Set<string>();
+      built = inputs.map((input) => {
+        const profile = buildNewProfile(input, (id) => pending.has(id) || !!store.getProfile(id));
+        if (!options.cloudBrowser) store.applyGroupExtensionDefaults(profile, null, false);
+        pending.add(profile.id);
+        return profile;
+      });
+      const sameProxy = (a: Profile["proxy"], b: Profile["proxy"]) =>
+        !!a && !!b && a.type === b.type && a.host === b.host && a.port === b.port && a.user === b.user && a.pass === b.pass;
+      const samples: Profile[] = [];
+      for (const profile of built) {
+        if (profile.proxy && !samples.some((sample) => sameProxy(sample.proxy, profile.proxy))) samples.push(profile);
+      }
+      if (samples.length) {
+        await attachTimezones(samples, options.timezoneFetch, true).catch(() => {});
+        for (const profile of built) {
+          if (!profile.proxy) continue;
+          const sample = samples.find((item) => sameProxy(item.proxy, profile.proxy));
+          if (sample && sample !== profile) {
+            profile.timezone = sample.timezone;
+            if (sample.locale) profile.locale = sample.locale;
+          }
+          syncFirefoxTimezone(profile);
+        }
+      }
+      for (const profile of built) {
+        if (options.cloudBrowser) ids.push((await options.cloudBrowser.create(profile)).id);
+        else {
+          store.upsertProfile(profile);
+          ids.push(profile.id);
+        }
+      }
+      launcher.prefetchFirefoxFontPacks?.(built);
+      return Response.json({ ok: true, created: ids.length, ids });
+    } catch (error) {
+      return Response.json(
+        { ok: false, error: msg(error), ...(ids.length ? { created: ids.length, ids } : {}) },
+        { status: 400 },
       );
     }
   }
@@ -3110,6 +3170,25 @@ export async function handleUiRequest(
     } catch (error) {
       return Response.json({ ok: false, error: msg(error) }, { status: 500 });
     }
+  }
+
+  if (req.method === "POST" && pathname === "/ui/api/profiles/clear-cache") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    let body: { ids?: unknown; types?: Record<string, boolean> };
+    try {
+      body = await req.json() as { ids?: unknown; types?: Record<string, boolean> };
+    } catch {
+      return Response.json({ ok: false, error: "Invalid JSON request" }, { status: 400 });
+    }
+    const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === "string" && id.length > 0) : [];
+    const types = body.types && typeof body.types === "object" ? body.types : {};
+    const results: Record<string, boolean> = {};
+    for (const id of ids) {
+      const cleared = await launcher.clearProfileData(id, types);
+      results[id] = cleared.cleared;
+    }
+    return Response.json({ ok: true, results });
   }
 
   const action = pathname.match(/^\/ui\/api\/profiles\/([^/]+)\/(open|close|clear-cache)$/);

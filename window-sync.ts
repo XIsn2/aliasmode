@@ -1,13 +1,14 @@
 /**
  * Multi-Window Synchronizer backend controller (`WindowSyncController`).
  *
- * Manages the native Windows C#/.NET sidecar (`aliasmode-sync-engine.exe --sidecar --parent-pid <pid>`)
+ * Manages the native Windows C#/.NET sidecar (`mlio-sync-engine.exe --sidecar --parent-pid <pid>`)
  * over newline-delimited UTF-8 JSON (`stdin` / `stdout`), persists `SyncConfig` in SQLite
  * (`ui_preferences` key `"windowSyncConfig"`), resolves live Chromium launches from `ProfileStore`,
  * and reconciles hooked window rosters whenever profiles stop.
  */
 
 import { existsSync } from "node:fs";
+import { connect as connectPipe } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { profileDisplayNo } from "./launcher.ts";
 import { proxyHostPort } from "./proxy.ts";
@@ -173,7 +174,7 @@ export class WindowSyncError extends Error {
 
 export interface WindowSyncControllerOptions {
   store: ProfileStore;
-  /** Explicit path to `aliasmode-sync-engine.exe` (or a mock script in tests). */
+  /** Explicit path to `mlio-sync-engine.exe` (or a mock script in tests). */
   binaryPath?: string;
   /** Optional extra arguments prepended before `--sidecar --parent-pid <pid>`. */
   binaryArgs?: string[];
@@ -181,6 +182,8 @@ export interface WindowSyncControllerOptions {
   hostPlatform?: NodeJS.Platform;
   /** Parent PID forwarded via `--parent-pid`. Defaults to `process.pid`. */
   parentPid?: number;
+  /** Local API origin the standalone window calls. Defaults to this process's port. */
+  apiBaseUrl?: string;
   /** Handshake timeout waiting for `{"type":"event","event":"ready"}`. Defaults to 10_000 ms. */
   readyTimeoutMs?: number;
   /** Per-command response timeout. Defaults to 15_000 ms. */
@@ -437,6 +440,7 @@ export class WindowSyncController {
   private readonly binaryArgs: string[];
   private readonly hostPlatform: NodeJS.Platform;
   private readonly parentPid: number;
+  private readonly apiBaseUrl: string;
   private readonly readyTimeoutMs: number;
   private readonly commandTimeoutMs: number;
   private readonly log: (msg: string) => void;
@@ -458,6 +462,8 @@ export class WindowSyncController {
     this.binaryArgs = options.binaryArgs ? [...options.binaryArgs] : [];
     this.hostPlatform = options.hostPlatform ?? process.platform;
     this.parentPid = options.parentPid ?? process.pid;
+    const port = Number(process.env.ALIASMODE_PORT) || 50400;
+    this.apiBaseUrl = options.apiBaseUrl ?? `http://127.0.0.1:${port}`;
     this.readyTimeoutMs = options.readyTimeoutMs ?? 10_000;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 15_000;
     this.log = options.log ?? (() => {});
@@ -492,11 +498,13 @@ export class WindowSyncController {
     const candidates = [
       this.explicitBinaryPath,
       process.env.ALIASMODE_SYNC_BINARY,
-      join(execDir, "aliasmode-sync-engine.exe"),
-      join(execDir, "resources", "sync", "aliasmode-sync-engine.exe"),
-      join(rootDir, "resources", "sync", "aliasmode-sync-engine.exe"),
-      join(rootDir, "sync-engine", "publish", "aliasmode-sync-engine.exe"),
-      join(rootDir, "sync-engine", "bin", "Release", "net10.0-windows", "aliasmode-sync-engine.exe"),
+      join(execDir, "mlio-sync-engine.exe"),
+      // NSIS lays resources next to the sidecar: {install}/sync/mlio-sync-engine.exe
+      join(execDir, "sync", "mlio-sync-engine.exe"),
+      join(execDir, "resources", "sync", "mlio-sync-engine.exe"),
+      join(rootDir, "resources", "sync", "mlio-sync-engine.exe"),
+      join(rootDir, "sync-engine", "publish", "mlio-sync-engine.exe"),
+      join(rootDir, "sync-engine", "bin", "Release", "net10.0-windows", "mlio-sync-engine.exe"),
     ];
     for (const candidate of candidates) {
       const trimmed = candidate?.trim();
@@ -1253,6 +1261,65 @@ export class WindowSyncController {
     };
   }
 
+
+  /** Opens the synchronizer as its own window, or wakes the one already running. */
+  async openStandaloneWindow(selectedIds?: string[]): Promise<void> {
+    if (this.hostPlatform !== "win32") {
+      throw new WindowSyncError(UNSUPPORTED_SYNC_PLATFORM_REASON, 400);
+    }
+    const ids = (selectedIds ?? []).map((id) => id.trim()).filter((id) => id.length > 0);
+    if (await this.tryWakeStandalone(ids)) return;
+
+    const binaryPath = this.resolveBinaryPath();
+    if (!binaryPath) {
+      throw new WindowSyncError("Synchronizer engine binary (mlio-sync-engine.exe) is not installed", 503);
+    }
+    const args = ["--api-url", this.apiBaseUrl];
+    if (ids.length > 0) args.push("--select", ids.join(","));
+    args.push("--parent-pid", String(this.parentPid));
+    const runViaBun = isScriptPath(binaryPath);
+    const argv = runViaBun
+      ? [process.execPath, ...this.binaryArgs, binaryPath, ...args]
+      : [binaryPath, ...this.binaryArgs, ...args];
+    try {
+      const proc = Bun.spawn(argv, {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        windowsHide: false,
+        env: {
+          ...process.env,
+          ...(runViaBun ? { BUN_BE_BUN: "1" } : {}),
+        },
+      }) as { unref?: () => void };
+      proc.unref?.();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new WindowSyncError(`Failed to open synchronizer window: ${detail}`, 500);
+    }
+  }
+
+  private tryWakeStandalone(ids: string[]): Promise<boolean> {
+    if (this.hostPlatform !== "win32") return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const socket = connectPipe("\\\\.\\pipe\\mlio-sync-standalone");
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        socket.destroy();
+        resolve(ok);
+      };
+      timer = setTimeout(() => finish(false), 500);
+      socket.on("connect", () => {
+        socket.write(`${JSON.stringify({ select: ids.join(",") })}\n`, () => finish(true));
+      });
+      socket.on("error", () => finish(false));
+    });
+  }
+
   private async ensureSidecar(forCmd: string): Promise<SidecarSession> {
     if (this.disposed) {
       throw new WindowSyncError("Synchronizer controller has been shut down", 503);
@@ -1269,7 +1336,7 @@ export class WindowSyncController {
 
     const binaryPath = this.resolveBinaryPath();
     if (!binaryPath) {
-      throw new WindowSyncError("Synchronizer engine binary (aliasmode-sync-engine.exe) is not installed", 503);
+      throw new WindowSyncError("Synchronizer engine binary (mlio-sync-engine.exe) is not installed", 503);
     }
 
     const spawning = this.spawnSidecarSession(binaryPath, forCmd).finally(() => {

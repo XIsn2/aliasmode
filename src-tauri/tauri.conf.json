@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "AliasMode",
+  "productName": "mlio",
   "version": "0.1.0-beta.75",
   "identifier": "com.aliasmode.desktop",
   "build": {
@@ -14,15 +14,17 @@
   },
   "bundle": {
     "active": true,
-    "publisher": "AliasMode",
-    "copyright": "Copyright © 2026 Xreacher",
+    "publisher": "mlio",
+    "copyright": "Copyright © 2026 mlio",
     "createUpdaterArtifacts": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
     "externalBin": ["binaries/aliasmode-sidecar"],
     "resources": {
       "resources/firefox/": "firefox/",
-      "resources/playwright/": "playwright/"
+      "resources/playwright/": "playwright/",
+      "resources/sync/": "sync/",
+      "resources/software_icon.ico": "software_icon.ico"
     },
     "windows": {
       "webviewInstallMode": {

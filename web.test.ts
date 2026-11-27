@@ -16,7 +16,7 @@ const webSource = readFileSync(join(import.meta.dir, "web.ts"), "utf8");
 test("profile identity cards do not fetch egress IP automatically", () => {
   expect(webSource).not.toContain("ip-api.com/json");
   expect(webSource).not.toContain("checking egress IP");
-  expect(webSource).toContain("AliasMode Firefox");
+  expect(webSource).toContain("mlio Firefox");
   expect(webSource).toContain("Playwright, MCP, and Firefox add-ons");
 });
 
@@ -31,8 +31,8 @@ test("identity cards load stored Chromium and Firefox metadata without egress lo
   try {
     for (const [profile, browser] of [
       [chromium, "CloakBrowser"],
-      [firefox, "AliasMode Firefox"],
-      [chromium155, "AliasMode Chromium"],
+      [firefox, "mlio Firefox"],
+      [chromium155, "mlio Chromium"],
     ] as const) {
       const response = await fetch(`http://127.0.0.1:${server.port}/card?id=${profile.id}`);
       expect(response.status).toBe(200);

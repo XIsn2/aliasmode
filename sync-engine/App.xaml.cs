@@ -1,4 +1,7 @@
 using System.IO;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
 using AliasModeSync.Native;
 using AliasModeSync.Services;
 
@@ -6,16 +9,19 @@ namespace AliasModeSync;
 
 public partial class App : System.Windows.Application
 {
+    private const string StandalonePipeName = "mlio-sync-standalone";
     private Mutex? _singleInstanceMutex;
+    private bool _ownsSingleInstanceMutex;
     private SidecarHost? _sidecarHost;
+    private CancellationTokenSource? _pipeCts;
 
     protected override async void OnStartup(System.Windows.StartupEventArgs e)
     {
         if (e.Args.Contains("--sidecar", StringComparer.OrdinalIgnoreCase))
         {
             ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
-            int parentPid = ParseParentPidArg(e.Args);
-            _sidecarHost = new SidecarHost(this, parentPid);
+            int sidecarParentPid = ParseParentPidArg(e.Args);
+            _sidecarHost = new SidecarHost(this, sidecarParentPid);
             _sidecarHost.Start();
             return;
         }
@@ -43,17 +49,32 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        _singleInstanceMutex = new Mutex(true, @"Local\AliasModeSynchronizerPro_SingleInstance", out bool createdNew);
-        if (!createdNew)
+        string? apiUrl = ArgValue(e.Args, "--api-url");
+        string? selectCsv = ArgValue(e.Args, "--select");
+        int parentPid = ParseParentPidArg(e.Args);
+        if (TrySignalExisting(selectCsv))
         {
-            System.Windows.MessageBox.Show("AliasMode 同步器已在运行中！\n（如已隐藏控制栏，可按 Ctrl + Alt + H 显示）",
-                "AliasMode 同步器", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
             Shutdown();
             return;
         }
 
+        _singleInstanceMutex = new Mutex(true, @"Local\AliasModeSynchronizerPro_SingleInstance", out bool createdNew);
+        if (!createdNew)
+        {
+            for (int attempt = 0; attempt < 20; attempt++)
+            {
+                if (TrySignalExisting(selectCsv)) break;
+                await Task.Delay(100);
+            }
+            Shutdown();
+            return;
+        }
+
+        _ownsSingleInstanceMutex = true;
         base.OnStartup(e);
-        var main = new MainWindow();
+        StartPipeServer();
+        if (parentPid > 0) WatchParent(parentPid);
+        var main = new MainWindow(apiUrl, selectCsv);
         MainWindow = main;
         main.Show();
     }
@@ -396,9 +417,98 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(System.Windows.ExitEventArgs e)
     {
+        _pipeCts?.Cancel();
         _sidecarHost?.Dispose();
-        _singleInstanceMutex?.ReleaseMutex();
+        if (_ownsSingleInstanceMutex)
+        {
+            try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
+        }
         _singleInstanceMutex?.Dispose();
+        _pipeCts?.Dispose();
         base.OnExit(e);
+    }
+
+    private static string? ArgValue(string[] args, string name)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (string.Equals(arg, name, StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                return args[i + 1];
+            string prefix = name + "=";
+            if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return arg[prefix.Length..];
+        }
+        return null;
+    }
+
+    private static bool TrySignalExisting(string? selectCsv)
+    {
+        try
+        {
+            using var client = new NamedPipeClientStream(".", StandalonePipeName, PipeDirection.Out);
+            client.Connect(150);
+            using var writer = new StreamWriter(client, Encoding.UTF8) { AutoFlush = true };
+            writer.WriteLine(JsonSerializer.Serialize(new { select = selectCsv ?? "" }));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void StartPipeServer()
+    {
+        _pipeCts = new CancellationTokenSource();
+        CancellationToken token = _pipeCts.Token;
+        _ = Task.Run(async () =>
+        {
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    using var server = new NamedPipeServerStream(StandalonePipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                    await server.WaitForConnectionAsync(token);
+                    using var reader = new StreamReader(server, Encoding.UTF8);
+                    string? line = await reader.ReadLineAsync(token);
+                    string? select = null;
+                    if (!string.IsNullOrWhiteSpace(line))
+                    {
+                        using var doc = JsonDocument.Parse(line);
+                        if (doc.RootElement.TryGetProperty("select", out JsonElement sel) && sel.ValueKind == JsonValueKind.String)
+                            select = sel.GetString();
+                    }
+                    if (MainWindow is MainWindow window)
+                        window.ActivateFromExternal(select);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception) when (token.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch
+                {
+                    try { await Task.Delay(50, token); } catch { break; }
+                }
+            }
+        }, token);
+    }
+
+    private void WatchParent(int pid)
+    {
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                using var parent = System.Diagnostics.Process.GetProcessById(pid);
+                parent.WaitForExit();
+            }
+            catch { }
+            try { Dispatcher.Invoke(Shutdown); } catch { }
+        });
     }
 }

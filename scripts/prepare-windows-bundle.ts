@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -255,6 +256,13 @@ export async function prepareWindowsBundle(
   mkdirSync(generated, { recursive: true });
   mkdirSync(binaries, { recursive: true });
   mkdirSync(resources, { recursive: true });
+  const syncEngine = join(cwd, "resources", "sync", "mlio-sync-engine.exe");
+  if (existsSync(syncEngine)) {
+    const syncDest = join(resources, "sync");
+    mkdirSync(syncDest, { recursive: true });
+    cpSync(join(cwd, "resources", "sync"), syncDest, { recursive: true });
+  }
+
 
   await (options.compileSidecar ?? ((output) => compileSidecar(cwd, output)))(sidecar);
   if (!statSync(sidecar).isFile()) throw new Error("sidecar compiler did not create the expected Windows executable");

@@ -32,12 +32,20 @@ public partial class MainWindow : Window, ISyncBarHost
     private ProfileItem? _lastShiftAnchor;
     private int _scanBusy;
     private bool _initialFilterEvaluated;
+    private HashSet<string>? _pendingSelect;
 
     public SyncConfig Config { get; } = SyncConfig.LoadOrDefault();
 
-    public MainWindow()
+    public MainWindow(string? apiUrl = null, string? selectCsv = null)
     {
         InitializeComponent();
+        if (!string.IsNullOrWhiteSpace(apiUrl)
+            && Uri.TryCreate(apiUrl.Trim().TrimEnd('/'), UriKind.Absolute, out Uri? uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            _api.BaseUrl = uri.ToString().TrimEnd('/');
+        }
+        _pendingSelect = ParseSelect(selectCsv);
         DataContext = Config;
 
         _profilesView = CollectionViewSource.GetDefaultView(_profiles);
@@ -150,8 +158,8 @@ public partial class MainWindow : Window, ISyncBarHost
         {
             BadgeApiStatus.Background = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#FEF3C7"));
             TxtApiStatus.Foreground = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#D97706"));
-            TxtApiStatus.Text = "● 未连接 AliasMode";
-            SetNotice("请先启动本地 AliasMode 客户端 (127.0.0.1:50400)");
+            TxtApiStatus.Text = "● 未连接 mlio";
+            SetNotice($"请先启动本地 mlio 客户端 ({_api.BaseUrl})");
             await RefreshLiveWindowsAsync();
             return;
         }
@@ -183,11 +191,61 @@ public partial class MainWindow : Window, ISyncBarHost
                 _profiles.Add(item);
             }
             await RefreshLiveWindowsAsync();
+            ApplyPendingSelection();
         }
         catch (Exception ex)
         {
             SetNotice($"读取环境失败: {ex.Message}");
         }
+    }
+
+    private static HashSet<string>? ParseSelect(string? csv)
+    {
+        if (string.IsNullOrWhiteSpace(csv)) return null;
+        var ids = csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(id => id.Length > 0)
+            .ToHashSet(StringComparer.Ordinal);
+        return ids.Count == 0 ? null : ids;
+    }
+
+    private void ApplyPendingSelection()
+    {
+        if (_pendingSelect == null || _profiles.Count == 0) return;
+        var ids = _pendingSelect;
+        _pendingSelect = null;
+        foreach (var profile in _profiles)
+        {
+            bool hit = ids.Contains(profile.ProfileId);
+            profile.IsSelected = hit;
+            profile.IsSynced = hit;
+            profile.IsMaster = false;
+        }
+        var first = _profiles.FirstOrDefault(profile => ids.Contains(profile.ProfileId));
+        if (first != null)
+        {
+            first.IsMaster = true;
+            first.IsSelected = true;
+            first.IsSynced = true;
+        }
+        _profilesView.Refresh();
+        UpdateCountsAndEmptyState();
+    }
+
+    public void ActivateFromExternal(string? selectCsv)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Show();
+            Activate();
+            Topmost = true;
+            Topmost = false;
+            if (!string.IsNullOrWhiteSpace(selectCsv))
+            {
+                _pendingSelect = ParseSelect(selectCsv);
+                ApplyPendingSelection();
+            }
+        });
     }
 
     private async Task RefreshLiveWindowsAsync()
@@ -329,7 +387,7 @@ public partial class MainWindow : Window, ISyncBarHost
         if (master == null || synced.Count == 0)
         {
             System.Windows.MessageBox.Show("尚未检测到运行中的浏览器环境！\n请先启动至少 2 个环境后再点击「开始同步」。",
-                "AliasMode 同步器", MessageBoxButton.OK, MessageBoxImage.Information);
+                "mlio 同步器", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 

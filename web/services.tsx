@@ -54,7 +54,7 @@ export function ServicesPage({ active }: { active: boolean }) {
   return <div className="workspace proxy-page services-page" hidden={!active}>
     <div className="tools-intro">
       <div><span className="tools-eyebrow">{t("SERVICES")}</span><h2>{t("Tools we recommend for multi-account work.")}</h2>
-        <p>{t("Proxies, servers, phone numbers and more, with member deals for AliasMode users.")}</p></div>
+        <p>{t("Proxies, servers, phone numbers and more, with member deals for mlio users.")}</p></div>
     </div>
     {categories.length > 1 && <div className="service-filters" role="group" aria-label={t("Filter by category")}>
       {["all", ...categories].map((id) => <button key={id} type="button" className={selected === id ? "selected" : ""} aria-pressed={selected === id} onClick={() => setCategory(id)}>
@@ -84,6 +84,6 @@ export function ServicesPage({ active }: { active: boolean }) {
           aria-label={t("Visit {name} (opens externally)", { name: service.name })}>{t("Visit")} ↗</a>
       </article>)}
     </div>
-    <p className="tools-footnote">{t("Some links are affiliate links: AliasMode may earn a commission at no extra cost to you. Listings marked Sponsored are paid placements from Verified Sellers. Links open through aliasmode.com, which counts the click.")}</p>
+    <p className="tools-footnote">{t("Some links are affiliate links: mlio may earn a commission at no extra cost to you. Listings marked Sponsored are paid placements from Verified Sellers. Links open through aliasmode.com, which counts the click.")}</p>
   </div>;
 }

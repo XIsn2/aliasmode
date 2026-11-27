@@ -1,7 +1,7 @@
 <Window x:Class="AliasModeSync.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="AliasMode 同步器" Width="480" Height="660"
+        Title="mlio 同步器" Width="480" Height="660"
         MinWidth="420" MinHeight="500"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent">
@@ -23,14 +23,14 @@
                 <Grid Margin="18,0,12,0">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Image Source="pack://application:,,,/Assets/preview.png" Width="22" Height="22" Margin="0,0,8,0"/>
-                        <TextBlock Text="AliasMode 同步器" FontSize="15.5" FontWeight="SemiBold" Foreground="#1F2329" VerticalAlignment="Center"/>
+                        <TextBlock Text="mlio 同步器" FontSize="15.5" FontWeight="SemiBold" Foreground="#1F2329" VerticalAlignment="Center"/>
                         <Border x:Name="BadgeApiStatus" Background="#ECFDF5" CornerRadius="10" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
                             <TextBlock x:Name="TxtApiStatus" Text="● 在线" FontSize="11.5" Foreground="#059669" FontWeight="Medium"/>
                         </Border>
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                        <Button Style="{StaticResource MlIconBtn}" Content="🔄" ToolTip="刷新本地 AliasMode 环境列表" Click="BtnRefresh_Click" Margin="0,0,2,0"/>
+                        <Button Style="{StaticResource MlIconBtn}" Content="🔄" ToolTip="刷新本地 mlio 环境列表" Click="BtnRefresh_Click" Margin="0,0,2,0"/>
                         <Button Style="{StaticResource MlIconBtn}" Content="⚙" ToolTip="同步与仿真延迟设置" Click="BtnSettings_Click" Margin="0,0,2,0"/>
                         <Button Style="{StaticResource MlIconBtn}" Content="—" ToolTip="最小化" Click="BtnMinimize_Click" Margin="0,0,2,0"/>
                         <Button Style="{StaticResource MlIconBtn}" Content="✕" ToolTip="退出同步器" Click="BtnClose_Click"/>
@@ -38,7 +38,7 @@
                 </Grid>
             </Border>
 
-            <!-- Row 1: Quick Range & Batch Start/Stop Bar for AliasMode -->
+            <!-- Row 1: Quick Range & Batch Start/Stop Bar for mlio -->
             <Border Grid.Row="1" Background="#F7F8FA" BorderBrush="#ECEEF2" BorderThickness="0,0,0,1" Padding="16,9">
                 <Grid>
                     <Grid.ColumnDefinitions>

@@ -251,7 +251,7 @@ export function ScriptsPage({ onViewRun }: { onViewRun: () => void }) {
   };
 
   if (!desktop) {
-    return <div className="workspace scripts-page"><div className="emptystate"><b>{t("Scripts require the desktop app.")}</b><p>{t("Open AliasMode in the desktop app to manage local scripts.")}</p></div></div>;
+    return <div className="workspace scripts-page"><div className="emptystate"><b>{t("Scripts require the desktop app.")}</b><p>{t("Open mlio in the desktop app to manage local scripts.")}</p></div></div>;
   }
 
   const isPublished = script?.publishedRevision !== null && script?.publishedRevision !== undefined;

@@ -5,17 +5,15 @@ import "./styles.css";
 import "./proxies.css";
 import "./services.css";
 import "./agent.css";
-import "./support.css";
 import { AgentHost } from "./agent.tsx";
-import { HeartIcon, SupportPanel, SupportPromptCard, SupporterBadge, DEFAULT_SUPPORT_CENTS, isActiveSupporter, supportBonusCents, supporterOf, tiersOf, useSupportPrompt, useSupportStatus, type SupportSource } from "./support.tsx";
 import { ProxiesPage } from "./proxies.tsx";
 import { ServicesPage } from "./services.tsx";
-import { SynchronizerView } from "./synchronizer.tsx";
+import { ClearCacheModal, type ClearCacheProfile } from "./clear-cache-modal.tsx";
 import { CartIcon, ProxyProviderOffer, ProxyStoreContext, proxyOfferUrl, type ProxySrc } from "./proxy-offer.tsx";
 import { StorePage, useCloudStore } from "./store.tsx";
 import { trackStoreEvent, useStoreEvents } from "./store-events.ts";
 import { TrashPage } from "./trash.tsx";
-import { parsePastedProxy } from "./proxy-input.ts";
+import { parsePastedProxy, type ParsedProxyInput } from "./proxy-input.ts";
 import { parseMoreLoginProxy, type ProxyProtocolChoice } from "../morelogin-proxy.ts";
 import { ScriptRunPanel, ScriptsPage } from "./scripts.tsx";
 import { I18nProvider, availableLanguages, languageNativeName, useTranslation } from "./i18n.tsx";
@@ -96,6 +94,7 @@ import {
   moveProfiles,
   deleteProfiles,
   createProfile,
+  createProfilesBatch,
   fetchProfileEdit,
   updateProfile,
   refreshProfileTimezone,
@@ -114,7 +113,7 @@ import {
   checkProfileProxy,
   fetchUiPreferences,
   saveUiPreferences,
-  fetchSyncStatus,
+  openSyncPopupWindow,
   type SavedProxyView,
 } from "./api.ts";
 
@@ -170,7 +169,7 @@ const REFRESH_MS = 3000;
 const PROFILE_PAGE_SIZE = 50;
 const PAGE_SIZES = [25, 50, 100, 200];
 
-const PAGE_TITLES: Record<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent" | "synchronizer", string> = {
+const PAGE_TITLES: Record<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent", string> = {
   profiles: "Profiles",
   scripts: "Scripts",
   settings: "Settings",
@@ -179,7 +178,6 @@ const PAGE_TITLES: Record<"profiles" | "scripts" | "settings" | "extensions" | "
   trash: "Trash",
   services: "Services",
   agent: "Agent",
-  synchronizer: "Synchronizer",
 };
 
 const SETTINGS_TABS = [
@@ -202,14 +200,13 @@ const MAX_CUSTOM_NO = 12;
 const COLUMNS = [
   { key: "no", label: "No.", sort: true, width: 96 },
   { key: "name", label: "Name", sort: true, width: 220 },
-  { key: "group", label: "Group", sort: true, width: 120 },
+  { key: "action", label: "Action", sort: false, width: 200 },
   { key: "platform", label: "Platform", sort: true, width: 128 },
   { key: "tags", label: "Tags", sort: false, width: 140 },
   { key: "proxy", label: "Proxy", sort: true, width: 160 },
   /* F3: Notes column — user-defined remarks, like MoreLogin */
   { key: "notes", label: "Notes", sort: true, width: 150 },
-  /* Every row action lives here, beside Open/Close — no hover reveal. */
-  { key: "action", label: "Action", sort: false, width: 230 },
+  { key: "group", label: "Group", sort: true, width: 120 },
 ] as const;
 
 /** Width of the always-present select-all checkbox column. */
@@ -474,28 +471,12 @@ const ICONS = {
   agent: <><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" /></>,
   services: <><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></>,
   synchronizer: <><rect x="3" y="4" width="8" height="7" rx="1.5" /><rect x="13" y="4" width="8" height="7" rx="1.5" /><rect x="3" y="13" width="8" height="7" rx="1.5" /><path d="M14 16.5h6M18 14.5l2 2-2 2" /></>,
+  clearCache: <><path d="M3 21h10" /><path d="M14 4l6 6" /><path d="M8 20l12-12-4-4L4 16z" /></>,
   help: <><circle cx="12" cy="12" r="9" /><path d="M9.4 9.1a2.7 2.7 0 015.3.7c0 1.8-2.7 2.2-2.7 3.7" /><path d="M12 16.8v.3" /></>,
   palette: <><circle cx="13.5" cy="6.5" r=".9" fill="currentColor" stroke="none" /><circle cx="17.5" cy="10.5" r=".9" fill="currentColor" stroke="none" /><circle cx="8.5" cy="7.5" r=".9" fill="currentColor" stroke="none" /><circle cx="6.5" cy="12.5" r=".9" fill="currentColor" stroke="none" /><path d="M12 3a9 9 0 100 18 1.8 1.8 0 001.8-1.8c0-.5-.2-.9-.5-1.2-.3-.3-.4-.7-.4-1.2a1.8 1.8 0 011.8-1.8H17a4 4 0 004-4c0-4.4-4-8-9-8z" /></>,
 } as const;
 
 type IconName = keyof typeof ICONS;
-
-/**
- * Official project links, mirroring the footer on aliasmode.com. The GitHub URL
- * is this repository's own origin, so the two can never drift apart.
- */
-const PROJECT_LINKS = [
-  {
-    href: "https://github.com/aliasmode/aliasmode",
-    label: "GitHub",
-    path: "M12 .3a12 12 0 00-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1.1 1.9 2.9 1.3 3.6 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 016 0C17.4 5.4 18.4 5.7 18.4 5.7c.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0012 .3z",
-  },
-  {
-    href: "https://t.me/aliasmode",
-    label: "Telegram",
-    path: "M23.91 3.79 20.3 20.84c-.25 1.21-.98 1.5-1.99.93l-5.49-4.05-2.65 2.55c-.3.3-.55.55-1.12.55l.4-5.63 10.24-9.25c.45-.4-.1-.62-.69-.22L6.44 13.09.2 11.14c-1.36-.42-1.38-1.36.28-2.01L22.17 1.8c1.13-.42 2.12.26 1.74 1.99Z",
-  },
-] as const;
 
 function Icon({ name, className }: { name: IconName; className?: string }) {
   return (
@@ -528,20 +509,6 @@ function useDismiss<T extends HTMLElement>(open: boolean, close: () => void) {
     };
   }, [open]);
   return ref;
-}
-
-/**
- * The Alias Loop mark, inlined so it can follow the theme: the dark arm is
- * near-black in the packaged SVG and would vanish on a dark surface, so here it
- * takes currentColor (the theme's ink) and the loop arm takes the accent.
- */
-function AliasLoop({ className }: { className?: string }) {
-  return (
-    <svg className={className ? `alias-loop ${className}` : "alias-loop"} viewBox="0 0 512 512" aria-hidden="true">
-      <path d="M152 96H320C380 96 416 136 416 196V316C416 376 376 416 316 416H196C136 416 96 376 96 316V288" stroke="currentColor" />
-      <path className="loop-accent" d="M96 288C96 240 136 208 184 208H280" stroke="#2457D6" />
-    </svg>
-  );
 }
 
 /**
@@ -789,10 +756,10 @@ function ModeSwitchConfirmation({
         <div className="modal-body">
           <p>
             {toLocal
-              ? "Cloud profiles will not appear until you switch back. Local mode does not contact AliasMode Cloud."
-              : "Your Local profiles stay on this computer. AliasMode does not upload them to Cloud automatically."}
+              ? "Cloud profiles will not appear until you switch back. Local mode does not contact mlio Cloud."
+              : "Your Local profiles stay on this computer. mlio does not upload them to Cloud automatically."}
           </p>
-          <p className="hint">AliasMode saves and closes active browsers, then restarts automatically.</p>
+          <p className="hint">mlio saves and closes active browsers, then restarts automatically.</p>
           {error && <div className="modal-err" role="alert">{error}</div>}
         </div>
         <div className="modal-foot">
@@ -871,11 +838,11 @@ const FINGERPRINT_EDIT_WARNING = `These settings work together. Changing them ca
 
 Save fingerprint changes?`;
 
-const CLOAKBROWSER_NOTE = "CloakBrowser profiles on one computer can be linked to each other. Use AliasMode Chromium or AliasMode Firefox for separate identities.";
+const CLOAKBROWSER_NOTE = "CloakBrowser profiles on one computer can be linked to each other. Use mlio Chromium or mlio Firefox for separate identities.";
 
 function browserLabel(engine: "chromium" | "firefox", chromiumRuntime?: string): string {
-  if (engine === "firefox") return "AliasMode Firefox";
-  return chromiumRuntime ? "AliasMode Chromium" : "CloakBrowser";
+  if (engine === "firefox") return "mlio Firefox";
+  return chromiumRuntime ? "mlio Chromium" : "CloakBrowser";
 }
 
 function FingerprintSettings({
@@ -982,9 +949,9 @@ function FingerprintSettings({
         })}
         <div className="hint">{t("We recommend keeping every setting automatic. Custom values can make the browser look inconsistent, easier to detect, and can trigger account checks.")}</div>
         <div className="hint">{onTimezoneChange
-          ? `${t("Leave a field blank to keep it automatic. A timezone you type stays when the proxy changes.")}${chromiumRuntime && cores ? ` ${t("AliasMode Chromium shows at most the processor count of the computer it runs on.")}` : ""}`
+          ? `${t("Leave a field blank to keep it automatic. A timezone you type stays when the proxy changes.")}${chromiumRuntime && cores ? ` ${t("mlio Chromium shows at most the processor count of the computer it runs on.")}` : ""}`
           : engine === "firefox"
-            ? t("AliasMode Firefox uses its native profile. Automation connects through Playwright instead of CDP, and add-ons come from addons.mozilla.org.")
+            ? t("mlio Firefox uses its native profile. Automation connects through Playwright instead of CDP, and add-ons come from addons.mozilla.org.")
             : t("The browser keeps the locked values coordinated. Screen and operating system are the only fingerprint settings you can override.")}</div>
         {onUndo && <button type="button" className="btn ghost" disabled={disabled} onClick={onUndo}>{t("Undo fingerprint edits")}</button>}
       </div>
@@ -1061,7 +1028,7 @@ function isUpdateHighlights(value: unknown): value is string[] {
 }
 
 function parseDesktopUpdateStatus(value: unknown): DesktopUpdateStatus {
-  if (!value || typeof value !== "object") throw new Error("AliasMode returned an invalid update status.");
+  if (!value || typeof value !== "object") throw new Error("mlio returned an invalid update status.");
   const status = value as Record<string, unknown>;
   if (status.state === "upToDate" && typeof status.currentVersion === "string") {
     return { state: "upToDate", currentVersion: status.currentVersion };
@@ -1079,11 +1046,11 @@ function parseDesktopUpdateStatus(value: unknown): DesktopUpdateStatus {
       highlights: status.highlights,
     };
   }
-  throw new Error("AliasMode returned an invalid update status.");
+  throw new Error("mlio returned an invalid update status.");
 }
 
 function parseDesktopUpdateMessage(value: unknown): DesktopUpdateMessage {
-  if (!value || typeof value !== "object") throw new Error("AliasMode returned invalid update progress.");
+  if (!value || typeof value !== "object") throw new Error("mlio returned invalid update progress.");
   const progress = value as Record<string, unknown>;
   if (progress.phase === "ready" && typeof progress.version === "string" && isUpdateHighlights(progress.highlights)) {
     return { phase: "ready", version: progress.version, highlights: progress.highlights };
@@ -1113,7 +1080,7 @@ function parseDesktopUpdateMessage(value: unknown): DesktopUpdateMessage {
       totalBytes: progress.totalBytes as number | null,
     };
   }
-  throw new Error("AliasMode returned invalid update progress.");
+  throw new Error("mlio returned invalid update progress.");
 }
 
 function desktopInvoke(): DesktopInvoke | undefined {
@@ -1359,18 +1326,24 @@ function App() {
   // "profiles" is the roster; "settings" replaces it in the same content area
   // rather than opening a dialog — Settings outgrew a modal. New profile and
   // Edit stay dialogs: short forms, and a page felt like too much ceremony.
-  const [view, setView] = useState<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent" | "synchronizer">("profiles");
-  const [syncInitialIds, setSyncInitialIds] = useState<string[] | undefined>(undefined);
-  const [syncSeedKey, setSyncSeedKey] = useState(0);
-  const [syncNavStatus, setSyncNavStatus] = useState<"stopped" | "running" | "paused">("stopped");
-  const openWindowSync = (ids: string[]) => {
-    setSyncInitialIds(ids);
-    setSyncSeedKey((k) => k + 1);
-    setView("synchronizer");
+  const [view, setView] = useState<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent">("profiles");
+  const [clearCacheOpen, setClearCacheOpen] = useState(false);
+  const [clearCacheProfiles, setClearCacheProfiles] = useState<ClearCacheProfile[]>([]);
+  const openWindowSync = async (ids: string[]) => {
+    try {
+      await openSyncPopupWindow(ids);
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : "Could not open the window synchronizer";
+      setNotice(message);
+    }
   };
   const [scriptRunOpen, setScriptRunOpen] = useState(false);
   const [scriptRunProfiles, setScriptRunProfiles] = useState<UiProfile[]>([]);
   const [showCreate, setShowCreate] = useState(false);
+  const [createBatch, setCreateBatch] = useState(false);
+  const [batchCount, setBatchCount] = useState("2");
+  const [batchStart, setBatchStart] = useState("1");
+  const [batchProxies, setBatchProxies] = useState("");
   const [createProxyOpen, setCreateProxyOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("account");
   const [remoteMcp, setRemoteMcp] = useState<RemoteMcpSettings>({ state: "idle" });
@@ -1587,22 +1560,13 @@ function App() {
   const canEditCloud = !isCloudMode || cloudAuth?.workspace?.role === "owner" || cloudAuth?.workspace?.role === "admin" ||
     team?.folders.some((folder) => folder.permission === "edit" && !folder.archivedAt) === true;
   const canManageCloudFolders = cloudAuth?.workspace?.role === "owner" || cloudAuth?.workspace?.role === "admin";
-  // In-app wallet and proxy store, when this AliasMode Cloud has it. Otherwise
+  // In-app wallet and proxy store, when this mlio Cloud has it. Otherwise
   // the offers stay links to NobleProxy.
   const cloudStore = useCloudStore(isCloudMode && workspaceReady && !restartRequired, `${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`);
   const storeSnapshot = cloudStore.state?.available === true ? cloudStore.state : null;
   // Store placement events go to Cloud only while the in-app store is available (never in Local mode).
   useStoreEvents(!!storeSnapshot);
-  // Support AliasMode: the supporter record in Cloud mode, the panel's placement while it is open, and the prompt card.
-  const support = useSupportStatus(isCloudMode && workspaceReady && !restartRequired, `${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`);
-  const supporter = supporterOf(support.state);
-  const [supportSource, setSupportSource] = useState<SupportSource | null>(null);
-  const supportPrompt = useSupportPrompt({ eligible: isCloudMode && support.state?.available === true, supporter: isActiveSupporter(supporter) });
-  const openCountedProfile = async (id: string) => {
-    const result = await openProfile(id);
-    if (result?.ok !== false) supportPrompt.note({ kind: "open" });
-    return result;
-  };
+  const openCountedProfile = async (id: string) => openProfile(id);
   // Each way into the store records its placement; the Buy tab view, Pay and the purchase carry it.
   const [storeEntry, setStoreEntry] = useState<{ src: ProxySrc; key: number }>({ src: "direct", key: 0 });
   const enterStore = useCallback((src: ProxySrc) => {
@@ -1825,7 +1789,7 @@ function App() {
       typeof created.url !== "string" || !created.url ||
       typeof created.token !== "string" || !created.token
     ) {
-      throw new Error("AliasMode Cloud returned invalid Remote MCP settings.");
+      throw new Error("mlio Cloud returned invalid Remote MCP settings.");
     }
     try {
       await storeDesktopRemoteMcpCredential({
@@ -2293,12 +2257,6 @@ function App() {
     return () => { active = false; };
   }, []);
 
-  // A newly installed version is a success moment for the support prompt card, once the supporter record is known.
-  const supportLoaded = support.state !== null;
-  useEffect(() => {
-    if (supportLoaded && desktopUpdateResult?.state === "succeeded") supportPrompt.note({ kind: "update", version: desktopUpdateResult.version });
-  }, [supportLoaded, desktopUpdateResult]);
-
   useEffect(() => {
     fetchUiPreferences().then((prefs) => {
       if (typeof prefs.launchInterval === "number" && Number.isFinite(prefs.launchInterval) && prefs.launchInterval >= 0 && prefs.launchInterval <= 600) {
@@ -2505,20 +2463,6 @@ function App() {
     return () => { alive = false; clearInterval(timer); };
   }, [editId, isCloudMode]);
 
-  // Keep sidebar live sync status dot updated while browsing other pages.
-  useEffect(() => {
-    if (!appMode || !workspaceReady || restartRequired || view === "synchronizer") return;
-    let alive = true;
-    const checkSync = () => {
-      void fetchSyncStatus().then((st) => {
-        if (alive) setSyncNavStatus(st.status);
-      }).catch(() => {});
-    };
-    checkSync();
-    const syncTimer = setInterval(checkSync, 4000);
-    return () => { alive = false; clearInterval(syncTimer); };
-  }, [appMode, workspaceReady, restartRequired, view]);
-
   const folders = useMemo<FolderInfo[]>(() => {
     if (isCloudMode) return team?.folders.filter((folder) => !folder.archivedAt) ?? [];
     const metadata = new Map(localFolders.map((folder) => [folder.name, folder]));
@@ -2543,6 +2487,19 @@ function App() {
     profiles.forEach((profile, index) => map.set(profile.id, displayNo(profile, index)));
     return map;
   }, [profiles]);
+
+  const openClearCache = (rows: UiProfile[]) => {
+    if (rows.length === 0) return;
+    setClearCacheProfiles(rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      no: numbering.get(row.id)?.value ?? displayNo(row, 0).value,
+      platform: row.platform || "—",
+      group: row.group || "—",
+      proxy: row.proxy || "—",
+    })));
+    setClearCacheOpen(true);
+  };
 
   const sortField = (p: UiProfile, key: SortKey): string | number => {
     switch (key) {
@@ -2983,7 +2940,7 @@ function App() {
   };
   // Open prefilled with the folder you're browsing; close always resets so a
   // cancelled draft never leaks into the next open.
-  const openCreate = () => {
+  const openCreateForm = (batch: boolean) => {
     resetCreateProxyCheck();
     setForm({ ...BLANK_FORM, engine: appMode?.defaultEngine ?? "chromium", chromiumRuntime: appMode?.defaultChromiumRuntime ?? "", group: group !== "all" && (!isCloudMode || editableGroups.includes(group)) ? group : "" });
     setProxyPaste("");
@@ -2991,11 +2948,18 @@ function App() {
     setCreateErr(null);
     // A first profile needs no proxy, so the section starts closed until profiles use one.
     setCreateProxyOpen(profiles.some((profile) => !!profile.proxy));
+    setCreateBatch(batch);
+    setBatchCount("2");
+    setBatchStart("1");
+    setBatchProxies("");
     setShowCreate(true);
   };
+  const openCreate = () => openCreateForm(false);
+  const openBatchCreate = () => openCreateForm(true);
   const closeCreate = () => {
     resetCreateProxyCheck();
     setShowCreate(false);
+    setCreateBatch(false);
     setForm(BLANK_FORM);
     setProxyPaste("");
     setProxyPasteOk(null);
@@ -3076,6 +3040,68 @@ function App() {
         await load();
       } else {
         setCreateErr(r.error || "create failed"); // shown inside the modal
+      }
+    } catch (e) {
+      setCreateErr(String(e));
+    } finally {
+      setCreating(false);
+    }
+  };
+  const submitBatch = async () => {
+    setCreating(true);
+    setCreateErr(null);
+    try {
+      if (!/^\d+$/.test(batchCount) || Number(batchCount) < 1 || Number(batchCount) > 100) {
+        setCreateErr(t("Enter a quantity from 1 to 100."));
+        return;
+      }
+      const count = Number(batchCount);
+      if (!/^\d+$/.test(batchStart) || Number(batchStart) > 1_000_000) {
+        setCreateErr(t("Starting number must be from 0 to 1000000."));
+        return;
+      }
+      const startNumber = Number(batchStart);
+      const fallback = form.proxyType === "socks5" ? "socks5" : "http";
+      const proxies: ParsedProxyInput[] = [];
+      let lineNo = 0;
+      for (const raw of batchProxies.split(/\r?\n/)) {
+        if (!raw.trim()) continue;
+        lineNo++;
+        try {
+          proxies.push(parsePastedProxy(raw, fallback));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          setCreateErr(`${t("Proxy line {line} is invalid.", { line: lineNo })} ${message}`);
+          return;
+        }
+      }
+      if (proxies.length > count) {
+        setCreateErr(t("There are more proxy lines than profiles."));
+        return;
+      }
+      const r = await createProfilesBatch({
+        count,
+        namePrefix: form.name,
+        startNumber,
+        engine: form.engine,
+        ...(form.engine === "chromium" && !appMode?.legacyRemote ? { chromiumRuntime: form.chromiumRuntime || "cloakbrowser" } : {}),
+        group: form.group,
+        platform: form.platform,
+        screen: form.screen,
+        ...(form.platformOs ? { platformOs: form.platformOs } : {}),
+        ...(isCloudMode ? {} : { customNo: form.customNo }),
+        ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
+        proxy: form.host.trim() ? { type: form.proxyType, host: form.host, port: form.port, user: form.user, pass: form.pass } : null,
+        ...(proxies.length ? { proxies } : {}),
+      });
+      if (r.ok) {
+        const created = typeof r.created === "number" ? r.created : count;
+        closeCreate();
+        await load();
+        flash(t("Created {count} profile(s).", { count: created }));
+      } else {
+        if (r.created) await load();
+        setCreateErr(r.error || "create failed");
       }
     } catch (e) {
       setCreateErr(String(e));
@@ -3754,7 +3780,7 @@ function App() {
     if (!ids.length) return;
     if (!confirm(
       `Convert ${ids.length} selected mobile persona(s) to stable desktop personas?\n\n` +
-      "Account data, sessions, proxies, timezones and fingerprint seeds are preserved. Android keeps the Windows desktop family used by older AliasMode; iPhone/iPad keeps macOS. A website may request device verification on first launch.",
+      "Account data, sessions, proxies, timezones and fingerprint seeds are preserved. Android keeps the Windows desktop family used by older mlio; iPhone/iPad keeps macOS. A website may request device verification on first launch.",
     )) return;
     setActionErr(null);
     setBusy((b) => { const n = { ...b }; ids.forEach((id) => (n[id] = true)); return n; });
@@ -3914,21 +3940,21 @@ function App() {
       <>
         <main className="onboarding">
         <section className="onboarding-card" aria-labelledby="onboarding-title">
-          <div className="onboarding-brand"><AliasLoop />AliasMode <span>by Xreacher</span></div>
+          <div className="onboarding-brand">mlio</div>
           {restartRequired ? (
             <>
               <h1 id="onboarding-title">{appMode?.mode === "cloud" ? t("Switching to Cloud mode") : t("Switching to Local mode")}</h1>
               {desktopInvoke() ? (
                 <>
-                  <p role="status">{t("AliasMode restarts to finish the switch.")}</p>
+                  <p role="status">{t("mlio restarts to finish the switch.")}</p>
                   {modeErr && <div className="mode-error" role="alert">{modeErr}</div>}
-                  <button className="mode-primary" type="button" onClick={() => void desktopInvoke()?.("restart_after_mode_change").catch((error) => setModeErr(String(error)))}>{t("Restart AliasMode")}</button>
+                  <button className="mode-primary" type="button" onClick={() => void desktopInvoke()?.("restart_after_mode_change").catch((error) => setModeErr(String(error)))}>{t("Restart mlio")}</button>
                 </>
               ) : (
                 <>
-                  <p>{t("Quit and reopen AliasMode to finish the switch.")}</p>
+                  <p>{t("Quit and reopen mlio to finish the switch.")}</p>
                   {modeErr && <div className="mode-error" role="alert">{modeErr}</div>}
-                  <button className="mode-primary" type="button" onClick={() => window.close()}>{t("Quit AliasMode")}</button>
+                  <button className="mode-primary" type="button" onClick={() => window.close()}>{t("Quit mlio")}</button>
                 </>
               )}
             </>
@@ -3936,7 +3962,7 @@ function App() {
             cloudAuth?.authenticated ? (
               <>
                 <h1 id="onboarding-title">{t("Review the Cloud terms")}</h1>
-                <p>{t("Accept the terms to start using AliasMode Cloud.")}</p>
+                <p>{t("Accept the terms to start using mlio Cloud.")}</p>
                 <div className="auth-actions">
                   <a href="https://aliasmode.com/terms/" target="_blank" rel="noreferrer">{t("Terms")}</a>
                   <a href="https://aliasmode.com/privacy/" target="_blank" rel="noreferrer">{t("Privacy")}</a>
@@ -4006,7 +4032,7 @@ function App() {
               </>
             ) : (
               <>
-                <h1 id="onboarding-title">{authView === "signin" ? t("Sign in to AliasMode Cloud") : t("Create your Cloud account")}</h1>
+                <h1 id="onboarding-title">{authView === "signin" ? t("Sign in to mlio Cloud") : t("Create your Cloud account")}</h1>
                 <p>{t("Sync your profiles across your computers and work with your team.")}</p>
                 <form className="auth-form" onSubmit={(event) => { event.preventDefault(); void submitCloudAuth(); }}>
                   <label>{t("Email")}<input type="email" autoComplete="email" required value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} /></label>
@@ -4027,17 +4053,17 @@ function App() {
             )
           ) : appMode ? (
             <>
-              <h1 id="onboarding-title">{t("How do you want to use AliasMode?")}</h1>
+              <h1 id="onboarding-title">{t("How do you want to use mlio?")}</h1>
               <p>{t("Choose where browser profiles live for this installation.")}</p>
               <div className="mode-options">
                 <button className="mode-option primary" type="button" disabled={modeBusy} onClick={() => chooseMode("cloud")}>
                   <span className="badge"><Icon name="cloud" className="lg" /></span>
-                  <strong>AliasMode Cloud</strong>
+                  <strong>mlio Cloud</strong>
                   <span>{t("Sync your profiles across your computers and work with your team.")}</span>
                 </button>
                 <button className="mode-option" type="button" disabled={modeBusy} onClick={() => chooseMode("local")}>
                   <span className="badge"><Icon name="laptop" className="lg" /></span>
-                  <strong>AliasMode Local</strong>
+                  <strong>mlio Local</strong>
                   <span>{t("No account. Profile data stays on this computer and analytics is off.")}</span>
                 </button>
               </div>
@@ -4045,7 +4071,7 @@ function App() {
             </>
           ) : (
             <>
-              <h1 id="onboarding-title">{t("Starting AliasMode")}</h1>
+              <h1 id="onboarding-title">{t("Starting mlio")}</h1>
               <p>{connErr ?? t("Loading your configuration…")}</p>
               {connErr && <button className="mode-primary" type="button" onClick={() => window.location.reload()}>{t("Try again")}</button>}
             </>
@@ -4113,7 +4139,7 @@ function App() {
     // Every column declares its width, so a wide window's extra space spreads
     // proportionally across all of them — an even layout, no dead gap.
     const style = { width: column.width } as CSSProperties;
-    const resizeHandle = column.key !== "action" ? (
+    const resizeHandle = (
       <div
         className="col-resize-handle"
         title={t("Drag to resize · Double-click to reset")}
@@ -4121,7 +4147,7 @@ function App() {
         onDoubleClick={(e) => { e.stopPropagation(); resetColumnWidth(column.key); }}
         onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); onColumnResizeStart(column.key, e.clientX, column.width); }}
       />
-    ) : null;
+    );
     if (!column.sort) return <th key={column.key} className={`col-${column.key}`} style={style}>{label}{resizeHandle}</th>;
     const key = column.key as SortKey;
     return (
@@ -4176,13 +4202,21 @@ function App() {
           </button>
         )}
         <div className="brandrow">
-          <div className="brand"><AliasLoop />AliasMode</div>
+          <div className="brand">mlio</div>
           {appVersion && <span className="appversion" title={appVersion}>{appVersion}</span>}
         </div>
         <div className="newrow">
           <button className="btn primary newbtn" data-tip={t("New profile")} title={t("New profile")} disabled={!canEditCloud} onClick={openCreate}>
             <Icon name="plus" /><span className="navlabel">{t("New Profile")}</span>
           </button>
+          <button
+            className="btn importbtn tip"
+            data-tip={t("Batch create")}
+            aria-label={t("Batch create")}
+            disabled={!canEditCloud}
+            title={t("Batch create")}
+            onClick={() => openBatchCreate()}
+          ><Icon name="copy" /><span className="navlabel">{t("Batch create")}</span></button>
           <button
             className="btn importbtn tip"
             data-tip={t("Import profiles")}
@@ -4223,8 +4257,8 @@ function App() {
                   href={proxyOfferUrl("sidebar-cart", language)}
                   target="_blank"
                   rel="noreferrer"
-                  title={t("Buy proxies at the AliasMode price")}
-                  aria-label={t("Buy proxies from NobleProxy at the AliasMode user price (opens externally)")}
+                  title={t("Buy proxies at the mlio price")}
+                  aria-label={t("Buy proxies from NobleProxy at the mlio user price (opens externally)")}
                 ><CartIcon /></a>
               )}
             </div>
@@ -4234,18 +4268,12 @@ function App() {
           </>}
           <button
             type="button"
-            className={`navitem${view === "synchronizer" ? " active" : ""}`}
-            data-tip={t("Synchronizer")}
-            title={t("Synchronizer")}
-            onClick={() => setView("synchronizer")}
+            className="navitem"
+            data-tip={t("Window Synchronizer")}
+            title={t("Window Synchronizer")}
+            onClick={() => void openWindowSync([])}
           >
-            <Icon name="synchronizer" /><span className="navlabel">{t("Synchronizer")}</span>
-            {syncNavStatus !== "stopped" && (
-              <span
-                className={`sync-nav-dot ${syncNavStatus}`}
-                title={syncNavStatus === "running" ? t("Syncing") : t("Paused")}
-              />
-            )}
+            <Icon name="synchronizer" /><span className="navlabel">{t("Window Synchronizer")}</span>
           </button>
           <button
             type="button"
@@ -4351,48 +4379,9 @@ function App() {
         </div>
 
         <div className="sidefoot">
-          <button type="button" className={`navitem support-nav${supporter?.tier ? ` tier-${supporter.tier}` : ""}`} data-tip={t("Support AliasMode")} title={t("Support AliasMode")}
-            onClick={() => setSupportSource("sidebar")}>
-            <HeartIcon filled={!!supporter?.tier} /><span className="navlabel">{t("Support AliasMode")}</span>
-          </button>
-          <a
-            className="navitem"
-            href="https://aliasmode.com/support/"
-            target="_blank"
-            rel="noreferrer"
-            data-tip={t("Support")}
-            title={t("Support — chat with the AliasMode team")}
-          >
-            <Icon name="help" /><span className="navlabel">{t("Support")}</span>
-          </a>
           <button type="button" className={`navitem${view === "settings" ? " active" : ""}`} data-tip={t("Settings")} title={t("Settings")} onClick={openAccountSettings}>
             <Icon name="settings" /><span className="navlabel">{t("Settings")}</span>
           </button>
-          <div className="sidecredit">
-            {/* Only the name is a link, and it points at its owner: "Developed by
-                Xreacher" goes to Xreacher, not to AliasMode. The project's own
-                links are the GitHub and Telegram marks beside it. */}
-            <span className="watermark">
-              {t("Developed by")}
-              <a href="https://xreacher.com/" target="_blank" rel="noreferrer" title="xreacher.com">Xreacher</a>
-            </span>
-            <div className="projectlinks">
-              {PROJECT_LINKS.map((link) => (
-                <a
-                  key={link.label}
-                  className="projectlink tip"
-                  href={link.href}
-                  target="_blank"
-                  rel="noreferrer"
-                  data-tip={link.label}
-                  aria-label={t("AliasMode on {name}", { name: link.label })}
-                >
-                  <svg className="brandmark" viewBox="0 0 24 24" aria-hidden="true"><path d={link.path} /></svg>
-                </a>
-              ))}
-            </div>
-            <p className="footer-mark" aria-hidden="true">AliasMode</p>
-          </div>
         </div>
         {modeErr && <div className="mode-error" role="alert">{modeErr}</div>}
       </aside>
@@ -4530,7 +4519,6 @@ function App() {
               <b>{isCloudMode ? cloudAuth?.user?.email ?? "Cloud account" : "Local workspace"}</b>
               <span>{isCloudMode ? cloudAuth?.workspace?.role ?? "member" : "No account"}</span>
             </span>
-            {supporter?.tier && <SupporterBadge tier={supporter.tier} className="account-badge" />}
             <Icon name="chevronRight" className="sm" />
           </button>
         </div>
@@ -4594,7 +4582,7 @@ function App() {
         <div className="update-banner">
           <Icon name="import" />
           <div className="update-copy">
-            <span role="status"><strong>{t("AliasMode {version} is available.", { version: desktopUpdate.version })}</strong> {t("The update will save active browsers and restart the app.")}</span>
+            <span role="status"><strong>{t("mlio {version} is available.", { version: desktopUpdate.version })}</strong> {t("The update will save active browsers and restart the app.")}</span>
             <UpdateHighlights version={desktopUpdate.version} highlights={desktopUpdate.highlights} />
             {desktopUpdateProgress && <DesktopUpdateProgressView progress={desktopUpdateProgress} />}
             {desktopUpdateErr && <span className="modal-err" role="alert">{t(desktopUpdateErr)}</span>}
@@ -4611,7 +4599,7 @@ function App() {
           store={storeSnapshot ? (tools) => <StorePage state={storeSnapshot} role={cloudAuth?.workspace?.role} tools={tools}
             selectedProfileIds={profiles.filter((profile) => selected.has(profile.id)).map((profile) => profile.id)}
             requestedQuantity={storeRequest.quantity} focusKey={storeRequest.key} active={view === "proxies"} src={storeEntry.src} entryKey={storeEntry.key}
-            onEnter={enterStore} onReload={cloudStore.reload} onProfilesChanged={load} onSupport={() => setSupportSource("wallet")} /> : undefined} />
+            onEnter={enterStore} onReload={cloudStore.reload} onProfilesChanged={load} /> : undefined} />
         <TrashPage key={`trash:${appMode?.mode}:${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`}
           active={view === "trash"} onChanged={load} folderTree={folders} />
       </>}
@@ -4619,13 +4607,13 @@ function App() {
       <AgentHost key={`agent:${appMode?.mode}:${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`} active={view === "agent"}
         cloudMode={isCloudMode} owner={cloudAuth?.workspace?.role === "owner"} wallet={storeSnapshot?.wallet ?? null} draft={agentDraft}
         onReloadWallet={cloudStore.reload} onUseCloud={() => requestModeSwitch("cloud")} onOpenPage={() => setView("agent")} />
-      {supportSource && <SupportPanel source={supportSource} mode={isCloudMode && workspaceReady ? "cloud" : "local"} owner={cloudAuth?.workspace?.role === "owner"} state={support.state}
-        balanceCents={storeSnapshot?.wallet.balanceCents ?? null} onClose={() => setSupportSource(null)}
-        onReload={async () => { await Promise.all([support.reload(), cloudStore.reload()]); }}
-        onUseCloud={() => { setSupportSource(null); requestModeSwitch("cloud"); }} />}
-      {/* Never on the Agent page, where the credit notice lives. */}
-      {supportPrompt.visible && !supportSource && view !== "agent" && <SupportPromptCard bonusCents={supportBonusCents(tiersOf(support.state), DEFAULT_SUPPORT_CENTS)}
-        onSupport={() => { supportPrompt.hide(); setSupportSource("prompt-card"); }} onSnooze={supportPrompt.snooze} />}
+      {clearCacheOpen && (
+        <ClearCacheModal
+          profiles={clearCacheProfiles}
+          onClose={() => setClearCacheOpen(false)}
+          onDone={(message) => { setClearCacheOpen(false); setNotice(message); }}
+        />
+      )}
       {view === "profiles" ? (
       <div className="workspace">
         {(breadcrumb || sharedOnly) && <nav className="folder-breadcrumb" aria-label={t("Folder path")}>
@@ -4754,9 +4742,18 @@ function App() {
             className="btn tip"
             type="button"
             data-tip={t("Open selected profiles in Window Synchronizer")}
-            onClick={() => openWindowSync(selectedProfilesInOrder.map((profile) => profile.id))}
+            onClick={() => void openWindowSync(selectedProfilesInOrder.map((profile) => profile.id))}
           >
             <Icon name="synchronizer" className="sm" />{t("Window Sync")}
+          </button>
+          <button
+            className="btn tip"
+            type="button"
+            data-tip={t("Clear cache for selected profiles")}
+            disabled={!selected.size}
+            onClick={() => openClearCache(profiles.filter((profile) => selected.has(profile.id)))}
+          >
+            <Icon name="clearCache" className="sm" />{t("Clear cache")}
           </button>
           <button className="btn" type="button" onClick={() => askAgent(profiles.filter((profile) => selected.has(profile.id)))}>
             <Icon name="agent" className="sm" />{t("Ask agent")}
@@ -4955,9 +4952,105 @@ function App() {
                       </span>
                     </td>
                   )}
-                  {columnVisible("group") && (
-                    <td className="col-group" title={p.group}>
-                      {p.group ? <span className="chip">{p.group}</span> : <span className="muted">—</span>}
+                  {columnVisible("action") && (
+                    <td className="col-action">
+                      <span className="rowactions">
+                        {p.running ? (
+                          <button className="btn sm solid-danger" aria-label={`Close ${p.name}`} disabled={busy[p.id]} onClick={() => act(p.id, closeAndArchiveProfile)}>
+                            <Icon name="power" className="sm" />{busy[p.id] ? t("Archiving…") : t("Close")}
+                          </button>
+                        ) : archivingIds[p.id] ? (
+                          <button className="btn sm" type="button" disabled>
+                            <span className="archiving-dot" />{t("Archiving…")}
+                          </button>
+                        ) : p.mobilePersona ? (
+                          !p.lockedBy && (!isCloudMode || p.permission === "edit") ? (
+                            <button className="btn sm warn" disabled={busy[p.id]} title={t("Convert this mobile persona to a desktop device")} onClick={() => openEdit(p.id)}>
+                              <Icon name="laptop" className="sm" />Convert
+                            </button>
+                          ) : null
+                        ) : p.parkedSession && p.permission === "edit" ? (
+                          <>
+                            <button
+                              className="btn sm warn tip"
+                              data-tip={`Saved on this device ${new Date(p.parkedSession.savedAt).toLocaleString()}`}
+                              aria-label={`Restore the saved session of ${p.name}`}
+                              disabled={busy[p.id]}
+                              onClick={() => restoreSession(p)}
+                            >
+                              <Icon name="refresh" className="sm" />Restore session
+                            </button>
+                            <button
+                              className="btn sm primary"
+                              aria-label={`Open ${p.name}`}
+                              disabled={busy[p.id]}
+                              onClick={() => act(p.id, openCountedProfile)}
+                            >
+                              <Icon name="play" className="sm" />{openLabel(p)}
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            className="btn sm primary"
+                            aria-label={`Open ${p.name}`}
+                            title={p.lockedBy ? `Open — session writer: ${p.lockedBy}; this browser will not save its session back` : undefined}
+                            disabled={busy[p.id]}
+                            onClick={() => act(p.id, openCountedProfile)}
+                          >
+                            <Icon name="play" className="sm" />{openLabel(p)}
+                          </button>
+                        )}
+                        {canEditRow && (
+                          <button className="iconbtn tip" data-tip={t("Edit profile")} aria-label={`Edit ${p.name}`} onClick={() => openEdit(p.id)}>
+                            <Icon name="edit" className="sm" />
+                          </button>
+                        )}
+                        {canEditRow && (
+                          <button
+                            className="iconbtn tip"
+                            data-tip={t("Add cookies")}
+                            aria-label={t("Add cookies to {profile}", { profile: p.name })}
+                            onClick={() => openCookie([p])}
+                          ><Icon name="cookie" className="sm" /></button>
+                        )}
+                        {canEditRow && (
+                          <button
+                            className="iconbtn tip"
+                            data-tip={t("Clear cache")}
+                            aria-label={t("Clear cache for {profile}", { profile: p.name })}
+                            onClick={() => openClearCache([p])}
+                          ><Icon name="clearCache" className="sm" /></button>
+                        )}
+                        {!isCloudMode && p.has2fa && (
+                          <button
+                            className={`iconbtn twofa tip${twoFaFlash?.id === p.id ? " flash" : ""}`}
+                            data-tip={twoFaFlash?.id === p.id ? `Copied ${twoFaFlash.code}` : "Copy current 2FA code"}
+                            aria-label={t("Copy current 2FA code")}
+                            onClick={() => copy2fa(p.id)}
+                          >
+                            <Icon name={twoFaFlash?.id === p.id ? "check" : "key"} className="sm" />
+                          </button>
+                        )}
+                        {isCloudMode && canManageCloudFolders && <button className="iconbtn tip" data-tip={t("Manage access")} aria-label={t("Manage access for {profile}", { profile: p.name })} onClick={() => openAccess({ kind: "profile", id: p.id, name: p.name, folder: p.group })}><Icon name="user" className="sm" /></button>}
+                        {p.running && (
+                          <>
+                            <button
+                              className="iconbtn tip"
+                              data-tip={t("Bring to front")}
+                              aria-label={t("Bring this browser window to the front")}
+                              disabled={busy[p.id]}
+                              onClick={() => act(p.id, bringToFront)}
+                            ><Icon name="raise" className="sm" /></button>
+                            <button
+                              className="iconbtn tip"
+                              data-tip={t("Check fingerprint")}
+                              aria-label={t("Open the fingerprint test in {profile}", { profile: p.name })}
+                              disabled={busy[p.id]}
+                              onClick={() => act(p.id, (id) => checkFingerprint(id, fingerprintPage))}
+                            ><Icon name="fingerprint" className="sm" /></button>
+                          </>
+                        )}
+                      </span>
                     </td>
                   )}
                   {columnVisible("platform") && <td className="col-platform"><PlatformPill platform={p.platform} /></td>}
@@ -5054,95 +5147,9 @@ function App() {
                       )}
                     </td>
                   )}
-                  {columnVisible("action") && (
-                    <td className="col-action">
-                      <span className="rowactions">
-                        {!isCloudMode && p.has2fa && (
-                          <button
-                            className={`iconbtn twofa tip${twoFaFlash?.id === p.id ? " flash" : ""}`}
-                            data-tip={twoFaFlash?.id === p.id ? `Copied ${twoFaFlash.code}` : "Copy current 2FA code"}
-                            aria-label={t("Copy current 2FA code")}
-                            onClick={() => copy2fa(p.id)}
-                          >
-                            <Icon name={twoFaFlash?.id === p.id ? "check" : "key"} className="sm" />
-                          </button>
-                        )}
-                        {isCloudMode && canManageCloudFolders && <button className="iconbtn tip" data-tip={t("Manage access")} aria-label={t("Manage access for {profile}", { profile: p.name })} onClick={() => openAccess({ kind: "profile", id: p.id, name: p.name, folder: p.group })}><Icon name="user" className="sm" /></button>}
-                        {canEditRow && (
-                          <button className="iconbtn tip" data-tip={t("Edit profile")} aria-label={`Edit ${p.name}`} onClick={() => openEdit(p.id)}>
-                            <Icon name="edit" className="sm" />
-                          </button>
-                        )}
-                        {canEditRow && (
-                          <button
-                            className="iconbtn tip"
-                            data-tip={t("Add cookies")}
-                            aria-label={t("Add cookies to {profile}", { profile: p.name })}
-                            onClick={() => openCookie([p])}
-                          ><Icon name="cookie" className="sm" /></button>
-                        )}
-                        {p.running ? (
-                          <>
-                            <button
-                              className="iconbtn tip"
-                              data-tip={t("Bring to front")}
-                              aria-label={t("Bring this browser window to the front")}
-                              disabled={busy[p.id]}
-                              onClick={() => act(p.id, bringToFront)}
-                            ><Icon name="raise" className="sm" /></button>
-                            <button
-                              className="iconbtn tip"
-                              data-tip={t("Check fingerprint")}
-                              aria-label={t("Open the fingerprint test in {profile}", { profile: p.name })}
-                              disabled={busy[p.id]}
-                              onClick={() => act(p.id, (id) => checkFingerprint(id, fingerprintPage))}
-                            ><Icon name="fingerprint" className="sm" /></button>
-                            <button className="btn sm solid-danger" aria-label={`Close ${p.name}`} disabled={busy[p.id]} onClick={() => act(p.id, closeAndArchiveProfile)}>
-                              <Icon name="power" className="sm" />{busy[p.id] ? t("Archiving…") : t("Close")}
-                            </button>
-                          </>
-                        ) : archivingIds[p.id] ? (
-                          <button className="btn sm" type="button" disabled>
-                            <span className="archiving-dot" />{t("Archiving…")}
-                          </button>
-                        ) : p.mobilePersona ? (
-                          !p.lockedBy && (!isCloudMode || p.permission === "edit") ? (
-                            <button className="btn sm warn" disabled={busy[p.id]} title={t("Convert this mobile persona to a desktop device")} onClick={() => openEdit(p.id)}>
-                              <Icon name="laptop" className="sm" />Convert
-                            </button>
-                          ) : null
-                        ) : p.parkedSession && p.permission === "edit" ? (
-                          <>
-                            <button
-                              className="btn sm warn tip"
-                              data-tip={`Saved on this device ${new Date(p.parkedSession.savedAt).toLocaleString()}`}
-                              aria-label={`Restore the saved session of ${p.name}`}
-                              disabled={busy[p.id]}
-                              onClick={() => restoreSession(p)}
-                            >
-                              <Icon name="refresh" className="sm" />Restore session
-                            </button>
-                            <button
-                              className="btn sm primary"
-                              aria-label={`Open ${p.name}`}
-                              disabled={busy[p.id]}
-                              onClick={() => act(p.id, openCountedProfile)}
-                            >
-                              <Icon name="play" className="sm" />{openLabel(p)}
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            className="btn sm primary"
-                            aria-label={`Open ${p.name}`}
-                            title={p.lockedBy ? `Open — session writer: ${p.lockedBy}; this browser will not save its session back` : undefined}
-                            disabled={busy[p.id]}
-                            onClick={() => act(p.id, openCountedProfile)}
-                          >
-                            <Icon name="play" className="sm" />{openLabel(p)}
-                          </button>
-                        )}
-                      </span>
+                  {columnVisible("group") && (
+                    <td className="col-group" title={p.group}>
+                      {p.group ? <span className="chip">{p.group}</span> : <span className="muted">—</span>}
                     </td>
                   )}
                 </tr>
@@ -5217,13 +5224,6 @@ function App() {
           </span>
         </footer>
       </div>
-      ) : view === "synchronizer" ? (
-      <SynchronizerView
-        initialSelectedIds={syncInitialIds}
-        selectionSeedKey={syncSeedKey}
-        onGoToProfiles={() => setView("profiles")}
-        onSyncStateChange={(st) => setSyncNavStatus(st)}
-      />
       ) : view === "scripts" ? (
       <ScriptsPage onViewRun={() => setScriptRunOpen(true)} />
       ) : view === "extensions" ? (
@@ -5254,7 +5254,7 @@ function App() {
           <ol className="steps">
             <li>{t("Install the extension here. New installs stay unassigned.")}</li>
             <li>{t("Use")} <b>{t("Edit > Extensions")}</b> {isCloudMode ? t("to assign it to a profile.") : t("to assign it to a profile, or assign many at once from the roster toolbar.")}</li>
-            <li>{t("Reopen the profile. AliasMode loads the extension when the browser starts.")}</li>
+            <li>{t("Reopen the profile. mlio loads the extension when the browser starts.")}</li>
           </ol>
           <section className="settings-card">
             <header><Icon name="folder" className="sm" /><h2>{t("Group defaults")}</h2></header>
@@ -5396,16 +5396,6 @@ function App() {
             </div>
           </section>
 
-          <section className="settings-card support-settings">
-            <header><HeartIcon filled className="sm" /><h2>{t("Support AliasMode")}</h2>{supporter?.tier && <SupporterBadge tier={supporter.tier} />}</header>
-            <div className="card-body">
-              <p>{t("AliasMode is free and open source. Supporters pay for servers and engine builds.")}</p>
-              <button className="btn" type="button" onClick={() => setSupportSource("settings")}>
-                <HeartIcon className="sm" />{supporter?.tier ? t("Support again or edit your profile") : t("Support AliasMode")}
-              </button>
-            </div>
-          </section>
-
           {isCloudMode && cloudAuth?.authenticated && (
             <section className="settings-card remote-mcp-settings">
               <header>
@@ -5415,7 +5405,7 @@ function App() {
                 </span>
               </header>
               <div className="card-body">
-                <p>{t("Connect an AI client on another computer. Browser windows open on this Windows PC, so keep AliasMode running.")}</p>
+                <p>{t("Connect an AI client on another computer. Browser windows open on this Windows PC, so keep mlio running.")}</p>
                 {remoteMcp.state === "loading" && <p className="hint" role="status">{t("Preparing your secure connection…")}</p>}
                 {remoteMcp.state === "active" && remoteMcp.url && remoteMcp.token && (
                   <>
@@ -5439,7 +5429,7 @@ function App() {
                       <ol>
                         <li>{t("Add a custom MCP connector or app.")}</li>
                         <li>{t("Paste the MCP server URL and select Connect.")}</li>
-                        <li>{t("Sign into AliasMode and select Allow.")}</li>
+                        <li>{t("Sign into mlio and select Allow.")}</li>
                       </ol>
                       <details>
                         <summary>{t("Claude Code and other clients")}</summary>
@@ -5468,7 +5458,7 @@ function App() {
 <section className="settings-card">
             <header><Icon name="sun" className="sm" /><h2>{t("Appearance")}</h2></header>
             <div className="card-body">
-              <p>{t("Choose how AliasMode looks. System follows your operating system setting.")}</p>
+              <p>{t("Choose how mlio looks. System follows your operating system setting.")}</p>
               <label className="fld"><span>{t("language.label")}</span>
                 <select className="select" value={language} onChange={(event) => setLanguage(event.target.value)}>
                   {availableLanguages().map((lang) => (
@@ -5510,7 +5500,7 @@ function App() {
           <section className="settings-card">
             <header><Icon name={isCloudMode ? "laptop" : "cloud"} className="sm" /><h2>{t("Switch mode")}</h2></header>
             <div className="card-body settings-mode">
-              <p>{isCloudMode ? t("Local mode keeps this installation offline from AliasMode Cloud.") : t("Cloud mode requires an account and does not upload Local profiles automatically.")}</p>
+              <p>{isCloudMode ? t("Local mode keeps this installation offline from mlio Cloud.") : t("Cloud mode requires an account and does not upload Local profiles automatically.")}</p>
               <button className="btn" type="button" disabled={modeBusy || desktopUpdateInstalling} onClick={() => requestModeSwitch(isCloudMode ? "local" : "cloud")}>
                 <Icon name={isCloudMode ? "laptop" : "cloud"} className="sm" />
                 {t("Switch to {target}", { target: isCloudMode ? t("Local") : t("Cloud") })}
@@ -5610,14 +5600,14 @@ function App() {
                 <span>{t(desktopUpdateResultSummary.detail)}</span>
               </div>
             )}
-            {desktopUpdate?.state === "upToDate" && <p role="status">{t("AliasMode is up to date.")}</p>}
+            {desktopUpdate?.state === "upToDate" && <p role="status">{t("mlio is up to date.")}</p>}
             {desktopUpdate?.state === "available" && (
               <>
                 <p role="status">{t("Version {version} is ready. Active browsers will be saved and closed.", { version: desktopUpdate.version })}</p>
                 <UpdateHighlights version={desktopUpdate.version} highlights={desktopUpdate.highlights} />
               </>
             )}
-            {!desktopUpdate && !desktopUpdateChecking && <p>{t("AliasMode checks for updates when it starts.")}</p>}
+            {!desktopUpdate && !desktopUpdateChecking && <p>{t("mlio checks for updates when it starts.")}</p>}
             {desktopUpdateProgress && <DesktopUpdateProgressView progress={desktopUpdateProgress} />}
             {desktopUpdateErr && <div className="modal-err" role="alert">{t(desktopUpdateErr)}</div>}
             <div className="update-actions">
@@ -5839,15 +5829,15 @@ function App() {
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" aria-labelledby="create-profile-title" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head" id="create-profile-title">
-              <Icon name="plus" />{t("New profile")}
+              <Icon name="plus" />{createBatch ? t("Batch create") : t("New profile")}
               <button type="button" className="modal-close" aria-label={t("Close")} onClick={closeCreate}><Icon name="close" className="sm" /></button>
             </div>
             <div className="modal-body">
               {createErr && <div className="modal-err"><Icon name="alert" className="sm" />{createErr}</div>}
               <div className="fld-row">
                 <label className="fld grow">
-                  <span>{t("Name")}</span>
-                  <input value={form.name} placeholder={t("auto if blank")} onChange={(e) => setF("name", e.target.value)} />
+                  <span>{createBatch ? t("Name prefix") : t("Name")}</span>
+                  <input value={form.name} placeholder={createBatch ? "Profile" : t("auto if blank")} onChange={(e) => setF("name", e.target.value)} />
                 </label>
                 {!isCloudMode && (
                   <label className="fld no">
@@ -5859,9 +5849,30 @@ function App() {
                       placeholder="auto"
                       onChange={(e) => setF("customNo", e.target.value.replace(/\D/g, "").slice(0, MAX_CUSTOM_NO))}
                     />
+                    {createBatch && <small>{t("Increments for each profile.")}</small>}
                   </label>
                 )}
               </div>
+              {createBatch && (
+                <>
+                  <p className="hint">{t("Each profile gets its own fingerprint. Names are the prefix plus a number.")}</p>
+                  <div className="fld-row">
+                    <label className="fld grow">
+                      <span>{t("Quantity")}</span>
+                      <input value={batchCount} inputMode="numeric" placeholder="2" onChange={(e) => setBatchCount(e.target.value.replace(/\D/g, "").slice(0, 3))} />
+                    </label>
+                    <label className="fld grow">
+                      <span>{t("Starting number")}</span>
+                      <input value={batchStart} inputMode="numeric" placeholder="1" onChange={(e) => setBatchStart(e.target.value.replace(/\D/g, "").slice(0, 7))} />
+                    </label>
+                  </div>
+                  <label className="fld">
+                    <span>{t("One proxy per profile")}</span>
+                    <textarea value={batchProxies} spellCheck={false} placeholder="host:port:user:pass" onChange={(e) => setBatchProxies(e.target.value)} />
+                    <small>{t("Optional. One proxy per line, in profile order. Blank lines are skipped.")}</small>
+                  </label>
+                </>
+              )}
               <div className="fld-row">
                 <label className="fld grow">
                   <span>{t("Folder")}</span>
@@ -5906,8 +5917,8 @@ function App() {
                   <span>{t("Chrome version")}</span>
                   <select value={form.chromiumRuntime} onChange={(e) => setF("chromiumRuntime", e.target.value as "" | "aliasmode")}>
                     {appMode?.defaultChromiumRuntime
-                      ? <><option value="aliasmode">{t("AliasMode Chromium 155 (default)")}</option><option value="">{t("CloakBrowser 146")}</option></>
-                      : <><option value="">{t("CloakBrowser 146 (default)")}</option><option value="aliasmode">{t("AliasMode Chromium 155")}</option></>}
+                      ? <><option value="aliasmode">{t("mlio Chromium 155 (default)")}</option><option value="">{t("CloakBrowser 146")}</option></>
+                      : <><option value="">{t("CloakBrowser 146 (default)")}</option><option value="aliasmode">{t("mlio Chromium 155")}</option></>}
                   </select>
                   <small>{!form.chromiumRuntime
                     ? t(CLOAKBROWSER_NOTE)
@@ -5980,7 +5991,7 @@ function App() {
             </div>
             <div className="modal-foot">
               <button className="btn ghost" onClick={closeCreate}>{t("Cancel")}</button>
-              <button className="btn primary" disabled={creating} onClick={submitCreate}>{creating ? t("Creating…") : t("Create profile")}</button>
+              <button className="btn primary" disabled={creating} onClick={createBatch ? submitBatch : submitCreate}>{creating ? t("Creating…") : createBatch ? t("Create {count} profiles", { count: Number(batchCount) || 0 }) : t("Create profile")}</button>
             </div>
           </div>
         </div>
@@ -6013,7 +6024,7 @@ function App() {
                     <div className="persona-warning">
                       <strong><Icon name="warning" className="sm" />{t("Imported mobile persona cannot open safely")}</strong>
                       <span>
-                        Older AliasMode opened it as a desktop browser anyway: Android became Windows; iPhone/iPad became macOS. That looked usable, but it was not coherent mobile emulation.
+                        Older mlio opened it as a desktop browser anyway: Android became Windows; iPhone/iPad became macOS. That looked usable, but it was not coherent mobile emulation.
                       </span>
                       <span>
                         Convert it once to {editMobile.platform === "macos" ? "macOS" : "Windows"} desktop. Cookies, login/session, proxy, timezone, credentials and fingerprint seed stay intact
@@ -6299,7 +6310,7 @@ function App() {
                 {t("Anything chosen above overrides that field on every imported record, including provider exports that already carry a group.")}
               </p>
               <p className="formnote">
-                {t("An AliasMode export also carries")} <code>seed</code>{t("(seed)")}、<code>timezone</code>{t("(timezone)")}{t(" and ")}{" "}
+                {t("An mlio export also carries")} <code>seed</code>{t("(seed)")}、<code>timezone</code>{t("(timezone)")}{t(" and ")}{" "}
                 <code>platform_os</code>{t("(operating system)")}{t(", which recreate the exact browser fingerprint. Its")}{" "}
                 <code>fp_*</code> {t("columns are a")} <b>{t("record")}</b>{" "}
                 {t("of the fingerprint that was measured, not settings — they are checked after the browser opens, never applied to it.")}
@@ -6657,7 +6668,7 @@ function App() {
                   <label className="fld">
                     <span>{t("IP lookup channel")}</span>
                     <select className="select" defaultValue="ip2location">
-                      <option value="ip2location">IP2Location / AliasMode GeoIP</option>
+                      <option value="ip2location">IP2Location / mlio GeoIP</option>
                     </select>
                   </label>
 
@@ -6831,7 +6842,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
 
 const rootElement = document.getElementById("root")!;
 // The desktop shell opens outside links itself, from its allowlist. Its shell plugin also listens on
-// <body>: it cancels the click and asks for a command that AliasMode does not grant, so the link does
+// <body>: it cancels the click and asks for a command that mlio does not grant, so the link does
 // nothing. Stop the click here, so every outside link takes the allowlist path.
 rootElement.addEventListener("click", (event) => {
   if (event.target instanceof Element && event.target.closest('a[target="_blank"]')) event.stopPropagation();

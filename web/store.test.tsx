@@ -72,7 +72,7 @@ const render = (element: ReactElement) => renderToStaticMarkup(<I18nProvider>{el
 const t = (key: string) => key;
 const noop = async () => {};
 
-/* Bodies exactly as AliasMode Cloud answers them: the examples in aliasmode-cloud docs/credits-wallet.md,
+/* Bodies exactly as mlio Cloud answers them: the examples in aliasmode-cloud docs/credits-wallet.md,
    with every field that src/services/wallet.ts and proxy-store.ts write. `satisfies` checks them against
    the Cloud contract copied into contracts/cloud-v1.ts. Times are epoch milliseconds. */
 const CREATED_AT = 1762400000000;
@@ -139,7 +139,7 @@ function snapshot(balanceCents = cloudWallet.balanceCents, proxies: ListPurchase
   return { available: true, wallet: { ...cloudWallet, balanceCents }, proxies, catalog: cloudCatalog };
 }
 
-/** A fake AliasMode Cloud behind the real CloudClient and the real /ui/api/cloud-store route. */
+/** A fake mlio Cloud behind the real CloudClient and the real /ui/api/cloud-store route. */
 function fakeCloud(routes: (method: string, path: string, body: any) => Response | Promise<Response>) {
   const requests: Array<{ method: string; path: string; body: any }> = [];
   const client = new CloudClient({
@@ -685,8 +685,8 @@ test("Manage on NobleProxy asks Cloud for the sign-in link and opens it; an olde
   expect(render(<NobleProxyButton outcome={null} busy={false} onClick={() => {}} />)).toContain(">Manage on NobleProxy ↗</button>");
 
   const failures: Array<[number, string, string]> = [
-    [403, "email_not_verified", "Verify your email in AliasMode first."],
-    [409, "email_not_verified", "Verify your email in AliasMode first."],
+    [403, "email_not_verified", "Verify your email in mlio first."],
+    [409, "email_not_verified", "Verify your email in mlio first."],
     [403, "owner_only", "Only the workspace owner can do this."],
     [503, "partner_unavailable", "NobleProxy is not available right now. Try again in a few minutes."],
     [502, "partner_unavailable", "NobleProxy is not available right now. Try again in a few minutes."],
@@ -765,7 +765,7 @@ test("every wallet and store string has Russian and Chinese text", async () => {
   }
 });
 
-/* The catalog NobleProxy sends now: most-used purposes first, and tiers with the public price next to the AliasMode price. */
+/* The catalog NobleProxy sends now: most-used purposes first, and tiers with the public price next to the mlio price. */
 const orderedCatalog = {
   ok: true,
   products: ["Google", "Instagram", "Xreacher outreach", "Facebook", "X (Twitter)"].map((label, index) => ({

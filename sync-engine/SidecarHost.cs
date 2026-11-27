@@ -88,7 +88,7 @@ internal sealed class SidecarEventEnvelope
 }
 
 /// <summary>
-/// Headless STA UI Sidecar Host for AliasMode (`--sidecar [--parent-pid &lt;pid&gt;]`).
+/// Headless STA UI Sidecar Host for mlio (`--sidecar [--parent-pid &lt;pid&gt;]`).
 /// Runs WH_MOUSE_LL / WH_KEYBOARD_LL hooks, FloatingBarWindow (WS_EX_NOACTIVATE), and auxiliary dialogs
 /// cleanly on the WPF STA dispatcher while communicating over UTF-8 JSON-Lines stdin/stdout.
 /// </summary>
