@@ -73,6 +73,16 @@ export interface ProfileHardware {
   cores: number;
 }
 
+/** Per-profile media & bandwidth access controls (MoreLogin-style). */
+export interface ProfileAccessControl {
+  /** Mute browser audio output (--mute-audio / Firefox media.volume_scale=0). */
+  muteAudio?: boolean;
+  /** Block video playback/loading. */
+  blockVideo?: boolean;
+  /** Block images larger than N KB (0 or omitted = allow all images). */
+  blockImagesOverKb?: number;
+}
+
 export interface Profile {
   /** AdsPower profile id, e.g. "k1d0cd11". Stays the same after migration. */
   id: string;
@@ -145,6 +155,14 @@ export interface Profile {
   displayScale?: number;
   /** Saved BCP-47 locale. Missing only on profiles awaiting closed-profile migration. */
   locale?: string;
+  /** The user explicitly chose a custom locale; launches and proxy changes keep it instead of matching IP. */
+  localeManual?: boolean;
+  /** Startup page behavior: "last" (continue last session) or "urls" (open configured startupUrls). */
+  startupMode?: "last" | "urls";
+  /** Explicit URLs to open on browser launch when startupMode === "urls". */
+  startupUrls?: string[];
+  /** Media/image access controls applied at browser launch. */
+  accessControl?: ProfileAccessControl;
   screenWidth: number;
   screenHeight: number;
   /** Deterministic per-profile CloakBrowser fingerprint seed. */
@@ -224,7 +242,8 @@ export interface FingerprintVerdict {
 /** Profile fields a running browser took at launch (see LAUNCH_PERSONA_KEYS in launcher.ts). */
 export type LaunchPersona = Partial<Pick<Profile,
   | "engine" | "chromiumRuntime" | "firefox" | "hardware" | "ua" | "platformOs" | "platform" | "proxy" | "proxyError"
-  | "timezone" | "locale" | "screenWidth" | "screenHeight" | "displayScale" | "fingerprintSeed" | "extensions">>;
+  | "timezone" | "locale" | "screenWidth" | "screenHeight" | "displayScale" | "fingerprintSeed" | "extensions"
+  | "accessControl">>;
 
 /** Internal launch ownership. Only Chromium's control address is public CDP. */
 export interface LaunchInfo {

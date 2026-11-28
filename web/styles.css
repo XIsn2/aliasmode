@@ -3400,3 +3400,395 @@ button.newgroup:hover:not(:disabled) {
     animation: none;
   }
 }
+
+/* ==================== MoreLogin-style Batch Edit Dropdown & Modals ==================== */
+.batch-edit-menu {
+  min-width: 152px;
+  padding: 6px;
+  z-index: 60;
+}
+.batch-edit-menu .pop-item {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 9px 14px;
+  font-size: 13.5px;
+  border-radius: 8px;
+}
+.batch-edit-modal {
+  max-width: 560px;
+  width: min(560px, 92vw);
+}
+.batch-edit-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.be-selected-line {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+.be-count {
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.be-subhint {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-top: -4px;
+}
+.be-field-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.be-warn-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--warn-soft, #fff9e6);
+  border: 1px solid var(--warn-line, #fde293);
+  color: var(--warn-ink, #8a5a00);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.be-radio-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.be-radio-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.be-radio-row input[type="radio"] {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
+}
+.be-radio-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.be-radio-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color .16s var(--ease), background-color .16s var(--ease);
+}
+.be-radio-card:hover {
+  border-color: var(--accent-line, var(--accent));
+  background: var(--surface-hover);
+}
+.be-radio-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.be-radio-card input[type="radio"] {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+.be-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.be-card-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.be-url-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 22px;
+}
+.be-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.be-input, .be-select {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong, var(--line));
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color .16s var(--ease), box-shadow .16s var(--ease);
+}
+.be-input:focus, .be-select:focus {
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+}
+.be-circle-btn {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong, var(--line));
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color .15s, color .15s, background-color .15s;
+}
+.be-circle-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.be-circle-btn.danger:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.be-fp-add-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+.be-fp-add-wrap {
+  position: relative;
+}
+.be-fp-add-menu {
+  min-width: 148px;
+  padding: 5px;
+  z-index: 30;
+}
+.be-param-card {
+  border-radius: 10px;
+  background: var(--surface-sunken, #f5f7fb);
+  border: 1px solid var(--line-soft, var(--line));
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.be-param-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-soft, var(--ink));
+}
+.be-seg-tabs {
+  display: inline-flex;
+  width: fit-content;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  overflow: hidden;
+}
+.be-seg-tabs button {
+  border: none;
+  background: transparent;
+  padding: 6px 16px;
+  font-size: 13px;
+  color: var(--ink-soft, var(--ink));
+  cursor: pointer;
+  transition: background-color .15s, color .15s;
+}
+.be-seg-tabs button + button {
+  border-left: 1px solid var(--line);
+}
+.be-seg-tabs button.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.be-param-note {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.be-lang-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.be-lang-list {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.be-lang-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.be-lang-item + .be-lang-item {
+  border-top: 1px solid var(--line-soft, var(--line));
+}
+.be-primary-tag {
+  font-style: normal;
+  font-size: 11px;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.be-lang-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.be-text-btn {
+  border: none;
+  background: none;
+  padding: 2px 4px;
+  font-size: 12px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.be-text-btn.danger {
+  color: var(--danger);
+}
+.be-link-btn {
+  border: none;
+  background: none;
+  padding: 2px 0;
+  font-size: 13px;
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 500;
+}
+.be-inline-fields {
+  display: flex;
+  gap: 12px;
+  margin-top: 6px;
+}
+.be-fld {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.be-preview-line {
+  font-size: 12.5px;
+  color: var(--muted);
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-sunken, #f5f7fb);
+  font-variant-numeric: tabular-nums;
+}
+.be-switch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 6px 0;
+}
+.be-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.be-switch-label-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.be-switch-input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.be-switch-track {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--line-strong, #cbd5e1);
+  transition: background-color .18s var(--ease);
+}
+.be-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  transition: transform .18s var(--ease);
+}
+.be-switch-input:checked + .be-switch-track {
+  background: var(--accent);
+}
+.be-switch-input:checked + .be-switch-track::after {
+  transform: translateX(16px);
+}
+.be-kb-input {
+  width: 96px;
+  height: 32px;
+  text-align: center;
+}
+.be-os-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 4px;
+}
+.be-os-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color .16s var(--ease), background-color .16s var(--ease), color .16s var(--ease);
+}
+.be-os-btn:hover {
+  border-color: var(--accent-line, var(--accent));
+  background: var(--surface-hover);
+}
+.be-os-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}

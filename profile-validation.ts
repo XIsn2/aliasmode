@@ -65,6 +65,24 @@ export function assertValidProfile(value: unknown): asserts value is Profile {
   normalizeProfileEngine(profile.engine, profile.firefox);
   normalizeProfileHardware(profile.hardware);
   if (profile.timezoneManual !== undefined && profile.timezoneManual !== true) throw new Error("profile timezoneManual must be true when present");
+  if (profile.localeManual !== undefined && profile.localeManual !== true) throw new Error("profile localeManual must be true when present");
+  if (profile.startupMode !== undefined && profile.startupMode !== "last" && profile.startupMode !== "urls") {
+    throw new Error("profile startupMode must be 'last' or 'urls'");
+  }
+  if (profile.startupUrls !== undefined && (!Array.isArray(profile.startupUrls) || profile.startupUrls.some((item) => typeof item !== "string"))) {
+    throw new Error("profile startupUrls must be an array of strings");
+  }
+  if (profile.accessControl !== undefined) {
+    if (!profile.accessControl || typeof profile.accessControl !== "object" || Array.isArray(profile.accessControl)) {
+      throw new Error("profile accessControl must be an object");
+    }
+    const ac = profile.accessControl as Record<string, unknown>;
+    if (ac.muteAudio !== undefined && typeof ac.muteAudio !== "boolean") throw new Error("profile accessControl.muteAudio must be boolean");
+    if (ac.blockVideo !== undefined && typeof ac.blockVideo !== "boolean") throw new Error("profile accessControl.blockVideo must be boolean");
+    if (ac.blockImagesOverKb !== undefined && (typeof ac.blockImagesOverKb !== "number" || !Number.isFinite(ac.blockImagesOverKb) || ac.blockImagesOverKb < 0)) {
+      throw new Error("profile accessControl.blockImagesOverKb must be a non-negative number");
+    }
+  }
   if (profile.displayScale !== undefined && !isDisplayScale(profile.displayScale)) throw new Error("profile displayScale must be a number from 1 to 5");
   assertSafeProfileId(profile.id);
 

@@ -38,6 +38,8 @@ import type { ProfileStore } from "./store.ts";
 import { lookupProxyExitLocation, type ExitLocation } from "./geoip.ts";
 import type { AutofillBridge } from "./autofill-bridge.ts";
 import { AUTOFILL_EXTENSION_REVISION, autofillExtensionDir } from "./autofill-extension.ts";
+import { syncAccessControlExtension } from "./access-control-extension.ts";
+import { localeForCountry, localeForTimezone } from "./profile-locale.ts";
 import { isFirefoxAddonId } from "./extensions.ts";
 import { allocatePort } from "./ports.ts";
 import {
@@ -378,6 +380,7 @@ export type CookieSetter = (ws: string, cookies: CookieRecord[]) => Promise<void
 export const LAUNCH_PERSONA_KEYS = [
   "engine", "chromiumRuntime", "firefox", "hardware", "ua", "platformOs", "platform", "proxy", "proxyError",
   "timezone", "locale", "screenWidth", "screenHeight", "displayScale", "fingerprintSeed", "extensions",
+  "accessControl",
 ] as const satisfies readonly (keyof LaunchPersona)[];
 
 export function launchPersona(profile: Profile): LaunchPersona {
@@ -1572,6 +1575,7 @@ export class Launcher {
     // headless ON. So headful = omit the flag entirely; headless = pass it.
     // Headful matches AdsPower (real windows) and avoids the headless signal.
     if (headless) args.push("--headless=new");
+    if (profile.accessControl?.muteAudio) args.push("--mute-audio");
     if (restoreLastSession) args.push("--restore-last-session");
     // Only AliasMode's own builds keep running after the last window closes with a usable browser
     // context. On macOS the process stays without it, but reading cookies then fails.
@@ -1604,6 +1608,8 @@ export class Launcher {
       );
     }
     const hasAssignedExtensions = extDirs.length > 0;
+    const accessControlDir = syncAccessControlExtension(userDataDir, profile.accessControl);
+    if (accessControlDir) extDirs.unshift(accessControlDir);
     if (this.autofill) extDirs.unshift(autofillExtensionDir(userDataDir));
     if (extDirs.length) {
       args.push(`--load-extension=${extDirs.join(",")}`);
@@ -2194,13 +2200,23 @@ export class Launcher {
     // Without the exit IP, WebRTC behind the proxy finds no address at all, which a real browser
     // never shows. A slow lookup gets more time and a failed one a second try, both through the proxy.
     if (!exit?.ip && proxy && (profile.engine === "firefox" || this.chromiumWebRtcIp(profile))) exit = await lookupExit();
-    if (exit?.timezone && exit.timezone !== profile.timezone && !profile.timezoneManual) {
-      const updated = { ...this.requireUnchangedProfile(profileId, profileSnapshot, "proxy exit lookup"), timezone: exit.timezone };
+    const nextExitTz = exit?.timezone && exit.timezone !== profile.timezone && !profile.timezoneManual ? exit.timezone : undefined;
+    const derivedExitLocale = !profile.localeManual
+      ? ((exit?.country ? localeForCountry(exit.country) : undefined) ?? (exit?.timezone ? localeForTimezone(exit.timezone) : undefined))
+      : undefined;
+    const nextExitLocale = derivedExitLocale && derivedExitLocale !== profile.locale ? derivedExitLocale : undefined;
+    if (nextExitTz || nextExitLocale) {
+      const updated = {
+        ...this.requireUnchangedProfile(profileId, profileSnapshot, "proxy exit lookup"),
+        ...(nextExitTz ? { timezone: nextExitTz } : {}),
+        ...(nextExitLocale ? { locale: nextExitLocale } : {}),
+      };
       syncFirefoxTimezone(updated);
       this.store.upsertProfile(updated);
       profile = this.store.getProfile(profileId)!;
       profileSnapshot = JSON.stringify(profile);
-      this.log(`profile ${profileId} timezone set to ${exit.timezone} from its proxy exit`);
+      if (nextExitTz) this.log(`profile ${profileId} timezone set to ${nextExitTz} from its proxy exit`);
+      if (nextExitLocale) this.log(`profile ${profileId} locale set to ${nextExitLocale} from its proxy exit`);
     }
     if (profile.engine === "firefox") {
       return this.startFreshFirefox(profile, startupUrls, opts, pendingSession, exit);
@@ -2244,7 +2260,8 @@ export class Launcher {
       throw new BrowserLaunchError("preflight", "cookie_key_unreadable");
     }
 
-    const nativeRestoreRequested = !pendingSession && opts.restoreLastSession !== false;
+    const configuredStartupUrls = profile.startupMode === "urls" && profile.startupUrls?.length ? profile.startupUrls : [];
+    const nativeRestoreRequested = !pendingSession && opts.restoreLastSession !== false && configuredStartupUrls.length === 0;
     let searchBootstrapRevision: number | undefined;
 
     // Repair a corrupt Preferences before launch. A previous unclean exit (force-kill
@@ -2607,9 +2624,11 @@ export class Launcher {
         // fallback and leave an extra tab beside the restored session.
         const urlsToOpen = startupUrls.length > 0
           ? startupUrls
-          : !restoreLastSession && home
-            ? [home]
-            : [];
+          : configuredStartupUrls.length > 0
+            ? configuredStartupUrls
+            : !restoreLastSession && home
+              ? [home]
+              : [];
         if (urlsToOpen.length > 0) {
           try {
             await this.navigate(ws, urlsToOpen);
@@ -2836,7 +2855,8 @@ export class Launcher {
       }
     }
     mkdirSync(userDataDir, { recursive: true });
-    const nativeRestoreRequested = !pendingSession && opts.restoreLastSession !== false;
+    const configuredStartupUrls = profile.startupMode === "urls" && profile.startupUrls?.length ? profile.startupUrls : [];
+    const nativeRestoreRequested = !pendingSession && opts.restoreLastSession !== false && configuredStartupUrls.length === 0;
     const closedTabs = nativeRestoreRequested ? this.closedFirefoxTabs(profileId) : undefined;
     const sessionFileExists = nativeRestoreRequested && [
       "sessionstore.jsonlz4", "sessionstore-backups/recovery.jsonlz4", "sessionstore-backups/previous.jsonlz4",
@@ -2888,6 +2908,9 @@ export class Launcher {
         prefs: {
           ...firefoxStartupPrefs(profile, this.hostPlatform, this.hostArch),
           ...(fontsDir ? firefoxFontPackPrefs(fontsDir, this.hostPlatform) : {}),
+          ...(profile.accessControl?.muteAudio ? { "media.volume_scale": "0.0" } : {}),
+          ...(profile.accessControl?.blockVideo ? { "media.autoplay.default": 5, "media.mp4.enabled": false, "media.webm.enabled": false } : {}),
+          ...(profile.accessControl?.blockImagesOverKb === 1 ? { "permissions.default.image": 2 } : {}),
           // Firefox outlives its last window on macOS anyway; elsewhere the engine keeps running for this pref.
           ...(opts.keepAliveWithoutWindows && this.hostPlatform !== "darwin" ? { "aliasmode.keepAliveWithoutWindows": true } : {}),
         },
@@ -2967,7 +2990,11 @@ export class Launcher {
         if (opts.autoNavigate ?? true) {
           const savedTabs = opts.restoreLastSession === false ? [] : bundleTabUrls(this.store.getSessionBundle(profileId) ?? "");
           const home = platformHomeUrl(profile.platform);
-          const urls = startupUrls.length ? startupUrls : nativeSessionRestored ? [] : closedTabs ?? (savedTabs.length ? savedTabs : home ? [home] : []);
+          const urls = startupUrls.length
+            ? startupUrls
+            : configuredStartupUrls.length
+              ? configuredStartupUrls
+              : nativeSessionRestored ? [] : closedTabs ?? (savedTabs.length ? savedTabs : home ? [home] : []);
           await this.navigate(launch.ws, urls).catch(() => {
             this.log(`${profileId}: startup navigation failed; open the site manually`);
           });

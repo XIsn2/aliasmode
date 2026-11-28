@@ -1630,3 +1630,50 @@ export async function openSyncPopupWindow(ids?: string[]): Promise<void> {
     throw new Error(typeof body?.error === "string" && body.error ? body.error : "Could not open the window synchronizer");
   }
 }
+
+export type BatchUpdateAction =
+  | { kind: "kernel"; engine: "chromium" | "firefox"; chromiumRuntime?: "aliasmode" | "" }
+  | { kind: "startup"; startupMode: "last" | "urls"; startupUrls?: string[] }
+  | { kind: "fingerprint_random" }
+  | {
+      kind: "fingerprint_params";
+      timezone?: { mode: "ip" | "custom"; value?: string };
+      locale?: { mode: "ip" | "custom"; value?: string };
+    }
+  | {
+      kind: "custom_name";
+      scope: "selected" | "all";
+      mode: "asc" | "desc" | "fixed" | "random";
+      prefix?: string;
+      start?: number;
+      fixedValue?: string;
+      randomLength?: number;
+    }
+  | {
+      kind: "access_control";
+      muteAudio: boolean;
+      blockVideo: boolean;
+      blockImagesOverKb: number;
+    }
+  | { kind: "os"; platformOs: "windows" | "macos" | "linux" };
+
+export async function batchUpdateProfiles(
+  ids: string[],
+  action: BatchUpdateAction,
+): Promise<{ ok: boolean; updated: number; errors: Array<{ id: string; error: string }> }> {
+  const path = "/ui/api/profiles/batch-update";
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids, action }),
+  });
+  const body = await apiJson(response, path);
+  if (!response.ok || body?.ok === false) {
+    throw new Error(typeof body?.error === "string" && body.error ? body.error : "批量修改失败");
+  }
+  return {
+    ok: body.ok !== false,
+    updated: Number(body.updated ?? 0),
+    errors: Array.isArray(body.errors) ? body.errors : [],
+  };
+}

@@ -39,8 +39,8 @@ import { handleProxyToolsRequest } from "./proxy-tools.ts";
 import { handleTrashRequest } from "./trash.ts";
 import { importInbox, importBuffers, prepareImportBuffers, ProfileImportError, type ImportOverrides } from "./inbox.ts";
 import { hostChromiumRuntime, supportsChromium155Host } from "./aliasmode-chromium.ts";
-import { buildNewProfile, defaultProfileEngine, expandBatchProfiles, type BatchProfileRequest, type NewProfileInput } from "./create.ts";
-import { firefoxGraphicsRenderer } from "./firefox-config.ts";
+import { buildNewProfile, defaultProfileEngine, defaultScreen, expandBatchProfiles, hostScreenFloor, type BatchProfileRequest, type NewProfileInput } from "./create.ts";
+import { createFirefoxProfileConfig, firefoxGraphicsRenderer, normalizeChromiumRuntime } from "./firefox-config.ts";
 import { attachTimezones, lookupExitLocation, type FetchLike } from "./geoip.ts";
 import { localeForCountry, localeForTimezone, normalizeProfileLocale } from "./profile-locale.ts";
 import { parseUpdateFile, rowsToUpdates, serializeCsv, serializeAdsTxt, serializeXlsxRows, parseStrictProxy, parseStrictResolution, parseStrictPlatformOs, parseStrictTimezone, parseStrictCustomNo, parseStrictCores, parseStrictSeed, decodeText, parseCookieText, cookiesForEngine } from "./parse.ts";
@@ -62,7 +62,7 @@ import {
 import { decodePortableProfile } from "./portable-profile.ts";
 import { isSafeProfileId, PROFILE_ID_ERROR } from "./profile-id.ts";
 import { normalizeProxySpec, proxyHostPort, proxyLegacyString, type ProxyInput } from "./proxy.ts";
-import { convertMobilePersonaToDesktop, editedProfileHardware, isMobileUserAgent } from "./fingerprint.ts";
+import { convertMobilePersonaToDesktop, editedProfileHardware, generateProfileHardware, hostPlatformOs, isMobileUserAgent } from "./fingerprint.ts";
 import { setFirefoxScreen, syncFirefoxTimezone } from "./firefox-config.ts";
 import { join, resolve, dirname } from "node:path";
 import { readdirSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -1900,6 +1900,302 @@ export async function handleUiRequest(
         }
       }
       return noStoreJson({ ok: errors.length === 0, updated, errors });
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 400);
+    }
+  }
+
+  if (pathname === "/ui/api/profiles/batch-update" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    if (remote) return noStoreJson({ ok: false, error: "remote mode: update via the hub" }, 400);
+    if (options.cloudBrowser) {
+      return noStoreJson({ ok: false, error: "Batch edit is only available in local mode" }, 400);
+    }
+    try {
+      const body = (await req.json()) as {
+        ids?: unknown;
+        action?: Record<string, unknown>;
+      };
+      const rawIds = Array.isArray(body.ids) ? body.ids.map(String) : [];
+      const action = body.action;
+      if (!action || typeof action !== "object") {
+        return noStoreJson({ ok: false, error: "missing batch update action" }, 400);
+      }
+      const kind = String(action.kind ?? "");
+      const resolveTargets = (scopeAll = false): Profile[] => {
+        if (scopeAll) return store.listProfiles();
+        const out: Profile[] = [];
+        for (const id of rawIds) {
+          if (!isSafeProfileId(id)) continue;
+          const p = store.getProfile(id);
+          if (p) out.push(p);
+        }
+        return out;
+      };
+
+      const toPersonaOs = (raw: unknown): "windows" | "macos" | "linux" => {
+        const parsed = parseStrictPlatformOs(raw);
+        if (parsed === "windows" || parsed === "macos" || parsed === "linux") return parsed;
+        return hostPlatformOs();
+      };
+
+      if (kind === "kernel") {
+        const targets = resolveTargets(false);
+        if (!targets.length) return noStoreJson({ ok: false, error: "no profiles selected" }, 400);
+        const engine = action.engine === "firefox" ? "firefox" : "chromium";
+        const runtimeRaw = typeof action.chromiumRuntime === "string" ? action.chromiumRuntime.trim() : "";
+        const chromiumRuntime = engine === "chromium" && runtimeRaw === "aliasmode" ? ("aliasmode" as const) : undefined;
+        let updated = 0;
+        const errors: Array<{ id: string; error: string }> = [];
+        for (const p of targets) {
+          try {
+            if (engine === "firefox") {
+              const os = toPersonaOs(p.platformOs);
+              const ff = createFirefoxProfileConfig(p.screenWidth, p.screenHeight, os, p.fingerprintSeed);
+              const ffUa = typeof ff.config["navigator.userAgent"] === "string" ? ff.config["navigator.userAgent"] : "";
+              const temp: Profile = { ...p, engine: "firefox", firefox: ff, platformOs: os, ua: ffUa };
+              syncFirefoxTimezone(temp);
+              store.setProfileKernel(p.id, { engine: "firefox", firefox: temp.firefox, ua: temp.ua });
+            } else if (chromiumRuntime === "aliasmode") {
+              store.setProfileKernel(p.id, { engine: "chromium", chromiumRuntime: "aliasmode", ua: "" });
+            } else {
+              store.setProfileKernel(p.id, {
+                engine: "chromium",
+                hardware: p.hardware ?? generateProfileHardware(p.fingerprintSeed),
+                ua: "",
+              });
+            }
+            updated++;
+          } catch (err) {
+            errors.push({ id: p.id, error: msg(err) });
+          }
+        }
+        return noStoreJson({ ok: errors.length === 0, updated, errors });
+      }
+
+      if (kind === "startup") {
+        const targets = resolveTargets(false);
+        if (!targets.length) return noStoreJson({ ok: false, error: "no profiles selected" }, 400);
+        const startupMode = action.startupMode === "urls" ? "urls" : "last";
+        let normalizedUrls: string[] = [];
+        if (startupMode === "urls") {
+          const rawList = Array.isArray(action.startupUrls) ? action.startupUrls : [];
+          for (const raw of rawList) {
+            const trimmed = String(raw ?? "").trim();
+            if (!trimmed) continue;
+            const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+            try {
+              const parsed = new URL(candidate);
+              if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+                return noStoreJson({ ok: false, error: `Invalid startup URL: ${trimmed}` }, 400);
+              }
+              normalizedUrls.push(parsed.toString());
+            } catch {
+              return noStoreJson({ ok: false, error: `Invalid startup URL: ${trimmed}` }, 400);
+            }
+          }
+          if (!normalizedUrls.length) {
+            return noStoreJson({ ok: false, error: "Please enter at least one valid startup URL" }, 400);
+          }
+        }
+        for (const p of targets) {
+          p.startupMode = startupMode;
+          if (startupMode === "urls") p.startupUrls = normalizedUrls;
+          else delete p.startupUrls;
+        }
+        store.upsertProfiles(targets);
+        return noStoreJson({ ok: true, updated: targets.length, errors: [] });
+      }
+
+      if (kind === "fingerprint_random") {
+        const targets = resolveTargets(false);
+        if (!targets.length) return noStoreJson({ ok: false, error: "no profiles selected" }, 400);
+        for (const p of targets) {
+          const buf = new Uint32Array(1);
+          crypto.getRandomValues(buf);
+          const nextSeed = buf[0]! === 0 ? 1 : buf[0]!;
+          const eng = profileEngine(p);
+          const screen = defaultScreen(hostScreenFloor(eng, p.chromiumRuntime));
+          p.fingerprintSeed = nextSeed;
+          p.screenWidth = screen.width;
+          p.screenHeight = screen.height;
+          if (eng === "firefox") {
+            const os = toPersonaOs(p.platformOs);
+            p.firefox = createFirefoxProfileConfig(screen.width, screen.height, os, nextSeed);
+            p.ua = typeof p.firefox.config["navigator.userAgent"] === "string" ? p.firefox.config["navigator.userAgent"] : p.ua;
+            syncFirefoxTimezone(p);
+          } else if (!p.chromiumRuntime) {
+            p.hardware = generateProfileHardware(nextSeed);
+            p.ua = "";
+          } else {
+            p.ua = "";
+          }
+        }
+        store.upsertProfiles(targets);
+        for (const p of targets) store.clearObservedFingerprint(p.id);
+        return noStoreJson({ ok: true, updated: targets.length, errors: [] });
+      }
+
+      if (kind === "fingerprint_params") {
+        const targets = resolveTargets(false);
+        if (!targets.length) return noStoreJson({ ok: false, error: "no profiles selected" }, 400);
+        const tzCfg = action.timezone && typeof action.timezone === "object"
+          ? (action.timezone as { mode?: unknown; value?: unknown })
+          : null;
+        const locCfg = action.locale && typeof action.locale === "object"
+          ? (action.locale as { mode?: unknown; value?: unknown })
+          : null;
+        if (!tzCfg && !locCfg) {
+          return noStoreJson({ ok: false, error: "Please select at least one parameter (timezone or language)" }, 400);
+        }
+
+        let customTz = "";
+        if (tzCfg?.mode === "custom") {
+          const rawTz = String(tzCfg.value ?? "").trim();
+          customTz = !rawTz || rawTz === "local"
+            ? Intl.DateTimeFormat().resolvedOptions().timeZone
+            : parseStrictTimezone(rawTz);
+        }
+
+        let customLocale = "";
+        if (locCfg?.mode === "custom") {
+          const rawLoc = String(locCfg.value ?? "").trim();
+          const norm = normalizeProfileLocale(rawLoc);
+          if (!norm) return noStoreJson({ ok: false, error: `Invalid language tag: ${rawLoc}` }, 400);
+          customLocale = norm;
+        }
+
+        const needIpLookup = (tzCfg?.mode === "ip" || locCfg?.mode === "ip") && targets.some((p) => !!p.proxy);
+        const exitMap = new Map<string, { timezone?: string; country?: string }>();
+        if (needIpLookup) {
+          const withProxy = targets.filter((p) => !!p.proxy);
+          const CONCURRENCY = 6;
+          for (let i = 0; i < withProxy.length; i += CONCURRENCY) {
+            const batch = withProxy.slice(i, i + CONCURRENCY);
+            await Promise.all(batch.map(async (p) => {
+              if (!p.proxy) return;
+              const loc = await lookupExitLocation(p.proxy, options.timezoneFetch).catch(() => null);
+              if (loc) exitMap.set(p.id, { timezone: loc.timezone, country: loc.country });
+            }));
+          }
+        }
+
+        for (const p of targets) {
+          const exitInfo = exitMap.get(p.id);
+          if (tzCfg) {
+            if (tzCfg.mode === "custom") {
+              p.timezone = customTz;
+              p.timezoneManual = true;
+            } else {
+              delete p.timezoneManual;
+              if (exitInfo?.timezone) p.timezone = exitInfo.timezone;
+            }
+            syncFirefoxTimezone(p);
+          }
+          if (locCfg) {
+            if (locCfg.mode === "custom") {
+              p.locale = customLocale;
+              p.localeManual = true;
+            } else {
+              delete p.localeManual;
+              const derived =
+                (exitInfo?.country ? localeForCountry(exitInfo.country) : undefined) ??
+                localeForTimezone(exitInfo?.timezone ?? p.timezone);
+              if (derived) p.locale = derived;
+            }
+            if (p.firefox && p.locale) {
+              p.firefox.config["locale:language"] = p.locale.split("-")[0] || "en";
+              const region = p.locale.split("-")[1];
+              if (region) p.firefox.config["locale:region"] = region;
+            }
+          }
+        }
+        store.upsertProfiles(targets);
+        return noStoreJson({ ok: true, updated: targets.length, errors: [] });
+      }
+
+      if (kind === "custom_name") {
+        const scopeAll = action.scope === "all";
+        const targets = resolveTargets(scopeAll);
+        if (!targets.length) return noStoreJson({ ok: false, error: "no profiles found" }, 400);
+        const mode = String(action.mode ?? "asc");
+        const prefix = String(action.prefix ?? "");
+        const start = Number.isInteger(Number(action.start)) ? Number(action.start) : 1;
+        const fixedValue = String(action.fixedValue ?? "").trim();
+        const randLen = Math.min(16, Math.max(4, Number.isInteger(Number(action.randomLength)) ? Number(action.randomLength) : 6));
+        const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+        for (let i = 0; i < targets.length; i++) {
+          const p = targets[i]!;
+          let nextName = "";
+          if (mode === "fixed") {
+            nextName = fixedValue;
+          } else if (mode === "desc") {
+            nextName = `${prefix}${Math.max(0, start - i)}`;
+          } else if (mode === "random") {
+            const bytes = crypto.getRandomValues(new Uint8Array(randLen));
+            const rand = Array.from(bytes, (b) => chars[b % chars.length]).join("");
+            nextName = `${prefix}${rand}`;
+          } else {
+            nextName = `${prefix}${start + i}`;
+          }
+          if (!nextName.trim()) {
+            return noStoreJson({ ok: false, error: "Profile name cannot be empty" }, 400);
+          }
+          p.name = nextName.trim();
+        }
+        store.upsertProfiles(targets);
+        return noStoreJson({ ok: true, updated: targets.length, errors: [] });
+      }
+
+      if (kind === "access_control") {
+        const targets = resolveTargets(false);
+        if (!targets.length) return noStoreJson({ ok: false, error: "no profiles selected" }, 400);
+        const muteAudio = action.muteAudio === true;
+        const blockVideo = action.blockVideo === true;
+        const rawKb = Number(action.blockImagesOverKb ?? 0);
+        const blockImagesOverKb = Number.isFinite(rawKb) && rawKb > 0 ? Math.min(100_000, Math.round(rawKb)) : 0;
+
+        for (const p of targets) {
+          if (!muteAudio && !blockVideo && blockImagesOverKb <= 0) {
+            delete p.accessControl;
+          } else {
+            p.accessControl = {
+              ...(muteAudio ? { muteAudio: true } : {}),
+              ...(blockVideo ? { blockVideo: true } : {}),
+              ...(blockImagesOverKb > 0 ? { blockImagesOverKb } : {}),
+            };
+          }
+        }
+        store.upsertProfiles(targets);
+        return noStoreJson({ ok: true, updated: targets.length, errors: [] });
+      }
+
+      if (kind === "os") {
+        const targets = resolveTargets(false);
+        if (!targets.length) return noStoreJson({ ok: false, error: "no profiles selected" }, 400);
+        const parsedOs = parseStrictPlatformOs(action.platformOs);
+        if (parsedOs !== "windows" && parsedOs !== "macos" && parsedOs !== "linux") {
+          return noStoreJson({ ok: false, error: "Invalid operating system" }, 400);
+        }
+        const nextOs = parsedOs;
+        for (const p of targets) {
+          p.platformOs = nextOs;
+          if (profileEngine(p) === "firefox") {
+            p.firefox = createFirefoxProfileConfig(p.screenWidth, p.screenHeight, nextOs, p.fingerprintSeed);
+            p.ua = typeof p.firefox.config["navigator.userAgent"] === "string" ? p.firefox.config["navigator.userAgent"] : p.ua;
+            syncFirefoxTimezone(p);
+          } else {
+            p.ua = "";
+          }
+        }
+        store.upsertProfiles(targets);
+        for (const p of targets) store.clearObservedFingerprint(p.id);
+        return noStoreJson({ ok: true, updated: targets.length, errors: [] });
+      }
+
+      return noStoreJson({ ok: false, error: `Unsupported batch update action: ${kind}` }, 400);
     } catch (error) {
       return noStoreJson({ ok: false, error: msg(error) }, 400);
     }

@@ -1307,5 +1307,14 @@
   "Create failed": "创建失败",
   "Auto": "自动",
   "/ page": "/ 页",
-  "OK": "确定"
+  "OK": "确定",
+  "Batch edit": "批量修改",
+  "Batch edit selected profiles": "批量修改所选环境",
+  "Proxy info": "代理信息",
+  "Kernel": "内核",
+  "Startup page": "启动页",
+  "Fingerprint params": "指纹参数",
+  "Custom name": "自定义名称",
+  "Access control": "访问控制",
+  "Operating system": "操作系统"
 }

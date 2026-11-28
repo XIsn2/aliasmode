@@ -862,5 +862,14 @@
   "IndexedDB": "IndexedDB",
   "Extension data": "Данные расширений",
   "Cookies": "Cookie",
-  "Affected profiles": "Затронутые профили"
+  "Affected profiles": "Затронутые профили",
+  "Batch edit": "Массовое изменение",
+  "Batch edit selected profiles": "Массово изменить выбранные профили",
+  "Proxy info": "Прокси",
+  "Kernel": "Ядро",
+  "Startup page": "Стартовая страница",
+  "Fingerprint params": "Параметры отпечатка",
+  "Custom name": "Своё имя",
+  "Access control": "Контроль доступа",
+  "Operating system": "Операционная система"
 }

@@ -11,6 +11,7 @@ import { AgentHost } from "./agent.tsx";
 import { ProxiesPage } from "./proxies.tsx";
 import { ServicesPage } from "./services.tsx";
 import { ClearCacheModal, type ClearCacheProfile } from "./clear-cache-modal.tsx";
+import { BatchEditModals, type BatchEditModalKind } from "./batch-edit-modals.tsx";
 import { ProxyProviderOffer, ProxyStoreContext } from "./proxy-offer.tsx";
 import { useCloudStore } from "./store.tsx";
 import { useStoreEvents } from "./store-events.ts";
@@ -1539,6 +1540,19 @@ function App() {
   const [archivingIds, setArchivingIds] = useState<Record<string, boolean>>({});
   const prevRunningIdsRef = useRef<Set<string> | null>(null);
   const [batchProxyModifyOpen, setBatchProxyModifyOpen] = useState(false);
+  const [batchEditMenuOpen, setBatchEditMenuOpen] = useState(false);
+  const [batchEditModal, setBatchEditModal] = useState<BatchEditModalKind>(null);
+  const batchEditMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!batchEditMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (batchEditMenuRef.current && !batchEditMenuRef.current.contains(e.target as Node)) {
+        setBatchEditMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [batchEditMenuOpen]);
   const [batchProxyModifyTab, setBatchProxyModifyTab] = useState<"same" | "different">("same");
   const [batchProxySameSource, setBatchProxySameSource] = useState<"new" | "saved" | "clear">("new");
   const [batchProxySamePaste, setBatchProxySamePaste] = useState("");
@@ -4868,11 +4882,45 @@ function App() {
                 ? t("Checking…")
                 : t("Batch check")}
           </button>
-          {/* F4: Batch proxy modify button */}
+          {/* Batch Edit dropdown (MoreLogin-style) */}
           {(!isCloudMode || selectedEditable) && (
-            <button className="btn tip" type="button" data-tip={t("Modify proxies for selected profiles")} disabled={!selected.size} onClick={openBatchProxyModify}>
-              <Icon name="edit" className="sm" />{t("Modify proxy")}
-            </button>
+            <div className="menuwrap" ref={batchEditMenuRef}>
+              <button
+                className={`btn tip${batchEditMenuOpen ? " active" : ""}`}
+                type="button"
+                data-tip={t("Batch edit selected profiles")}
+                disabled={!selected.size}
+                aria-expanded={batchEditMenuOpen}
+                onClick={() => setBatchEditMenuOpen((o) => !o)}
+              >
+                <Icon name="edit" className="sm" />{t("Batch edit")}<Icon name="chevronDown" className="sm" />
+              </button>
+              {batchEditMenuOpen && selected.size > 0 && (
+                <div className="batch-edit-menu popover below-left" role="menu">
+                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); openBatchProxyModify(); }}>
+                    {t("Proxy info")}
+                  </button>
+                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("kernel"); }}>
+                    {t("Kernel")}
+                  </button>
+                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("startup"); }}>
+                    {t("Startup page")}
+                  </button>
+                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("fingerprint"); }}>
+                    {t("Fingerprint params")}
+                  </button>
+                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("custom_name"); }}>
+                    {t("Custom name")}
+                  </button>
+                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("access_control"); }}>
+                    {t("Access control")}
+                  </button>
+                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("os"); }}>
+                    {t("Operating system")}
+                  </button>
+                </div>
+              )}
+            </div>
           )}
           <button
             className="btn tip"
@@ -6624,6 +6672,16 @@ function App() {
       )}
 
       {/* F4: Batch proxy modify dialog (MoreLogin 1:1 style: "Same proxy" / "Different proxy" tabs) */}
+      <BatchEditModals
+        kind={batchEditModal}
+        selectedIds={selectedProfilesInOrder.map((p) => p.id)}
+        totalCount={profiles.length}
+        onClose={() => setBatchEditModal(null)}
+        onSuccess={async (message) => {
+          await load();
+          flash(message);
+        }}
+      />
       {batchProxyModifyOpen && (
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>

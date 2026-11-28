@@ -268,6 +268,10 @@ export class ProfileStore {
       "notes TEXT NOT NULL DEFAULT ''",
       "window_bounds_json TEXT NOT NULL DEFAULT ''",
       "proxy_check_json TEXT NOT NULL DEFAULT ''",
+      "locale_manual INTEGER NOT NULL DEFAULT 0",
+      "startup_mode TEXT NOT NULL DEFAULT ''",
+      "startup_urls_json TEXT NOT NULL DEFAULT '[]'",
+      "access_control_json TEXT NOT NULL DEFAULT ''",
     ]) {
       try {
         this.db.exec(`ALTER TABLE profiles ADD COLUMN ${col}`);
@@ -396,15 +400,16 @@ export class ProfileStore {
     this.db
       .query(
         `INSERT INTO profiles
-           (id, engine, chromium_runtime, hardware_json, firefox_config_json, acc_id, name, "group", platform, username, password, email, email_password, twofa, proxy_json, proxy_error, extensions_json, tags_json, notes, custom_no, ua, timezone, timezone_manual, locale,
+           (id, engine, chromium_runtime, hardware_json, firefox_config_json, acc_id, name, "group", platform, username, password, email, email_password, twofa, proxy_json, proxy_error, extensions_json, tags_json, notes, custom_no, ua, timezone, timezone_manual, locale, locale_manual, startup_mode, startup_urls_json, access_control_json,
             screen_width, screen_height, fingerprint_seed, platform_os, fp_observed_json, fp_expected_json, fp_verdict_json, cookies_json, seeded, created_at)
          -- fp_verdict_json is literal '': a verdict is a COMPUTED fact, written
          -- only by saveObservedFingerprint from a real measurement. If a caller
          -- could supply one, an import could hand itself a "verified" badge and
          -- the badge would mean nothing.
-         VALUES ($id,$engine,$chromiumRuntime,$hardware,$firefox,$acc,$name,$group,$platform,$user,$pass,$email,$emailPass,$twofa,$proxy,$proxyError,$ext,$tags,$notes,$customNo,$ua,$tz,$tzManual,$locale,$w,$h,$seed,$platformOs,$fpObserved,$fpExpected,'',$cookies,$seeded,$created)
+         VALUES ($id,$engine,$chromiumRuntime,$hardware,$firefox,$acc,$name,$group,$platform,$user,$pass,$email,$emailPass,$twofa,$proxy,$proxyError,$ext,$tags,$notes,$customNo,$ua,$tz,$tzManual,$locale,$localeManual,$startupMode,$startupUrls,$accessControl,$w,$h,$seed,$platformOs,$fpObserved,$fpExpected,'',$cookies,$seeded,$created)
          ON CONFLICT(id) DO UPDATE SET
            engine=$engine, firefox_config_json=$firefox, hardware_json=$hardware, timezone_manual=$tzManual,
+           locale_manual=$localeManual, startup_mode=$startupMode, startup_urls_json=$startupUrls, access_control_json=$accessControl,
            acc_id=$acc, name=$name, "group"=$group, platform=$platform, username=$user, password=$pass,
            email=$email, email_password=$emailPass, twofa=$twofa,
            -- An unrelated edit to a quarantined profile must preserve the raw
@@ -475,6 +480,10 @@ export class ProfileStore {
         $tz: p.timezone ?? "",
         $tzManual: p.timezoneManual ? 1 : 0,
         $locale: p.locale ?? "",
+        $localeManual: p.localeManual ? 1 : 0,
+        $startupMode: p.startupMode ?? "",
+        $startupUrls: JSON.stringify(p.startupUrls ?? []),
+        $accessControl: p.accessControl ? JSON.stringify(p.accessControl) : "",
         $w: p.screenWidth,
         $h: p.screenHeight,
         $seed: p.fingerprintSeed,
@@ -507,6 +516,38 @@ export class ProfileStore {
   /** Explicit edits and authoritative restores may clear a saved timezone. */
   setTimezone(id: string, timezone: string): void {
     this.db.query("UPDATE profiles SET timezone = ? WHERE id = ?").run(timezone, id);
+  }
+
+  /** Explicit operator-driven batch kernel switch (Chromium 155 / CloakBrowser / Firefox). */
+  setProfileKernel(
+    id: string,
+    next: {
+      engine: ProfileEngine;
+      chromiumRuntime?: Profile["chromiumRuntime"];
+      firefox?: Profile["firefox"];
+      hardware?: Profile["hardware"];
+      ua?: string;
+    },
+  ): void {
+    const browser = normalizeProfileEngine(next.engine, next.firefox);
+    const runtime = normalizeChromiumRuntime(next.chromiumRuntime, browser.engine) ?? "";
+    const hw = next.hardware ? JSON.stringify(normalizeProfileHardware(next.hardware)) : "";
+    const ff = browser.firefox ? JSON.stringify(browser.firefox) : "";
+    this.db
+      .query(
+        `UPDATE profiles
+            SET engine = ?, chromium_runtime = ?, firefox_config_json = ?, hardware_json = ?,
+                ua = ?, fp_observed_json = '', fp_verdict_json = ''
+          WHERE id = ? AND trashed_at = 0`,
+      )
+      .run(browser.engine, runtime, ff, hw, next.ua ?? "", id);
+  }
+
+  /** Clear cached fingerprint observation/verdict after an explicit random fingerprint refresh. */
+  clearObservedFingerprint(id: string): void {
+    this.db
+      .query(`UPDATE profiles SET fp_observed_json = '', fp_verdict_json = '' WHERE id = ?`)
+      .run(id);
   }
 
   /** Apply a prevalidated profile batch atomically (all rows or none). */
@@ -1393,6 +1434,13 @@ function rowToProfile(row: any): Profile {
     ...(row.timezone_manual ? { timezoneManual: true } : {}),
     ...(row.display_scale >= 1 ? { displayScale: row.display_scale } : {}),
     ...(row.locale ? { locale: row.locale } : {}),
+    ...(row.locale_manual ? { localeManual: true } : {}),
+    ...(row.startup_mode === "last" || row.startup_mode === "urls" ? { startupMode: row.startup_mode } : {}),
+    ...(() => {
+      const urls = safeParse<string[]>(row.startup_urls_json, []).filter((u) => typeof u === "string" && u.trim());
+      return urls.length ? { startupUrls: urls } : {};
+    })(),
+    ...optionalJson<NonNullable<Profile["accessControl"]>>("accessControl", row.access_control_json),
     screenWidth: row.screen_width ?? 1920,
     screenHeight: row.screen_height ?? 1080,
     fingerprintSeed: row.fingerprint_seed,
