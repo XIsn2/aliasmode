@@ -36,26 +36,26 @@ const UPDATE_MANIFEST: &str = "latest-linux.json";
 const UPDATE_TARGET: &str = "linux-x86_64";
 const MAX_RELEASE_HIGHLIGHTS: usize = 3;
 const UPDATE_BUSY: &str = "An update operation is already running.";
-const CHECK_FAILED: &str = "mlio could not check for updates. Try again.";
+const CHECK_FAILED: &str = "MlioNix could not check for updates. Try again.";
 const DOWNLOAD_INTERRUPTED: &str =
     "The update download was interrupted. Your browsers are still open. Try again.";
 const DOWNLOAD_STALLED: &str = "The update download stopped because no data arrived for 1 minute. Your browsers are still open. Check your connection and try again.";
 const VERIFY_FAILED: &str =
-    "mlio could not verify the downloaded update. Your browsers are still open. Try again.";
+    "MlioNix could not verify the downloaded update. Your browsers are still open. Try again.";
 // The release list is about 400 KB without compression. These limits let a slow link finish it.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CHECK_RETRY_DELAY: Duration = Duration::from_secs(2);
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-const INSTALLATION_UNSAFE: &str = "mlio cannot safely update this installation. Close mlio and run the full offline installer from the release page. Do not uninstall.";
+const INSTALLATION_UNSAFE: &str = "MlioNix cannot safely update this installation. Close MlioNix and run the full offline installer from the release page. Do not uninstall.";
 #[cfg(target_os = "macos")]
-const INSTALLATION_UNSAFE: &str = "mlio cannot update this copy. Move mlio to the Applications folder and open it again, or run the install command again.";
+const INSTALLATION_UNSAFE: &str = "MlioNix cannot update this copy. Move MlioNix to the Applications folder and open it again, or run the install command again.";
 #[cfg(target_os = "linux")]
-const INSTALLATION_UNSAFE: &str = "mlio cannot update this copy. Close mlio and run the install command from aliasmode.com/download again.";
+const INSTALLATION_UNSAFE: &str = "MlioNix cannot update this copy. Close MlioNix and run the install command from aliasmode.com/download again.";
 const CLEANUP_FAILED: &str =
-    "The update was not installed because mlio could not safely close browser services. The current version remains installed.";
+    "The update was not installed because MlioNix could not safely close browser services. The current version remains installed.";
 const INSTALL_FAILED: &str =
-    "mlio could not start the verified update. The current version will restart.";
+    "MlioNix could not start the verified update. The current version will restart.";
 
 #[derive(Debug, Deserialize)]
 struct GithubAsset {
@@ -398,7 +398,7 @@ pub async fn check_for_updates(
         target_os = "macos",
         target_os = "linux"
     )) {
-        return Err("mlio updates are not available on this system.".to_owned());
+        return Err("MlioNix updates are not available on this system.".to_owned());
     }
     let _guard = coordinator
         .0
@@ -424,16 +424,16 @@ pub fn last_update_result(app: AppHandle) -> Result<Option<LastUpdateResult>, St
     let data_dir = app
         .path()
         .app_data_dir()
-        .map_err(|_| "mlio could not read the last update result.".to_owned())?;
+        .map_err(|_| "MlioNix could not read the last update result.".to_owned())?;
     update_attempt::last_update_result(&data_dir)
-        .map_err(|_| "mlio could not read the last update result.".to_owned())
+        .map_err(|_| "MlioNix could not read the last update result.".to_owned())
 }
 
 fn restart_after_install_failure(app: AppHandle, error: impl std::fmt::Display) {
     eprintln!("AliasMode update installation failed: {error}");
     app.dialog()
-        .message("mlio could not start the verified update. The current version will restart.")
-        .title("mlio update failed")
+        .message("MlioNix 无法启动已验证的更新，即将重启当前版本。")
+        .title("MlioNix 更新失败")
         .kind(MessageDialogKind::Error)
         .buttons(MessageDialogButtons::Ok)
         .show(move |_| app.request_restart());
@@ -553,7 +553,7 @@ pub async fn update_now(
         target_os = "macos",
         target_os = "linux"
     )) {
-        return Err("mlio updates are not available on this system.".to_owned());
+        return Err("MlioNix updates are not available on this system.".to_owned());
     }
     let _guard = coordinator
         .0
@@ -570,7 +570,7 @@ pub async fn update_now(
     })?;
     let discovered = match discover_update(&app, cfg!(windows).then_some(&handoff)).await {
         Ok(Some(discovered)) => discovered,
-        Ok(None) => return Err("mlio is already up to date.".to_owned()),
+        Ok(None) => return Err("MlioNix is already up to date.".to_owned()),
         Err(error) => {
             eprintln!("AliasMode update recheck failed: {error}");
             log_update_failure(&data_dir, "the newest release", "check", &error);

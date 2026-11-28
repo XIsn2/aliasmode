@@ -94,11 +94,6 @@ internal sealed class SidecarEventEnvelope
 /// </summary>
 public sealed class SidecarHost : ISyncBarHost, IDisposable
 {
-    private const int HOTKEY_START_PAUSE = 9101; // Ctrl + Alt + S
-    private const int HOTKEY_HIDE_BAR = 9102;    // Ctrl + Alt + H
-    private const int HOTKEY_SHOW_WINS = 9103;   // Ctrl + Alt + V
-    private static readonly IntPtr HWND_MESSAGE = new(-3);
-
     private static readonly JsonSerializerOptions JsonOutOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -122,7 +117,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
     private readonly StreamReader _stdinReader;
     private readonly StreamWriter _stdoutWriter;
 
-    private HwndSource? _hotkeySink;
+    private GlobalHotkeyManager? _hotkeyManager;
     private FloatingBarWindow? _floatingBar;
     private BatchInputDialog? _batchInputDialog;
     private ProfileItem? _master;
@@ -220,24 +215,22 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
     {
         try
         {
-            var parameters = new HwndSourceParameters("AliasModeSyncSidecarHotkeySink")
-            {
-                Width = 0,
-                Height = 0,
-                WindowStyle = 0,
-                ParentWindow = HWND_MESSAGE,
-            };
-            _hotkeySink = new HwndSource(parameters);
-            _hotkeySink.AddHook(HotkeyWndProc);
+            var disk = SyncConfig.LoadOrDefault();
+            Config.HotkeyStartPause = disk.HotkeyStartPause;
+            Config.HotkeyStopSync = disk.HotkeyStopSync;
+            Config.HotkeyToggleBar = disk.HotkeyToggleBar;
+            Config.HotkeyShowWindows = disk.HotkeyShowWindows;
+            Config.AvoidRegionLeft = disk.AvoidRegionLeft;
+            Config.AvoidRegionTop = disk.AvoidRegionTop;
+            Config.AvoidRegionWidth = disk.AvoidRegionWidth;
+            Config.AvoidRegionHeight = disk.AvoidRegionHeight;
 
-            IntPtr hwnd = _hotkeySink.Handle;
-            if (hwnd != IntPtr.Zero)
-            {
-                uint mods = Win32.MOD_CONTROL | Win32.MOD_ALT | Win32.MOD_NOREPEAT;
-                Win32.RegisterHotKey(hwnd, HOTKEY_START_PAUSE, mods, 0x53); // Ctrl+Alt+S
-                Win32.RegisterHotKey(hwnd, HOTKEY_HIDE_BAR, mods, 0x48);    // Ctrl+Alt+H
-                Win32.RegisterHotKey(hwnd, HOTKEY_SHOW_WINS, mods, 0x56);   // Ctrl+Alt+V
-            }
+            _hotkeyManager ??= new GlobalHotkeyManager(_app.Dispatcher, OnGlobalHotkeyTriggered);
+            _hotkeyManager.UpdateBindings(
+                Config.HotkeyStartPause,
+                Config.HotkeyStopSync,
+                Config.HotkeyToggleBar,
+                Config.HotkeyShowWindows);
         }
         catch { }
     }
@@ -246,57 +239,54 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
     {
         try
         {
-            if (_hotkeySink != null)
-            {
-                IntPtr hwnd = _hotkeySink.Handle;
-                if (hwnd != IntPtr.Zero)
-                {
-                    Win32.UnregisterHotKey(hwnd, HOTKEY_START_PAUSE);
-                    Win32.UnregisterHotKey(hwnd, HOTKEY_HIDE_BAR);
-                    Win32.UnregisterHotKey(hwnd, HOTKEY_SHOW_WINS);
-                }
-                _hotkeySink.RemoveHook(HotkeyWndProc);
-                _hotkeySink.Dispose();
-                _hotkeySink = null;
-            }
+            _hotkeyManager?.Dispose();
+            _hotkeyManager = null;
         }
         catch { }
     }
 
-    private IntPtr HotkeyWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    private void OnGlobalHotkeyTriggered(SyncHotkeyAction action)
     {
-        if (msg == Win32.WM_HOTKEY && Volatile.Read(ref _shuttingDown) == 0)
+        if (Volatile.Read(ref _shuttingDown) != 0) return;
+        switch (action)
         {
-            int id = wParam.ToInt32();
-            if (id == HOTKEY_START_PAUSE)
-            {
+            case SyncHotkeyAction.StartPause:
                 if (_syncService.IsSyncing)
                 {
                     _syncService.PauseResumeSync();
                     _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
                     WriteEvent("stateChanged", _syncService.IsPaused ? "hotkeyPaused" : "hotkeyResumed");
                 }
-                handled = true;
-            }
-            else if (id == HOTKEY_HIDE_BAR)
-            {
-                bool nextVis = !IsFloatingBarVisible();
-                SetFloatingBarVisibleCore(nextVis, updateConfigPref: true);
-                WriteEvent("stateChanged", "hotkeyFloatingBar");
-                handled = true;
-            }
-            else if (id == HOTKEY_SHOW_WINS)
-            {
-                var synced = GetOrderedSyncedProfiles();
-                if (synced.Count > 0)
+                break;
+
+            case SyncHotkeyAction.StopSync:
+                if (_syncService.IsSyncing)
                 {
-                    LayoutEngine.BringAllToFront(synced, FloatingBarHwnd);
-                    WriteEvent("stateChanged", "hotkeyBringToFront");
+                    StopSyncCore();
+                    _lastError = null;
+                    WriteEvent("stateChanged", "hotkeyStopped");
                 }
-                handled = true;
-            }
+                break;
+
+            case SyncHotkeyAction.ToggleBar:
+                {
+                    bool nextVis = !IsFloatingBarVisible();
+                    SetFloatingBarVisibleCore(nextVis, updateConfigPref: true);
+                    WriteEvent("stateChanged", "hotkeyFloatingBar");
+                }
+                break;
+
+            case SyncHotkeyAction.ShowWindows:
+                {
+                    var synced = GetOrderedSyncedProfiles();
+                    if (synced.Count > 0)
+                    {
+                        LayoutEngine.BringAllToFront(synced, FloatingBarHwnd);
+                        WriteEvent("stateChanged", "hotkeyBringToFront");
+                    }
+                }
+                break;
         }
-        return IntPtr.Zero;
     }
 
     private async Task MonitorParentProcessAsync(int parentPid, CancellationToken ct)
@@ -795,6 +785,22 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
                 LayoutEngine.TileUniform(items, Config, floatingBarHwnd: barHwnd);
                 break;
 
+            case "fullscreen":
+                LayoutEngine.TileFullScreen(items, Config, floatingBarHwnd: barHwnd);
+                break;
+
+            case "avoidregion":
+                if (Config.HasAvoidRegion)
+                {
+                    var avoid = new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight);
+                    LayoutEngine.TileAvoidingRegion(items, Config, avoid, floatingBarHwnd: barHwnd);
+                }
+                else
+                {
+                    LayoutEngine.TileFullScreen(items, Config, floatingBarHwnd: barHwnd);
+                }
+                break;
+
             case "cascade":
                 LayoutEngine.CascadeStack(items, Config, floatingBarHwnd: barHwnd);
                 break;
@@ -1251,19 +1257,32 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
     private void ApplyAutoTileMode(string? mode, IReadOnlyList<ProfileItem> synced, IntPtr barHwnd)
     {
-        string normalized = NormalizeAutoTile(mode);
         if (synced.Count == 0) return;
-
-        switch (normalized)
+        string raw = (mode ?? "Uniform").Trim();
+        switch (raw.ToLowerInvariant())
         {
-            case "Uniform":
+            case "uniform":
                 LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd);
                 break;
-            case "MasterLeft":
+            case "fullscreen":
+                LayoutEngine.TileFullScreen(synced, Config, floatingBarHwnd: barHwnd);
+                break;
+            case "masterleft":
                 LayoutEngine.TileMasterLeftSlavesRight(synced, Config, floatingBarHwnd: barHwnd);
                 break;
-            case "Cascade":
+            case "cascade":
                 LayoutEngine.CascadeStack(synced, Config, floatingBarHwnd: barHwnd);
+                break;
+            case "avoidregion":
+                if (Config.HasAvoidRegion)
+                {
+                    var avoid = new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight);
+                    LayoutEngine.TileAvoidingRegion(synced, Config, avoid, floatingBarHwnd: barHwnd);
+                }
+                else
+                {
+                    LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd);
+                }
                 break;
             default:
                 LayoutEngine.BringAllToFront(synced, barHwnd);
@@ -1365,6 +1384,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
     public void OpenSettingsDialog()
     {
         Interlocked.Increment(ref _suppressConfigEventDepth);
+        if (_hotkeyManager != null) _hotkeyManager.IsSuspended = true;
         bool saved;
         try
         {
@@ -1373,11 +1393,19 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
         }
         finally
         {
+            if (_hotkeyManager != null) _hotkeyManager.IsSuspended = false;
             Interlocked.Decrement(ref _suppressConfigEventDepth);
         }
 
         if (saved)
         {
+            Config.SaveToDisk();
+            _hotkeyManager?.UpdateBindings(
+                Config.HotkeyStartPause,
+                Config.HotkeyStopSync,
+                Config.HotkeyToggleBar,
+                Config.HotkeyShowWindows);
+            _floatingBar?.RefreshHotkeyTooltips();
             _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
             WriteEvent("stateChanged", "floatingBarSettingsSaved");
         }
@@ -1396,6 +1424,69 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
         LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: FloatingBarHwnd);
         _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
         WriteEvent("stateChanged", "floatingBarLayoutUniform");
+    }
+
+    public void ApplyFullScreenTile()
+    {
+        var synced = GetOrderedSyncedProfiles();
+        LayoutEngine.TileFullScreen(synced, Config, floatingBarHwnd: FloatingBarHwnd);
+        _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
+        WriteEvent("stateChanged", "floatingBarLayoutFullScreen");
+    }
+
+    public void ApplyAvoidRegionTile()
+    {
+        if (!Config.HasAvoidRegion)
+        {
+            SelectAvoidRegionAndTile();
+            return;
+        }
+        var synced = GetOrderedSyncedProfiles();
+        var avoid = new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight);
+        LayoutEngine.TileAvoidingRegion(synced, Config, avoid, floatingBarHwnd: FloatingBarHwnd);
+        _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
+        WriteEvent("stateChanged", "floatingBarLayoutAvoidRegion");
+    }
+
+    public void SelectAvoidRegionAndTile()
+    {
+        bool barWasVisible = _floatingBar?.IsVisible == true;
+        if (barWasVisible) _floatingBar?.Hide();
+        if (_hotkeyManager != null) _hotkeyManager.IsSuspended = true;
+
+        bool picked = false;
+        System.Drawing.Rectangle chosen = default;
+        try
+        {
+            System.Drawing.Rectangle? existing = Config.HasAvoidRegion
+                ? new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight)
+                : null;
+            var selector = new RegionSelectorWindow(existing);
+            if (selector.ShowDialog() == true)
+            {
+                chosen = selector.SelectedPhysicalRect;
+                picked = true;
+            }
+        }
+        finally
+        {
+            if (_hotkeyManager != null) _hotkeyManager.IsSuspended = false;
+            if (barWasVisible) _floatingBar?.Show();
+        }
+
+        if (picked)
+        {
+            Config.AvoidRegionLeft = chosen.Left;
+            Config.AvoidRegionTop = chosen.Top;
+            Config.AvoidRegionWidth = chosen.Width;
+            Config.AvoidRegionHeight = chosen.Height;
+            Config.SaveToDisk();
+            _floatingBar?.RefreshAvoidRegionTooltip();
+            var synced = GetOrderedSyncedProfiles();
+            LayoutEngine.TileAvoidingRegion(synced, Config, chosen, floatingBarHwnd: FloatingBarHwnd);
+            _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
+            WriteEvent("stateChanged", "floatingBarLayoutAvoidRegion");
+        }
     }
 
     public void ApplyCascadeStack()

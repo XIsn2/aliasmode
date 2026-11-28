@@ -101,7 +101,7 @@ function renderProfileCard(store: ProfileStore, id: string): Response {
   if (!p) return new Response("unknown profile", { status: 404, headers: { "content-type": "text/plain" } });
   const engine = typeof p === "object" && "engine" in p && p.engine === "firefox" ? "firefox" : "chromium";
   // Named as in the dashboard.
-  const browser = engine === "firefox" ? "mlio Firefox" : p.chromiumRuntime ? "mlio Chromium" : "CloakBrowser";
+  const browser = engine === "firefox" ? "MlioNix Firefox" : p.chromiumRuntime ? "MlioNix Chromium" : "CloakBrowser";
   const capabilities = engine === "firefox"
     ? "Native Firefox profile · Playwright, MCP, and Firefox add-ons"
     : "CDP, PDF, and Chrome extensions";
@@ -429,8 +429,11 @@ export function serveDashboard(opts: DashboardServerOptions) {
       });
     },
   });
+  if (server.port) {
+    sync.setApiBaseUrl(`http://${hostname}:${server.port}`);
+  }
   void agentHub?.cleanupTemporaryProfiles();
-  log(`dashboard + API on http://${hostname}:${server.port}  (UI at /, mlio Local API under /api; AdsPower-compatible)`);
+  log(`dashboard + API on http://${hostname}:${server.port}  (UI at /, MlioNix Local API under /api; AdsPower-compatible)`);
   const originalStop = server.stop.bind(server);
   return Object.assign(server, {
     stop: (closeActiveConnections?: boolean): Promise<void> =>

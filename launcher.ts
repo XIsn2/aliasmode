@@ -969,6 +969,12 @@ export class Launcher {
   private skipDefaultWindowLabel: boolean;
   private watchWindowFitFn?: typeof watchWindowFit;
   private windowFits = new Map<string, { stop(): void }>();
+  private windowFitPaused = false;
+
+  /** Temporarily pause/resume automatic fingerprint window shrinking (used by synchronizer full-screen / avoid-region layouts). */
+  setWindowFitPaused(paused: boolean): void {
+    this.windowFitPaused = paused;
+  }
   private applyTaskbarIconFn?: TaskbarIconApplier;
   private watchWindowBoundsFn?: typeof watchBrowserWindowBounds;
   private windowBoundsWatchers = new Map<string, { stop(): void }>();
@@ -1697,6 +1703,7 @@ export class Launcher {
     this.windowFits.get(profileId)?.stop();
     const fit = this.watchWindowFitFn!(ws, claimedScreenArea(this.pageScreen(profile), sample), {
       scale: this.deviceScale(profile),
+      shouldSkip: () => this.windowFitPaused,
       log: (msg) => this.log(`${profileId}: ${msg}`),
       onClose: () => { if (this.windowFits.get(profileId) === fit) this.windowFits.delete(profileId); },
     });

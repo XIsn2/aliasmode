@@ -124,7 +124,7 @@ test("a damaged saved prompt state starts fresh", () => {
 
 test("Local mode explains the Cloud account with the bonus and links to the website", () => {
   const html = panel({ mode: "local", state: null, balanceCents: null });
-  expect(html).toContain("Support needs an mlio Cloud account");
+  expect(html).toContain("Support needs an MlioNix Cloud account");
   expect(html).toContain("Sign in to get +$7.50 bonus credits on $25 and your badge.");
   expect(html).toContain(`href="${SUPPORTERS_URL}"`);
   expect(html).not.toContain("support-amounts");
@@ -142,7 +142,7 @@ test("tier cards show perks, the 30-day rule and bonus examples in dollars, neve
 
 test("an older Cloud keeps the website link", () => {
   const html = panel({ source: "settings", state: { available: false }, balanceCents: 2000 });
-  expect(html).toContain("Support in the app is not available on your mlio Cloud yet.");
+  expect(html).toContain("Support in the app is not available on your MlioNix Cloud yet.");
   expect(html).toContain(`href="${SUPPORTERS_URL}"`);
 });
 
@@ -164,7 +164,7 @@ test("a member pays once by card or crypto, never from the balance", () => {
   expect(html).toContain("Only the workspace owner can set up quarterly support.");
   expect(html).toContain("Support with $25<");
   expect(html).toContain("· +$7.50 bonus credits");
-  expect(html).toContain("One-time payment. mlio stays free for everyone.");
+  expect(html).toContain("One-time payment. MlioNix stays free for everyone.");
 });
 
 test("the owner can pay from the balance, which earns no bonus", () => {
@@ -195,7 +195,7 @@ test("a supporter sees the tier with its end date, quarterly status and, from Sp
 test("the prompt card leads with the bonus and the badge shows the tier", () => {
   expect(render(<SupporterBadge tier="partner" />)).toContain("tier-partner");
   const card = render(<SupportPromptCard bonusCents={750} onSupport={() => {}} onSnooze={() => {}} />);
-  expect(card).toContain("Support mlio and get +$7.50 bonus credits");
+  expect(card).toContain("Support MlioNix and get +$7.50 bonus credits");
   expect(card).toContain("Not now");
 });
 

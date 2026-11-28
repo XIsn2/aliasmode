@@ -1,6 +1,7 @@
 use crate::sidecar::SidecarSupervisor;
 use reqwest::{redirect::Policy, Client};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -9,9 +10,18 @@ use std::time::Duration;
 use tauri::{AppHandle, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+const TRAY_PREF_FILE: &str = "tray-close-pref.json";
+
 #[derive(Default)]
-struct CloseState {
+pub(crate) struct CloseState {
     in_progress: AtomicBool,
+    tray_prompt_open: AtomicBool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrayClosePref {
+    suppress_close_to_tray_prompt: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -22,6 +32,128 @@ struct Roster {
 #[derive(Debug, Deserialize)]
 struct RosterProfile {
     running: bool,
+}
+
+fn tray_pref_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(TRAY_PREF_FILE)
+}
+
+pub(crate) fn is_close_to_tray_prompt_suppressed(data_dir: &Path) -> bool {
+    std::fs::read_to_string(tray_pref_path(data_dir))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<TrayClosePref>(&raw).ok())
+        .map(|pref| pref.suppress_close_to_tray_prompt)
+        .unwrap_or(false)
+}
+
+pub(crate) fn save_close_to_tray_prompt_suppressed(data_dir: &Path, suppressed: bool) {
+    let pref = TrayClosePref {
+        suppress_close_to_tray_prompt: suppressed,
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&pref) {
+        let _ = std::fs::create_dir_all(data_dir);
+        let _ = std::fs::write(tray_pref_path(data_dir), json);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrayPromptOutcome {
+    confirmed: bool,
+    dont_remind: bool,
+}
+
+#[cfg(windows)]
+fn show_minimize_to_tray_dialog(window: &WebviewWindow) -> TrayPromptOutcome {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Controls::{
+        TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOG_BUTTON,
+        TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW, TDF_USE_COMMAND_LINKS,
+        TD_INFORMATION_ICON,
+    };
+
+    const BTN_CONFIRM: i32 = 101;
+    const BTN_CANCEL: i32 = 102;
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    let hwnd_owner = window
+        .hwnd()
+        .ok()
+        .map(|h| HWND(h.0 as *mut _))
+        .unwrap_or(HWND(std::ptr::null_mut()));
+
+    let title = to_wide("MlioNix");
+    let content = to_wide("关闭后程序不会退出，而是最小化到系统托盘区，可以快速唤醒~");
+    let confirm_text = to_wide("确定");
+    let cancel_text = to_wide("取消");
+    let verify_text = to_wide("不再提醒");
+
+    let buttons = [
+        TASKDIALOG_BUTTON {
+            nButtonID: BTN_CONFIRM,
+            pszButtonText: PCWSTR(confirm_text.as_ptr()),
+        },
+        TASKDIALOG_BUTTON {
+            nButtonID: BTN_CANCEL,
+            pszButtonText: PCWSTR(cancel_text.as_ptr()),
+        },
+    ];
+
+    let mut config = TASKDIALOGCONFIG::default();
+    config.cbSize = std::mem::size_of::<TASKDIALOGCONFIG>() as u32;
+    config.hwndParent = hwnd_owner;
+    config.dwFlags =
+        TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    config.pszWindowTitle = PCWSTR(title.as_ptr());
+    config.Anonymous1 = TASKDIALOGCONFIG_0 {
+        pszMainIcon: TD_INFORMATION_ICON,
+    };
+    config.pszContent = PCWSTR(content.as_ptr());
+    config.cButtons = buttons.len() as u32;
+    config.pButtons = buttons.as_ptr();
+    config.nDefaultButton = BTN_CONFIRM;
+    config.pszVerificationText = PCWSTR(verify_text.as_ptr());
+
+    let mut pressed_button: i32 = 0;
+    let mut verification_checked = windows::core::BOOL(0);
+
+    let hr = unsafe {
+        TaskDialogIndirect(
+            &config,
+            Some(&mut pressed_button),
+            None,
+            Some(&mut verification_checked),
+        )
+    };
+
+    if hr.is_ok() {
+        TrayPromptOutcome {
+            confirmed: pressed_button == BTN_CONFIRM,
+            dont_remind: verification_checked.as_bool(),
+        }
+    } else {
+        // Safe fallback if TaskDialogIndirect fails for any unexpected OS reason: minimize directly
+        TrayPromptOutcome {
+            confirmed: true,
+            dont_remind: false,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn show_minimize_to_tray_dialog(_window: &WebviewWindow) -> TrayPromptOutcome {
+    TrayPromptOutcome {
+        confirmed: true,
+        dont_remind: false,
+    }
 }
 
 async fn active_browser_count(origin: &str) -> Result<usize, String> {
@@ -71,8 +203,8 @@ pub(crate) fn exit_after_cleanup_failure(
     exit_after_cleanup_failure_message(
         app,
         sidecar,
-        "mlio shutdown failed",
-        format!("mlio could not confirm safe browser cleanup. {error}"),
+        "MlioNix 退出失败",
+        format!("MlioNix 无法确认浏览器已安全关闭。{error}"),
     );
 }
 
@@ -84,9 +216,9 @@ pub(crate) fn exit_after_update_cleanup_failure(
     exit_after_cleanup_failure_message(
         app,
         sidecar,
-        "mlio update not installed",
+        "MlioNix 更新未安装",
         format!(
-            "mlio could not confirm safe browser cleanup, so the update was not installed. The current version remains installed. {error}"
+            "MlioNix 无法确认浏览器已安全关闭，因此未安装本次更新。当前版本保持不变。{error}"
         ),
     );
 }
@@ -142,15 +274,13 @@ fn ask_to_close(
 ) {
     let message = match active {
         Ok(count) => format!(
-            "{count} browser session{} active. mlio will save session state and close the browser{} before exiting.",
-            if count == 1 { " is" } else { "s are" },
-            if count == 1 { "" } else { "s" },
+            "当前有 {count} 个浏览器环境正在运行。MlioNix 将在退出前保存会话状态并关闭浏览器。"
         ),
-        Err(_) => "Browser activity could not be confirmed. mlio will save session state and close any active browsers before exiting.".to_owned(),
+        Err(_) => "无法确认浏览器运行状态。MlioNix 将在退出前保存会话状态并关闭所有正在运行的浏览器。".to_owned(),
     };
     app.dialog()
         .message(message)
-        .title("Close mlio?")
+        .title("关闭 MlioNix？")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::YesNo)
         .show(move |confirmed| {
@@ -162,39 +292,71 @@ fn ask_to_close(
         });
 }
 
-pub fn install_close_handler(
+/// Triggered ONLY by explicit "退出 MlioNix" from the system tray menu.
+pub(crate) fn request_real_exit(
     app: AppHandle,
     window: WebviewWindow,
     sidecar: SidecarSupervisor,
     origin: String,
+    state: Arc<CloseState>,
 ) {
-    let state = Arc::new(CloseState::default());
-    window.clone().on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            api.prevent_close();
-            if state.in_progress.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            let app = app.clone();
-            let window = window.clone();
-            let sidecar = sidecar.clone();
-            let state = state.clone();
-            let origin = origin.clone();
-            tauri::async_runtime::spawn(async move {
-                let active = active_browser_count(&origin).await;
-                if matches!(active, Ok(0)) {
-                    finish_after_cleanup(app, window, sidecar, CleanupAction::Exit);
-                } else {
-                    ask_to_close(app, window, sidecar, state, active);
-                }
-            });
+    if state.in_progress.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let active = active_browser_count(&origin).await;
+        if matches!(active, Ok(0)) {
+            finish_after_cleanup(app, window, sidecar, CleanupAction::Exit);
+        } else {
+            ask_to_close(app, window, sidecar, state, active);
         }
     });
 }
 
+pub(crate) fn install_close_handler(
+    window: WebviewWindow,
+    data_dir: PathBuf,
+) -> Arc<CloseState> {
+    let state = Arc::new(CloseState::default());
+    let handler_state = Arc::clone(&state);
+    let handler_window = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            if handler_state.in_progress.load(Ordering::Acquire) {
+                return;
+            }
+            if is_close_to_tray_prompt_suppressed(&data_dir) {
+                let _ = handler_window.hide();
+                return;
+            }
+            if handler_state.tray_prompt_open.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let win = handler_window.clone();
+            let dir = data_dir.clone();
+            let st = Arc::clone(&handler_state);
+            std::thread::spawn(move || {
+                let outcome = show_minimize_to_tray_dialog(&win);
+                st.tray_prompt_open.store(false, Ordering::Release);
+                if outcome.confirmed {
+                    if outcome.dont_remind {
+                        save_close_to_tray_prompt_suppressed(&dir, true);
+                    }
+                    let _ = win.hide();
+                }
+            });
+        }
+    });
+    state
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Roster, RosterProfile};
+    use super::{
+        is_close_to_tray_prompt_suppressed, save_close_to_tray_prompt_suppressed, Roster,
+        RosterProfile,
+    };
 
     #[test]
     fn counts_only_active_roster_entries() {
@@ -213,5 +375,15 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn persists_close_to_tray_suppression_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!is_close_to_tray_prompt_suppressed(tmp.path()));
+        save_close_to_tray_prompt_suppressed(tmp.path(), true);
+        assert!(is_close_to_tray_prompt_suppressed(tmp.path()));
+        save_close_to_tray_prompt_suppressed(tmp.path(), false);
+        assert!(!is_close_to_tray_prompt_suppressed(tmp.path()));
     }
 }

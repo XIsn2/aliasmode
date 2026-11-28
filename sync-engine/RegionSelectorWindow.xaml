@@ -1,0 +1,49 @@
+<Window x:Class="AliasModeSync.RegionSelectorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="框选避让区域"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
+        Cursor="Cross"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        KeyDown="Window_KeyDown"
+        MouseLeftButtonDown="Window_MouseLeftButtonDown"
+        MouseMove="Window_MouseMove"
+        MouseLeftButtonUp="Window_MouseLeftButtonUp"
+        MouseRightButtonUp="Window_MouseRightButtonUp">
+    <Grid x:Name="RootGrid" Background="Transparent">
+        <!-- Dimmed veil with transparent cutout hole for the dragged selection -->
+        <Path x:Name="DimVeil" Fill="#660F172A" IsHitTestVisible="False"/>
+
+        <!-- Canvas for ghost previous region, live selection border, and HUD badges -->
+        <Canvas x:Name="OverlayCanvas" IsHitTestVisible="False">
+            <!-- Ghost outline of previously saved region -->
+            <Border x:Name="PrevRegionBox"
+                    BorderBrush="#99386BFF" BorderThickness="1.5"
+                    Background="#14386BFF" Visibility="Collapsed"/>
+
+            <!-- Live dragged selection border -->
+            <Border x:Name="SelectionBorder"
+                    BorderBrush="#386BFF" BorderThickness="2"
+                    Background="Transparent" Visibility="Collapsed"/>
+
+            <!-- Live size badge -->
+            <Border x:Name="SizeBadge" Background="#E6181C24" CornerRadius="6" Padding="8,4" Visibility="Collapsed">
+                <TextBlock x:Name="TxtSizeBadge" Foreground="#FFFFFF" FontSize="12" FontWeight="SemiBold"/>
+            </Border>
+        </Canvas>
+
+        <!-- Top-center floating instruction pill -->
+        <Border VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,24,0,0"
+                Background="#E6181C24" BorderBrush="#40FFFFFF" BorderThickness="1"
+                CornerRadius="10" Padding="16,9" IsHitTestVisible="False">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="✂  " FontSize="14" Foreground="#60A5FA" VerticalAlignment="Center"/>
+                <TextBlock Text="按住鼠标左键拖动框选需要避开的区域 · 松开后自动保存并排列窗口 · 右键或 ESC 取消"
+                           FontSize="13" Foreground="#F3F4F6" VerticalAlignment="Center"/>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

@@ -14,10 +14,6 @@ namespace AliasModeSync;
 
 public partial class MainWindow : Window, ISyncBarHost
 {
-    private const int HOTKEY_START_PAUSE = 9101; // Ctrl + Alt + S (MoreLogin: 开始/暂停同步)
-    private const int HOTKEY_HIDE_BAR = 9102;    // Ctrl + Alt + H (MoreLogin: 隐藏/显示控制栏)
-    private const int HOTKEY_SHOW_WINS = 9103;   // Ctrl + Alt + V (MoreLogin: 显示窗口)
-
     private readonly AliasModeClient _api = new();
     private readonly WindowTracker _tracker = new();
     private readonly CdpController _cdp = new();
@@ -26,8 +22,9 @@ public partial class MainWindow : Window, ISyncBarHost
     private readonly ICollectionView _profilesView;
     private readonly DispatcherTimer _scanTimer;
 
-    private HwndSource? _hwndSource;
+    private GlobalHotkeyManager? _hotkeyManager;
     private FloatingBarWindow? _floatingBar;
+    private MasterBadgeWindow? _masterBadge;
     private BatchInputDialog? _batchInputDialog;
     private ProfileItem? _lastShiftAnchor;
     private int _scanBusy;
@@ -59,6 +56,7 @@ public partial class MainWindow : Window, ISyncBarHost
             _cdp,
             SetNotice);
         _syncService.StateChanged += OnSyncStateChanged;
+        _syncService.GlobalLeftClickObserved += pt => _floatingBar?.NotifyGlobalLeftClick(pt);
 
         _scanTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
         _scanTimer.Tick += async (_, _) => await RefreshLiveWindowsAsync();
@@ -70,6 +68,7 @@ public partial class MainWindow : Window, ISyncBarHost
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         RegisterGlobalHotkeys();
+        UpdateHotkeyHints();
         await ReloadProfilesFromAliasModeAsync();
         _scanTimer.Start();
     }
@@ -77,8 +76,10 @@ public partial class MainWindow : Window, ISyncBarHost
     private void MainWindow_Closing(object? sender, CancelEventArgs e)
     {
         Config.SaveToDisk();
+        _ = _api.SetWindowFitPausedAsync(false);
         _scanTimer.Stop();
         UnregisterGlobalHotkeys();
+        _masterBadge?.Close();
         _batchInputDialog?.Close();
         _floatingBar?.Close();
         _syncService.Dispose();
@@ -87,54 +88,63 @@ public partial class MainWindow : Window, ISyncBarHost
 
     private void RegisterGlobalHotkeys()
     {
-        IntPtr hwnd = new WindowInteropHelper(this).Handle;
-        _hwndSource = HwndSource.FromHwnd(hwnd);
-        _hwndSource?.AddHook(WndProc);
-
-        uint mods = Win32.MOD_CONTROL | Win32.MOD_ALT | Win32.MOD_NOREPEAT;
-        Win32.RegisterHotKey(hwnd, HOTKEY_START_PAUSE, mods, 0x53); // S
-        Win32.RegisterHotKey(hwnd, HOTKEY_HIDE_BAR, mods, 0x48);    // H
-        Win32.RegisterHotKey(hwnd, HOTKEY_SHOW_WINS, mods, 0x56);   // V
+        _hotkeyManager ??= new GlobalHotkeyManager(Dispatcher, OnGlobalHotkeyTriggered);
+        _hotkeyManager.UpdateBindings(
+            Config.HotkeyStartPause,
+            Config.HotkeyStopSync,
+            Config.HotkeyToggleBar,
+            Config.HotkeyShowWindows);
     }
 
     private void UnregisterGlobalHotkeys()
     {
-        IntPtr hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd != IntPtr.Zero)
-        {
-            Win32.UnregisterHotKey(hwnd, HOTKEY_START_PAUSE);
-            Win32.UnregisterHotKey(hwnd, HOTKEY_HIDE_BAR);
-            Win32.UnregisterHotKey(hwnd, HOTKEY_SHOW_WINS);
-        }
+        _hotkeyManager?.Dispose();
+        _hotkeyManager = null;
     }
 
-    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    private void OnGlobalHotkeyTriggered(SyncHotkeyAction action)
     {
-        if (msg == Win32.WM_HOTKEY)
+        switch (action)
         {
-            int id = wParam.ToInt32();
-            if (id == HOTKEY_START_PAUSE)
-            {
-                if (_syncService.IsSyncing) PauseOrResumeSync();
-                else StartSyncAndEnterFloatingMode();
-                handled = true;
-            }
-            else if (id == HOTKEY_HIDE_BAR)
-            {
+            case SyncHotkeyAction.StartPause:
+                if (_syncService.IsSyncing)
+                {
+                    PauseOrResumeSync();
+                }
+                else
+                {
+                    StartSyncAndEnterFloatingMode();
+                }
+                break;
+
+            case SyncHotkeyAction.StopSync:
+                if (_syncService.IsSyncing)
+                {
+                    StopSyncAndReturnToSelector();
+                    SetNotice("已通过快捷键停止同步");
+                }
+                break;
+
+            case SyncHotkeyAction.ToggleBar:
                 if (_syncService.IsSyncing && _floatingBar != null)
                 {
                     if (_floatingBar.IsVisible) _floatingBar.Hide();
                     else _floatingBar.Show();
                 }
-                handled = true;
-            }
-            else if (id == HOTKEY_SHOW_WINS)
-            {
+                break;
+
+            case SyncHotkeyAction.ShowWindows:
                 BringSyncedWindowsToFront();
-                handled = true;
-            }
+                break;
         }
-        return IntPtr.Zero;
+    }
+
+    private void UpdateHotkeyHints()
+    {
+        string sp = string.IsNullOrWhiteSpace(Config.HotkeyStartPause) ? "未设置" : Config.HotkeyStartPause.Replace(" ", "");
+        string st = string.IsNullOrWhiteSpace(Config.HotkeyStopSync) ? "未设置" : Config.HotkeyStopSync.Replace(" ", "");
+        TxtFooterNotice.Text = $"{sp} 启停 ｜ {st} 停止";
+        _floatingBar?.RefreshHotkeyTooltips();
     }
 
     private bool FilterProfile(object obj)
@@ -158,8 +168,8 @@ public partial class MainWindow : Window, ISyncBarHost
         {
             BadgeApiStatus.Background = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#FEF3C7"));
             TxtApiStatus.Foreground = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#D97706"));
-            TxtApiStatus.Text = "● 未连接 mlio";
-            SetNotice($"请先启动本地 mlio 客户端 ({_api.BaseUrl})");
+            TxtApiStatus.Text = "● 未连接 MlioNix";
+            SetNotice($"请先启动本地 MlioNix 客户端 ({_api.BaseUrl})");
             await RefreshLiveWindowsAsync();
             return;
         }
@@ -387,7 +397,7 @@ public partial class MainWindow : Window, ISyncBarHost
         if (master == null || synced.Count == 0)
         {
             System.Windows.MessageBox.Show("尚未检测到运行中的浏览器环境！\n请先启动至少 2 个环境后再点击「开始同步」。",
-                "mlio 同步器", MessageBoxButton.OK, MessageBoxImage.Information);
+                "MlioNix 同步器", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -403,11 +413,13 @@ public partial class MainWindow : Window, ISyncBarHost
             _floatingBar.Closed += (_, _) => _floatingBar = null;
         }
         _floatingBar.Show();
+        _floatingBar.ResetToExpandedState();
+        _floatingBar.RefreshLayoutSelection();
 
         IntPtr barHwnd = new WindowInteropHelper(_floatingBar).Handle;
         if (ChkAutoTileOnStart.IsChecked == true && synced.Count >= 2)
         {
-            LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd);
+            ApplyPersistedLayoutMode(synced, barHwnd);
         }
         else
         {
@@ -421,7 +433,68 @@ public partial class MainWindow : Window, ISyncBarHost
         _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
         _floatingBar.RefreshStatus(synced.Count, _syncService.IsPaused);
 
+        if (_masterBadge == null)
+        {
+            _masterBadge = new MasterBadgeWindow(GetMasterProfile);
+            _masterBadge.Closed += (_, _) => _masterBadge = null;
+        }
+        _masterBadge.StartTracking();
+
         Hide();
+    }
+
+    private void ApplyPersistedLayoutMode(IReadOnlyList<ProfileItem> synced, IntPtr barHwnd)
+    {
+        string mode = (Config.AutoTileOnStart ?? "Uniform").Trim();
+        switch (mode.ToLowerInvariant())
+        {
+            case "fullscreen":
+                _ = _api.SetWindowFitPausedAsync(true);
+                LayoutEngine.TileFullScreen(synced, Config, floatingBarHwnd: barHwnd);
+                break;
+
+            case "cascade":
+                _ = _api.SetWindowFitPausedAsync(false);
+                LayoutEngine.CascadeStack(synced, Config, floatingBarHwnd: barHwnd);
+                break;
+
+            case "masterleft":
+                _ = _api.SetWindowFitPausedAsync(false);
+                LayoutEngine.TileMasterLeftSlavesRight(synced, Config, floatingBarHwnd: barHwnd);
+                break;
+
+            case "custom":
+                _ = _api.SetWindowFitPausedAsync(true);
+                LayoutEngine.TileUniform(
+                    synced,
+                    Config,
+                    Config.CustomLayoutRows,
+                    Config.CustomLayoutCols,
+                    Config.CustomLayoutGapPx,
+                    Config.CustomLayoutStartX,
+                    Config.CustomLayoutStartY,
+                    barHwnd);
+                break;
+
+            case "avoidregion":
+                if (Config.HasAvoidRegion)
+                {
+                    _ = _api.SetWindowFitPausedAsync(true);
+                    var avoid = new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight);
+                    LayoutEngine.TileAvoidingRegion(synced, Config, avoid, floatingBarHwnd: barHwnd);
+                }
+                else
+                {
+                    _ = _api.SetWindowFitPausedAsync(false);
+                    LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd);
+                }
+                break;
+
+            default:
+                _ = _api.SetWindowFitPausedAsync(false);
+                LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd);
+                break;
+        }
     }
 
     public void PauseOrResumeSync()
@@ -435,6 +508,8 @@ public partial class MainWindow : Window, ISyncBarHost
     public void StopSyncAndReturnToSelector()
     {
         _syncService.StopSync();
+        _ = _api.SetWindowFitPausedAsync(false);
+        _masterBadge?.StopTracking();
         _batchInputDialog?.Hide();
         _floatingBar?.Hide();
         Show();
@@ -456,30 +531,156 @@ public partial class MainWindow : Window, ISyncBarHost
 
     private IEnumerable<(int Port, IntPtr Hwnd)> SyncedPortHwnds => GetOrderedSyncedProfiles().Select(p => (p.DebugPort, p.Hwnd));
 
-    public void ApplyUniformTile() { LayoutEngine.TileUniform(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd); _cdp.InvalidateAllMetrics(SyncedPortHwnds); }
-    public void ApplyCascadeStack() { LayoutEngine.CascadeStack(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd); _cdp.InvalidateAllMetrics(SyncedPortHwnds); }
-    public void ApplyMasterLeftTile() { LayoutEngine.TileMasterLeftSlavesRight(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd); _cdp.InvalidateAllMetrics(SyncedPortHwnds); }
-    public void ApplyUnifyWindowSize() { LayoutEngine.UnifySizeToMaster(GetOrderedSyncedProfiles(), floatingBarHwnd: FloatingBarHwnd); _cdp.InvalidateAllMetrics(SyncedPortHwnds); }
-    public void BringSyncedWindowsToFront() => LayoutEngine.BringAllToFront(GetOrderedSyncedProfiles(), FloatingBarHwnd);
+    private void SaveSelectedLayoutMode(string mode)
+    {
+        Config.AutoTileOnStart = mode;
+        Config.SaveToDisk();
+        _floatingBar?.RefreshLayoutSelection();
+    }
+
+    public void ApplyUniformTile()
+    {
+        SaveSelectedLayoutMode("Uniform");
+        _ = _api.SetWindowFitPausedAsync(false);
+        LayoutEngine.TileUniform(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd);
+        _cdp.InvalidateAllMetrics(SyncedPortHwnds);
+        _masterBadge?.UpdatePosition();
+    }
+
+    public void ApplyFullScreenTile()
+    {
+        SaveSelectedLayoutMode("FullScreen");
+        _ = _api.SetWindowFitPausedAsync(true);
+        LayoutEngine.TileFullScreen(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd);
+        _cdp.InvalidateAllMetrics(SyncedPortHwnds);
+        _masterBadge?.UpdatePosition();
+    }
+
+    public void ApplyAvoidRegionTile()
+    {
+        if (!Config.HasAvoidRegion)
+        {
+            SelectAvoidRegionAndTile();
+            return;
+        }
+        SaveSelectedLayoutMode("AvoidRegion");
+        _ = _api.SetWindowFitPausedAsync(true);
+        var avoid = new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight);
+        LayoutEngine.TileAvoidingRegion(GetOrderedSyncedProfiles(), Config, avoid, floatingBarHwnd: FloatingBarHwnd);
+        _cdp.InvalidateAllMetrics(SyncedPortHwnds);
+        _masterBadge?.UpdatePosition();
+    }
+
+    public void SelectAvoidRegionAndTile()
+    {
+        bool barWasVisible = _floatingBar?.IsVisible == true;
+        if (barWasVisible) _floatingBar?.Hide();
+        _masterBadge?.StopTracking();
+        if (_hotkeyManager != null) _hotkeyManager.IsSuspended = true;
+
+        bool picked = false;
+        System.Drawing.Rectangle chosen = default;
+        try
+        {
+            System.Drawing.Rectangle? existing = Config.HasAvoidRegion
+                ? new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight)
+                : null;
+            var selector = new RegionSelectorWindow(existing);
+            if (selector.ShowDialog() == true)
+            {
+                chosen = selector.SelectedPhysicalRect;
+                picked = true;
+            }
+        }
+        finally
+        {
+            if (_hotkeyManager != null) _hotkeyManager.IsSuspended = false;
+            if (barWasVisible) _floatingBar?.Show();
+            if (_syncService.IsSyncing) _masterBadge?.StartTracking();
+        }
+
+        if (picked)
+        {
+            Config.AvoidRegionLeft = chosen.Left;
+            Config.AvoidRegionTop = chosen.Top;
+            Config.AvoidRegionWidth = chosen.Width;
+            Config.AvoidRegionHeight = chosen.Height;
+            SaveSelectedLayoutMode("AvoidRegion");
+            _floatingBar?.RefreshAvoidRegionTooltip();
+            _ = _api.SetWindowFitPausedAsync(true);
+            LayoutEngine.TileAvoidingRegion(GetOrderedSyncedProfiles(), Config, chosen, floatingBarHwnd: FloatingBarHwnd);
+            _cdp.InvalidateAllMetrics(SyncedPortHwnds);
+            _masterBadge?.UpdatePosition();
+        }
+    }
+
+    public void ApplyCascadeStack()
+    {
+        SaveSelectedLayoutMode("Cascade");
+        _ = _api.SetWindowFitPausedAsync(false);
+        LayoutEngine.CascadeStack(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd);
+        _cdp.InvalidateAllMetrics(SyncedPortHwnds);
+        _masterBadge?.UpdatePosition();
+    }
+
+    public void ApplyMasterLeftTile()
+    {
+        SaveSelectedLayoutMode("MasterLeft");
+        _ = _api.SetWindowFitPausedAsync(false);
+        LayoutEngine.TileMasterLeftSlavesRight(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd);
+        _cdp.InvalidateAllMetrics(SyncedPortHwnds);
+        _masterBadge?.UpdatePosition();
+    }
+
+    public void ApplyUnifyWindowSize()
+    {
+        LayoutEngine.UnifySizeToMaster(GetOrderedSyncedProfiles(), floatingBarHwnd: FloatingBarHwnd);
+        _cdp.InvalidateAllMetrics(SyncedPortHwnds);
+        _masterBadge?.UpdatePosition();
+    }
+
+    public void BringSyncedWindowsToFront()
+    {
+        LayoutEngine.BringAllToFront(GetOrderedSyncedProfiles(), FloatingBarHwnd);
+        _masterBadge?.UpdatePosition();
+    }
 
     public void OpenCustomLayoutDialog()
     {
         var dlg = new CustomLayoutDialog();
         if (dlg.ShowDialog() == true)
         {
+            Config.CustomLayoutRows = dlg.Rows;
+            Config.CustomLayoutCols = dlg.Cols;
+            Config.CustomLayoutGapPx = dlg.GapPx;
+            Config.CustomLayoutStartX = dlg.StartX;
+            Config.CustomLayoutStartY = dlg.StartY;
+            SaveSelectedLayoutMode("Custom");
+            _ = _api.SetWindowFitPausedAsync(true);
             LayoutEngine.TileUniform(GetOrderedSyncedProfiles(), Config, dlg.Rows, dlg.Cols, dlg.GapPx, dlg.StartX, dlg.StartY, FloatingBarHwnd);
             _cdp.InvalidateAllMetrics(SyncedPortHwnds);
+            _masterBadge?.UpdatePosition();
         }
     }
 
     public void OpenSettingsDialog()
     {
-        var dlg = new SettingsDialog(Config);
-        if (dlg.ShowDialog() == true)
+        if (_hotkeyManager != null) _hotkeyManager.IsSuspended = true;
+        try
         {
-            Config.SaveToDisk();
-            _profilesView.Refresh();
-            UpdateCountsAndEmptyState();
+            var dlg = new SettingsDialog(Config);
+            if (dlg.ShowDialog() == true)
+            {
+                Config.SaveToDisk();
+                RegisterGlobalHotkeys();
+                UpdateHotkeyHints();
+                _profilesView.Refresh();
+                UpdateCountsAndEmptyState();
+            }
+        }
+        finally
+        {
+            if (_hotkeyManager != null) _hotkeyManager.IsSuspended = false;
         }
     }
 
@@ -549,7 +750,22 @@ public partial class MainWindow : Window, ISyncBarHost
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.LeftButton == MouseButtonState.Pressed) DragMove();
+        if (e.ChangedButton != MouseButton.Left || e.ButtonState != MouseButtonState.Pressed)
+            return;
+        if (IsDescendantOfButton(e.OriginalSource as DependencyObject))
+            return;
+        try { DragMove(); } catch { }
+    }
+
+    private static bool IsDescendantOfButton(DependencyObject? dep)
+    {
+        while (dep != null)
+        {
+            if (dep is System.Windows.Controls.Primitives.ButtonBase)
+                return true;
+            dep = VisualTreeHelper.GetParent(dep);
+        }
+        return false;
     }
 
     private async void BtnRefresh_Click(object sender, RoutedEventArgs e) => await ReloadProfilesFromAliasModeAsync();
@@ -713,6 +929,7 @@ public partial class MainWindow : Window, ISyncBarHost
             if (Win32.IsIconic(item.Hwnd)) Win32.ShowWindow(item.Hwnd, Win32.SW_RESTORE);
             Win32.SetForegroundWindow(item.Hwnd);
         }
+        _masterBadge?.UpdatePosition();
         UpdateCountsAndEmptyState();
     }
 

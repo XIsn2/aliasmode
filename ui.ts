@@ -969,6 +969,10 @@ export async function handleUiRequest(
         await sync.openStandaloneWindow(ids);
         return noStoreJson({ ok: true });
       }
+      if (pathname === "/ui/api/sync/window-fit") {
+        launcher.setWindowFitPaused?.(Boolean(body.paused));
+        return noStoreJson({ ok: true, paused: Boolean(body.paused) });
+      }
       return noStoreJson({ ok: false, error: `unknown sync route: ${pathname}` }, 404);
     } catch (error) {
       const status = error instanceof WindowSyncError ? error.status : 500;

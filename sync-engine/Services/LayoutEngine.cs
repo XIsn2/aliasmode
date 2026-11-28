@@ -46,8 +46,42 @@ public static class LayoutEngine
     }
 
     /// <summary>
-    /// Computes the shared maximum physical window size allowed across synced AliasMode profiles
-    /// so AliasMode Sidecar NEVER forcibly shrinks one window differently 1 second after tiling!
+    /// Mirror of MlioNix's window-fit.ts sizeAtScale(): largest DIP window size whose outer
+    /// device-pixel rounding back to DIPs stays within `limitDip`.
+    /// </summary>
+    private static int SizeAtScale(int limitDip, double scale)
+    {
+        int fitted = limitDip;
+        while (fitted > 1 && Math.Ceiling(Math.Ceiling(fitted * scale - 1e-6) / scale - 1e-6) > limitDip)
+            fitted--;
+        return fitted;
+    }
+
+    private static (int PadLeft, int PadTop, int PadRight, int PadBottom) GetDwmFramePadding(IntPtr hwnd, double dpiScale)
+    {
+        if (hwnd != IntPtr.Zero && Win32.IsWindow(hwnd) && !Win32.IsIconic(hwnd) && !Win32.IsZoomed(hwnd) &&
+            Win32.GetWindowRect(hwnd, out var winRect) &&
+            Win32.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out var frameRect, Marshal.SizeOf<Win32.RECT>()) == 0 &&
+            frameRect.Width > 0 && frameRect.Height > 0)
+        {
+            return (
+                Math.Max(0, frameRect.Left - winRect.Left),
+                Math.Max(0, frameRect.Top - winRect.Top),
+                Math.Max(0, winRect.Right - frameRect.Right),
+                Math.Max(0, winRect.Bottom - frameRect.Bottom)
+            );
+        }
+        // Fallback for minimized/maximized windows before restore: standard Windows 10/11 DWM invisible resize border
+        int side = (int)Math.Ceiling(7.0 * dpiScale);
+        return (side, 0, side, side);
+    }
+
+    /// <summary>
+    /// Computes the shared maximum VISIBLE window size allowed across synced MlioNix profiles.
+    /// Explicitly subtracts the invisible Windows DWM resize border (which MoveWindowSeamless adds
+    /// around the visible frame) plus a fractional-DPI rounding margin so the outer Win32 / CDP
+    /// Browser.getWindowBounds size NEVER exceeds the profile's available screen — preventing
+    /// watchWindowFit from shrinking windows ~8 seconds after tiling and opening gaps between them!
     /// </summary>
     private static (int MaxPhysW, int MaxPhysH) GetSafeProfileCapPx(IReadOnlyList<ProfileItem> items)
     {
@@ -56,13 +90,25 @@ public static class LayoutEngine
         foreach (var p in items)
         {
             double dpiScale = p.Hwnd != IntPtr.Zero ? Math.Max(1.0, Win32.GetDpiForWindow(p.Hwnd) / 96.0) : 1.25;
+            var (padL, padT, padR, padB) = GetDwmFramePadding(p.Hwnd, dpiScale);
+            int padW = padL + padR;
+            int padH = padT + padB;
+            // Small safety margin for fractional scaling (125%/150%/175%) outer-rect DIP rounding
+            int safetyPx = (int)Math.Ceiling(3.0 * dpiScale);
+
             if (p.MaxFpWidthPx > 200)
-                capW = Math.Min(capW, (int)Math.Floor(p.MaxFpWidthPx * dpiScale));
+            {
+                int safeDipW = SizeAtScale(p.MaxFpWidthPx, dpiScale);
+                int maxOuterPhysW = (int)Math.Floor(safeDipW * dpiScale);
+                capW = Math.Min(capW, Math.Max(260, maxOuterPhysW - padW - safetyPx));
+            }
             if (p.MaxFpHeightPx > 200)
             {
-                // AliasMode subtracts ~48 DIPs for taskbar from --fingerprint-screen-height (e.g. 864 -> 816 DIPs)
+                // Windows taskbar subtracts ~48 DIPs from --fingerprint-screen-height (e.g. 864 -> 816 DIPs)
                 int availDipH = Math.Max(300, p.MaxFpHeightPx - 48);
-                capH = Math.Min(capH, (int)Math.Floor(availDipH * dpiScale));
+                int safeDipH = SizeAtScale(availDipH, dpiScale);
+                int maxOuterPhysH = (int)Math.Floor(safeDipH * dpiScale);
+                capH = Math.Min(capH, Math.Max(220, maxOuterPhysH - padH - safetyPx));
             }
         }
         return (capW, capH);
@@ -96,6 +142,443 @@ public static class LayoutEngine
 
         PlaceInGrid(ordered, sx, sy, totalW, totalH, rows, cols, gapPx, gapYPx >= 0 ? gapYPx : gapPx);
         BringAllToFront(ordered, floatingBarHwnd);
+    }
+
+    /// <summary>
+    /// 平铺-满屏: Maximally and evenly fills the ENTIRE screen working area from top to bottom
+    /// and left to right (NO fingerprint half-height cap), with zero empty grid cells and 0px gaps.
+    /// </summary>
+    public static void TileFullScreen(
+        IReadOnlyList<ProfileItem> profiles,
+        SyncConfig config,
+        IntPtr floatingBarHwnd = default)
+    {
+        var ordered = OrderForLayout(profiles, config);
+        if (ordered.Count == 0) return;
+
+        var area = GetPrimaryWorkingArea();
+        var rects = ComputeFullScreenRects(area, ordered.Count);
+
+        for (int i = 0; i < ordered.Count && i < rects.Count; i++)
+        {
+            var r = rects[i];
+            MoveWindowSeamless(ordered[i].Hwnd, r.Left, r.Top, r.Width, r.Height);
+        }
+        BringAllToFront(ordered, floatingBarHwnd);
+    }
+
+    internal static List<System.Drawing.Rectangle> ComputeFullScreenRects(System.Drawing.Rectangle area, int count)
+        => ComputeBalancedRectsInArea(area, count, capW: int.MaxValue, capH: int.MaxValue);
+
+    /// <summary>
+    /// 避开自定义区域: Guarantees EVERY SINGLE WINDOW has the EXACT SAME width AND height
+    /// (100% identical area AND 100% identical W:H aspect ratio!), stays 100% outside avoidRectPx,
+    /// and maximizes each window's size to cover as much of the remaining screen as geometrically possible!
+    /// </summary>
+    public static void TileAvoidingRegion(
+        IReadOnlyList<ProfileItem> profiles,
+        SyncConfig config,
+        System.Drawing.Rectangle avoidRectPx,
+        IntPtr floatingBarHwnd = default)
+    {
+        var ordered = OrderForLayout(profiles, config);
+        if (ordered.Count == 0) return;
+
+        var area = GetPrimaryWorkingArea();
+        var rects = ComputeUniformAvoidRegionRects(area, avoidRectPx, ordered.Count);
+
+        for (int i = 0; i < ordered.Count && i < rects.Count; i++)
+        {
+            var r = rects[i];
+            MoveWindowSeamless(ordered[i].Hwnd, r.Left, r.Top, r.Width, r.Height);
+        }
+        BringAllToFront(ordered, floatingBarHwnd);
+    }
+
+    internal static List<System.Drawing.Rectangle> ComputeUniformAvoidRegionRects(
+        System.Drawing.Rectangle area,
+        System.Drawing.Rectangle avoidRectPx,
+        int count)
+    {
+        if (count <= 0) return new List<System.Drawing.Rectangle>();
+        var clippedAvoid = System.Drawing.Rectangle.Intersect(area, avoidRectPx);
+        if (clippedAvoid.Width < 20 || clippedAvoid.Height < 20)
+            return ComputeFullScreenRects(area, count);
+        if (clippedAvoid.Width >= area.Width - 200 && clippedAvoid.Height >= area.Height - 160)
+            return ComputeFullScreenRects(area, count);
+
+        // Decomposition 1: Horizontal-first (full-width Top & Bottom + side Left & Right)
+        var horizRegions = BuildViableRegions(
+            new System.Drawing.Rectangle(area.Left, area.Top, area.Width, clippedAvoid.Top - area.Top),
+            new System.Drawing.Rectangle(area.Left, clippedAvoid.Bottom, area.Width, area.Bottom - clippedAvoid.Bottom),
+            new System.Drawing.Rectangle(area.Left, clippedAvoid.Top, clippedAvoid.Left - area.Left, clippedAvoid.Height),
+            new System.Drawing.Rectangle(clippedAvoid.Right, clippedAvoid.Top, area.Right - clippedAvoid.Right, clippedAvoid.Height));
+
+        // Decomposition 2: Vertical-first (full-height Left & Right + middle Top & Bottom)
+        var vertRegions = BuildViableRegions(
+            new System.Drawing.Rectangle(area.Left, area.Top, clippedAvoid.Left - area.Left, area.Height),
+            new System.Drawing.Rectangle(clippedAvoid.Right, area.Top, area.Right - clippedAvoid.Right, area.Height),
+            new System.Drawing.Rectangle(clippedAvoid.Left, area.Top, clippedAvoid.Width, clippedAvoid.Top - area.Top),
+            new System.Drawing.Rectangle(clippedAvoid.Left, clippedAvoid.Bottom, clippedAvoid.Width, area.Bottom - clippedAvoid.Bottom));
+
+        double bestScore = double.NegativeInfinity;
+        List<System.Drawing.Rectangle>? bestRects = null;
+
+        // Family 1 & 2: Exact Pareto search for uniform (w, h) across guillotine sub-regions
+        foreach (var regions in new[] { horizRegions, vertRegions })
+        {
+            if (regions.Count == 0) continue;
+            var candidate = FindBestUniformPackInRegions(regions, count, out double score);
+            if (candidate != null && score > bestScore)
+            {
+                bestScore = score;
+                bestRects = candidate;
+            }
+        }
+
+        // Family 3: Global uniform grid (rows x cols) across `area`, skipping cells overlapping `clippedAvoid`
+        var gridCandidate = FindBestUniformGlobalGridAvoiding(area, clippedAvoid, count, out double gridScore);
+        if (gridCandidate != null && gridScore > bestScore)
+        {
+            bestScore = gridScore;
+            bestRects = gridCandidate;
+        }
+
+        return bestRects ?? ComputeFullScreenRects(area, count);
+    }
+
+    private static List<System.Drawing.Rectangle> BuildViableRegions(params System.Drawing.Rectangle[] candidates)
+    {
+        var list = new List<System.Drawing.Rectangle>(candidates.Length);
+        foreach (var r in candidates)
+        {
+            if (r.Width >= 200 && r.Height >= 160)
+                list.Add(r);
+        }
+        list.Sort((a, b) =>
+        {
+            int cmpY = a.Top.CompareTo(b.Top);
+            return Math.Abs(a.Top - b.Top) <= 80 ? a.Left.CompareTo(b.Left) : cmpY;
+        });
+        return list;
+    }
+
+    private static int CountUniformCapacity(List<System.Drawing.Rectangle> regions, int w, int h)
+    {
+        if (w < 180 || h < 150) return 0;
+        int total = 0;
+        foreach (var r in regions)
+        {
+            int cols = r.Width / w;
+            int rows = r.Height / h;
+            if (cols > 0 && rows > 0)
+                total += cols * rows;
+        }
+        return total;
+    }
+
+    private static int MaxUniformHeightForWidth(List<System.Drawing.Rectangle> regions, int w, int needed)
+    {
+        int maxH = 0;
+        foreach (var r in regions)
+            if (r.Width >= w && r.Height > maxH) maxH = r.Height;
+        if (maxH < 150) return 0;
+        if (CountUniformCapacity(regions, w, 150) < needed) return 0;
+
+        int lo = 150, hi = maxH, ans = 0;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (CountUniformCapacity(regions, w, mid) >= needed)
+            {
+                ans = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+        return ans;
+    }
+
+    private static int MaxUniformWidthForHeight(List<System.Drawing.Rectangle> regions, int h, int needed)
+    {
+        int maxW = 0;
+        foreach (var r in regions)
+            if (r.Height >= h && r.Width > maxW) maxW = r.Width;
+        if (maxW < 180) return 0;
+        if (CountUniformCapacity(regions, 180, h) < needed) return 0;
+
+        int lo = 180, hi = maxW, ans = 0;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (CountUniformCapacity(regions, mid, h) >= needed)
+            {
+                ans = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+        return ans;
+    }
+
+    private static double ScoreUniformWindow(int w, int h)
+    {
+        double area = (double)w * h;
+        double aspect = w / (double)Math.Max(1, h);
+        double penalty = 1.0;
+        if (aspect > 2.4) penalty *= Math.Max(0.45, 2.4 / aspect);
+        else if (aspect < 0.50) penalty *= Math.Max(0.45, aspect / 0.50);
+        if (w < 420) penalty *= Math.Max(0.35, w / 420.0);
+        if (h < 280) penalty *= Math.Max(0.45, h / 280.0);
+        return area * penalty;
+    }
+
+    private static List<System.Drawing.Rectangle>? FindBestUniformPackInRegions(
+        List<System.Drawing.Rectangle> regions,
+        int needed,
+        out double bestScore)
+    {
+        double localBestScore = double.NegativeInfinity;
+        int bestW = 0, bestH = 0;
+
+        var candidateWidths = new HashSet<int>();
+        var candidateHeights = new HashSet<int>();
+        foreach (var r in regions)
+        {
+            for (int c = 1; c <= needed; c++)
+            {
+                int w = r.Width / c;
+                if (w >= 180) candidateWidths.Add(w);
+                else break;
+            }
+            for (int row = 1; row <= needed; row++)
+            {
+                int h = r.Height / row;
+                if (h >= 150) candidateHeights.Add(h);
+                else break;
+            }
+        }
+
+        void Consider(int w, int h)
+        {
+            if (w < 180 || h < 150) return;
+            double sc = ScoreUniformWindow(w, h);
+            if (sc > localBestScore)
+            {
+                localBestScore = sc;
+                bestW = w;
+                bestH = h;
+            }
+        }
+
+        foreach (int w in candidateWidths)
+        {
+            int h = MaxUniformHeightForWidth(regions, w, needed);
+            if (h >= 150)
+            {
+                // Tighten width upward to exact maximum possible at height h
+                int wTight = MaxUniformWidthForHeight(regions, h, needed);
+                Consider(Math.Max(w, wTight), h);
+            }
+        }
+
+        foreach (int h in candidateHeights)
+        {
+            int w = MaxUniformWidthForHeight(regions, h, needed);
+            if (w >= 180)
+            {
+                int hTight = MaxUniformHeightForWidth(regions, w, needed);
+                Consider(w, Math.Max(h, hTight));
+            }
+        }
+
+        bestScore = localBestScore;
+        if (bestW <= 0 || bestH <= 0)
+            return null;
+
+        // Place exactly `needed` IDENTICAL bestW x bestH windows inside the sub-regions (flush 0px gaps!)
+        var placed = new List<System.Drawing.Rectangle>(needed);
+        foreach (var r in regions)
+        {
+            int cols = r.Width / bestW;
+            int rows = r.Height / bestH;
+            if (cols <= 0 || rows <= 0) continue;
+
+            for (int row = 0; row < rows && placed.Count < needed; row++)
+            {
+                for (int col = 0; col < cols && placed.Count < needed; col++)
+                {
+                    placed.Add(new System.Drawing.Rectangle(
+                        r.Left + col * bestW,
+                        r.Top + row * bestH,
+                        bestW,
+                        bestH));
+                }
+            }
+            if (placed.Count >= needed) break;
+        }
+
+        return placed.Count == needed ? placed : null;
+    }
+
+    private static List<System.Drawing.Rectangle>? FindBestUniformGlobalGridAvoiding(
+        System.Drawing.Rectangle area,
+        System.Drawing.Rectangle avoid,
+        int needed,
+        out double bestScore)
+    {
+        bestScore = double.NegativeInfinity;
+        List<System.Drawing.Rectangle>? best = null;
+
+        int maxRows = Math.Min(needed + 2, Math.Max(1, area.Height / 180));
+        int maxCols = Math.Min(needed + 2, Math.Max(1, area.Width / 220));
+
+        for (int rows = 1; rows <= maxRows; rows++)
+        {
+            int cellH = area.Height / rows;
+            if (cellH < 160) break;
+            for (int cols = 1; cols <= maxCols; cols++)
+            {
+                if (rows * cols < needed) continue;
+                int cellW = area.Width / cols;
+                if (cellW < 200) break;
+
+                var freeCells = new List<System.Drawing.Rectangle>(rows * cols);
+                for (int r = 0; r < rows; r++)
+                {
+                    for (int c = 0; c < cols; c++)
+                    {
+                        var cell = new System.Drawing.Rectangle(
+                            area.Left + c * cellW,
+                            area.Top + r * cellH,
+                            cellW,
+                            cellH);
+                        if (!cell.IntersectsWith(avoid))
+                        {
+                            freeCells.Add(cell);
+                            if (freeCells.Count == needed) break;
+                        }
+                    }
+                    if (freeCells.Count == needed) break;
+                }
+
+                if (freeCells.Count == needed)
+                {
+                    double sc = ScoreUniformWindow(cellW, cellH);
+                    if (sc > bestScore)
+                    {
+                        bestScore = sc;
+                        best = freeCells;
+                    }
+                }
+            }
+        }
+
+        return best;
+    }
+
+    private static double ScoreLayoutRects(List<System.Drawing.Rectangle> rects)
+    {
+        double minArea = double.MaxValue;
+        double maxArea = 0;
+        double sumArea = 0;
+        double worstAspectPenalty = 1.0;
+
+        foreach (var r in rects)
+        {
+            double w = Math.Max(1, r.Width);
+            double h = Math.Max(1, r.Height);
+            double area = w * h;
+            if (area < minArea) minArea = area;
+            if (area > maxArea) maxArea = area;
+            sumArea += area;
+
+            double aspect = w / h;
+            double penalty = 1.0;
+            if (aspect > 2.6) penalty *= Math.Max(0.45, 2.6 / aspect);
+            else if (aspect < 0.45) penalty *= Math.Max(0.45, aspect / 0.45);
+            if (w < 420) penalty *= Math.Max(0.35, w / 420.0);
+            if (h < 300) penalty *= Math.Max(0.45, h / 300.0);
+            if (penalty < worstAspectPenalty) worstAspectPenalty = penalty;
+        }
+
+        double uniformity = maxArea > 0 ? (minArea / maxArea) : 0;
+        double avgArea = sumArea / Math.Max(1, rects.Count);
+        return (minArea * (0.62 + 0.38 * uniformity) + 0.12 * avgArea) * worstAspectPenalty;
+    }
+
+    /// <summary>
+    /// Packs `count` windows into `box` across balanced rows with zero empty grid cells
+    /// and zero gaps between adjacent windows, selecting the row count that maximizes
+    /// window size, uniformity, and healthy aspect ratio.
+    /// </summary>
+    private static List<System.Drawing.Rectangle> ComputeBalancedRectsInArea(
+        System.Drawing.Rectangle box,
+        int count,
+        int capW,
+        int capH)
+    {
+        if (count <= 0) return new List<System.Drawing.Rectangle>();
+        if (count == 1)
+        {
+            return new List<System.Drawing.Rectangle>
+            {
+                new(box.Left, box.Top, Math.Min(box.Width, capW), Math.Min(box.Height, capH))
+            };
+        }
+
+        int maxRows = Math.Min(count, Math.Max(1, box.Height / 200));
+        double bestScore = double.NegativeInfinity;
+        List<System.Drawing.Rectangle>? best = null;
+
+        for (int rows = 1; rows <= maxRows; rows++)
+        {
+            int baseCols = count / rows;
+            int extraRows = count % rows; // first `extraRows` rows get (baseCols + 1) windows
+
+            int usableH = (long)capH * rows < box.Height ? capH * rows : box.Height;
+            int baseRowH = usableH / rows;
+            int remH = usableH % rows;
+
+            var candidate = new List<System.Drawing.Rectangle>(count);
+            int curY = box.Top;
+            for (int r = 0; r < rows; r++)
+            {
+                int rowCols = baseCols + (r < extraRows ? 1 : 0);
+                int rowH = Math.Min(capH, baseRowH + (r < remH ? 1 : 0));
+
+                int usableW = (long)capW * rowCols < box.Width ? capW * rowCols : box.Width;
+                int baseColW = usableW / rowCols;
+                int remW = usableW % rowCols;
+
+                int curX = box.Left;
+                for (int c = 0; c < rowCols; c++)
+                {
+                    int colW = Math.Min(capW, baseColW + (c < remW ? 1 : 0));
+                    candidate.Add(new System.Drawing.Rectangle(curX, curY, Math.Max(220, colW), Math.Max(180, rowH)));
+                    curX += colW;
+                }
+                curY += rowH;
+            }
+
+            double score = ScoreLayoutRects(candidate);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = candidate;
+            }
+        }
+
+        return best ?? new List<System.Drawing.Rectangle>
+        {
+            new(box.Left, box.Top, Math.Min(box.Width, capW), Math.Min(box.Height, capH))
+        };
     }
 
     public static void TileMasterLeftSlavesRight(IReadOnlyList<ProfileItem> profiles, SyncConfig config, double masterRatio = 0.40, int gapPx = 0, IntPtr floatingBarHwnd = default)

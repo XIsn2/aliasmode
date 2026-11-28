@@ -43,7 +43,7 @@ public class WindowTracker
     private static readonly Regex UserDataRegex = new(@"--user-data-dir=(?:""([^""]+)""|([^\s""]+))", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex FpWidthRegex = new(@"--fingerprint-screen-width=(\d+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex FpHeightRegex = new(@"--fingerprint-screen-height=(\d+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex MainBrowserTitleRegex = new(@"(?:\s-\s(?:Chromium|Google Chrome|AliasMode)\s*$|\s·\s#\d+\s—)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex MainBrowserTitleRegex = new(@"(?:\s-\s(?:Chromium|Google Chrome|AliasMode|mlio|MlioNix)\s*$|\s·\s#\d+\s—)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     public Dictionary<string, RunningBrowserWindow> ScanRunningWindows()
     {

@@ -110,14 +110,14 @@ pub fn verify_firefox_resource(resource_dir: &Path) -> Result<FirefoxRuntime, St
         || !is_sha256(&metadata.firefox.sha256)
         || !is_sha256(&metadata.firefox.archive_sha256)
     {
-        return Err("packaged mlio Firefox metadata is not approved".to_owned());
+        return Err("packaged MlioNix Firefox metadata is not approved".to_owned());
     }
     let (executable, sha256) = verify_resource(
         resource_dir,
         "firefox",
         &metadata.firefox.executable,
         &metadata.firefox.sha256,
-        "mlio Firefox",
+        "MlioNix Firefox",
     )?;
     Ok(FirefoxRuntime { executable, sha256 })
 }

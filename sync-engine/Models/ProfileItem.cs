@@ -176,6 +176,30 @@ public class SyncConfig : INotifyPropertyChanged
     private string _autoTileOnStart = "Uniform";
     private bool _showFloatingBar = true;
 
+    // 自定义全局快捷键
+    public const string DefaultHotkeyStartPause = "Ctrl + Alt + S";
+    public const string DefaultHotkeyStopSync = "Ctrl + Alt + E";
+    public const string DefaultHotkeyToggleBar = "Ctrl + Alt + H";
+    public const string DefaultHotkeyShowWindows = "Ctrl + Alt + V";
+
+    private string _hotkeyStartPause = DefaultHotkeyStartPause;
+    private string _hotkeyStopSync = DefaultHotkeyStopSync;
+    private string _hotkeyToggleBar = DefaultHotkeyToggleBar;
+    private string _hotkeyShowWindows = DefaultHotkeyShowWindows;
+
+    // 避开自定义区域（物理屏幕像素坐标）
+    private int _avoidRegionLeft;
+    private int _avoidRegionTop;
+    private int _avoidRegionWidth;
+    private int _avoidRegionHeight;
+
+    // 自定义排列参数持久化
+    private int _customLayoutRows = 0;
+    private int _customLayoutCols = 3;
+    private int _customLayoutGapPx = 0;
+    private int _customLayoutStartX = -1;
+    private int _customLayoutStartY = -1;
+
     public bool SyncKeyboard { get => _syncKeyboard; set => SetField(ref _syncKeyboard, value); }
     public bool SyncMouseClick { get => _syncMouseClick; set => SetField(ref _syncMouseClick, value); }
     public bool SyncMouseWheel { get => _syncMouseWheel; set => SetField(ref _syncMouseWheel, value); }
@@ -195,6 +219,33 @@ public class SyncConfig : INotifyPropertyChanged
     public int MasterFixedIndex { get => _masterFixedIndex; set => SetField(ref _masterFixedIndex, Math.Max(1, value)); }
     public string AutoTileOnStart { get => _autoTileOnStart; set => SetField(ref _autoTileOnStart, value); }
     public bool ShowFloatingBar { get => _showFloatingBar; set => SetField(ref _showFloatingBar, value); }
+
+    public string HotkeyStartPause { get => _hotkeyStartPause; set => SetField(ref _hotkeyStartPause, value ?? ""); }
+    public string HotkeyStopSync { get => _hotkeyStopSync; set => SetField(ref _hotkeyStopSync, value ?? ""); }
+    public string HotkeyToggleBar { get => _hotkeyToggleBar; set => SetField(ref _hotkeyToggleBar, value ?? ""); }
+    public string HotkeyShowWindows { get => _hotkeyShowWindows; set => SetField(ref _hotkeyShowWindows, value ?? ""); }
+
+    public int AvoidRegionLeft { get => _avoidRegionLeft; set => SetField(ref _avoidRegionLeft, value); }
+    public int AvoidRegionTop { get => _avoidRegionTop; set => SetField(ref _avoidRegionTop, value); }
+    public int AvoidRegionWidth { get => _avoidRegionWidth; set => SetField(ref _avoidRegionWidth, Math.Max(0, value)); }
+    public int AvoidRegionHeight { get => _avoidRegionHeight; set => SetField(ref _avoidRegionHeight, Math.Max(0, value)); }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasAvoidRegion => _avoidRegionWidth >= 30 && _avoidRegionHeight >= 30;
+
+    public int CustomLayoutRows { get => _customLayoutRows; set => SetField(ref _customLayoutRows, Math.Max(0, value)); }
+    public int CustomLayoutCols { get => _customLayoutCols; set => SetField(ref _customLayoutCols, Math.Max(0, value)); }
+    public int CustomLayoutGapPx { get => _customLayoutGapPx; set => SetField(ref _customLayoutGapPx, Math.Max(0, value)); }
+    public int CustomLayoutStartX { get => _customLayoutStartX; set => SetField(ref _customLayoutStartX, value); }
+    public int CustomLayoutStartY { get => _customLayoutStartY; set => SetField(ref _customLayoutStartY, value); }
+
+    public bool MatchesAnyGlobalHotkey(bool ctrl, bool alt, bool shift, uint vk)
+    {
+        return (Services.HotkeyChord.TryParse(_hotkeyStartPause, out var c1) && c1.Matches(ctrl, alt, shift, vk))
+            || (Services.HotkeyChord.TryParse(_hotkeyStopSync, out var c2) && c2.Matches(ctrl, alt, shift, vk))
+            || (Services.HotkeyChord.TryParse(_hotkeyToggleBar, out var c3) && c3.Matches(ctrl, alt, shift, vk))
+            || (Services.HotkeyChord.TryParse(_hotkeyShowWindows, out var c4) && c4.Matches(ctrl, alt, shift, vk));
+    }
 
     public int SampleClickDelayMs()
     {

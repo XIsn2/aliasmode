@@ -41,7 +41,7 @@ const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 
 test("dashboard API reports an HTML/version mismatch instead of a JSON SyntaxError", async () => {
-  globalThis.fetch = (async () => new Response("<!doctype html><title>mlio</title>", {
+  globalThis.fetch = (async () => new Response("<!doctype html><title>MlioNix</title>", {
     status: 200,
     headers: { "content-type": "text/html" },
   })) as unknown as typeof fetch;
@@ -109,7 +109,7 @@ test("profile export reads split progress records and downloads the exact file b
     expect(request).toEqual({ ids: ["p1", "p2"], format: "xlsx", stream: true });
     expect(progress).toEqual([{ completed: 0, total: 2 }, { completed: 2, total: 2 }]);
     expect(new Uint8Array(await downloaded!.arrayBuffer())).toEqual(bytes);
-    expect(anchor.download).toBe("mlio-export.xlsx");
+    expect(anchor.download).toBe("mlionix-export.xlsx");
     expect(clicks).toBe(1);
   } finally {
     create.mockRestore();

@@ -421,7 +421,7 @@ public class CdpController : IDisposable
     private readonly ConcurrentDictionary<int, List<string>> _visualTabOrder = new();
     private int _watchedMasterPort;
 
-    private static readonly Regex BrowserSuffixRegex = new(@"\s-\s(?:Chromium|Google Chrome|AliasMode)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex BrowserSuffixRegex = new(@"\s-\s(?:Chromium|Google Chrome|AliasMode|mlio|MlioNix)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex AliasModePrefixRegex = new(@"^.+?\s·\s#\d+\s—\s?", RegexOptions.Compiled);
     private static readonly Regex ShortLabelPrefixRegex = new(@"^(?:#?\d+|P-\d+)\s—\s?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex HtmlScriptStyleRegex = new(@"<(script|style)\b[^>]*>.*?</\1>", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Singleline);
@@ -3481,12 +3481,12 @@ public class CdpController : IDisposable
     /// Dispatches native Blink C++ Paste command (commands: ["paste"]) so both regular inputs AND multi-box ClipboardEvent('paste')
     /// handlers (such as OKX Wallet 12/24-word seed phrase import &amp; 6-digit OTP inputs!) split pasted text natively with zero Slave JS!
     /// </summary>
-    public async Task DispatchPasteAsync(int debugPort, IntPtr hwnd = default)
+    public async Task DispatchPasteAsync(int debugPort, IntPtr hwnd = default, string? clipboardText = null)
     {
         var conn = await EnsureActivePageConnectionAsync(debugPort, hwnd);
         if (conn == null) return;
         await ReconcileOopifFocusFromMasterAsync(conn);
-        await DispatchPasteOnConnectionAsync(conn);
+        await DispatchPasteOnConnectionAsync(conn, clipboardText);
     }
 
     public async Task DispatchPopupPasteAsync(
@@ -3494,32 +3494,44 @@ public class CdpController : IDisposable
         uint slavePid,
         IntPtr slaveMainHwnd,
         CdpTargetInfo masterPopupTarget,
-        bool preferBubble)
+        bool preferBubble,
+        string? clipboardText = null)
     {
         var conn = await EnsureSlavePopupConnectionAsync(slavePort, slavePid, slaveMainHwnd, masterPopupTarget, preferBubble);
         if (conn == null) return;
         if (!conn.HasSyncedInitialAutoFocus && _watchedMasterPort > 0)
             await SyncPopupAutoFocusFromMasterAsync(_watchedMasterPort, IntPtr.Zero, masterPopupTarget, conn);
         await ReconcileOopifFocusFromMasterAsync(conn);
-        await DispatchPasteOnConnectionAsync(conn);
+        await DispatchPasteOnConnectionAsync(conn, clipboardText);
     }
 
     public async Task DispatchSidePanelPasteAsync(
         int slavePort,
         uint slavePid,
         IntPtr slaveMainHwnd,
-        CdpTargetInfo masterSidePanelTarget)
+        CdpTargetInfo masterSidePanelTarget,
+        string? clipboardText = null)
     {
         var conn = await EnsureSlaveSidePanelConnectionAsync(slavePort, slavePid, slaveMainHwnd, masterSidePanelTarget);
         if (conn == null) return;
         if (!conn.HasSyncedInitialAutoFocus && _watchedMasterPort > 0)
             await SyncSidePanelAutoFocusFromMasterAsync(_watchedMasterPort, masterSidePanelTarget, conn);
         await ReconcileOopifFocusFromMasterAsync(conn);
-        await DispatchPasteOnConnectionAsync(conn);
+        await DispatchPasteOnConnectionAsync(conn, clipboardText);
     }
 
-    private static async Task DispatchPasteOnConnectionAsync(PageConnection conn)
+    private static async Task DispatchPasteOnConnectionAsync(PageConnection conn, string? clipboardText)
     {
+        // Primary rock-solid path (same CDP Input.insertText engine as BatchInput!):
+        // Avoids Windows OpenClipboard() multi-process lock contention when 5-50 Chromium slaves
+        // simultaneously execute Ctrl+V, which previously caused random slaves to drop the paste!
+        if (!string.IsNullOrEmpty(clipboardText))
+        {
+            await InsertTextOnConnectionAsync(conn, clipboardText, perCharDelaySampler: null, clearFirst: false, isMaster: false);
+            return;
+        }
+
+        // Fallback only when clipboard contains non-text content (e.g., images)
         string? sid = GetActiveInputSessionId(conn);
         await SendFireAndForgetAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true });
         if (!string.IsNullOrEmpty(sid))

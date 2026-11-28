@@ -364,16 +364,16 @@ fn present_unexpected_exit(app: &AppHandle, code: Option<i32>) {
         if let Ok(url) = fallback.parse() {
             let _ = window.navigate(url);
         }
-        let _ = window.set_title("mlio service stopped");
+        let _ = window.set_title("MlioNix 本地服务已停止");
     }
     let detail = code
-        .map(|value| format!(" (exit code {value})"))
+        .map(|value| format!("（退出码 {value}）"))
         .unwrap_or_default();
     app.dialog()
         .message(format!(
-            "mlio's local service stopped unexpectedly{detail}. Restart mlio before opening another browser. Browser cleanup could not be confirmed."
+            "MlioNix 本地服务意外停止{detail}。请重启 MlioNix 后再打开浏览器。无法确认浏览器清理状态。"
         ))
-        .title("mlio service stopped")
+        .title("MlioNix 本地服务已停止")
         .kind(MessageDialogKind::Error)
         .buttons(MessageDialogButtons::Ok)
         .show(|_| {});

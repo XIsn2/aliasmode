@@ -8,16 +8,15 @@ const styles = readFileSync(join(import.meta.dir, "web", "styles.css"), "utf8").
 const logo = readFileSync(join(import.meta.dir, "web", "alias-loop.svg"), "utf8").replaceAll("\r\n", "\n");
 const notice = readFileSync(join(import.meta.dir, "NOTICE"), "utf8");
 
-test("dashboard renders the mlio logo", () => {
+test("dashboard renders the MlioNix logo", () => {
   expect(app).not.toContain("function MlioLogo(");
-  expect(app).not.toContain("mlio-logo.png");
-  expect(app).toContain('<div className="brand">mlio</div>');
-  expect(app).not.toContain('<div className="brand"><MlioLogo />mlio</div>');
-  expect(app).toContain('<div className="onboarding-brand">mlio</div>');
+  expect(app).toContain("mlionix-wordmark.png");
+  expect(app).toContain('<img className="brand-wordmark" src={mlionixWordmark} alt="MlioNix" />');
   expect(app).not.toContain("<MlioLogo");
   expect(app).not.toContain("function AliasLoop(");
   expect(app).not.toContain("by Xreacher");
   expect(styles).toContain(".mlio-logo { flex: 0 0 auto; display: block; width: 32px; height: 32px; border-radius: 6px; object-fit: cover; }");
+  expect(styles).toContain(".brand-wordmark {");
   expect(styles).not.toContain(".alias-loop");
   expect(styles).not.toContain(".brand::before");
 });
@@ -46,7 +45,7 @@ test("dashboard shows curated desktop update notes and live progress", () => {
   expect(app).toContain('{ ...status, version: message.version, highlights: message.highlights }');
   expect(app).not.toContain('invoke("check_for_updates",');
   expect(app).toContain("desktopUpdateCheckStarted.current = true");
-  expect(app).toContain("mlio checks for updates when it starts.");
+  expect(app).toContain("MlioNix checks for updates when it starts.");
   expect(app).toContain('className="update-highlights"');
   expect(app).toContain('<summary>What’s new in {version}</summary>');
   expect(app).toContain('<progress max={100} value={percent ?? undefined}');
@@ -101,8 +100,8 @@ test("dashboard contains long roster labels inside the window", () => {
   // Every truncatable cell carries its full value as a title, so hovering shows
   // what the ellipsis hid.
   expect(app).toContain('title={`${p.name}\\n${p.id}`}');
-  expect(app).toContain('title={p.tags?.length ? p.tags.join(", ") : "No tags"}');
-  expect(app).toContain('title={p.proxyError || p.proxy || "no proxy"}');
+  expect(app).toContain('title={p.tags?.length ? p.tags.join(", ") : t("No tags")}');
+  expect(app).toContain('title={p.proxyError || p.proxy || t("No proxy")}');
   // Fixed layout plus per-column clipping keeps a long value inside its cell.
   expect(styles).toContain("table-layout: fixed");
   expect(styles).toContain("td.col-no, td.col-name, td.col-group, td.col-tags, td.col-proxy { overflow: hidden; text-overflow: ellipsis; }");
@@ -140,7 +139,7 @@ test("Account settings prepares and protects one app-owned Remote MCP connector"
   expect(app).toContain('remoteMcpTokenVisible ? remoteMcp.token : "••••••••••••••••••••••••"');
   expect(app).toContain('{t("Connect Claude.ai or ChatGPT")}</strong>');
   expect(app).toContain('t("Paste the MCP server URL and select Connect.")');
-  expect(app).toContain('t("Sign into mlio and select Allow.")');
+  expect(app).toContain('t("Sign into MlioNix and select Allow.")');
   expect(app).toContain('t("Claude.ai and ChatGPT use OAuth and do not need the access key.")');
   expect(app).not.toContain('web connectors are not supported');
   expect(app).toContain('t("Regenerate key")');
@@ -226,11 +225,11 @@ test("New and Edit profile dialogs check proxies and show only relevant provider
   // In the desktop app the shell plugin cancels outside-link clicks that reach <body>.
   // The root stops them first, so the shell's allowlist opens the link.
   expect(app).toContain(`if (event.target instanceof Element && event.target.closest('a[target="_blank"]')) event.stopPropagation();`);
-  expect(proxyOffer).toContain('aria-label={t("Buy static residential proxies from NobleProxy at the mlio user price (opens externally)")}');
+  expect(proxyOffer).toContain('aria-label={t("Buy static residential proxies from NobleProxy at the MlioNix user price (opens externally)")}');
   expect(proxyOffer).toContain('replacement ? t("Buy Replacement Proxy") : t("Buy Static Residential Proxy")');
   // The offer is an mlio-only price, not a sale banner.
-  expect(proxyOffer).toContain("mlio price");
-  expect(proxyOffer).toContain("Only mlio users pay 40% less");
+  expect(proxyOffer).toContain("MlioNix price");
+  expect(proxyOffer).toContain("Only MlioNix users pay 40% less");
   expect(proxyOffer).not.toContain("40% OFF");
   expect(proxyOffer).not.toContain("Need a proxy?");
   expect(app).toContain('if (k === "proxyType" || k === "host" || k === "port" || k === "user" || k === "pass")');
@@ -283,20 +282,20 @@ test("dashboard selects browser for new profiles", () => {
   expect(editModal).toContain('value={editEngine ? browserLabel(editEngine, editChromiumRuntime) : ""} readOnly');
   expect(editModal).not.toContain('setEF("engine"');
   expect(editModal).not.toContain('setEF("chromiumRuntime"');
-  // New profiles start on this computer's default engine: mlio Chromium on Windows, mlio
-  // Firefox on macOS and Linux. Chromium 155 is mlio Chromium on every computer.
-  expect(app).toContain('return chromiumRuntime ? "mlio Chromium" : "CloakBrowser";');
+  // New profiles start on this computer's default engine: MlioNix Chromium on Windows, MlioNix
+  // Firefox on macOS and Linux. Chromium 155 is MlioNix Chromium on every computer.
+  expect(app).toContain('return chromiumRuntime ? "MlioNix Chromium" : "CloakBrowser";');
   expect(app).not.toContain("155 beta");
   expect(app).toContain('setForm({ ...BLANK_FORM, engine: appMode?.defaultEngine ?? "chromium", chromiumRuntime: appMode?.defaultChromiumRuntime ?? "", group:');
   // Chrome version: 155 is the default where this computer can run it, and 146 stays the default
   // elsewhere. 155 works in Local and Cloud, not legacy Remote. Choosing 146 asks for CloakBrowser.
   expect(createModal).toContain('{form.engine === "chromium" && !appMode?.legacyRemote && !appMode?.chromiumRuntime && (');
-  expect(createModal).toContain('? <><option value="aliasmode">{t("mlio Chromium 155 (default)")}</option><option value="">{t("CloakBrowser 146")}</option></>');
-  expect(createModal).toContain(': <><option value="">{t("CloakBrowser 146 (default)")}</option><option value="aliasmode">{t("mlio Chromium 155")}</option></>}');
+  expect(createModal).toContain('? <><option value="aliasmode">{t("MlioNix Chromium 155 (default)")}</option><option value="">{t("CloakBrowser 146")}</option></>');
+  expect(createModal).toContain(': <><option value="">{t("CloakBrowser 146 (default)")}</option><option value="aliasmode">{t("MlioNix Chromium 155")}</option></>}');
   expect(app).toContain('chromiumRuntime: "" as "" | "aliasmode"');
   expect(app).toContain('...(form.engine === "chromium" && !appMode?.legacyRemote ? { chromiumRuntime: form.chromiumRuntime || "cloakbrowser" } : {}),');
   // A CloakBrowser choice or profile shows the linkability note, in every bundled language.
-  const note = "CloakBrowser profiles on one computer can be linked to each other. Use mlio Chromium or mlio Firefox for separate identities.";
+  const note = "CloakBrowser profiles on one computer can be linked to each other. Use MlioNix Chromium or MlioNix Firefox for separate identities.";
   expect(app).toContain(`const CLOAKBROWSER_NOTE = "${note}";`);
   expect(createModal).toMatch(/<small>\{!form\.chromiumRuntime\s+\? t\(CLOAKBROWSER_NOTE\)/);
   expect(editModal).toContain('{editEngine === "chromium" && !editChromiumRuntime && <small>{t(CLOAKBROWSER_NOTE)}</small>}');
@@ -315,7 +314,7 @@ test("dashboard selects browser for new profiles", () => {
   expect(app).not.toContain("CloakBrowser controls the other values");
   for (const locale of ["ru-RU", "zh-CN"]) {
     const catalog = JSON.parse(readFileSync(join(import.meta.dir, "web", "locales", `${locale}.json`), "utf8"));
-    expect(catalog[note]).toContain("mlio Chromium");
+    expect(catalog[note]).toContain("MlioNix Chromium");
     for (const hint of hints) expect(catalog[hint]).toBeTruthy();
   }
   expect(app).toContain('Native Firefox profile · Playwright, MCP, and Firefox add-ons');
@@ -525,7 +524,7 @@ test("the roster is sortable, pageable and its columns are selectable", () => {
   expect(app).toContain('aria-sort={sort.key === key ? (sort.dir === 1 ? "ascending" : "descending") : "none"}');
   expect(app).toContain('aria-label={t("Choose visible columns")}');
   expect(app).toContain('aria-label={t("Rows per page")}');
-  expect(app).toContain("const PAGE_SIZES = [25, 50, 100, 200];");
+  expect(app).toContain("const PAGE_SIZES = [25, 50, 100, 200, 500];");
   expect(app).toContain('const DEFAULT_HIDDEN_COLUMNS: ColumnKey[] = ["tags"];');
   // Layout preferences are a convenience; disabled storage must not break the roster.
   expect(app).toContain("catch { return new Set(DEFAULT_HIDDEN_COLUMNS); }");
@@ -636,7 +635,7 @@ test("export shows live progress, blocks duplicate exports, and always clears bu
     .replace("(format: ExportFormat)", "(format)"); // strip the one TS annotation for plain-JS evaluation
   expect(source).toContain("exportProfiles(ids, format, (progress) => setExportProgress(progress))");
   const makeExportSelected = new Function(
-    "selected", "exportProgress", "exportProfiles", "setExportOpen", "setActionErr", "setExportProgress", "flash",
+    "selected", "exportProgress", "exportProfiles", "setExportOpen", "setActionErr", "setExportProgress", "flash", "t",
     `${source}\nreturn (format) => exportSelected(format);`,
   );
   const ids = new Set(["a", "b", "c"]);
@@ -644,9 +643,11 @@ test("export shows live progress, blocks duplicate exports, and always clears bu
   let opened = false;
   let err: string | null = "stale";
   const flashes: string[] = [];
+  const t = (text: string, vars?: Record<string, string>) =>
+    vars ? text.replace(/\{(\w+)\}/g, (_, k: string) => vars[k] ?? "") : text;
   type ExportFn = (ids: string[], format: string, onProgress?: (p: { completed: number; total: number }) => void) => Promise<void>;
   const run = (busy: unknown, impl: ExportFn): ((format: string) => Promise<void>) =>
-    makeExportSelected(ids, busy, impl, () => { opened = false; }, (e: string | null) => { err = e; }, (p: unknown) => { progress.push(p); }, (m: string) => { flashes.push(m); }) as (format: string) => Promise<void>;
+    makeExportSelected(ids, busy, impl, () => { opened = false; }, (e: string | null) => { err = e; }, (p: unknown) => { progress.push(p); }, (m: string) => { flashes.push(m); }, t) as (format: string) => Promise<void>;
 
   await run(null, async (_ids, _format, onProgress) => {
     onProgress?.({ completed: 3, total: 3 });
@@ -655,7 +656,7 @@ test("export shows live progress, blocks duplicate exports, and always clears bu
   expect(progress).toEqual([{ completed: 0, total: 3 }, { completed: 3, total: 3 }, null]); // seeded → live → cleared
   expect(opened).toBe(false); // the format menu closes before the request starts
   expect(err).toBeNull(); // a stale action error is cleared, not left visible
-  expect(flashes).toEqual(["Exported 3 profiles as TXT"]);
+  expect(flashes).toEqual(["Exported 3 profile(s) as TXT"]);
 
   progress.length = 0;
   let called = 0;
@@ -665,14 +666,14 @@ test("export shows live progress, blocks duplicate exports, and always clears bu
   await run(null, async () => { throw new Error("Export interrupted"); })("txt");
   expect(progress.at(-1)).toBeNull(); // busy state clears on failure too
   expect(err).toBe("Error: Export interrupted");
-  expect(flashes).toEqual(["Exported 3 profiles as TXT"]); // no success banner for the failure
+  expect(flashes).toEqual(["Exported 3 profile(s) as TXT"]); // no success banner for the failure
 });
 
 test("export progress banner renders counts, the build phase, and disables competing actions", () => {
   expect(app).toContain('const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);');
   expect(app).toContain('exportProgress.completed >= exportProgress.total');
-  expect(app).toContain('"Building export file…"');
-  expect(app).toContain("`Preparing export: ${exportProgress.completed.toLocaleString()} / ${exportProgress.total.toLocaleString()} profiles`");
+  expect(app).toContain('t("Building export file…")');
+  expect(app).toContain('t("Preparing export: {completed} / {total} profiles"');
   expect(app).toContain('disabled={!selected.size || !!exportProgress}'); // export menu + file-update dialog
   expect(app).toContain("{exportOpen && selected.size > 0 && !exportProgress && (");
 });
@@ -687,7 +688,7 @@ test("header controls stay reachable and dismissable", () => {
 });
 
 test("the dashboard typeface is bundled, never fetched at runtime", () => {
-  // mlio is local-first and must render correctly with no network, so the
+  // MlioNix is local-first and must render correctly with no network, so the
   // face ships with the app. A CDN @import or an https font URL is a regression.
   expect(styles).toContain('src: url("./fonts/inter-latin.woff2") format("woff2")');
   expect(styles).toContain('src: url("./fonts/inter-latin-ext.woff2") format("woff2")');
@@ -1019,7 +1020,7 @@ test("the existing Extensions page installs from a Chrome Web Store or addons.mo
   expect(app).toContain('t("Edit > Extensions")');
   expect(app).toContain("Upload ZIP/CRX/XPI");
   expect(app).toContain('accept=".zip,.crx,.xpi,application/zip,application/x-chrome-extension,application/x-xpinstall"');
-  expect(app).not.toContain("Chrome Web Store installs are not supported in mlio");
+  expect(app).not.toContain("Chrome Web Store installs are not supported in MlioNix");
   expect(app.match(/setView\("extensions"\)/g)).toHaveLength(1);
 });
 

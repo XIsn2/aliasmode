@@ -89,6 +89,8 @@ export interface WindowFitOptions {
   intervalMs?: number;
   /** The scale the browser draws at (--force-device-scale-factor). */
   scale?: number;
+  /** When true, temporarily skips clamping (e.g., while synchronizer full-screen/avoid layout is active). */
+  shouldSkip?: () => boolean;
   log?: (msg: string) => void;
   onClose?: () => void;
   WebSocket?: typeof WebSocket;
@@ -165,6 +167,7 @@ export function watchWindowFit(ws: string, area: ScreenArea, opts: WindowFitOpti
   };
 
   const tick = async () => {
+    if (opts.shouldSkip?.()) return;
     // Look for new windows on every fifth read; in between, read only the windows already known.
     if (reads++ % 5 === 0) {
       const pages = ((await send("Target.getTargets"))?.targetInfos ?? []).filter((target: any) => target.type === "page");

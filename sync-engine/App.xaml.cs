@@ -90,6 +90,45 @@ public partial class App : System.Windows.Application
             var area = LayoutEngine.GetPrimaryWorkingArea();
             lines.Add($"[OK] PrimaryWorkingArea={area.Width}x{area.Height} at ({area.Left},{area.Top})");
 
+            // Verify TileFullScreen & Uniform-Aspect TileAvoidingRegion invariants mathematically
+            {
+                var screen4k = new System.Drawing.Rectangle(0, 0, 3840, 2100);
+                var fs3 = LayoutEngine.ComputeFullScreenRects(screen4k, 3);
+                if (fs3.Count != 3 || fs3.Any(r => r.Height != 2100) || fs3.Sum(r => r.Width) != 3840)
+                    throw new Exception($"TileFullScreen(3 on 4K) failed: {string.Join(", ", fs3)}");
+                lines.Add($"[OK] TileFullScreen(3 on 3840x2100) => {string.Join(" | ", fs3.Select(r => $"{r.Width}x{r.Height}@({r.Left},{r.Top})"))}");
+
+                var cases = new[]
+                {
+                    (Name: "TopRight-5", Avoid: new System.Drawing.Rectangle(2400, 0, 1440, 1000), Count: 5),
+                    (Name: "Center-4", Avoid: new System.Drawing.Rectangle(1400, 700, 1000, 700), Count: 4),
+                    (Name: "BottomLeft-6", Avoid: new System.Drawing.Rectangle(0, 1100, 1200, 1000), Count: 6),
+                };
+                foreach (var c in cases)
+                {
+                    var rects = LayoutEngine.ComputeUniformAvoidRegionRects(screen4k, c.Avoid, c.Count);
+                    if (rects.Count != c.Count)
+                        throw new Exception($"Avoid({c.Name}) count mismatch: {rects.Count}");
+                    int w0 = rects[0].Width, h0 = rects[0].Height;
+                    for (int i = 0; i < rects.Count; i++)
+                    {
+                        var r = rects[i];
+                        if (r.Width != w0 || r.Height != h0)
+                            throw new Exception($"Avoid({c.Name}) non-uniform size: {r} vs {w0}x{h0}");
+                        if (r.IntersectsWith(c.Avoid))
+                            throw new Exception($"Avoid({c.Name}) intersects avoided region: {r}");
+                        if (!screen4k.Contains(r))
+                            throw new Exception($"Avoid({c.Name}) outside screen: {r}");
+                        for (int j = i + 1; j < rects.Count; j++)
+                        {
+                            if (r.IntersectsWith(rects[j]))
+                                throw new Exception($"Avoid({c.Name}) window overlap: {r} & {rects[j]}");
+                        }
+                    }
+                    lines.Add($"[OK] Avoid({c.Name}) => {c.Count}x uniform {w0}x{h0} (ratio {(w0 / (double)h0):F2}, 0 overlap)");
+                }
+            }
+
             var tracker = new WindowTracker();
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var running = tracker.ScanRunningWindows();

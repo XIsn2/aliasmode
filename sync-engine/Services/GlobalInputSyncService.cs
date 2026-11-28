@@ -61,6 +61,9 @@ public class GlobalInputSyncService : IDisposable
     private bool _omniboxFocused;
     private bool _omniboxUsedIme;
     private bool _omniboxContextMenuOpen;
+    private bool _nativeContextMenuActive;
+    private bool _nativeContextMenuFromOmnibox;
+    private IntPtr _activeMasterMenuHwnd = IntPtr.Zero;
     private bool _omniboxNeedsUrlReconcile;
     private bool _masterWasDeactivated;
     private bool _surfaceFocusKnownSinceStart;
@@ -69,6 +72,7 @@ public class GlobalInputSyncService : IDisposable
     private long _lastOmniboxClickTick;
     private string? _lastOmniboxPastedText;
     private string? _omniboxPreContextMenuMasterUrl;
+    private string? _omniboxPreContextMenuMasterText;
 
     private bool _sidePanelFocused;
     private CdpTargetInfo? _activeMasterSidePanelTarget;
@@ -102,6 +106,7 @@ public class GlobalInputSyncService : IDisposable
         WindowTracker.IsWebRenderedPopupWindow(_activeMasterPopupHwnd);
 
     public event Action? StateChanged;
+    public event Action<Win32.POINT>? GlobalLeftClickObserved;
 
     public GlobalInputSyncService(
         Func<ProfileItem?> getMaster,
@@ -171,6 +176,9 @@ public class GlobalInputSyncService : IDisposable
         _omniboxFocused = false;
         _omniboxUsedIme = false;
         _omniboxContextMenuOpen = false;
+        _nativeContextMenuActive = false;
+        _nativeContextMenuFromOmnibox = false;
+        _activeMasterMenuHwnd = IntPtr.Zero;
         _omniboxNeedsUrlReconcile = false;
         _masterWasDeactivated = false;
         _surfaceFocusKnownSinceStart = false;
@@ -178,6 +186,7 @@ public class GlobalInputSyncService : IDisposable
         _lastOmniboxClickTick = 0;
         _lastOmniboxPastedText = null;
         _omniboxPreContextMenuMasterUrl = null;
+        _omniboxPreContextMenuMasterText = null;
         _sidePanelFocused = false;
         _activeMasterSidePanelTarget = null;
         _extensionPopupMode = false;
@@ -666,10 +675,17 @@ public class GlobalInputSyncService : IDisposable
 
     private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0 && _isSyncing && !_isPaused)
+        if (nCode >= 0 && _isSyncing)
         {
             int msg = wParam.ToInt32();
-            if (msg is Win32.WM_LBUTTONDOWN or Win32.WM_LBUTTONUP
+            if (msg == Win32.WM_LBUTTONDOWN)
+            {
+                var hsClick = Marshal.PtrToStructure<Win32.MSLLHOOKSTRUCT>(lParam);
+                GlobalLeftClickObserved?.Invoke(hsClick.pt);
+                if (!_isPaused)
+                    HandleMouseEvent(msg, hsClick);
+            }
+            else if (!_isPaused && msg is Win32.WM_LBUTTONUP
                     or Win32.WM_RBUTTONDOWN or Win32.WM_RBUTTONUP
                     or Win32.WM_MBUTTONDOWN or Win32.WM_MBUTTONUP
                     or Win32.WM_MOUSEWHEEL or Win32.WM_MOUSEMOVE)
@@ -694,9 +710,11 @@ public class GlobalInputSyncService : IDisposable
         if (isMove)
         {
             if (_config.EnableClickDelay && _pendingDelayedPress != null) return;
-            if (!_leftButtonDownInMaster && !_config.SyncMouseMove) return;
+            bool forceMenuTrack = _nativeContextMenuActive;
+            if (!forceMenuTrack && !_leftButtonDownInMaster && !_config.SyncMouseMove) return;
             long now = Environment.TickCount64;
-            if (now - _lastMouseMoveTick < 18) return;
+            int throttleMs = forceMenuTrack ? 12 : 18;
+            if (now - _lastMouseMoveTick < throttleMs) return;
             _lastMouseMoveTick = now;
         }
         else if (isWheel)
@@ -717,7 +735,17 @@ public class GlobalInputSyncService : IDisposable
         if (hitPid != master.Pid)
         {
             if (isButtonDown)
+            {
                 _masterWasDeactivated = true;
+                if (_nativeContextMenuActive || _omniboxContextMenuOpen)
+                {
+                    _nativeContextMenuActive = false;
+                    _nativeContextMenuFromOmnibox = false;
+                    _omniboxContextMenuOpen = false;
+                    _activeMasterMenuHwnd = IntPtr.Zero;
+                    DismissSlaveNativeMenus();
+                }
+            }
             if (isButtonUp)
             {
                 if (msg == Win32.WM_LBUTTONUP && _config.EnableClickDelay &&
@@ -785,9 +813,23 @@ public class GlobalInputSyncService : IDisposable
         }
 
         // Clicking back onto Master's main window dismisses any open context menu or lingering Slave extension bubbles!
+        if (isMove && _nativeContextMenuActive && FindOpenNativeMenus(master.Pid, master.Hwnd).Count == 0)
+        {
+            _nativeContextMenuActive = false;
+            _nativeContextMenuFromOmnibox = false;
+            _omniboxContextMenuOpen = false;
+            _activeMasterMenuHwnd = IntPtr.Zero;
+        }
         if (isButtonDown)
         {
-            _omniboxContextMenuOpen = false;
+            if (_nativeContextMenuActive || _omniboxContextMenuOpen)
+            {
+                _omniboxContextMenuOpen = false;
+                _nativeContextMenuActive = false;
+                _nativeContextMenuFromOmnibox = false;
+                _activeMasterMenuHwnd = IntPtr.Zero;
+                DismissSlaveNativeMenus();
+            }
             if (_extensionPopupMode)
             {
                 bool masterBubbleGone = _activeMasterPopupHwnd == IntPtr.Zero ||
@@ -905,6 +947,49 @@ public class GlobalInputSyncService : IDisposable
                 return;
             }
 
+            // Right-click on web page viewport -> dispatch native Win32 WM_RBUTTONDOWN/UP to Slave's Chrome_RenderWidgetHostHWND
+            // so BOTH JS contextmenu handlers AND Chromium's real native right-click menu open simultaneously on every Slave (MoreLogin parity!).
+            if (msg is Win32.WM_RBUTTONDOWN or Win32.WM_RBUTTONUP)
+            {
+                double rNx = Math.Clamp((hs.pt.X - vpRect.Left) / (double)Math.Max(1, vpRect.Width), 0.01, 0.99);
+                double rNy = Math.Clamp((hs.pt.Y - vpRect.Top) / (double)Math.Max(1, vpRect.Height), 0.01, 0.99);
+
+                if (msg == Win32.WM_RBUTTONUP)
+                {
+                    _nativeContextMenuActive = true;
+                    _nativeContextMenuFromOmnibox = false;
+                    _omniboxContextMenuOpen = false;
+                }
+
+                if (_config.EnableClickDelay)
+                {
+                    if (msg == Win32.WM_RBUTTONDOWN)
+                    {
+                        _pendingDelayedPress = new PendingDelayedPress(CdpSurfaceKind.MainTab, masterCssX, masterCssY, effMasterCssW, effMasterCssH, rNx, rNy, hs.pt, "right_win32", 2, 1, modifiers);
+                        return;
+                    }
+                    var rPress = _pendingDelayedPress;
+                    _pendingDelayedPress = null;
+                    double useNx = rPress?.Button == "right_win32" ? rPress.DownNormX : rNx;
+                    double useNy = rPress?.Button == "right_win32" ? rPress.DownNormY : rNy;
+                    DispatchToSlaves(isClickAction: true, async slave =>
+                    {
+                        SendNativeWebRightClick(slave, useNx, useNy, Win32.WM_RBUTTONDOWN, isSidePanel: false);
+                        await Task.Delay(32);
+                        SendNativeWebRightClick(slave, useNx, useNy, Win32.WM_RBUTTONUP, isSidePanel: false);
+                    });
+                    return;
+                }
+
+                int capturedMsg = msg;
+                DispatchToSlaves(isClickAction: false, slave =>
+                {
+                    SendNativeWebRightClick(slave, rNx, rNy, capturedMsg, isSidePanel: false);
+                    return Task.CompletedTask;
+                });
+                return;
+            }
+
             var (cdpType, button, buttonsMask, clickCount) = MapCdpMouseAction(msg, hs.pt);
 
             if (_config.EnableClickDelay && (isButtonDown || isButtonUp))
@@ -1004,9 +1089,8 @@ public class GlobalInputSyncService : IDisposable
         if (clientPt.Y < -8 || clientPt.X < 0 || clientPt.X > mClient.Width + 8)
             return;
 
-        double uiScale = hasSurfaces && surfaces.HasMainWeb
-            ? _cdp.GetEffectiveRenderScale(master.DebugPort, CdpSurfaceKind.MainTab, surfaces.MainWebRect, master.Hwnd)
-            : dpiScale;
+        // Chromium's native top chrome (tabs, toolbar, Omnibox) always scales strictly with Windows DPI, never web page zoom.
+        double uiScale = dpiScale;
 
         int singleCaptionBtnW = (int)Math.Round(46 * uiScale);
         int captionBtnsTotalW = singleCaptionBtnW * 3;
@@ -1050,10 +1134,16 @@ public class GlobalInputSyncService : IDisposable
             return;
         }
 
-        int tabStripBottom = (int)(42 * uiScale);
-        int omniboxBottom = (int)(88 * uiScale);
-        int leftNavWidth = (int)(116 * uiScale);
-        int rightMenuWidth = Math.Min((int)(210 * uiScale), Math.Max((int)(76 * uiScale), mClient.Width - leftNavWidth - (int)(180 * uiScale)));
+        int tabStripBottom = (int)Math.Round(40 * uiScale);
+        int omniboxBottom = (int)Math.Round(88 * uiScale);
+        if (hasSurfaces && surfaces.HasMainWeb)
+        {
+            var vpTopPt = new Win32.POINT { X = surfaces.MainWebRect.Left, Y = surfaces.MainWebRect.Top };
+            if (Win32.ScreenToClient(master.Hwnd, ref vpTopPt) && vpTopPt.Y > tabStripBottom + 20 && vpTopPt.Y <= (int)Math.Round(104 * uiScale))
+                omniboxBottom = Math.Max(omniboxBottom, vpTopPt.Y);
+        }
+        int leftNavWidth = (int)Math.Round(116 * uiScale);
+        int rightMenuWidth = Math.Min((int)Math.Round(210 * uiScale), Math.Max((int)Math.Round(76 * uiScale), mClient.Width - leftNavWidth - (int)Math.Round(180 * uiScale)));
 
         bool inTabStrip = clientPt.Y >= 0 && clientPt.Y <= tabStripBottom;
         bool inOmnibox = clientPt.Y > tabStripBottom && clientPt.Y <= omniboxBottom &&
@@ -1062,29 +1152,94 @@ public class GlobalInputSyncService : IDisposable
                                    clientPt.X > (mClient.Width - rightMenuWidth);
         bool hadSidePanelBeforeClick = surfaces.HasSidePanel;
 
-        // Right-clicking Omnibox opens Master's native context menu ("粘贴" / "粘贴并转到").
-        // Focus & select-all Slaves' Omniboxes cleanly WITHOUT opening competing Win32 popup menus on Slaves!
-        if (inOmnibox && msg is Win32.WM_RBUTTONDOWN or Win32.WM_RBUTTONUP)
+        // Right-clicking Omnibox / Chrome Top UI opens the REAL native Chromium context menu on ALL Slaves simultaneously
+        // at the exact matching cursor location (MoreLogin parity!), while also recording pre-menu Omnibox state for Paste reconciliation.
+        if (msg is Win32.WM_RBUTTONDOWN or Win32.WM_RBUTTONUP)
         {
-            _chromeUiMode = true;
-            _omniboxFocused = true;
-            _omniboxUsedIme = false;
-            _sidePanelFocused = false;
-            _surfaceFocusKnownSinceStart = true;
-            _omniboxContextMenuOpen = true;
-
+            if (inOmnibox)
+            {
+                _chromeUiMode = true;
+                _omniboxFocused = true;
+                _omniboxUsedIme = false;
+                _sidePanelFocused = false;
+                _surfaceFocusKnownSinceStart = true;
+                _omniboxContextMenuOpen = true;
+                _nativeContextMenuFromOmnibox = true;
+            }
             if (msg == Win32.WM_RBUTTONUP)
             {
-                _ = Task.Run(async () =>
+                _nativeContextMenuActive = true;
+                if (inOmnibox)
                 {
-                    _omniboxPreContextMenuMasterUrl = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
-                });
-                DispatchToSlaves(isClickAction: false, slave =>
-                {
-                    FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
-                    return Task.CompletedTask;
-                });
+                    _ = Task.Run(async () =>
+                    {
+                        _omniboxPreContextMenuMasterUrl = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
+                        if (OmniboxAutomationHelper.TryGetOmniboxText(master.Hwnd, out string preTxt))
+                            _omniboxPreContextMenuMasterText = preTxt;
+                    });
+                }
             }
+
+            double masterOmniRatioX = 0.5;
+            if (inOmnibox && OmniboxAutomationHelper.TryGetOmniboxClientRect(master.Hwnd, out var mOmniRc) && mOmniRc.Width > 10)
+                masterOmniRatioX = Math.Clamp((clientPt.X - mOmniRc.Left) / (double)mOmniRc.Width, 0.08, 0.92);
+
+            double relDipY = Math.Max(1.0, clientPt.Y) / uiScale;
+            int capMasterW = mClient.Width;
+            int capMasterX = clientPt.X;
+            int capMsg = msg;
+            uint capMouseData = hs.mouseData;
+
+            DispatchToSlaves(isClickAction: false, slave =>
+            {
+                if (slave.Hwnd == IntPtr.Zero || !Win32.IsWindow(slave.Hwnd)) return Task.CompletedTask;
+                if (!Win32.GetClientRect(slave.Hwnd, out var sClient) || sClient.Width <= 50) return Task.CompletedTask;
+                double sDpi = Math.Max(1.0, Win32.GetDpiForWindow(slave.Hwnd) / 96.0);
+
+                int tx;
+                int ty = Math.Max(1, (int)Math.Round(relDipY * sDpi));
+                if (inOmnibox && OmniboxAutomationHelper.TryGetOmniboxClientRect(slave.Hwnd, out var sOmniRc) && sOmniRc.Width > 10)
+                {
+                    tx = Math.Clamp(sOmniRc.Left + (int)Math.Round(masterOmniRatioX * sOmniRc.Width), sOmniRc.Left + 4, sOmniRc.Right - 4);
+                    ty = Math.Clamp(sOmniRc.Top + sOmniRc.Height / 2, sOmniRc.Top + 2, sOmniRc.Bottom - 2);
+                }
+                else
+                {
+                    int sCapBtnW = (int)Math.Round(46 * sDpi) * 3;
+                    int sLeftNav = (int)Math.Round(116 * sDpi);
+                    int sRightMenu = Math.Min((int)Math.Round(210 * sDpi), Math.Max((int)Math.Round(76 * sDpi), sClient.Width - sLeftNav - (int)Math.Round(180 * sDpi)));
+                    if (inTabStrip)
+                    {
+                        int maxSafeTabX = Math.Max(40, sClient.Width - sCapBtnW - 10);
+                        int scaledX = (int)Math.Round((capMasterX / uiScale) * sDpi);
+                        tx = scaledX <= maxSafeTabX
+                            ? scaledX
+                            : (int)Math.Round((capMasterX / (double)Math.Max(1, capMasterW - captionBtnsTotalW)) * maxSafeTabX);
+                    }
+                    else if (capMasterX < leftNavWidth)
+                    {
+                        tx = (int)Math.Round((capMasterX / uiScale) * sDpi);
+                    }
+                    else if (capMasterX > capMasterW - rightMenuWidth)
+                    {
+                        int distR = (int)Math.Round(((capMasterW - capMasterX) / uiScale) * sDpi);
+                        tx = Math.Max(10, sClient.Width - distR);
+                    }
+                    else
+                    {
+                        double ratio = Math.Clamp((capMasterX - leftNavWidth) / Math.Max(1.0, capMasterW - leftNavWidth - rightMenuWidth), 0.15, 0.85);
+                        tx = sLeftNav + (int)Math.Round(ratio * Math.Max(30.0, sClient.Width - sLeftNav - sRightMenu));
+                    }
+                }
+
+                if (capMsg == Win32.WM_RBUTTONDOWN)
+                {
+                    Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 120, out _);
+                    Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, 0x0002, 120, out _);
+                }
+                PostWin32ClientMouse(slave.Hwnd, capMsg, tx, ty, capMouseData);
+                return Task.CompletedTask;
+            });
             return;
         }
 
@@ -1314,6 +1469,23 @@ public class GlobalInputSyncService : IDisposable
             return;
         }
 
+        if (msg is Win32.WM_RBUTTONDOWN or Win32.WM_RBUTTONUP)
+        {
+            if (msg == Win32.WM_RBUTTONUP)
+            {
+                _nativeContextMenuActive = true;
+                _nativeContextMenuFromOmnibox = false;
+                _omniboxContextMenuOpen = false;
+            }
+            int capMsg = msg;
+            DispatchToSlaves(isClickAction: false, slave =>
+            {
+                SendNativeWebRightClick(slave, normX, normY, capMsg, isSidePanel: true);
+                return Task.CompletedTask;
+            });
+            return;
+        }
+
         var (cdpType, button, buttonsMask, clickCount) = MapCdpMouseAction(msg, hs.pt);
 
         if (_config.EnableClickDelay && (isButtonDown || isButtonUp))
@@ -1415,39 +1587,71 @@ public class GlobalInputSyncService : IDisposable
         if (!WindowTracker.IsWebRenderedPopupWindow(masterPopupHwnd))
         {
             TransitionHoverSurface(ActiveHoverSurface.ChromeUi);
+            _activeMasterMenuHwnd = masterPopupHwnd;
+            _nativeContextMenuActive = true;
 
-            // Omnibox right-click native menu ("粘贴" / "粘贴并转到") — NEVER clear _omniboxFocused or route to extensions!
-            if (_omniboxContextMenuOpen)
-            {
-                if (msg == Win32.WM_LBUTTONUP && Win32.GetWindowRect(masterPopupHwnd, out var menuWinRc) && menuWinRc.Height > 20)
-                {
-                    _omniboxContextMenuOpen = false;
-                    string? clipSnapshot = Win32.TryGetClipboardUnicodeText();
-                    string? preUrlSnapshot = _omniboxPreContextMenuMasterUrl;
-                    double menuNy = Math.Clamp((hs.pt.Y - menuWinRc.Top) / (double)menuWinRc.Height, 0.0, 1.0);
-                    _ = HandleOmniboxContextMenuSelectionAsync(master, preUrlSnapshot, clipSnapshot, menuNy);
-                }
-                return;
-            }
-
-            // Other native Chrome Views menus (e.g. ⋮ Menu): forward proportionally only if Slave already has a native menu open
             var mOrigin = new Win32.POINT { X = 0, Y = 0 };
             if (!Win32.ClientToScreen(masterPopupHwnd, ref mOrigin)) return;
-            double mNx = Math.Clamp((hs.pt.X - mOrigin.X) / (double)Math.Max(1, rawPopClient.Width), 0.0, 1.0);
-            double mNy = Math.Clamp((hs.pt.Y - mOrigin.Y) / (double)Math.Max(1, rawPopClient.Height), 0.0, 1.0);
+            double mNx = Math.Clamp((hs.pt.X - mOrigin.X) / (double)Math.Max(1, rawPopClient.Width), 0.01, 0.99);
+            double mNy = Math.Clamp((hs.pt.Y - mOrigin.Y) / (double)Math.Max(1, rawPopClient.Height), 0.01, 0.99);
+
+            // Match Z-order index so even nested right-click submenus strictly follow Master's cursor!
+            var masterMenus = FindOpenNativeMenus(master.Pid, master.Hwnd);
+            int masterMenuIdx = masterMenus.IndexOf(masterPopupHwnd);
+            if (masterMenuIdx < 0) masterMenuIdx = 0;
+
+            int capMsg = msg;
+            uint capData = hs.mouseData;
+            bool leftDown = _leftButtonDownInMaster;
 
             DispatchToSlaves(isClickAction: false, slave =>
             {
-                IntPtr sMenuHwnd = WindowTracker.FindTopSecondaryPopupWindow(slave.Pid, slave.Hwnd, preferUntitledBubble: true, requireRenderWidget: false);
-                if (sMenuHwnd != IntPtr.Zero && !WindowTracker.IsWebRenderedPopupWindow(sMenuHwnd) &&
-                    Win32.GetClientRect(sMenuHwnd, out var sMenuRc) && sMenuRc.Width > 10)
+                var slaveMenus = FindOpenNativeMenus(slave.Pid, slave.Hwnd);
+                if (slaveMenus.Count == 0) return Task.CompletedTask;
+                IntPtr sMenuHwnd = slaveMenus[Math.Min(masterMenuIdx, slaveMenus.Count - 1)];
+                if (Win32.GetClientRect(sMenuHwnd, out var sMenuRc) && sMenuRc.Width > 10 && sMenuRc.Height > 10)
                 {
-                    int tx = (int)Math.Round(mNx * sMenuRc.Width);
-                    int ty = (int)Math.Round(mNy * sMenuRc.Height);
-                    PostWin32ClientMouse(sMenuHwnd, msg, tx, ty, hs.mouseData, _leftButtonDownInMaster);
+                    int tx = Math.Clamp((int)Math.Round(mNx * sMenuRc.Width), 1, sMenuRc.Width - 1);
+                    int ty = Math.Clamp((int)Math.Round(mNy * sMenuRc.Height), 1, sMenuRc.Height - 1);
+                    if (capMsg == Win32.WM_LBUTTONDOWN)
+                    {
+                        // Ensure Slave menu item is hovered at exact (tx, ty) right before left-click
+                        PostWin32ClientMouse(sMenuHwnd, Win32.WM_MOUSEMOVE, tx, ty, 0, false);
+                    }
+                    PostWin32ClientMouse(sMenuHwnd, capMsg, tx, ty, capData, leftDown);
                 }
                 return Task.CompletedTask;
             });
+
+            if (msg == Win32.WM_LBUTTONUP)
+            {
+                bool wasOmniMenu = _omniboxContextMenuOpen || _nativeContextMenuFromOmnibox;
+                if (wasOmniMenu && Win32.GetWindowRect(masterPopupHwnd, out var menuWinRc) && menuWinRc.Height > 20)
+                {
+                    _omniboxContextMenuOpen = false;
+                    _nativeContextMenuFromOmnibox = false;
+                    string? clipSnapshot = Win32.TryGetClipboardUnicodeText();
+                    string? preUrlSnapshot = _omniboxPreContextMenuMasterUrl;
+                    string? preTextSnapshot = _omniboxPreContextMenuMasterText;
+                    double menuNy = Math.Clamp((hs.pt.Y - menuWinRc.Top) / (double)menuWinRc.Height, 0.0, 1.0);
+                    _ = HandleOmniboxContextMenuSelectionAsync(master, preUrlSnapshot, preTextSnapshot, clipSnapshot, menuNy);
+                }
+
+                // Check shortly after click: if Master's menu closed (not a submenu toggle), close any lingering Slave menu cleanly
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(110);
+                    if (!_isSyncing || _isPaused) return;
+                    if (FindOpenNativeMenus(master.Pid, master.Hwnd).Count == 0)
+                    {
+                        _nativeContextMenuActive = false;
+                        _nativeContextMenuFromOmnibox = false;
+                        _omniboxContextMenuOpen = false;
+                        _activeMasterMenuHwnd = IntPtr.Zero;
+                        DismissSlaveNativeMenus();
+                    }
+                });
+            }
             return;
         }
 
@@ -1617,12 +1821,13 @@ public class GlobalInputSyncService : IDisposable
     private async Task HandleOmniboxContextMenuSelectionAsync(
         ProfileItem master,
         string? preMenuMasterUrl,
+        string? preMenuMasterText,
         string? clipBeforeClick,
         double menuRelativeY)
     {
         try
         {
-            await Task.Delay(180);
+            await Task.Delay(170);
             if (!_isSyncing || _isPaused) return;
 
             string? urlCheck1 = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
@@ -1631,7 +1836,7 @@ public class GlobalInputSyncService : IDisposable
 
             if (!navigated)
             {
-                await Task.Delay(220);
+                await Task.Delay(180);
                 urlCheck1 = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
                 navigated = !string.IsNullOrWhiteSpace(urlCheck1) &&
                             !string.Equals(urlCheck1, preMenuMasterUrl, StringComparison.Ordinal);
@@ -1639,20 +1844,44 @@ public class GlobalInputSyncService : IDisposable
 
             if (navigated && !string.IsNullOrWhiteSpace(urlCheck1))
             {
-                // User clicked "粘贴并转到 / 粘贴并搜索"!
+                // User clicked "粘贴并转到 / 粘贴并搜索"! Reconcile any Slave whose own menu click lost OpenClipboard contention.
                 _chromeUiMode = false;
                 _omniboxFocused = false;
                 string navUrl = urlCheck1;
                 DispatchToSlaves(isClickAction: false, async slave =>
                 {
-                    await _cdp.OpenUrlAsync(slave.DebugPort, navUrl, inNewTab: false, slave.Hwnd);
-                    await Task.Delay(220);
-                    await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
+                    string? sUrl = await _cdp.GetActiveTabUrlAsync(slave.DebugPort, slave.Hwnd);
+                    if (!string.Equals(sUrl, navUrl, StringComparison.Ordinal))
+                    {
+                        await _cdp.OpenUrlAsync(slave.DebugPort, navUrl, inNewTab: false, slave.Hwnd);
+                        await Task.Delay(220);
+                        await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
+                    }
                 });
                 return;
             }
 
-            // Check if user clicked "粘贴" (Paste without Go): clipboard did not change (not Copy/Cut) and click was in the Paste band!
+            // Reconcile Master's live Omnibox text (e.g. if user clicked "粘贴" and some Slaves lost Windows OpenClipboard lock!)
+            if (OmniboxAutomationHelper.TryGetOmniboxText(master.Hwnd, out string afterText) &&
+                !string.Equals(afterText, preMenuMasterText, StringComparison.Ordinal))
+            {
+                string targetText = afterText;
+                _chromeUiMode = true;
+                _omniboxFocused = true;
+                _omniboxNeedsUrlReconcile = !string.IsNullOrWhiteSpace(targetText);
+                _lastOmniboxPastedText = targetText;
+                DispatchToSlaves(isClickAction: false, async slave =>
+                {
+                    if (!OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out string sCur) ||
+                        !string.Equals(sCur, targetText, StringComparison.Ordinal))
+                    {
+                        await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, targetText);
+                    }
+                });
+                return;
+            }
+
+            // Fallback when UIA could not read Master Omnibox
             string? clipAfterClick = Win32.TryGetClipboardUnicodeText();
             if (!string.IsNullOrEmpty(clipBeforeClick) &&
                 string.Equals(clipBeforeClick, clipAfterClick, StringComparison.Ordinal) &&
@@ -1665,16 +1894,90 @@ public class GlobalInputSyncService : IDisposable
                     _omniboxFocused = true;
                     _omniboxNeedsUrlReconcile = true;
                     _lastOmniboxPastedText = sanitized;
-                    DispatchToSlaves(isClickAction: false, slave =>
+                    DispatchToSlaves(isClickAction: false, async slave =>
                     {
-                        FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
-                        PasteClipboardIntoSlaveOmnibox(slave.Hwnd);
-                        return Task.CompletedTask;
+                        await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, sanitized);
                     });
                 }
             }
         }
         catch { }
+    }
+
+    private static List<IntPtr> FindOpenNativeMenus(uint pid, IntPtr mainHwnd)
+    {
+        var all = WindowTracker.FindSecondaryPopupWindows(pid, mainHwnd, requireRenderWidget: false);
+        var menus = new List<IntPtr>(all.Count);
+        foreach (var h in all)
+        {
+            if (!WindowTracker.IsWebRenderedPopupWindow(h))
+                menus.Add(h);
+        }
+        return menus;
+    }
+
+    private void DismissSlaveNativeMenus()
+    {
+        var slaves = _getOrderedSlaves();
+        foreach (var slave in slaves)
+        {
+            if (!slave.IsRunning || slave.Hwnd == IntPtr.Zero) continue;
+            var menus = FindOpenNativeMenus(slave.Pid, slave.Hwnd);
+            foreach (var m in menus)
+            {
+                Win32.PostMessage(m, Win32.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
+                uint escScan = Win32.MapVirtualKey(0x1B, 0);
+                Win32.PostMessage(m, Win32.WM_KEYDOWN, (IntPtr)0x1B, Win32.BuildKeyLParam(escScan, keyUp: false));
+                Win32.PostMessage(m, Win32.WM_KEYUP, (IntPtr)0x1B, Win32.BuildKeyLParam(escScan, keyUp: true));
+            }
+        }
+    }
+
+    private static void SendNativeWebRightClick(ProfileItem slave, double normX, double normY, int msg, bool isSidePanel)
+    {
+        if (slave.Hwnd == IntPtr.Zero || !Win32.IsWindow(slave.Hwnd)) return;
+        IntPtr sRwh = slave.RenderHwnd;
+        if (!WindowTracker.TryGetMainWindowSurfaces(slave.Hwnd, slave.Pid, ref sRwh, 0, out var sSurf))
+            return;
+
+        IntPtr targetHwnd = IntPtr.Zero;
+        if (isSidePanel)
+        {
+            if (!sSurf.HasSidePanel) return;
+            Win32.EnumChildWindows(slave.Hwnd, (child, _) =>
+            {
+                if (!Win32.IsWindowVisible(child)) return true;
+                if (!string.Equals(Win32.GetWindowClass(child), "Chrome_RenderWidgetHostHWND", StringComparison.Ordinal))
+                    return true;
+                if (Win32.GetWindowRect(child, out var rc) &&
+                    Math.Abs(rc.Left - sSurf.SidePanelRect.Left) <= 4 &&
+                    Math.Abs(rc.Top - sSurf.SidePanelRect.Top) <= 4)
+                {
+                    targetHwnd = child;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+        }
+        else
+        {
+            if (!sSurf.HasMainWeb) return;
+            slave.RenderHwnd = sRwh;
+            targetHwnd = sRwh;
+        }
+
+        if (targetHwnd == IntPtr.Zero || !Win32.IsWindow(targetHwnd)) return;
+        if (!Win32.GetClientRect(targetHwnd, out var rcClient) || rcClient.Width <= 10 || rcClient.Height <= 10)
+            return;
+
+        int tx = Math.Clamp((int)Math.Round(normX * rcClient.Width), 1, rcClient.Width - 1);
+        int ty = Math.Clamp((int)Math.Round(normY * rcClient.Height), 1, rcClient.Height - 1);
+
+        if (msg == Win32.WM_RBUTTONDOWN)
+        {
+            Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 120, out _);
+        }
+        PostWin32ClientMouse(targetHwnd, msg, tx, ty, 0);
     }
 
     private void DispatchDelayedPopupReleaseAfterClose(PendingDelayedPress press, bool preferBubble)
@@ -1705,21 +2008,26 @@ public class GlobalInputSyncService : IDisposable
     {
         if (slaveHwnd == IntPtr.Zero || !Win32.IsWindow(slaveHwnd)) return;
 
-        Win32.GetWindowThreadProcessId(slaveHwnd, out uint sPid);
-        int sPort = _getOrderedSlaves().FirstOrDefault(s => s.Hwnd == slaveHwnd)?.DebugPort ?? 0;
-        IntPtr sRwh = IntPtr.Zero;
-        double sScale = Math.Max(1.0, Win32.GetDpiForWindow(slaveHwnd) / 96.0);
-        if (sPort > 0 && WindowTracker.TryGetMainWindowSurfaces(slaveHwnd, sPid, ref sRwh, 0, out var sSurf) && sSurf.HasMainWeb)
-        {
-            sScale = _cdp.GetEffectiveRenderScale(sPort, CdpSurfaceKind.MainTab, sSurf.MainWebRect, slaveHwnd);
-        }
+        // Always use true Windows DPI scale (Chromium's top toolbar never scales with web page zoom)
+        double sDpi = Math.Max(1.0, Win32.GetDpiForWindow(slaveHwnd) / 96.0);
 
         if (Win32.GetClientRect(slaveHwnd, out var sClient) && sClient.Width > 80)
         {
-            // Click directly inside OmniboxViewViews first so Chromium Aura transfers Views focus out of WebContents
-            // even after a prior Omnibox Enter navigation, then Ctrl+A selects 100% of Omnibox text deterministically!
-            int omniX = Math.Clamp((int)Math.Round(165 * sScale), (int)Math.Round(122 * sScale), Math.Max((int)Math.Round(126 * sScale), sClient.Width / 2));
-            int omniY = (int)Math.Round(58 * sScale);
+            int omniX;
+            int omniY;
+            if (OmniboxAutomationHelper.TryGetOmniboxClientRect(slaveHwnd, out var omniRc) && omniRc.Width > 10)
+            {
+                omniX = omniRc.Left + omniRc.Width / 2;
+                omniY = omniRc.Top + omniRc.Height / 2;
+            }
+            else
+            {
+                int leftSafe = (int)Math.Round(135 * sDpi);
+                int rightSafe = Math.Max(leftSafe + 10, sClient.Width - (int)Math.Round(140 * sDpi));
+                omniX = Math.Clamp(sClient.Width / 2, leftSafe, rightSafe);
+                omniY = (int)Math.Round(54 * sDpi);
+            }
+
             IntPtr lp = Win32.MakeLParam(omniX, omniY);
             Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_INACTIVE, IntPtr.Zero, 0x0002, 150, out _);
             Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 150, out _);
@@ -1728,6 +2036,8 @@ public class GlobalInputSyncService : IDisposable
             Win32.SendMessageTimeout(slaveHwnd, Win32.WM_LBUTTONUP, IntPtr.Zero, lp, 0x0002, 150, out _);
         }
 
+        // Ctrl+L guarantees OmniboxViewViews focus + select-all regardless of site-info chips or prior WebContents focus
+        Win32.SendWindowModifiedKey(slaveHwnd, 0x4C, ctrl: true);
         Win32.SendWindowModifiedKey(slaveHwnd, 0x41, ctrl: true);
     }
 
@@ -1760,38 +2070,84 @@ public class GlobalInputSyncService : IDisposable
         Win32.PostMessage(hwnd, msg, wParam, lParam);
     }
 
-    private static void PasteClipboardIntoSlaveOmnibox(IntPtr slaveHwnd)
+    private async Task PasteTextIntoSlaveOmniboxAsync(IntPtr slaveHwnd, string sanitizedText)
     {
-        if (slaveHwnd == IntPtr.Zero || !Win32.IsWindow(slaveHwnd)) return;
-        // Native Ctrl+V inside Chromium Views Omnibox executes OmniboxViewViews::OnPaste() atomically in <1ms,
-        // collapses multi-line whitespace natively, and suppresses inline autocomplete suffixes without flooding WM_CHAR!
-        Win32.SendWindowModifiedKey(slaveHwnd, 0x56, ctrl: true);
+        if (slaveHwnd == IntPtr.Zero || !Win32.IsWindow(slaveHwnd) || string.IsNullOrEmpty(sanitizedText)) return;
+        string text = sanitizedText.Length > 2048 ? sanitizedText[..2048] : sanitizedText;
+
+        // Primary path: Windows UI Automation ValuePattern.SetValue on OmniboxViewViews.
+        // Guaranteed visible update + keyboard focus even when Slave is unfocused, WebContents had focus, Ctrl is physically held,
+        // or 20+ Chromium windows run simultaneously (zero OpenClipboard contention, zero autocomplete pollution!).
+        if (OmniboxAutomationHelper.TrySetOmniboxText(slaveHwnd, text))
+            return;
+
+        // Fallback path if UIA tree is unavailable: focus via exact center + Ctrl+L + Ctrl+A, then inject WM_CHAR with Ctrl cleared
+        FocusAndSelectAllSlaveOmnibox(slaveHwnd);
+        await Task.Delay(15);
+        await SendOmniboxStringAsync(slaveHwnd, text, perCharDelaySampler: null, stripInlineAutocomplete: true, clearCtrlState: true);
     }
 
     private static async Task SendOmniboxStringAsync(
         IntPtr slaveHwnd,
         string text,
         Func<int>? perCharDelaySampler = null,
-        bool stripInlineAutocomplete = false)
+        bool stripInlineAutocomplete = false,
+        bool clearCtrlState = false)
     {
         if (slaveHwnd == IntPtr.Zero || string.IsNullOrEmpty(text)) return;
-        Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 150, out _);
-        Win32.SendMessageTimeout(slaveHwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, 0x0002, 150, out _);
-        foreach (char ch in text)
+
+        uint targetTid = 0;
+        uint curTid = 0;
+        bool attached = false;
+        byte[]? origState = null;
+
+        try
         {
-            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_CHAR, (IntPtr)ch, IntPtr.Zero, 0x0002, 150, out _);
-            if (perCharDelaySampler != null)
+            if (clearCtrlState)
             {
-                int d = perCharDelaySampler();
-                if (d > 0) await Task.Delay(d);
+                Win32.IsGUIThread(true);
+                targetTid = Win32.GetWindowThreadProcessId(slaveHwnd, out _);
+                curTid = Win32.GetCurrentThreadId();
+                if (targetTid != 0 && targetTid != curTid)
+                    attached = Win32.AttachThreadInput(curTid, targetTid, true);
+                if (attached)
+                {
+                    origState = new byte[256];
+                    var clean = new byte[256];
+                    Win32.GetKeyboardState(origState);
+                    Array.Copy(origState, clean, 256);
+                    clean[Win32.VK_CONTROL] = 0;
+                    clean[0xA2] = 0;
+                    clean[0xA3] = 0;
+                    Win32.SetKeyboardState(clean);
+                }
+            }
+
+            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 150, out _);
+            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, 0x0002, 150, out _);
+            foreach (char ch in text)
+            {
+                Win32.SendMessageTimeout(slaveHwnd, Win32.WM_CHAR, (IntPtr)ch, (IntPtr)1, 0x0002, 150, out _);
+                if (perCharDelaySampler != null)
+                {
+                    int d = perCharDelaySampler();
+                    if (d > 0) await Task.Delay(d);
+                }
+            }
+            if (stripInlineAutocomplete)
+            {
+                uint delScan = Win32.MapVirtualKey(0x2E, 0);
+                Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYDOWN, (IntPtr)0x2E, Win32.BuildKeyLParam(delScan, keyUp: false, extended: true), 0x0002, 150, out _);
+                Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYUP, (IntPtr)0x2E, Win32.BuildKeyLParam(delScan, keyUp: true, extended: true), 0x0002, 150, out _);
             }
         }
-        if (stripInlineAutocomplete)
+        finally
         {
-            // Deletes any selected per-profile inline autocomplete suffix appended by Chrome Omnibox (no-op if nothing is selected after caret!)
-            uint delScan = Win32.MapVirtualKey(0x2E, 0);
-            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYDOWN, (IntPtr)0x2E, Win32.BuildKeyLParam(delScan, keyUp: false, extended: true), 0x0002, 150, out _);
-            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYUP, (IntPtr)0x2E, Win32.BuildKeyLParam(delScan, keyUp: true, extended: true), 0x0002, 150, out _);
+            if (attached)
+            {
+                if (origState != null) Win32.SetKeyboardState(origState);
+                Win32.AttachThreadInput(curTid, targetTid, false);
+            }
         }
     }
 
@@ -1917,7 +2273,18 @@ public class GlobalInputSyncService : IDisposable
         bool caps = capsOverride ?? ((Win32.GetKeyState(Win32.VK_CAPITAL) & 0x0001) != 0);
         bool isPasteChord = (ctrl && !alt && vk == 0x56) || (!ctrl && !alt && shift && vk == 0x2D);
 
-        if (ctrl && alt && vk is 0x53 or 0x48 or 0x56 or 0x41) return;
+        if (_config.MatchesAnyGlobalHotkey(ctrl, alt, shift, (uint)vk)) return;
+
+        // Pressing Escape while a native right-click context menu is open dismisses menus on all Slaves cleanly
+        if (vk == 0x1B && (_nativeContextMenuActive || _omniboxContextMenuOpen))
+        {
+            _nativeContextMenuActive = false;
+            _nativeContextMenuFromOmnibox = false;
+            _omniboxContextMenuOpen = false;
+            _activeMasterMenuHwnd = IntPtr.Zero;
+            DismissSlaveNativeMenus();
+            return;
+        }
 
         if (alt && !ctrl && vk == 0x73) // Alt+F4
         {
@@ -1967,11 +2334,12 @@ public class GlobalInputSyncService : IDisposable
 
             if (isPasteChord)
             {
+                string? clipPop = Win32.TryGetClipboardUnicodeText();
                 DispatchToSlaves(false, async slave =>
                 {
                     var pt = await popTargetTask;
                     if (pt != null)
-                        await _cdp.DispatchPopupPasteAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble);
+                        await _cdp.DispatchPopupPasteAsync(slave.DebugPort, slave.Pid, slave.Hwnd, pt, preferBubble, clipPop);
                 });
                 return;
             }
@@ -2077,11 +2445,12 @@ public class GlobalInputSyncService : IDisposable
 
                 if (isPasteChord)
                 {
+                    string? clipSp = Win32.TryGetClipboardUnicodeText();
                     DispatchToSlaves(false, async slave =>
                     {
                         var st = await spTargetTask;
                         if (st != null)
-                            await _cdp.DispatchSidePanelPasteAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st);
+                            await _cdp.DispatchSidePanelPasteAsync(slave.DebugPort, slave.Pid, slave.Hwnd, st, clipSp);
                     });
                     return;
                 }
@@ -2206,12 +2575,25 @@ public class GlobalInputSyncService : IDisposable
                 string sanitized = SanitizeOmniboxPasteText(clip);
                 if (!string.IsNullOrEmpty(sanitized))
                 {
+                    _omniboxFocused = true;
                     _omniboxNeedsUrlReconcile = true;
                     _lastOmniboxPastedText = sanitized;
-                    DispatchToSlaves(false, slave =>
+                    IntPtr masterHwndSnap = master.Hwnd;
+                    _ = Task.Run(async () =>
                     {
-                        PasteClipboardIntoSlaveOmnibox(slave.Hwnd);
-                        return Task.CompletedTask;
+                        // Let Master's Omnibox finish processing Ctrl+V (~25ms), then mirror Master's exact visible Omnibox text
+                        // (handles both full-replace paste AND mid-URL splice paste!) via UIA ValuePattern.SetValue.
+                        await Task.Delay(25);
+                        if (!_isSyncing || _isPaused) return;
+                        string targetText = OmniboxAutomationHelper.TryGetOmniboxText(masterHwndSnap, out string masterOmni) &&
+                                            !string.IsNullOrEmpty(masterOmni)
+                            ? masterOmni
+                            : sanitized;
+                        _lastOmniboxPastedText = targetText;
+                        DispatchToSlaves(false, async slave =>
+                        {
+                            await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, targetText);
+                        });
                     });
                 }
                 return;
@@ -2316,12 +2698,15 @@ public class GlobalInputSyncService : IDisposable
 
         if (isPasteChord)
         {
+            // Snapshot OS clipboard text ONCE on the synchronizer process (zero OpenClipboard contention across slaves!)
+            string? clipText = Win32.TryGetClipboardUnicodeText();
+
             // If no surface click has occurred yet since StartSync/Resume and Master's Omnibox was already focused,
             // route the paste cleanly to Slaves' Omniboxes instead of dropping it on an unfocused web body!
             if (!_surfaceFocusKnownSinceStart)
             {
-                string? clipPre = Win32.TryGetClipboardUnicodeText();
-                string sanitizedPre = SanitizeOmniboxPasteText(clipPre);
+                string sanitizedPre = SanitizeOmniboxPasteText(clipText);
+                IntPtr masterHwndPre = master.Hwnd;
                 _ = Task.Run(async () =>
                 {
                     bool mainHasFocus = await _cdp.ProbeMainPageHasFocusAsync(master.DebugPort, master.Hwnd);
@@ -2332,26 +2717,29 @@ public class GlobalInputSyncService : IDisposable
                         _surfaceFocusKnownSinceStart = true;
                         if (!string.IsNullOrEmpty(sanitizedPre))
                         {
+                            await Task.Delay(25);
+                            string targetText = OmniboxAutomationHelper.TryGetOmniboxText(masterHwndPre, out string masterOmni) &&
+                                                !string.IsNullOrEmpty(masterOmni)
+                                ? masterOmni
+                                : sanitizedPre;
                             _omniboxNeedsUrlReconcile = true;
-                            _lastOmniboxPastedText = sanitizedPre;
-                            DispatchToSlaves(false, slave =>
+                            _lastOmniboxPastedText = targetText;
+                            DispatchToSlaves(false, async slave =>
                             {
-                                FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
-                                PasteClipboardIntoSlaveOmnibox(slave.Hwnd);
-                                return Task.CompletedTask;
+                                await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, targetText);
                             });
                         }
                     }
                     else
                     {
                         _surfaceFocusKnownSinceStart = true;
-                        DispatchToSlaves(false, slave => _cdp.DispatchPasteAsync(slave.DebugPort, slave.Hwnd));
+                        DispatchToSlaves(false, slave => _cdp.DispatchPasteAsync(slave.DebugPort, slave.Hwnd, clipText));
                     }
                 });
                 return;
             }
 
-            DispatchToSlaves(false, slave => _cdp.DispatchPasteAsync(slave.DebugPort, slave.Hwnd));
+            DispatchToSlaves(false, slave => _cdp.DispatchPasteAsync(slave.DebugPort, slave.Hwnd, clipText));
             return;
         }
 

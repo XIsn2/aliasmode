@@ -6,7 +6,7 @@ import type { Supporter, SupportTier, SupportTierId } from "../contracts/cloud-v
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
-/** Where Support mlio was opened; Cloud records it with the payment. */
+/** Where Support MlioNix was opened; Cloud records it with the payment. */
 export type SupportSource = "sidebar" | "wallet" | "prompt-card" | "settings";
 
 export const SUPPORTERS_URL = "https://aliasmode.com/supporters/";
@@ -29,7 +29,7 @@ const TIER_LABELS: Record<SupportTierId, string> = { supporter: "Supporter", bac
 /** Each tier adds these perks to the ones below it. */
 const TIER_PERKS: Record<SupportTierId, string[]> = {
   supporter: ["Supporter badge in the app and the forum", "Your name on the supporters page"],
-  backer: ["Everything in Supporter", "Title in the mlio Telegram group", "Your feature votes count ×2"],
+  backer: ["Everything in Supporter", "Title in the MlioNix Telegram group", "Your feature votes count ×2"],
   sponsor: ["Everything in Backer", "Your logo and link on the supporters page", "Listing in the agency directory with a backlink", "Your feature votes count ×3"],
   partner: ["Everything in Sponsor", "Your logo in the GitHub README", "Your feature votes count ×5"],
 };
@@ -206,9 +206,9 @@ function supportErrorText(error: unknown, t: Translate): string {
   if (code === "monthly_unavailable") return t("Quarterly support is not available for this payment. Turn off Quarterly and try again.");
   if (code === "validation_failed") return t("Check the amount and your profile, then try again.");
   if (code === "partner_unavailable" || code === "partner_rejected") return t("Card and crypto payments are not available right now. Try again in a few minutes.");
-  if (code === "email_not_verified") return t("Verify your email in mlio first.");
-  if (code === "network" || status === 502 || status === 503 || status === 504) return t("mlio Cloud could not be reached. Check your connection and try again.");
-  if (status === 404) return t("Support is not available on your mlio Cloud yet.");
+  if (code === "email_not_verified") return t("Verify your email in MlioNix first.");
+  if (code === "network" || status === 502 || status === 503 || status === 504) return t("MlioNix Cloud could not be reached. Check your connection and try again.");
+  if (status === 404) return t("Support is not available on your MlioNix Cloud yet.");
   return t("The request failed. Try again.");
 }
 
@@ -224,7 +224,7 @@ export function HeartIcon({ className = "", filled = false }: { className?: stri
 
 export function SupporterBadge({ tier, className = "" }: { tier: SupportTierId; className?: string }) {
   const { t } = useTranslation();
-  return <span className={`support-badge tier-${tier}${className ? ` ${className}` : ""}`} title={t("mlio {tier}", { tier: tierLabel(tier, t) })}>
+  return <span className={`support-badge tier-${tier}${className ? ` ${className}` : ""}`} title={t("MlioNix {tier}", { tier: tierLabel(tier, t) })}>
     <HeartIcon filled />{tierLabel(tier, t)}
   </span>;
 }
@@ -266,7 +266,7 @@ function MonthlyStatus({ supporter, onChanged }: { supporter: Supporter; onChang
       </span>
       {monthly.status !== "canceled" && !confirming && <button type="button" className="btn ghost sm" onClick={() => setConfirming(true)}>{t("Cancel quarterly")}</button>}
     </div>
-    {monthly.status === "past_due" && <div className="tools-alert" role="alert">{t("The last quarterly charge did not go through. mlio tries again automatically.")}</div>}
+    {monthly.status === "past_due" && <div className="tools-alert" role="alert">{t("The last quarterly charge did not go through. MlioNix tries again automatically.")}</div>}
     {confirming && <div className="support-confirm" role="alertdialog" aria-label={t("Cancel quarterly support?")}>
       <p>{until ? t("Cancel quarterly support? Your perks stay until {date}.", { date: until }) : t("Cancel quarterly support?")}</p>
       <div>
@@ -296,7 +296,7 @@ function SupporterStatus({ supporter, tiers, onChanged }: { supporter: Supporter
       </div>
       <p className="support-status-next">{t("{amount} more to {tier}", { amount: usd(progress.remainingCents, language), tier: tierLabel(progress.next.id, t) })}</p>
     </>}
-    {!progress.next && <p className="support-status-next">{t("You are at the top tier. Thank you for backing mlio.")}</p>}
+    {!progress.next && <p className="support-status-next">{t("You are at the top tier. Thank you for backing MlioNix.")}</p>}
     {supporter.monthly && <MonthlyStatus supporter={supporter} onChanged={onChanged} />}
   </section>;
 }
@@ -432,11 +432,11 @@ export function SupportPanel({ source, mode, owner, state, balanceCents, onClose
     body = <div className="support-thanks" role="status">
       <span className={`support-thanks-mark${tier ? ` tier-${tier}` : ""}`}><HeartIcon filled /></span>
       <h3>{t("Thank you!")}</h3>
-      <p>{tier ? t("You are now an mlio {tier}.", { tier: tierLabel(tier, t) }) : t("Your support arrived.")} {t("It pays for servers and engine builds.")}</p>
+      <p>{tier ? t("You are now an MlioNix {tier}.", { tier: tierLabel(tier, t) }) : t("Your support arrived.")} {t("It pays for servers and engine builds.")}</p>
       {tier && <SupporterBadge tier={tier} className="lg" />}
       {tier && thanks.activeUntil && <p className="support-note">{t("Your perks last until {date}.", { date: shortDate(thanks.activeUntil, language) })} {paid?.monthly ? t("Quarterly support keeps them on.") : ""}</p>}
       {!!paid?.bonusCents && <p className="support-thanks-bonus">{t("{bonus} were added to your workspace balance.", { bonus: bonusText(paid.bonusCents) })}</p>}
-      {tier && tier !== "supporter" && !thanks.telegram && <p className="support-note">{t("Add your Telegram @username in your profile to get your title in the mlio group.")}</p>}
+      {tier && tier !== "supporter" && !thanks.telegram && <p className="support-note">{t("Add your Telegram @username in your profile to get your title in the MlioNix group.")}</p>}
       <div className="support-thanks-actions">
         <a className="btn" href={SUPPORTERS_URL} target="_blank" rel="noreferrer">{t("See the supporters page ↗")}</a>
         <button type="button" className="btn primary" onClick={onClose}>{t("Done")}</button>
@@ -444,7 +444,7 @@ export function SupportPanel({ source, mode, owner, state, balanceCents, onClose
     </div>;
   } else if (deposit) {
     body = <div className="support-pay">
-      {paid?.monthly && <p className="support-pay-note">{t("Your card is saved for quarterly support. mlio charges it every 3 months until you cancel.")}</p>}
+      {paid?.monthly && <p className="support-pay-note">{t("Your card is saved for quarterly support. MlioNix charges it every 3 months until you cancel.")}</p>}
       {deposit.method === "card" ? <CardPaymentView deposit={deposit} /> : <CryptoPaymentView deposit={deposit} now={now} />}
       {error && <div className="tools-alert" role="alert">{error}</div>}
       <button type="button" className="btn ghost sm support-back" onClick={() => { setDeposit(null); setError(null); }}>{t("Back")}</button>
@@ -456,14 +456,14 @@ export function SupportPanel({ source, mode, owner, state, balanceCents, onClose
       <p className="support-duration"><HeartIcon filled />{t("Perks last 3 months. Quarterly support keeps them on.")}</p>
       {!ready && <section className="support-callout">
         {mode === "local" ? <>
-          <h3>{t("Support needs an mlio Cloud account")}</h3>
+          <h3>{t("Support needs an MlioNix Cloud account")}</h3>
           <p>{t("Sign in to get {bonus} bonus credits on {amount} and your badge.", { bonus: `+${defaultBonus}`, amount: usd(DEFAULT_SUPPORT_CENTS, language) })}</p>
           <button type="button" className="btn primary" onClick={onUseCloud}>{t("Switch to Cloud")}</button>
         </> : state === null ? <p className="support-loading" role="status">{t("Loading…")}</p>
           : "failed" in state ? <>
             <p>{t("Support could not be loaded. Check your connection and try again.")}</p>
             <button type="button" className="btn" onClick={() => void onReload()}>{t("Try again")}</button>
-          </> : <p>{t("Support in the app is not available on your mlio Cloud yet.")}</p>}
+          </> : <p>{t("Support in the app is not available on your MlioNix Cloud yet.")}</p>}
         {state === null && mode === "cloud" ? null : <div className="support-anon">
           <p>{t("You can also support without an account on aliasmode.com, by card or crypto.")}</p>
           {websiteLink}
@@ -488,7 +488,7 @@ export function SupportPanel({ source, mode, owner, state, balanceCents, onClose
             </span>
           </label>}
           {preset === "custom" && custom && !validAmount && <p className="support-hint">{t("Enter an amount from {min} to {max}.", { min: formatUsd(minCents, language), max: formatUsd(maxCents, language) })}</p>}
-          {validAmount && after && after.id !== supporter?.tier && <p className="support-unlock"><HeartIcon filled />{t("This makes you an mlio {tier} for 3 months.", { tier: tierLabel(after.id, t) })}</p>}
+          {validAmount && after && after.id !== supporter?.tier && <p className="support-unlock"><HeartIcon filled />{t("This makes you an MlioNix {tier} for 3 months.", { tier: tierLabel(after.id, t) })}</p>}
           <div className="fld"><span>{t("Pay with")}</span>
             <div className="segmented support-methods" role="radiogroup" aria-label={t("Payment method")}>
               <button type="button" role="radio" aria-checked={method === "card"} className={method === "card" ? "active" : ""} onClick={() => setMethod("card")}>{t("Card")}</button>
@@ -518,7 +518,7 @@ export function SupportPanel({ source, mode, owner, state, balanceCents, onClose
           </label>
           <label className="fld"><span>{t("Telegram username")} <span className="muted">{t("optional")}</span></span>
             <input value={draft.telegram} maxLength={33} placeholder="@username" onChange={(event) => set("telegram", event.target.value)} />
-            <small>{t("From Backer up, the mlio team gives you a title in the Telegram group. The owner sets it by hand.")}</small>
+            <small>{t("From Backer up, the MlioNix team gives you a title in the Telegram group. The owner sets it by hand.")}</small>
           </label>
           {sponsorFields && <>
             <label className="fld"><span>{t("Link")}</span>
@@ -554,14 +554,14 @@ export function SupportPanel({ source, mode, owner, state, balanceCents, onClose
     <aside className="support-sheet proxy-page" role="dialog" aria-modal="true" aria-labelledby="support-title">
       <header className="support-head">
         <span className="support-head-mark"><HeartIcon filled /></span>
-        <h2 id="support-title">{t("Support mlio")}</h2>
+        <h2 id="support-title">{t("Support MlioNix")}</h2>
         <button ref={closeRef} type="button" className="support-close" aria-label={t("Close")} onClick={onClose}>
           <svg className="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12" /></svg>
         </button>
       </header>
       <div className="support-body">
         {!thanks && !deposit && <div className="support-intro">
-          <p className="support-lead">{t("mlio is free and open source. Supporters pay for servers and engine builds.")}</p>
+          <p className="support-lead">{t("MlioNix is free and open source. Supporters pay for servers and engine builds.")}</p>
           <p className="support-anchor">{t("Other antidetect browsers charge $10–$300 a month for what you run here free.")}</p>
         </div>}
         {body}
@@ -570,12 +570,12 @@ export function SupportPanel({ source, mode, owner, state, balanceCents, onClose
         {error && <div className="tools-alert" role="alert">{error}</div>}
         <button type="button" className="btn primary support-go" disabled={!validAmount || !urlsValid || busy} onClick={() => void pay()}>
           <HeartIcon filled />
-          <span>{busy ? t("Preparing…") : validAmount ? action : t("Support mlio")}</span>
+          <span>{busy ? t("Preparing…") : validAmount ? action : t("Support MlioNix")}</span>
           {!busy && bonusCents > 0 && <span className="support-go-bonus">· {bonusText(bonusCents)}</span>}
         </button>
         <p className="support-fine">{method === "balance" ? t("One-time payment from your workspace balance.")
-          : monthly ? t("Charged every 3 months. Cancel any time. mlio stays free for everyone.")
-          : t("One-time payment. mlio stays free for everyone.")}</p>
+          : monthly ? t("Charged every 3 months. Cancel any time. MlioNix stays free for everyone.")
+          : t("One-time payment. MlioNix stays free for everyone.")}</p>
       </footer>}
     </aside>
   </div>;
@@ -587,10 +587,10 @@ export function SupportPromptCard({ bonusCents, onSupport, onSnooze }: { bonusCe
   return <aside className="support-prompt" role="dialog" aria-labelledby="support-prompt-title">
     <span className="support-prompt-mark"><HeartIcon filled /></span>
     <div className="support-prompt-copy">
-      <strong id="support-prompt-title">{t("Support mlio and get {bonus} bonus credits", { bonus: `+${usd(bonusCents, language)}` })}</strong>
-      <p>{t("mlio is free and open source. Supporters pay for servers and engine builds.")}</p>
+      <strong id="support-prompt-title">{t("Support MlioNix and get {bonus} bonus credits", { bonus: `+${usd(bonusCents, language)}` })}</strong>
+      <p>{t("MlioNix is free and open source. Supporters pay for servers and engine builds.")}</p>
       <div className="support-prompt-actions">
-        <button type="button" className="btn primary sm" onClick={onSupport}>{t("Support mlio")}</button>
+        <button type="button" className="btn primary sm" onClick={onSupport}>{t("Support MlioNix")}</button>
         <button type="button" className="btn ghost sm" onClick={onSnooze}>{t("Not now")}</button>
       </div>
     </div>

@@ -440,7 +440,7 @@ export class WindowSyncController {
   private readonly binaryArgs: string[];
   private readonly hostPlatform: NodeJS.Platform;
   private readonly parentPid: number;
-  private readonly apiBaseUrl: string;
+  private apiBaseUrl: string;
   private readonly readyTimeoutMs: number;
   private readonly commandTimeoutMs: number;
   private readonly log: (msg: string) => void;
@@ -1261,6 +1261,11 @@ export class WindowSyncController {
     };
   }
 
+
+  setApiBaseUrl(url: string): void {
+    const trimmed = url.trim().replace(/\/+$/, "");
+    if (trimmed) this.apiBaseUrl = trimmed;
+  }
 
   /** Opens the synchronizer as its own window, or wakes the one already running. */
   async openStandaloneWindow(selectedIds?: string[]): Promise<void> {

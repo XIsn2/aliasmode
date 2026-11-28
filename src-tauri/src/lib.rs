@@ -253,9 +253,9 @@ fn present_import_result(app: &tauri::AppHandle, ok: bool, message: &str) {
     app.dialog()
         .message(message)
         .title(if ok {
-            "Cloakpit import complete"
+            "导入完成"
         } else {
-            "Cloakpit import failed"
+            "导入失败"
         })
         .kind(if ok {
             MessageDialogKind::Info
@@ -714,7 +714,7 @@ pub fn run() {
                 .map_err(|error| boxed(format!("invalid sidecar URL: {error}")))?;
             let readiness_data_dir = data_dir.clone();
             let webview_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("mlio")
+                .title("MlioNix")
                 .visible(!background)
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(960.0, 640.0)
@@ -785,7 +785,67 @@ pub fn run() {
                 Err(error) => return Err(error.into()),
             };
 
-            shutdown::install_close_handler(app.handle().clone(), window.clone(), sidecar, origin);
+            let close_state = shutdown::install_close_handler(window.clone(), data_dir.clone());
+            {
+                use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+                use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+                let show_item = MenuItem::with_id(app, "tray_show", "显示主界面", true, None::<&str>)?;
+                let sep_item = PredefinedMenuItem::separator(app)?;
+                let quit_item = MenuItem::with_id(app, "tray_quit", "退出 MlioNix", true, None::<&str>)?;
+                let tray_menu = Menu::with_items(app, &[&show_item, &sep_item, &quit_item])?;
+
+                let menu_window = window.clone();
+                let menu_sidecar = sidecar.clone();
+                let menu_origin = origin.clone();
+                let menu_close_state = Arc::clone(&close_state);
+
+                let click_window = window.clone();
+
+                let mut tray_builder = TrayIconBuilder::with_id("mlionix-tray")
+                    .tooltip("MlioNix")
+                    .menu(&tray_menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(move |app_handle, event| match event.id().as_ref() {
+                        "tray_show" => {
+                            let _ = menu_window.unminimize();
+                            let _ = menu_window.show();
+                            let _ = menu_window.set_focus();
+                        }
+                        "tray_quit" => {
+                            shutdown::request_real_exit(
+                                app_handle.clone(),
+                                menu_window.clone(),
+                                menu_sidecar.clone(),
+                                menu_origin.clone(),
+                                Arc::clone(&menu_close_state),
+                            );
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(move |_tray, event| {
+                        let should_reveal = matches!(
+                            event,
+                            TrayIconEvent::Click {
+                                button: MouseButton::Left,
+                                button_state: MouseButtonState::Up,
+                                ..
+                            } | TrayIconEvent::DoubleClick {
+                                button: MouseButton::Left,
+                                ..
+                            }
+                        );
+                        if should_reveal {
+                            let _ = click_window.unminimize();
+                            let _ = click_window.show();
+                            let _ = click_window.set_focus();
+                        }
+                    });
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    tray_builder = tray_builder.icon(icon);
+                }
+                let _tray = tray_builder.build(app)?;
+            }
             if app.state::<RevealRequested>().0.load(Ordering::Acquire) {
                 let _ = window.show();
                 let _ = window.set_focus();

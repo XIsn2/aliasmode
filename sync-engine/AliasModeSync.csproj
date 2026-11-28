@@ -8,11 +8,13 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AssemblyName>mlio-sync-engine</AssemblyName>
-    <Product>mlio 多窗口同步器</Product>
+    <Product>MlioNix 多窗口同步器</Product>
     <Version>2.0.0</Version>
   </PropertyGroup>
   <ItemGroup>

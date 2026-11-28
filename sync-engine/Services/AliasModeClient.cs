@@ -143,4 +143,21 @@ public class AliasModeClient
             return (false, ex.Message);
         }
     }
+
+    public async Task SetWindowFitPausedAsync(bool paused)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            using var content = new StringContent(
+                paused ? "{\"paused\":true}" : "{\"paused\":false}",
+                System.Text.Encoding.UTF8,
+                "application/json");
+            using var _ = await _http.PostAsync($"{BaseUrl}/ui/api/sync/window-fit", content, cts.Token);
+        }
+        catch
+        {
+            // Older sidecar or offline mode: safe to ignore
+        }
+    }
 }

@@ -8,12 +8,19 @@
         <SolidColorBrush x:Key="MlBlueSoft" Color="#EBF1FF"/>
         <SolidColorBrush x:Key="MlGreen" Color="#00D67F"/>
         <SolidColorBrush x:Key="MlRed" Color="#FF5252"/>
-        <SolidColorBrush x:Key="MlTextPrimary" Color="#1F2329"/>
-        <SolidColorBrush x:Key="MlTextSecondary" Color="#646A73"/>
+        <SolidColorBrush x:Key="MlTextPrimary" Color="#181C24"/>
+        <SolidColorBrush x:Key="MlTextSecondary" Color="#5B6370"/>
         <SolidColorBrush x:Key="MlTextMuted" Color="#8F959E"/>
-        <SolidColorBrush x:Key="MlBorder" Color="#DEE0E3"/>
+        <SolidColorBrush x:Key="MlBorder" Color="#D4D9E2"/>
         <SolidColorBrush x:Key="MlBgSubtle" Color="#F5F6F8"/>
         <SolidColorBrush x:Key="MlSurface" Color="#FFFFFF"/>
+
+        <!-- Crisp Global Font & Rendering Defaults -->
+        <Style TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
+            <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
+            <Setter Property="TextOptions.TextRenderingMode" Value="ClearType"/>
+        </Style>
 
         <!-- Dark Floating Control Bar Palette -->
         <SolidColorBrush x:Key="BarBg" Color="#20242D"/>

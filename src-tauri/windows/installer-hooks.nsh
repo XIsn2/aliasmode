@@ -10,6 +10,8 @@
 !macro NSIS_HOOK_PREINSTALL
   Push $R0
 
+  nsExec::Exec 'taskkill /F /IM "mlio-sync-engine.exe"'
+  Pop $R0
   nsExec::Exec 'taskkill /F /IM "aliasmode-mcp.exe"'
   Pop $R0
   nsExec::Exec 'taskkill /IM "aliasmode-sidecar.exe"'

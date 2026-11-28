@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "mlio",
+  "productName": "MlioNix",
   "version": "0.1.0-beta.75",
-  "identifier": "com.aliasmode.desktop",
+  "identifier": "com.aliasmode.plus",
   "build": {
     "frontendDist": "bootstrap"
   },
@@ -14,8 +14,8 @@
   },
   "bundle": {
     "active": true,
-    "publisher": "mlio",
-    "copyright": "Copyright © 2026 mlio",
+    "publisher": "MlioNix",
+    "copyright": "Copyright © 2026 MlioNix",
     "createUpdaterArtifacts": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
@@ -33,7 +33,7 @@
       },
       "nsis": {
         "compression": "zlib",
-        "languages": ["English", "SimpChinese"],
+        "languages": ["SimpChinese", "English"],
         "template": "windows/installer.nsi",
         "installMode": "currentUser",
         "installerIcon": "icons/icon.ico",

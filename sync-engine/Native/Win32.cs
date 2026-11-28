@@ -11,6 +11,8 @@ public static class Win32
     public const int WM_ACTIVATE = 0x0006;
     public const int WM_SETFOCUS = 0x0007;
     public const int WM_CLOSE = 0x0010;
+    public const int WM_CANCELMODE = 0x001F;
+    public const int WM_CONTEXTMENU = 0x007B;
     public const int WM_NCHITTEST = 0x0084;
     public const int WA_INACTIVE = 0;
     public const int WA_ACTIVE = 1;
@@ -203,6 +205,10 @@ public static class Win32
 
     [DllImport("user32.dll")]
     public static extern IntPtr WindowFromPoint(POINT Point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetCursorPos(out POINT lpPoint);
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
