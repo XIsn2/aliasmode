@@ -4389,13 +4389,7 @@ function App() {
         </div>
       )}
 
-      <aside
-        className={`sidebar${sidebarCollapsed || railForced ? " collapsed" : ""}`}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-        }}
-      >
+      <aside className={`sidebar${sidebarCollapsed || railForced ? " collapsed" : ""}`}>
         {/* A too-narrow window forces the rail; the toggle would be a no-op. */}
         {!railForced && (
           <button
@@ -5102,12 +5096,6 @@ function App() {
                 const canEditRow = !isCloudMode || (p.permission === "edit" && !p.lockedBy);
                 return (
                 <tr key={p.id} className={`${p.running ? "running" : ""}${!p.running && busy[p.id] ? " launching" : ""}${archivingIds[p.id] ? " closing" : ""}${selected.has(p.id) ? " selected" : ""}`}
-                  onContextMenu={(e) => {
-                    const target = e.target as HTMLElement;
-                    if (target.closest("input[type='text'], textarea")) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                  }}
                   onClick={(e) => {
                     // F1: Row click with Shift/Ctrl triggers multi-select (skip if clicking interactive elements)
                     const target = e.target as HTMLElement;
@@ -7160,6 +7148,9 @@ const rootElement = document.getElementById("root")!;
 // The desktop shell opens outside links itself, from its allowlist. Its shell plugin also listens on
 // <body>: it cancels the click and asks for a command that MlioNix does not grant, so the link does
 // nothing. Stop the click here, so every outside link takes the allowlist path.
+document.addEventListener("contextmenu", (event) => {
+  event.preventDefault();
+});
 rootElement.addEventListener("click", (event) => {
   if (event.target instanceof Element && event.target.closest('a[target="_blank"]')) event.stopPropagation();
 });

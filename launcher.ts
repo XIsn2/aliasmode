@@ -39,7 +39,7 @@ import { lookupProxyExitLocation, type ExitLocation } from "./geoip.ts";
 import type { AutofillBridge } from "./autofill-bridge.ts";
 import { AUTOFILL_EXTENSION_REVISION, autofillExtensionDir } from "./autofill-extension.ts";
 import { syncAccessControlExtension } from "./access-control-extension.ts";
-import { parseProfileLabelMode, syncProfileCardExtension } from "./profile-card-extension.ts";
+import { parseProfileLabelMode, resolveProfileDisplayLabel } from "./profile-card-extension.ts";
 import { localeForCountry, localeForTimezone } from "./profile-locale.ts";
 import { isFirefoxAddonId } from "./extensions.ts";
 import { allocatePort } from "./ports.ts";
@@ -1570,6 +1570,11 @@ export class Launcher {
       const displayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profile.id));
       // Windows drops trailing spaces from switch values, so the engine adds the space itself.
       args.push(`--aliasmode-window-label=${buildWindowLabel(profile.name, displayNo).trimEnd()}`);
+      if (!headless) {
+        const labelMode = parseProfileLabelMode(this.store.getUiPreference("profileLabelMode"));
+        const omniboxLabel = resolveProfileDisplayLabel(profile.name, displayNo, labelMode);
+        if (omniboxLabel) args.push(`--mlionix-omnibox-label=${omniboxLabel}`);
+      }
     }
     args.push(`--force-webrtc-ip-handling-policy=${webRtcPolicy(profile)}`);
     // The engine sends no WebRTC packet behind the proxy, and shows a page the proxy's exit IP as
@@ -1615,12 +1620,7 @@ export class Launcher {
     const hasAssignedExtensions = extDirs.length > 0;
     const accessControlDir = syncAccessControlExtension(userDataDir, profile.accessControl);
     if (accessControlDir) extDirs.unshift(accessControlDir);
-    if (!headless && !this.unsafeDisableIdentityGates) {
-      const displayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profile.id));
-      const labelMode = parseProfileLabelMode(this.store.getUiPreference("profileLabelMode"));
-      const profileCardDir = syncProfileCardExtension(userDataDir, profile, displayNo, labelMode);
-      extDirs.unshift(profileCardDir);
-    }
+    try { rmSync(join(userDataDir, "mlionix-profile-card"), { recursive: true, force: true }); } catch {}
     if (this.autofill) extDirs.unshift(autofillExtensionDir(userDataDir));
     if (extDirs.length) {
       args.push(`--load-extension=${extDirs.join(",")}`);

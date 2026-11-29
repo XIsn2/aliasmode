@@ -786,6 +786,9 @@ pub fn run() {
                 Err(error) => return Err(error.into()),
             };
 
+            #[cfg(windows)]
+            apply_crisp_windows_window_icon(&window);
+
             let close_state = shutdown::install_close_handler(window.clone(), data_dir.clone());
             {
                 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -842,9 +845,8 @@ pub fn run() {
                             let _ = click_window.set_focus();
                         }
                     });
-                if let Some(icon) = app.default_window_icon().cloned() {
-                    tray_builder = tray_builder.icon(icon);
-                }
+                let tray_icon = tauri::image::Image::new(include_bytes!("../icons/tray-32.rgba"), 32, 32);
+                tray_builder = tray_builder.icon(tray_icon);
                 let _tray = tray_builder.build(app)?;
             }
             if app.state::<RevealRequested>().0.load(Ordering::Acquire) {
@@ -890,5 +892,51 @@ pub fn run() {
     let exit_code = requested_exit_code.load(Ordering::Acquire);
     if exit_code != 0 {
         std::process::exit(exit_code);
+    }
+}
+
+#[cfg(windows)]
+fn apply_crisp_windows_window_icon(window: &tauri::WebviewWindow) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, LoadImageW, SendMessageW, SetClassLongPtrW, GCLP_HICON, GCLP_HICONSM,
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, WM_SETICON,
+    };
+
+    let Ok(raw_hwnd) = window.hwnd() else { return };
+    let hwnd = HWND(raw_hwnd.0);
+    unsafe {
+        let Ok(hmod) = GetModuleHandleW(None) else { return };
+        let hinst = HINSTANCE(hmod.0);
+        let dpi = GetDpiForWindow(hwnd);
+        let big_px = if dpi > 0 {
+            GetSystemMetricsForDpi(SM_CXICON, dpi)
+        } else {
+            GetSystemMetrics(SM_CXICON)
+        }
+        .max(32);
+        let small_px = if dpi > 0 {
+            GetSystemMetricsForDpi(SM_CXSMICON, dpi)
+        } else {
+            GetSystemMetrics(SM_CXSMICON)
+        }
+        .max(16);
+
+        let icon_res = PCWSTR(32512usize as *const u16);
+        if let Ok(h_big) = LoadImageW(Some(hinst), icon_res, IMAGE_ICON, big_px, big_px, LR_DEFAULTCOLOR) {
+            if !h_big.0.is_null() {
+                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(h_big.0 as isize)));
+                SetClassLongPtrW(hwnd, GCLP_HICON, h_big.0 as isize);
+            }
+        }
+        if let Ok(h_small) = LoadImageW(Some(hinst), icon_res, IMAGE_ICON, small_px, small_px, LR_DEFAULTCOLOR) {
+            if !h_small.0.is_null() {
+                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(h_small.0 as isize)));
+                SetClassLongPtrW(hwnd, GCLP_HICONSM, h_small.0 as isize);
+            }
+        }
     }
 }

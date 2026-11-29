@@ -10,6 +10,7 @@
  * the launched browser's top-level HWND(s).
  */
 
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -349,13 +350,13 @@ function encodeBmpDibForIco(size: number, topDownBgra: Uint8Array): Buffer {
   return dib;
 }
 
-/** Build a complete multi-resolution Windows .ico file (16, 24, 32, 48, 64) for all DPI scales. */
+/** Build a complete multi-resolution Windows .ico file (16, 20, 24, 32, 40, 48, 64) for all DPI scales. */
 export function buildNumberedIcoBuffer(
   displayNo: string | number | null | undefined,
   engine: "chromium" | "firefox" = "chromium",
 ): Buffer {
   const badgeText = formatBadgeNumber(displayNo);
-  const sizes = [16, 24, 32, 48, 64];
+  const sizes = [16, 20, 24, 32, 40, 48, 64];
   const dibs = sizes.map((sz) => encodeBmpDibForIco(sz, renderBadgeFrameBgra(sz, badgeText, engine)));
 
   const dirHeaderSize = 6;
@@ -396,7 +397,7 @@ export function ensureNumberedIconFile(
   const badgeText = formatBadgeNumber(displayNo);
   const safeTag = badgeText.replace(/[^A-Za-z0-9_-]/g, "_");
   mkdirSync(cacheDir, { recursive: true });
-  const icoPath = join(cacheDir, `aliasmode-taskbar-${engine}-${safeTag}-v3.ico`);
+  const icoPath = join(cacheDir, `aliasmode-taskbar-${engine}-${safeTag}-v4.ico`);
   if (!existsSync(icoPath)) {
     writeFileSync(icoPath, buildNumberedIcoBuffer(badgeText, engine));
   }
@@ -404,22 +405,24 @@ export function ensureNumberedIconFile(
 }
 
 /**
- * Native C# Win32 helper compiled once by Windows' built-in Framework64 csc.exe into a
- * zero-window GUI executable (`aliasmode-taskbar-helper-v3.exe`).
+ * Native C# Win32 single-instance resident helper compiled once by Windows' built-in
+ * Framework64 csc.exe into a zero-window GUI executable (`aliasmode-taskbar-helper-v4.exe`).
  *
- * Key Windows 11 Taskbar guarantees:
- * 1. Exact 24-byte x64 PROPVARIANT layout so SHGetPropertyStoreForWindow SetValue/Commit succeeds.
- * 2. Cycles PKEY_AppUserModel_ID (VT_EMPTY -> Commit -> RelaunchIconResource + AppID -> Commit)
- *    so Explorer.exe immediately invalidates Chromium's cached blue icon and loads our .ico.
- * 3. Sets both SetClassLongPtrW (GCLP_HICON / GCLP_HICONSM) and WM_SETICON (ICON_BIG / ICON_SMALL).
- * 4. Walks process tree (targetPid + child processes) AND optional title label match, re-applying
- *    over the first ~4.5s so Chromium's own startup icon initialization cannot overwrite our badge.
+ * Why a single-instance resident daemon is required on Windows 11:
+ * - HICON handles created via LoadImage(..., LR_LOADFROMFILE) are owned by the creating
+ *   process and immediately destroyed by win32k.sys when that process exits.
+ * - If a short-lived helper exits after sending WM_SETICON, Chromium's HWND ends up with
+ *   a dangling HICON and Windows 11 Taskbar falls back to chrome.exe's default icon.
+ * - Keeping ONE lightweight (~5 MB) daemon alive while any tracked browser window exists
+ *   keeps every cached HICON 100% valid, re-applies WM_SETICON if Chromium overwrites it,
+ *   and cleanly exits once all tracked browser windows close.
  */
 const HELPER_CS_SOURCE = `
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -432,11 +435,12 @@ internal static class Program {
   [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int nIndex);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadImage(IntPtr hInst, string lpszName, uint uType, int cx, int cy, uint fuLoad);
+  [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr hIcon);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
-  [DllImport("user32.dll", EntryPoint = "SetClassLongPtrW")] static extern IntPtr SetClassLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
   [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid iid, [Out, MarshalAs(UnmanagedType.Interface)] out IPropertyStore propertyStore);
   [DllImport("ole32.dll")] static extern int PropVariantClear(ref PROPVARIANT pvar);
@@ -482,33 +486,93 @@ internal static class Program {
     int Commit();
   }
 
-  static HashSet<uint> CollectProcessTree(uint rootPid) {
-    var set = new HashSet<uint>();
-    if (rootPid == 0) return set;
-    set.Add(rootPid);
-    IntPtr snap = CreateToolhelp32Snapshot(0x00000002, 0);
-    if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return set;
+  sealed class IconPair {
+    public IntPtr Big;
+    public IntPtr Small;
+  }
+
+  sealed class TrackedJob {
+    public uint Pid;
+    public string IcoPath;
+    public string AppId;
+    public string TitleNeedle;
+    public DateTime CreatedUtc;
+    public HashSet<IntPtr> MatchedHwnds = new HashSet<IntPtr>();
+  }
+
+  static readonly object JobsLock = new object();
+  static readonly List<TrackedJob> Jobs = new List<TrackedJob>();
+  static readonly Dictionary<string, IconPair> IconCache = new Dictionary<string, IconPair>(StringComparer.OrdinalIgnoreCase);
+  static readonly AutoResetEvent WakeEvent = new AutoResetEvent(false);
+  static volatile bool Stopping = false;
+
+  static IconPair GetOrLoadIcons(string icoPath) {
+    IconPair pair;
+    if (IconCache.TryGetValue(icoPath, out pair)) return pair;
+    if (!File.Exists(icoPath)) return null;
+    int bigSize = GetSystemMetrics(11);   // SM_CXICON (32@100%, 40@125%, 48@150%, 64@200%)
+    int smallSize = GetSystemMetrics(49); // SM_CXSMICON (16@100%, 20@125%, 24@150%, 32@200%)
+    if (bigSize < 32) bigSize = 48;
+    if (smallSize < 16) smallSize = 16;
+    IntPtr hBig = LoadImage(IntPtr.Zero, icoPath, 1, bigSize, bigSize, 0x0010);
+    if (hBig == IntPtr.Zero) hBig = LoadImage(IntPtr.Zero, icoPath, 1, 48, 48, 0x0010);
+    if (hBig == IntPtr.Zero) hBig = LoadImage(IntPtr.Zero, icoPath, 1, 32, 32, 0x0010);
+    IntPtr hSmall = LoadImage(IntPtr.Zero, icoPath, 1, smallSize, smallSize, 0x0010);
+    if (hSmall == IntPtr.Zero) hSmall = LoadImage(IntPtr.Zero, icoPath, 1, 16, 16, 0x0010);
+    if (hBig == IntPtr.Zero && hSmall == IntPtr.Zero) return null;
+    pair = new IconPair { Big = hBig, Small = hSmall };
+    IconCache[icoPath] = pair;
+    return pair;
+  }
+
+  static bool IsPidAlive(uint pid) {
+    if (pid == 0) return false;
     try {
-      var list = new List<KeyValuePair<uint, uint>>();
+      using (var p = Process.GetProcessById((int)pid)) {
+        return !p.HasExited;
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  static Dictionary<uint, List<uint>> SnapshotParentMap() {
+    var children = new Dictionary<uint, List<uint>>();
+    IntPtr snap = CreateToolhelp32Snapshot(0x00000002, 0);
+    if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return children;
+    try {
       PROCESSENTRY32 pe = new PROCESSENTRY32();
       pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
       if (Process32First(snap, ref pe)) {
         do {
-          list.Add(new KeyValuePair<uint, uint>(pe.th32ProcessID, pe.th32ParentProcessID));
-        } while (Process32Next(snap, ref pe));
-      }
-      bool added = true;
-      while (added) {
-        added = false;
-        foreach (var kv in list) {
-          if (!set.Contains(kv.Key) && set.Contains(kv.Value)) {
-            set.Add(kv.Key);
-            added = true;
+          List<uint> list;
+          if (!children.TryGetValue(pe.th32ParentProcessID, out list)) {
+            list = new List<uint>();
+            children[pe.th32ParentProcessID] = list;
           }
-        }
+          list.Add(pe.th32ProcessID);
+        } while (Process32Next(snap, ref pe));
       }
     } finally {
       CloseHandle(snap);
+    }
+    return children;
+  }
+
+  static HashSet<uint> CollectProcessTree(uint rootPid, Dictionary<uint, List<uint>> childrenMap) {
+    var set = new HashSet<uint>();
+    if (rootPid == 0) return set;
+    var queue = new Queue<uint>();
+    set.Add(rootPid);
+    queue.Enqueue(rootPid);
+    while (queue.Count > 0) {
+      uint cur = queue.Dequeue();
+      List<uint> kids;
+      if (childrenMap.TryGetValue(cur, out kids)) {
+        foreach (uint k in kids) {
+          if (set.Add(k)) queue.Enqueue(k);
+        }
+      }
     }
     return set;
   }
@@ -521,82 +585,161 @@ internal static class Program {
     finally { PropVariantClear(ref pv); }
   }
 
-  static int ApplyOnce(uint rootPid, string icoPath, string appId, string titleNeedle, IntPtr hBig, IntPtr hSmall) {
-    var pids = CollectProcessTree(rootPid);
-    int count = 0;
+  static void ApplyToWindow(IntPtr hWnd, TrackedJob job, IconPair pair) {
     Guid iid = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
     Guid fmt = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
-    PROPERTYKEY pkRelaunchCmd = new PROPERTYKEY { fmtid = fmt, pid = 2 };
     PROPERTYKEY pkRelaunchIcon = new PROPERTYKEY { fmtid = fmt, pid = 3 };
     PROPERTYKEY pkRelaunchName = new PROPERTYKEY { fmtid = fmt, pid = 4 };
     PROPERTYKEY pkAppId = new PROPERTYKEY { fmtid = fmt, pid = 5 };
     PROPERTYKEY pkPreventPin = new PROPERTYKEY { fmtid = fmt, pid = 9 };
 
+    bool changed = false;
+    IPropertyStore store;
+    if (SHGetPropertyStoreForWindow(hWnd, ref iid, out store) == 0 && store != null) {
+      try {
+        PROPVARIANT cur = new PROPVARIANT();
+        string curId = "";
+        if (store.GetValue(ref pkAppId, out cur) == 0 && cur.vt == 31 && cur.pszVal != IntPtr.Zero) {
+          curId = Marshal.PtrToStringUni(cur.pszVal) ?? "";
+        }
+        PropVariantClear(ref cur);
+
+        if (curId != job.AppId) {
+          PROPVARIANT empty = new PROPVARIANT { vt = 0 };
+          store.SetValue(ref pkAppId, ref empty);
+          store.Commit();
+
+          PROPVARIANT pin = new PROPVARIANT { vt = 11, boolVal = -1 };
+          store.SetValue(ref pkPreventPin, ref pin);
+          SetStringProp(store, ref pkRelaunchIcon, job.IcoPath + ",0");
+          SetStringProp(store, ref pkRelaunchName, string.IsNullOrEmpty(job.TitleNeedle) ? job.AppId : job.TitleNeedle);
+          SetStringProp(store, ref pkAppId, job.AppId);
+          store.Commit();
+          changed = true;
+        }
+      } catch {}
+    }
+
+    IntPtr curBig = IntPtr.Zero;
+    IntPtr curSmall = IntPtr.Zero;
+    if (pair.Big != IntPtr.Zero) {
+      SendMessageTimeout(hWnd, 0x007F, new IntPtr(1), IntPtr.Zero, 0x0002, 150, out curBig);
+      if (curBig != pair.Big) {
+        IntPtr res;
+        SendMessageTimeout(hWnd, 0x0080, new IntPtr(1), pair.Big, 0x0002, 200, out res);
+        changed = true;
+      }
+    }
+    if (pair.Small != IntPtr.Zero) {
+      SendMessageTimeout(hWnd, 0x007F, IntPtr.Zero, IntPtr.Zero, 0x0002, 150, out curSmall);
+      if (curSmall != pair.Small) {
+        IntPtr res;
+        SendMessageTimeout(hWnd, 0x0080, IntPtr.Zero, pair.Small, 0x0002, 200, out res);
+        changed = true;
+      }
+    }
+    if (changed) {
+      SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
+    }
+  }
+
+  static void UpsertJob(uint pid, string icoPath, string appId, string titleNeedle) {
+    if (string.IsNullOrEmpty(icoPath) || string.IsNullOrEmpty(appId)) return;
+    lock (JobsLock) {
+      for (int i = 0; i < Jobs.Count; i++) {
+        if (string.Equals(Jobs[i].AppId, appId, StringComparison.OrdinalIgnoreCase)) {
+          if (pid > 0) Jobs[i].Pid = pid;
+          Jobs[i].IcoPath = icoPath;
+          if (!string.IsNullOrEmpty(titleNeedle)) Jobs[i].TitleNeedle = titleNeedle;
+          Jobs[i].CreatedUtc = DateTime.UtcNow;
+          WakeEvent.Set();
+          return;
+        }
+      }
+      Jobs.Add(new TrackedJob {
+        Pid = pid,
+        IcoPath = icoPath,
+        AppId = appId,
+        TitleNeedle = titleNeedle ?? "",
+        CreatedUtc = DateTime.UtcNow,
+      });
+      WakeEvent.Set();
+    }
+  }
+
+  static void PipeServerLoop(string pipeName) {
+    while (!Stopping) {
+      try {
+        using (var server = new NamedPipeServerStream(pipeName, PipeDirection.In, 4, PipeTransmissionMode.Byte, PipeOptions.None)) {
+          server.WaitForConnection();
+          if (Stopping) break;
+          using (var reader = new StreamReader(server, Encoding.UTF8)) {
+            string line = reader.ReadLine();
+            if (!string.IsNullOrEmpty(line)) {
+              string[] parts = line.Split('\\t');
+              if (parts.Length >= 3) {
+                uint pid = 0;
+                uint.TryParse(parts[0], out pid);
+                string icoPath = parts[1];
+                string appId = parts[2];
+                string titleNeedle = parts.Length >= 4 ? parts[3] : "";
+                UpsertJob(pid, icoPath, appId, titleNeedle);
+              }
+            }
+          }
+        }
+      } catch {
+        Thread.Sleep(100);
+      }
+    }
+  }
+
+  static bool SendToDaemon(string pipeName, string payload) {
+    for (int attempt = 0; attempt < 4; attempt++) {
+      try {
+        using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out)) {
+          client.Connect(1200);
+          byte[] bytes = Encoding.UTF8.GetBytes(payload + "\\n");
+          client.Write(bytes, 0, bytes.Length);
+          client.Flush();
+          return true;
+        }
+      } catch {
+        Thread.Sleep(150);
+      }
+    }
+    return false;
+  }
+
+  struct TopWin {
+    public IntPtr Hwnd;
+    public uint Pid;
+    public string Title;
+  }
+
+  static List<TopWin> EnumBrowserWindows() {
+    var wins = new List<TopWin>();
     EnumWindows((hWnd, lParam) => {
       if (!IsWindow(hWnd) || GetWindow(hWnd, 4) != IntPtr.Zero) return true;
       StringBuilder clsSb = new StringBuilder(128);
       GetClassName(hWnd, clsSb, clsSb.Capacity);
       string cls = clsSb.ToString();
       if (cls != "Chrome_WidgetWin_1" && cls != "MozillaWindowClass") return true;
-
-      uint winPid = 0;
-      GetWindowThreadProcessId(hWnd, out winPid);
       StringBuilder titleSb = new StringBuilder(512);
       GetWindowText(hWnd, titleSb, titleSb.Capacity);
       string title = titleSb.ToString();
       if (title.Length == 0 && !IsWindowVisible(hWnd)) return true;
-
-      bool pidMatch = pids.Contains(winPid);
-      bool titleMatch = !string.IsNullOrEmpty(titleNeedle) && title.IndexOf(titleNeedle, StringComparison.OrdinalIgnoreCase) >= 0;
-      if (!pidMatch && !titleMatch) return true;
-
-      IPropertyStore store;
-      if (SHGetPropertyStoreForWindow(hWnd, ref iid, out store) == 0 && store != null) {
-        try {
-          PROPVARIANT cur = new PROPVARIANT();
-          string curId = "";
-          if (store.GetValue(ref pkAppId, out cur) == 0 && cur.vt == 31 && cur.pszVal != IntPtr.Zero) {
-            curId = Marshal.PtrToStringUni(cur.pszVal) ?? "";
-          }
-          PropVariantClear(ref cur);
-
-          // If Chromium still has its default AppUserModelID, cycle through VT_EMPTY first
-          // so Windows 11 Taskbar immediately drops the cached chrome.exe icon and reloads ours.
-          if (curId != appId) {
-            PROPVARIANT empty = new PROPVARIANT { vt = 0 };
-            store.SetValue(ref pkAppId, ref empty);
-            store.Commit();
-
-            PROPVARIANT pin = new PROPVARIANT { vt = 11, boolVal = -1 };
-            store.SetValue(ref pkPreventPin, ref pin);
-            SetStringProp(store, ref pkRelaunchIcon, icoPath + ",0");
-            SetStringProp(store, ref pkRelaunchName, appId);
-            SetStringProp(store, ref pkRelaunchCmd, icoPath);
-            SetStringProp(store, ref pkAppId, appId);
-            store.Commit();
-          } else {
-            SetStringProp(store, ref pkRelaunchIcon, icoPath + ",0");
-            store.Commit();
-          }
-        } catch {}
-      }
-
-      IntPtr res;
-      if (hBig != IntPtr.Zero) {
-        SetClassLongPtr(hWnd, -14, hBig);
-        SendMessageTimeout(hWnd, 0x0080, new IntPtr(1), hBig, 0x0002, 200, out res);
-      }
-      if (hSmall != IntPtr.Zero) {
-        SetClassLongPtr(hWnd, -34, hSmall);
-        SendMessageTimeout(hWnd, 0x0080, IntPtr.Zero, hSmall, 0x0002, 200, out res);
-      }
-      // Trigger non-client frame refresh
-      SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
-      count++;
+      uint winPid = 0;
+      GetWindowThreadProcessId(hWnd, out winPid);
+      wins.Add(new TopWin { Hwnd = hWnd, Pid = winPid, Title = title });
       return true;
     }, IntPtr.Zero);
+    return wins;
+  }
 
-    return count;
+  static string CleanField(string s) {
+    if (string.IsNullOrEmpty(s)) return "";
+    return s.Replace('\\t', ' ').Replace('\\r', ' ').Replace('\\n', ' ');
   }
 
   [STAThread]
@@ -607,46 +750,108 @@ internal static class Program {
     string icoPath = args[1];
     string appId = args[2];
     string titleNeedle = args.Length >= 4 ? args[3] : "";
-    bool singleShot = args.Length >= 5 && args[4] == "--once";
-
     if (!File.Exists(icoPath)) return 3;
-    IntPtr hBig = LoadImage(IntPtr.Zero, icoPath, 1, 48, 48, 0x0010);
-    IntPtr hSmall = LoadImage(IntPtr.Zero, icoPath, 1, 16, 16, 0x0010);
-    if (hBig == IntPtr.Zero) hBig = LoadImage(IntPtr.Zero, icoPath, 1, 32, 32, 0x0010);
-    if (hBig == IntPtr.Zero) return 4;
 
-    if (singleShot) {
-      return ApplyOnce(targetPid, icoPath, appId, titleNeedle, hBig, hSmall) > 0 ? 0 : 1;
-    }
+    int sessionId = Process.GetCurrentProcess().SessionId;
+    string mutexName = "Local\\\\MlioNixTaskbarIconDaemonV4_" + sessionId;
+    string pipeName = "MlioNixTaskbarIconDaemonV4_" + sessionId;
+    string payload = targetPid.ToString() + "\\t" + CleanField(icoPath) + "\\t" + CleanField(appId) + "\\t" + CleanField(titleNeedle);
 
-    // Multi-pass loop: wait up to 5s for window mapping, then re-assert over 3.5s
-    // so Chromium's own post-launch UpdateWindowIcon never overwrites our numbered badge.
-    int matched = 0;
-    for (int i = 0; i < 16; i++) {
-      matched = ApplyOnce(targetPid, icoPath, appId, titleNeedle, hBig, hSmall);
-      if (matched > 0) break;
-      Thread.Sleep(300);
-    }
-    if (matched > 0) {
-      int[] delays = new int[] { 500, 900, 1500 };
-      foreach (int d in delays) {
-        Thread.Sleep(d);
-        ApplyOnce(targetPid, icoPath, appId, titleNeedle, hBig, hSmall);
+    bool createdNew = false;
+    using (var mutex = new Mutex(true, mutexName, out createdNew)) {
+      if (!createdNew) {
+        return SendToDaemon(pipeName, payload) ? 0 : 1;
+      }
+
+      UpsertJob(targetPid, icoPath, appId, titleNeedle);
+      var pipeThread = new Thread(() => PipeServerLoop(pipeName));
+      pipeThread.IsBackground = true;
+      pipeThread.Start();
+
+      DateTime idleSinceUtc = DateTime.MinValue;
+      while (true) {
+        List<TrackedJob> snapshot;
+        lock (JobsLock) {
+          snapshot = new List<TrackedJob>(Jobs);
+        }
+
+        if (snapshot.Count == 0) {
+          if (idleSinceUtc == DateTime.MinValue) idleSinceUtc = DateTime.UtcNow;
+          if ((DateTime.UtcNow - idleSinceUtc).TotalSeconds >= 30) break;
+          WakeEvent.WaitOne(1000);
+          continue;
+        }
+        idleSinceUtc = DateTime.MinValue;
+
+        var wins = EnumBrowserWindows();
+        var childrenMap = SnapshotParentMap();
+        bool anyFresh = false;
+        var toRemove = new List<TrackedJob>();
+
+        foreach (var job in snapshot) {
+          double ageSec = (DateTime.UtcNow - job.CreatedUtc).TotalSeconds;
+          if (ageSec < 8.0) anyFresh = true;
+
+          IconPair pair = GetOrLoadIcons(job.IcoPath);
+          if (pair == null) {
+            toRemove.Add(job);
+            continue;
+          }
+
+          var pids = CollectProcessTree(job.Pid, childrenMap);
+          var aliveHwnds = new HashSet<IntPtr>();
+          foreach (var h in job.MatchedHwnds) {
+            if (IsWindow(h)) aliveHwnds.Add(h);
+          }
+
+          foreach (var w in wins) {
+            bool pidMatch = pids.Contains(w.Pid);
+            bool titleMatch = !string.IsNullOrEmpty(job.TitleNeedle) && w.Title.IndexOf(job.TitleNeedle, StringComparison.OrdinalIgnoreCase) >= 0;
+            if (pidMatch || titleMatch) {
+              aliveHwnds.Add(w.Hwnd);
+            }
+          }
+
+          job.MatchedHwnds = aliveHwnds;
+          foreach (var h in aliveHwnds) {
+            ApplyToWindow(h, job, pair);
+          }
+
+          if (aliveHwnds.Count == 0) {
+            bool pidDead = job.Pid > 0 && !IsPidAlive(job.Pid);
+            if (ageSec > 20.0 || (pidDead && ageSec > 6.0)) {
+              toRemove.Add(job);
+            }
+          }
+        }
+
+        if (toRemove.Count > 0) {
+          lock (JobsLock) {
+            foreach (var r in toRemove) Jobs.Remove(r);
+          }
+        }
+
+        WakeEvent.WaitOne(anyFresh ? 250 : 1200);
+      }
+
+      Stopping = true;
+      foreach (var kv in IconCache) {
+        if (kv.Value.Big != IntPtr.Zero) DestroyIcon(kv.Value.Big);
+        if (kv.Value.Small != IntPtr.Zero) DestroyIcon(kv.Value.Small);
       }
       return 0;
     }
-    return 1;
   }
 }
 `;
 
 let helperCompilePromise: Promise<string | null> | null = null;
 
-/** Compile `aliasmode-taskbar-helper-v3.exe` once into `cacheDir` using Windows' built-in Framework64 csc.exe. */
+/** Compile `aliasmode-taskbar-helper-v4.exe` once into `cacheDir` using Windows' built-in Framework64 csc.exe. */
 export async function ensureTaskbarHelperExe(cacheDir: string): Promise<string | null> {
   if (process.platform !== "win32") return null;
   mkdirSync(cacheDir, { recursive: true });
-  const exePath = join(cacheDir, "aliasmode-taskbar-helper-v3.exe");
+  const exePath = join(cacheDir, "aliasmode-taskbar-helper-v4.exe");
   if (existsSync(exePath)) return exePath;
 
   if (helperCompilePromise) return helperCompilePromise;
@@ -660,10 +865,10 @@ export async function ensureTaskbarHelperExe(cacheDir: string): Promise<string |
       const csc = candidates.find((p) => existsSync(p));
       if (!csc) return null;
 
-      const csPath = join(cacheDir, "aliasmode-taskbar-helper-v3.cs");
+      const csPath = join(cacheDir, "aliasmode-taskbar-helper-v4.cs");
       writeFileSync(csPath, HELPER_CS_SOURCE, "utf8");
       const proc = Bun.spawn(
-        [csc, "/nologo", "/target:winexe", "/optimize+", `/out:${exePath}`, csPath],
+        [csc, "/nologo", "/target:winexe", "/optimize+", "/r:System.Core.dll", `/out:${exePath}`, csPath],
         { stdout: "pipe", stderr: "pipe", windowsHide: true },
       );
       const code = await proc.exited;
@@ -709,7 +914,6 @@ export const applyWindowsTaskbarIcon: TaskbarIconApplier = async ({
   engine,
   cacheDir,
   titleLabel,
-  singleShot,
   log,
 }) => {
   if (process.platform !== "win32") return;
@@ -723,20 +927,24 @@ export const applyWindowsTaskbarIcon: TaskbarIconApplier = async ({
       return;
     }
     const badge = formatBadgeNumber(displayNo);
-    const appId = `AliasMode.Profile.${profileId}.${badge}.v3`;
+    const appId = `AliasMode.Profile.${profileId}.${badge}.v4`;
     const args = [
       helperExe,
       String(pid > 0 ? pid : 0),
       icoPath,
       appId,
       titleLabel ?? "",
-      ...(singleShot ? ["--once"] : []),
     ];
-    const child = Bun.spawn(args, { stdout: "ignore", stderr: "ignore", windowsHide: true });
-    const timer = setTimeout(() => {
-      try { child.kill(); } catch {}
-    }, 10_000);
-    await child.exited.finally(() => clearTimeout(timer));
+    // Fire-and-forget detached spawn: the first invocation stays resident as a
+    // single-instance daemon holding the HICON handles alive until all tracked
+    // browser windows close; subsequent invocations forward the request over the
+    // named pipe and exit in < 20ms.
+    const child = spawn(helperExe, args.slice(1), {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.unref();
   } catch (err) {
     log?.(`taskbar icon apply skipped for ${profileId}: ${err instanceof Error ? err.message : String(err)}`);
   }

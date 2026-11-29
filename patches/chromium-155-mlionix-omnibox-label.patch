@@ -1,0 +1,107 @@
+From: MlioNix <dev@mlionix.local>
+Subject: [PATCH] Add --mlionix-omnibox-label for native Omnibox left capsule
+
+Displays a persistent profile name/number capsule on the left side of the
+Chromium Omnibox (LocationIconView) on all pages including https:// origins,
+matching the native Layout() sizing so the URL field shrinks cleanly without
+text overlap or webpage DOM/fingerprint exposure.
+
+Target: aliasmode/aliasmode-chromium v155.0.8059.85-aliasmode.5
+---
+ chrome/browser/ui/views/location_bar/location_icon_view.cc | 29 ++++++++++++++++++++++
+ chrome/common/chrome_switches.cc                           |  4 +++
+ chrome/common/chrome_switches.h                            |  1 +
+ 3 files changed, 34 insertions(+)
+
+diff --git a/chrome/common/chrome_switches.h b/chrome/common/chrome_switches.h
+index 1111111111111..2222222222222 100644
+--- a/chrome/common/chrome_switches.h
++++ b/chrome/common/chrome_switches.h
+@@ -180,6 +180,7 @@ extern const char kMakeDefaultBrowser[];
+ extern const char kMakeChromeDefault[];
+ extern const char kMetricsRecordingOnly[];
+ extern const char kMonitoringDestinationID[];
++extern const char kMlioNixOmniboxLabel[];
+ extern const char kNativeMessagingConnectExtension[];
+ extern const char kNativeMessagingConnectHost[];
+ extern const char kNativeMessagingConnectId[];
+diff --git a/chrome/common/chrome_switches.cc b/chrome/common/chrome_switches.cc
+index 1111111111111..2222222222222 100644
+--- a/chrome/common/chrome_switches.cc
++++ b/chrome/common/chrome_switches.cc
+@@ -520,6 +520,10 @@ const char kMetricsRecordingOnly[] = "metrics-recording-only";
+ // Allows setting a custom monitoring destination ID.
+ const char kMonitoringDestinationID[] = "monitoring-destination-id";
+ 
++// Displays a custom profile name/number capsule on the left side of the
++// Omnibox (LocationIconView) across all pages.
++const char kMlioNixOmniboxLabel[] = "mlionix-omnibox-label";
++
+ // Allows specifying the extension ID for native messaging connections.
+ const char kNativeMessagingConnectExtension[] =
+     "native-messaging-connect-extension";
+diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome/browser/ui/views/location_bar/location_icon_view.cc
+index 1111111111111..2222222222222 100644
+--- a/chrome/browser/ui/views/location_bar/location_icon_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_icon_view.cc
+@@ -12,6 +12,8 @@
+ #include "base/functional/bind.h"
++#include "base/command_line.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/extensions/extension_ui_util.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+@@ -22,6 +24,7 @@
+ #include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
++#include "chrome/common/chrome_switches.h"
+ #include "components/omnibox/browser/omnibox_edit_model.h"
+ #include "components/security_state/core/security_state.h"
+ #include "components/strings/grit/components_strings.h"
+@@ -42,6 +45,20 @@
+ #include "ui/views/controls/label.h"
+ #include "ui/views/style/typography.h"
+ 
++namespace {
++
++const std::u16string& GetMlioNixOmniboxLabel() {
++  static const base::NoDestructor<std::u16string> kLabel([]() {
++    const base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
++    if (!cmd || !cmd->HasSwitch(switches::kMlioNixOmniboxLabel)) {
++      return std::u16string();
++    }
++    return base::UTF8ToUTF16(
++        cmd->GetSwitchValueUTF8(switches::kMlioNixOmniboxLabel));
++  }());
++  return *kLabel;
++}
++
++}  // namespace
++
+ LocationIconView::LocationIconView(
+     const gfx::FontList& font_list,
+     IconLabelBubbleView::Delegate* parent_delegate,
+@@ -156,6 +173,12 @@ std::u16string LocationIconView::GetText() const {
+   if (delegate_->IsEditingOrEmpty()) {
+     return std::u16string();
+   }
++  // MlioNix: show persistent profile name/number capsule on all pages when
++  // --mlionix-omnibox-label is provided by the launcher.
++  const std::u16string& mlionix_label = GetMlioNixOmniboxLabel();
++  if (!mlionix_label.empty()) {
++    return mlionix_label;
++  }
+   if (delegate_->GetLocationBarModel()->GetSecurityLevel() ==
+       security_state::DANGEROUS) {
+     return l10n_util::GetStringUTF16(IDS_DANGEROUS_VERBOSE_STATE);
+@@ -188,6 +211,9 @@ bool LocationIconView::GetShowText() const {
+   if (delegate_->IsEditingOrEmpty()) {
+     return false;
+   }
++  if (!GetMlioNixOmniboxLabel().empty()) {
++    return true;
++  }
+   return !GetText().empty();
+ }
+ 
+-- 
+2.47.0
