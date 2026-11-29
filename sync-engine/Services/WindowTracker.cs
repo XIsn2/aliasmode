@@ -668,7 +668,7 @@ public class WindowTracker
             cachedRenderHwnd = mainOnly.Hwnd;
             var mainRect = mainOnly.Rect;
 
-            if (mainCdpCssHeight > 50)
+            if (mainCdpCssHeight > 50 && mainRect.Top <= clientOrigin.Y + (int)(24 * dpiScale))
             {
                 int webPhysH = (int)Math.Round(mainCdpCssHeight * dpiScale);
                 if (Math.Abs(mainRect.Height - webPhysH) > 6)

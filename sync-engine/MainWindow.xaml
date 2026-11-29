@@ -43,8 +43,30 @@
                         </StackPanel>
 
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                            <Button Style="{StaticResource MlIconBtn}" Content="🔄" ToolTip="刷新本地 MlioNix 环境列表" Click="BtnRefresh_Click" Margin="0,0,2,0"/>
-                            <Button Style="{StaticResource MlIconBtn}" Content="⚙" ToolTip="同步与快捷键设置" Click="BtnSettings_Click" Margin="0,0,2,0"/>
+                            <Button x:Name="BtnPinTop" Style="{StaticResource MlIconBtn}" Width="32" Height="32" ToolTip="置顶窗口（点击开启置顶）" Click="BtnPinTop_Click" Margin="0,0,2,0">
+                                <Viewbox Width="18" Height="18" RenderTransformOrigin="0.5,0.5">
+                                    <Viewbox.RenderTransform>
+                                        <RotateTransform x:Name="IconPinRotate" Angle="45"/>
+                                    </Viewbox.RenderTransform>
+                                    <Path x:Name="IconPinPath" Stroke="#5B6370" StrokeThickness="1.75"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"
+                                          Data="M12,17 V22 M9,10.76 A2,2 0 0 1 7.89,12.55 L6,13.5 V15.5 H18 V13.5 L16.11,12.55 A2,2 0 0 1 15,10.76 V6 A1,1 0 0 1 16,5 V3 H8 V5 A1,1 0 0 1 9,6 Z"/>
+                                </Viewbox>
+                            </Button>
+                            <Button Style="{StaticResource MlIconBtn}" Width="32" Height="32" FontSize="16" Content="🔄" ToolTip="刷新本地 MlioNix 环境列表" Click="BtnRefresh_Click" Margin="0,0,2,0"/>
+                            <Button Style="{StaticResource MlIconBtn}" Width="32" Height="32" ToolTip="同步与快捷键设置" Click="BtnSettings_Click" Margin="0,0,2,0">
+                                <Viewbox Width="18" Height="18">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                              StrokeThickness="1.95" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                              Fill="Transparent"
+                                              Data="M12.22,2 H11.78 A2,2 0 0 0 9.78,4 V4.18 A2,2 0 0 1 8.78,5.91 L8.35,6.16 A2,2 0 0 1 6.35,6.16 L6.2,6.08 A2,2 0 0 0 3.47,6.81 L3.25,7.19 A2,2 0 0 0 3.98,9.92 L4.13,10.02 A2,2 0 0 1 5.13,11.74 V12.25 A2,2 0 0 1 4.13,13.99 L3.98,14.08 A2,2 0 0 0 3.25,16.81 L3.47,17.19 A2,2 0 0 0 6.2,17.92 L6.35,17.84 A2,2 0 0 1 8.35,17.84 L8.78,18.09 A2,2 0 0 1 9.78,19.82 V20 A2,2 0 0 0 11.78,22 H12.22 A2,2 0 0 0 14.22,20 V19.82 A2,2 0 0 1 15.22,18.09 L15.65,17.84 A2,2 0 0 1 17.65,17.84 L17.8,17.92 A2,2 0 0 0 20.53,17.19 L20.75,16.8 A2,2 0 0 0 20.02,14.07 L19.87,13.99 A2,2 0 0 1 18.87,12.25 V11.75 A2,2 0 0 1 19.87,10.01 L20.02,9.92 A2,2 0 0 0 20.75,7.19 L20.53,6.81 A2,2 0 0 0 17.8,6.08 L17.65,6.16 A2,2 0 0 1 15.65,6.16 L15.22,5.91 A2,2 0 0 1 14.22,4.18 V4 A2,2 0 0 0 12.22,2 Z"/>
+                                        <Ellipse Width="6" Height="6" Canvas.Left="9" Canvas.Top="9"
+                                                 Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                 StrokeThickness="1.95" Fill="Transparent"/>
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
                             <Button Style="{StaticResource MlIconBtn}" Content="—" ToolTip="最小化" Click="BtnMinimize_Click" Margin="0,0,2,0"/>
                             <Button Style="{StaticResource MlIconBtn}" Content="✕" ToolTip="退出同步器" Click="BtnClose_Click"/>
                         </StackPanel>
@@ -64,9 +86,9 @@
                             <Button Style="{StaticResource MlSecondaryBtn}" Content="区间勾选" Padding="10,4" FontSize="12" Margin="6,0,0,0" Click="BtnRangeSelect_Click"/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="BtnBatchStart" Style="{StaticResource MlSecondaryBtn}" Content="批量启动" Padding="10,4" FontSize="12"
-                                    Foreground="#386BFF" BorderBrush="#BFD2FF" Margin="0,0,6,0" Click="BtnBatchStart_Click"/>
-                            <Button x:Name="BtnBatchStop" Style="{StaticResource MlSecondaryBtn}" Content="批量关闭" Padding="10,4" FontSize="12"
+                            <Button x:Name="BtnBatchStart" Style="{StaticResource MlLiquidGlassBtn}" Content="批量启动" Padding="10,4" FontSize="13"
+                                    Margin="0,0,6,0" Click="BtnBatchStart_Click"/>
+                            <Button x:Name="BtnBatchStop" Style="{StaticResource MlLiquidGlassBtn}" Content="批量关闭" Padding="10,4" FontSize="13"
                                     Click="BtnBatchStop_Click"/>
                         </StackPanel>
                     </Grid>
@@ -82,9 +104,9 @@
 
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                             <RadioButton x:Name="RbFilterRunning" Style="{StaticResource MlRadio}" GroupName="EnvFilter"
-                                         Content="运行中 (0)" Margin="0,0,14,0" Checked="FilterTab_Changed"/>
+                                         Content="运行中 (0)" FontSize="13.5" Margin="0,0,14,0" Checked="FilterTab_Changed"/>
                             <RadioButton x:Name="RbFilterAll" Style="{StaticResource MlRadio}" GroupName="EnvFilter"
-                                         Content="全部 (0)" IsChecked="True" Checked="FilterTab_Changed"/>
+                                         Content="全部 (0)" FontSize="13.5" IsChecked="True" Checked="FilterTab_Changed"/>
                         </StackPanel>
                     </Grid>
                 </Border>
@@ -150,7 +172,7 @@
                                         </Border>
 
                                         <!-- Running Indicator -->
-                                        <Border CornerRadius="4" Padding="6,2" Margin="6,0,0,0" VerticalAlignment="Center">
+                                        <Border CornerRadius="4" Padding="7,2.5" Margin="6,0,0,0" VerticalAlignment="Center">
                                             <Border.Style>
                                                 <Style TargetType="Border">
                                                     <Setter Property="Background" Value="#F3F4F6"/>
@@ -161,7 +183,7 @@
                                                     </Style.Triggers>
                                                 </Style>
                                             </Border.Style>
-                                            <TextBlock Text="{Binding StatusText}" FontSize="11">
+                                            <TextBlock Text="{Binding StatusText}" FontSize="12.5">
                                                 <TextBlock.Style>
                                                     <Style TargetType="TextBlock">
                                                         <Setter Property="Foreground" Value="#8F959E"/>
@@ -176,14 +198,14 @@
                                         </Border>
 
                                         <TextBlock Text="{Binding WindowTitle}" FontSize="11.5" Foreground="#8F959E"
-                                                   Margin="8,0,0,0" MaxWidth="135" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                   Margin="8,0,0,0" MaxWidth="125" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                     </StackPanel>
 
                                     <!-- Row Actions: 设为主控 + 启动/关闭 -->
                                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button Content="设为主控" Padding="8,3" FontSize="11.5" Margin="0,0,6,0" Click="BtnSetMaster_Click">
+                                        <Button Content="设为主控" Padding="8,3" FontSize="12.5" Margin="0,0,6,0" Click="BtnSetMaster_Click">
                                             <Button.Style>
-                                                <Style TargetType="Button" BasedOn="{StaticResource MlSecondaryBtn}">
+                                                <Style TargetType="Button" BasedOn="{StaticResource MlLiquidGlassBtn}">
                                                     <Setter Property="Visibility" Value="Collapsed"/>
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding CanSetMaster}" Value="True">
@@ -194,15 +216,13 @@
                                             </Button.Style>
                                         </Button>
 
-                                        <Button Padding="9,3" FontSize="11.5" Click="BtnStartStopSingle_Click">
+                                        <Button Padding="9,3" FontSize="12.5" Click="BtnStartStopSingle_Click">
                                             <Button.Style>
-                                                <Style TargetType="Button" BasedOn="{StaticResource MlSecondaryBtn}">
+                                                <Style TargetType="Button" BasedOn="{StaticResource MlLiquidGlassBtn}">
                                                     <Setter Property="Content" Value="启动"/>
-                                                    <Setter Property="Foreground" Value="#386BFF"/>
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding IsRunning}" Value="True">
                                                             <Setter Property="Content" Value="关闭"/>
-                                                            <Setter Property="Foreground" Value="#5B6370"/>
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>

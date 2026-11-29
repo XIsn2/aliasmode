@@ -1649,6 +1649,8 @@ export async function handleUiRequest(
   if (pathname === "/ui/api/ui-preferences" && req.method === "GET") {
     const launchIntervalRaw = store.getUiPreference("launchInterval");
     const columnWidthsRaw = store.getUiPreference("columnWidths");
+    const hiddenColumnsRaw = store.getUiPreference("hiddenColumns");
+    const profileLabelModeRaw = store.getUiPreference("profileLabelMode");
     const themeRaw = store.getUiPreference("theme");
     let columnWidths: Record<string, number> | undefined;
     if (columnWidthsRaw) {
@@ -1657,6 +1659,16 @@ export async function handleUiRequest(
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) columnWidths = parsed;
       } catch {}
     }
+    let hiddenColumns: string[] | undefined;
+    if (hiddenColumnsRaw !== null) {
+      try {
+        const parsed = JSON.parse(hiddenColumnsRaw);
+        if (Array.isArray(parsed)) {
+          hiddenColumns = parsed.filter((k): k is string => typeof k === "string" && k.length > 0 && k.length <= 32);
+        }
+      } catch {}
+    }
+    const profileLabelMode = profileLabelModeRaw === "number" ? "number" : "name";
     const parsedInterval = launchIntervalRaw !== null ? Number(launchIntervalRaw) : undefined;
     return noStoreJson({
       ok: true,
@@ -1664,6 +1676,8 @@ export async function handleUiRequest(
         ? { launchInterval: parsedInterval }
         : {}),
       ...(columnWidths ? { columnWidths } : {}),
+      ...(hiddenColumns !== undefined ? { hiddenColumns } : {}),
+      profileLabelMode,
       ...(themeRaw && themeRaw.length <= 32 ? { theme: themeRaw } : {}),
     });
   }
@@ -1672,7 +1686,13 @@ export async function handleUiRequest(
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) return rejected;
     try {
-      const body = (await req.json()) as { launchInterval?: unknown; columnWidths?: unknown; theme?: unknown };
+      const body = (await req.json()) as {
+        launchInterval?: unknown;
+        columnWidths?: unknown;
+        hiddenColumns?: unknown;
+        profileLabelMode?: unknown;
+        theme?: unknown;
+      };
       if (body.launchInterval !== undefined) {
         const val = Number(body.launchInterval);
         if (Number.isFinite(val) && val >= 0 && val <= 600) {
@@ -1682,10 +1702,95 @@ export async function handleUiRequest(
       if (body.columnWidths && typeof body.columnWidths === "object" && !Array.isArray(body.columnWidths)) {
         store.setUiPreference("columnWidths", JSON.stringify(body.columnWidths));
       }
+      if (Array.isArray(body.hiddenColumns)) {
+        const clean = [...new Set(
+          body.hiddenColumns.filter((k): k is string => typeof k === "string" && /^[a-zA-Z0-9_-]{1,32}$/.test(k)),
+        )].slice(0, 32);
+        store.setUiPreference("hiddenColumns", JSON.stringify(clean));
+      }
+      if (body.profileLabelMode === "name" || body.profileLabelMode === "number") {
+        store.setUiPreference("profileLabelMode", body.profileLabelMode);
+      }
       if (typeof body.theme === "string" && body.theme.length > 0 && body.theme.length <= 32 && /^[a-z0-9-]+$/.test(body.theme)) {
         store.setUiPreference("theme", body.theme);
       }
       return noStoreJson({ ok: true });
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 400);
+    }
+  }
+
+  if (pathname === "/ui/api/direct-bypass" && req.method === "GET") {
+    return noStoreJson({ ok: true, status: launcher.directBypass.getStatus() });
+  }
+
+  if (pathname === "/ui/api/direct-bypass" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json()) as {
+        enabled?: unknown;
+        subscriptionUrl?: unknown;
+        customDirectRules?: unknown;
+        customProxyRules?: unknown;
+      };
+      const status = launcher.directBypass.updateConfig({
+        ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+        ...(typeof body.subscriptionUrl === "string" ? { subscriptionUrl: body.subscriptionUrl } : {}),
+        ...(typeof body.customDirectRules === "string" ? { customDirectRules: body.customDirectRules } : {}),
+        ...(typeof body.customProxyRules === "string" ? { customProxyRules: body.customProxyRules } : {}),
+      });
+      return noStoreJson({ ok: true, status });
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 400);
+    }
+  }
+
+  if (pathname === "/ui/api/direct-bypass/import" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json()) as {
+        action?: unknown;
+        url?: unknown;
+        content?: unknown;
+        filename?: unknown;
+      };
+      if (body.action === "fetch") {
+        const status = await launcher.directBypass.fetchSubscription(
+          typeof body.url === "string" ? body.url : undefined,
+        );
+        return noStoreJson({ ok: true, status });
+      }
+      if (body.action === "upload") {
+        if (typeof body.content !== "string") {
+          return noStoreJson({ ok: false, error: "缺少规则文件内容" }, 400);
+        }
+        const label = typeof body.filename === "string" && body.filename.trim()
+          ? `本地文件: ${body.filename.trim()}`
+          : "本地导入文件";
+        const status = launcher.directBypass.importRulesContent(body.content, label);
+        return noStoreJson({ ok: true, status });
+      }
+      if (body.action === "clear") {
+        const status = launcher.directBypass.clearImportedRules();
+        return noStoreJson({ ok: true, status });
+      }
+      return noStoreJson({ ok: false, error: "不支持的操作类型" }, 400);
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 400);
+    }
+  }
+
+  if (pathname === "/ui/api/direct-bypass/test" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json()) as { host?: unknown };
+      const host = typeof body.host === "string" ? body.host.trim() : "";
+      if (!host) return noStoreJson({ ok: false, error: "请输入要测试的域名" }, 400);
+      const result = launcher.directBypass.evaluateHost(host);
+      return noStoreJson({ ok: true, result });
     } catch (error) {
       return noStoreJson({ ok: false, error: msg(error) }, 400);
     }

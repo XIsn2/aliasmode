@@ -38,6 +38,8 @@ export interface RelayOptions {
    *  manager restart, since the running browser's `--proxy-server` still points at the old port. */
   port?: number;
   log?: (msg: string) => void;
+  /** Optional dynamic bypass predicate: returns true to connect directly via OS/TUN routing instead of upstream proxy. */
+  shouldBypass?: (host: string) => boolean;
 }
 
 const MAX_HEAD = 64 * 1024; // cap a request/response head so a never-terminating head can't grow unbounded
@@ -58,7 +60,8 @@ export function startProxyRelay(up: UpstreamProxy, opts: RelayOptions = {}): Pro
     socket.once("close", () => sockets.delete(socket));
     return socket;
   };
-  const server = net.createServer((client) => handleClient(track(client), up, auth, log, track));
+  const shouldBypass = opts.shouldBypass;
+  const server = net.createServer((client) => handleClient(track(client), up, auth, log, track, shouldBypass));
   server.on("error", (e) => log(`proxy relay server error: ${e.message}`));
   return new Promise((resolve, reject) => {
     const onErr = (e: Error) => reject(e);
@@ -88,6 +91,7 @@ function handleClient(
   auth: string | null,
   log: (m: string) => void,
   track: TrackSocket,
+  shouldBypass?: (host: string) => boolean,
 ): void {
   client.on("error", () => client.destroy());
   let buf = Buffer.alloc(0);
@@ -102,13 +106,13 @@ function handleClient(
     const head = buf.subarray(0, headEnd + 4).toString("latin1");
     const rest = buf.subarray(headEnd + 4); // bytes already past the head (a plain-HTTP body, usually empty)
     const firstLine = head.split("\r\n")[0] ?? "";
-    if (/^CONNECT\s/i.test(firstLine)) connectTunnel(client, up, auth, firstLine, rest, log, track);
-    else plainHttp(client, up, auth, head, rest, log, track);
+    if (/^CONNECT\s/i.test(firstLine)) connectTunnel(client, up, auth, firstLine, rest, log, track, shouldBypass);
+    else plainHttp(client, up, auth, head, rest, log, track, shouldBypass);
   };
   client.on("data", onData);
 }
 
-/** HTTPS: open the upstream tunnel with auth, then pipe raw bytes (TLS is opaque). */
+/** HTTPS: open direct connection when bypassed, or upstream tunnel with auth, then pipe raw bytes (TLS is opaque). */
 function connectTunnel(
   client: net.Socket,
   up: UpstreamProxy,
@@ -117,8 +121,30 @@ function connectTunnel(
   rest: Buffer,
   log: (m: string) => void,
   track: TrackSocket,
+  shouldBypass?: (host: string) => boolean,
 ): void {
   const target = firstLine.split(/\s+/)[1] ?? ""; // "host:port"
+  if (shouldBypass) {
+    let destination: { host: string; port: number } | null = null;
+    try {
+      destination = parseAuthority(target, 443);
+    } catch {}
+    if (destination && shouldBypass(destination.host)) {
+      const directSock = track(net.connect({ host: destination.host, port: destination.port }));
+      directSock.on("error", (e) => { log(`direct CONNECT error for ${target}: ${e.message}`); client.destroy(); });
+      client.on("error", () => directSock.destroy());
+      client.once("close", () => directSock.destroy());
+      directSock.on("connect", () => {
+        if (client.destroyed) { directSock.destroy(); return; }
+        client.write("HTTP/1.1 200 Connection established\r\n\r\n");
+        if (rest.length) directSock.write(rest);
+        directSock.pipe(client);
+        client.pipe(directSock);
+      });
+      directSock.on("close", () => client.destroy());
+      return;
+    }
+  }
   if (up.type === "socks5") {
     void connectSocksTunnel(client, up, target, rest, log, track);
     return;
@@ -232,8 +258,7 @@ async function connectSocksTunnel(
   }
 }
 
-/** Plain HTTP: inject auth into the request head and force the connection closed after one response,
- *  so the browser opens a fresh (re-injected) connection for any follow-up request. */
+/** Plain HTTP: route direct when bypassed, or inject auth into the request head via upstream proxy. */
 function plainHttp(
   client: net.Socket,
   up: UpstreamProxy,
@@ -242,7 +267,52 @@ function plainHttp(
   rest: Buffer,
   log: (m: string) => void,
   track: TrackSocket,
+  shouldBypass?: (host: string) => boolean,
 ): void {
+  if (shouldBypass) {
+    try {
+      const lines = head.split("\r\n");
+      const match = (lines[0] ?? "").match(/^(\S+)\s+(\S+)\s+(HTTP\/\d(?:\.\d)?)$/i);
+      if (match) {
+        const [, method, requestTarget, version] = match;
+        const hostHeader = lines.slice(1).find((line) => /^host\s*:/i.test(line))?.replace(/^host\s*:\s*/i, "") ?? "";
+        let destination: { host: string; port: number };
+        let originTarget = requestTarget!;
+        if (/^http:\/\//i.test(requestTarget!)) {
+          const url = new URL(requestTarget!);
+          destination = { host: url.hostname.replace(/^\[|\]$/g, ""), port: Number(url.port || 80) };
+          originTarget = `${url.pathname || "/"}${url.search}`;
+        } else {
+          destination = parseAuthority(hostHeader, 80);
+        }
+        if (shouldBypass(destination.host)) {
+          const headers = lines
+            .slice(1)
+            .filter((line) => line !== "" && !/^(proxy-authorization|connection|proxy-connection)\s*:/i.test(line));
+          const rebuiltDirect = [
+            `${method} ${originTarget} ${version}`,
+            ...headers,
+            "Connection: close",
+            "",
+            "",
+          ].join("\r\n");
+          const directSock = track(net.connect({ host: destination.host, port: destination.port }));
+          directSock.on("error", (e) => { log(`direct HTTP error for ${destination.host}: ${e.message}`); client.destroy(); });
+          client.on("error", () => directSock.destroy());
+          client.once("close", () => directSock.destroy());
+          directSock.on("connect", () => {
+            if (client.destroyed) { directSock.destroy(); return; }
+            directSock.write(rebuiltDirect);
+            if (rest.length) directSock.write(rest);
+            directSock.pipe(client);
+            client.pipe(directSock);
+          });
+          directSock.on("close", () => client.destroy());
+          return;
+        }
+      }
+    } catch {}
+  }
   if (up.type === "socks5") {
     void plainHttpViaSocks(client, up, head, rest, log, track);
     return;

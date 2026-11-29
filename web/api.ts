@@ -1407,23 +1407,120 @@ export async function checkProfileProxy(
   );
 }
 
-export async function fetchUiPreferences(): Promise<{ launchInterval?: number; columnWidths?: Record<string, number>; theme?: string }> {
+export async function fetchUiPreferences(): Promise<{
+  launchInterval?: number;
+  columnWidths?: Record<string, number>;
+  hiddenColumns?: string[];
+  profileLabelMode?: "name" | "number";
+  theme?: string;
+}> {
   const path = "/ui/api/ui-preferences";
   const body = await apiJson(await fetch(path, { cache: "no-store" }), path);
   if (body?.ok !== true) return {};
   return {
     ...(typeof body.launchInterval === "number" ? { launchInterval: body.launchInterval } : {}),
     ...(body.columnWidths && typeof body.columnWidths === "object" ? { columnWidths: body.columnWidths } : {}),
+    ...(Array.isArray(body.hiddenColumns) ? { hiddenColumns: body.hiddenColumns } : {}),
+    ...(body.profileLabelMode === "name" || body.profileLabelMode === "number" ? { profileLabelMode: body.profileLabelMode } : {}),
     ...(typeof body.theme === "string" && body.theme ? { theme: body.theme } : {}),
   };
 }
 
-export async function saveUiPreferences(prefs: { launchInterval?: number; columnWidths?: Record<string, number>; theme?: string }): Promise<void> {
+export async function saveUiPreferences(prefs: {
+  launchInterval?: number;
+  columnWidths?: Record<string, number>;
+  hiddenColumns?: string[];
+  profileLabelMode?: "name" | "number";
+  theme?: string;
+}): Promise<void> {
   await fetch("/ui/api/ui-preferences", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(prefs),
   }).catch(() => {});
+}
+
+export interface DirectBypassStatus {
+  enabled: boolean;
+  subscriptionUrl: string;
+  importedSource: string;
+  importedUpdatedAt: number;
+  importedRuleCount: number;
+  customDirectRules: string;
+  customProxyRules: string;
+  customDirectCount: number;
+  customProxyCount: number;
+  effectiveDirectCount: number;
+  stats: {
+    directHits: number;
+    proxyHits: number;
+  };
+}
+
+export interface DirectBypassTestResult {
+  host: string;
+  action: "direct" | "proxy";
+  reason: "disabled" | "custom_proxy" | "custom_direct" | "imported_direct" | "default_proxy";
+  matchedRule?: string;
+}
+
+export async function fetchDirectBypassStatus(): Promise<DirectBypassStatus> {
+  const path = "/ui/api/direct-bypass";
+  const body = await apiJson(await fetch(path, { cache: "no-store" }), path);
+  if (body?.ok !== true || !body.status) throw new Error(body?.error || "Failed to load direct bypass rules");
+  return body.status as DirectBypassStatus;
+}
+
+export async function saveDirectBypassConfig(patch: {
+  enabled?: boolean;
+  subscriptionUrl?: string;
+  customDirectRules?: string;
+  customProxyRules?: string;
+}): Promise<DirectBypassStatus> {
+  const path = "/ui/api/direct-bypass";
+  const body = await apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }),
+    path,
+  );
+  if (body?.ok !== true || !body.status) throw new Error(body?.error || "Failed to save direct bypass rules");
+  return body.status as DirectBypassStatus;
+}
+
+export async function importDirectBypassRules(
+  payload:
+    | { action: "fetch"; url?: string }
+    | { action: "upload"; content: string; filename?: string }
+    | { action: "clear" },
+): Promise<DirectBypassStatus> {
+  const path = "/ui/api/direct-bypass/import";
+  const body = await apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+    path,
+  );
+  if (body?.ok !== true || !body.status) throw new Error(body?.error || "Failed to import rules");
+  return body.status as DirectBypassStatus;
+}
+
+export async function testDirectBypassHost(host: string): Promise<DirectBypassTestResult> {
+  const path = "/ui/api/direct-bypass/test";
+  const body = await apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ host }),
+    }),
+    path,
+  );
+  if (body?.ok !== true || !body.result) throw new Error(body?.error || "Failed to test domain");
+  return body.result as DirectBypassTestResult;
 }
 
 // ---- Multi-Window Synchronizer (/ui/api/sync/*) -----------------------------

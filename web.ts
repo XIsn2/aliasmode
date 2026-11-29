@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import index from "./web/index.html";
 import { profileDisplayNo, type Launcher } from "./launcher.ts";
+import { parseProfileLabelMode, resolveProfileDisplayLabel } from "./profile-card-extension.ts";
 import type { ProfileStore } from "./store.ts";
 import type { RemoteCoordinator } from "./remote.ts";
 import type { AppConfigStore } from "./app-config.ts";
@@ -109,7 +110,8 @@ function renderProfileCard(store: ProfileStore, id: string): Response {
   // operator's custom NO. first, the store serial as fallback.
   const no = profileDisplayNo(p.customNo, store.getSerial(id)) ?? "?";
   const proxy = p.proxy ? `${p.proxy.type}://${p.proxy.host}:${p.proxy.port}` : "none";
-  const title = `${p.name || "profile"} · #${no}`;
+  const labelMode = parseProfileLabelMode(store.getUiPreference("profileLabelMode"));
+  const title = resolveProfileDisplayLabel(p.name, no === "?" ? null : no, labelMode);
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
 <style>
   body{font-family:'Segoe UI',system-ui,sans-serif;margin:0;background:#0f172a;color:#e2e8f0}

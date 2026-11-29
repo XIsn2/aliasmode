@@ -92,6 +92,141 @@
             </Setter>
         </Style>
 
+        <!-- Apple Liquid Glass Button Resources (matches Main UI 启动 button: anniu1 -> anniu2) -->
+        <LinearGradientBrush x:Key="GlassBtnIdleBg" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#FCFDFF" Offset="0"/>
+            <GradientStop Color="#EEF3FF" Offset="1"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="GlassBtnHoverBg" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#F26C8BFF" Offset="0"/>
+            <GradientStop Color="#FA4C6DFA" Offset="1"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="GlassBtnPressedBg" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#FA5A7DF6" Offset="0"/>
+            <GradientStop Color="#FF3E61EB" Offset="1"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="GlassBtnTopRim" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#73FFFFFF" Offset="0"/>
+            <GradientStop Color="#14FFFFFF" Offset="0.46"/>
+            <GradientStop Color="#00FFFFFF" Offset="1"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="GlassBtnHoverRim" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#88FFFFFF" Offset="0"/>
+            <GradientStop Color="#1CFFFFFF" Offset="0.46"/>
+            <GradientStop Color="#00FFFFFF" Offset="1"/>
+        </LinearGradientBrush>
+        <DropShadowEffect x:Key="GlassBtnIdleShadow" Color="#4F74F9" BlurRadius="8" ShadowDepth="2" Direction="270" Opacity="0.14"/>
+        <DropShadowEffect x:Key="GlassBtnHoverShadow" Color="#4F74F9" BlurRadius="14" ShadowDepth="3" Direction="270" Opacity="0.38"/>
+        <TranslateTransform x:Key="GlassBtnHoverLift" Y="-0.5"/>
+        <ScaleTransform x:Key="GlassBtnPressScale" ScaleX="0.96" ScaleY="0.96"/>
+
+        <Style x:Key="MlLiquidGlassBtn" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource GlassBtnIdleBg}"/>
+            <Setter Property="Foreground" Value="#4F74F9"/>
+            <Setter Property="BorderBrush" Value="#E0597EF7"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid x:Name="rootGrid" RenderTransformOrigin="0.5,0.5">
+                            <!-- Separate shadow layer so foreground text stays crisp ClearType -->
+                            <Border x:Name="shadowBd" CornerRadius="7" Background="#FFFFFF"
+                                    Effect="{StaticResource GlassBtnIdleShadow}" IsHitTestVisible="False"/>
+
+                            <!-- Main Liquid Glass surface -->
+                            <Border x:Name="bd"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="7">
+                                <Grid ClipToBounds="True">
+                                    <!-- Top specular glass rim + subtle inner border highlight -->
+                                    <Border x:Name="glassRim" CornerRadius="6"
+                                            Background="{StaticResource GlassBtnTopRim}"
+                                            BorderBrush="#EBFFFFFF" BorderThickness="0,1,0,0"
+                                            IsHitTestVisible="False"/>
+
+                                    <!-- Zero-layout-footprint Canvas so sheen never inflates button height/width -->
+                                    <Canvas IsHitTestVisible="False">
+                                        <Rectangle x:Name="sheen" Width="46" Height="64"
+                                                   Canvas.Left="0" Canvas.Top="-16"
+                                                   Opacity="0" IsHitTestVisible="False">
+                                            <Rectangle.Fill>
+                                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.22">
+                                                    <GradientStop Color="#00FFFFFF" Offset="0"/>
+                                                    <GradientStop Color="#6BFFFFFF" Offset="0.5"/>
+                                                    <GradientStop Color="#00FFFFFF" Offset="1"/>
+                                                </LinearGradientBrush>
+                                            </Rectangle.Fill>
+                                            <Rectangle.RenderTransform>
+                                                <TransformGroup>
+                                                    <SkewTransform AngleX="-18"/>
+                                                    <TranslateTransform X="-70"/>
+                                                </TransformGroup>
+                                            </Rectangle.RenderTransform>
+                                        </Rectangle>
+                                    </Canvas>
+
+                                    <ContentPresenter Margin="{TemplateBinding Padding}"
+                                                      HorizontalAlignment="Center"
+                                                      VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{StaticResource GlassBtnHoverBg}"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#F27C98FF"/>
+                                <Setter TargetName="glassRim" Property="Background" Value="{StaticResource GlassBtnHoverRim}"/>
+                                <Setter TargetName="glassRim" Property="BorderBrush" Value="#80FFFFFF"/>
+                                <Setter TargetName="shadowBd" Property="Effect" Value="{StaticResource GlassBtnHoverShadow}"/>
+                                <Setter TargetName="rootGrid" Property="RenderTransform" Value="{StaticResource GlassBtnHoverLift}"/>
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="sheen"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.X)"
+                                                             From="-80" To="155" Duration="0:0:0.46">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut"/>
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimationUsingKeyFrames Storyboard.TargetName="sheen"
+                                                                           Storyboard.TargetProperty="Opacity">
+                                                <LinearDoubleKeyFrame KeyTime="0:0:0.0" Value="0"/>
+                                                <LinearDoubleKeyFrame KeyTime="0:0:0.08" Value="0.95"/>
+                                                <LinearDoubleKeyFrame KeyTime="0:0:0.34" Value="0.95"/>
+                                                <LinearDoubleKeyFrame KeyTime="0:0:0.46" Value="0"/>
+                                            </DoubleAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{StaticResource GlassBtnPressedBg}"/>
+                                <Setter TargetName="rootGrid" Property="RenderTransform" Value="{StaticResource GlassBtnPressScale}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="rootGrid" Property="Opacity" Value="0.48"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Foreground" Value="#FFFFFF"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Foreground" Value="#FFFFFF"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
         <!-- Subtle Icon Button (Titlebars) -->
         <Style x:Key="MlIconBtn" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>

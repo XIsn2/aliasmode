@@ -39,6 +39,7 @@ import { lookupProxyExitLocation, type ExitLocation } from "./geoip.ts";
 import type { AutofillBridge } from "./autofill-bridge.ts";
 import { AUTOFILL_EXTENSION_REVISION, autofillExtensionDir } from "./autofill-extension.ts";
 import { syncAccessControlExtension } from "./access-control-extension.ts";
+import { parseProfileLabelMode, syncProfileCardExtension } from "./profile-card-extension.ts";
 import { localeForCountry, localeForTimezone } from "./profile-locale.ts";
 import { isFirefoxAddonId } from "./extensions.ts";
 import { allocatePort } from "./ports.ts";
@@ -48,6 +49,7 @@ import {
 } from "./fingerprint.ts";
 export { isMobileUserAgent } from "./fingerprint.ts";
 import { startProxyRelay, type ProxyRelay } from "./proxy-relay.ts";
+import { DirectBypassManager } from "./direct-bypass.ts";
 import type { SearchProviderBootstrapOptions, SearchProviderSetupResult } from "./search-provider.ts";
 import { assertSafeProfileId } from "./profile-id.ts";
 import { dpapiKeysReadable, localStateDpapiKey } from "./dpapi.ts";
@@ -978,6 +980,8 @@ export class Launcher {
   setWindowFitPaused(paused: boolean): void {
     this.windowFitPaused = paused;
   }
+  /** Shared in-memory direct bypass rule engine consulted by every profile's local proxy relay. */
+  readonly directBypass: DirectBypassManager;
   private applyTaskbarIconFn?: TaskbarIconApplier;
   private watchWindowBoundsFn?: typeof watchBrowserWindowBounds;
   private windowBoundsWatchers = new Map<string, { stop(): void }>();
@@ -1059,6 +1063,7 @@ export class Launcher {
       if (launch.engine === "firefox" && launch.firefoxOwner) firefoxEndpoint(launch.firefoxOwner);
     }
     this.dataRoot = opts.dataRoot ?? DEFAULT_DATA_ROOT;
+    this.directBypass = new DirectBypassManager(this.store, this.dataRoot);
     this.chromiumRuntimeRoot = opts.chromiumRuntimeRoot ?? join(dirname(resolve(this.dataRoot)), "runtimes");
     this.ensureAliasmodeChromiumFn = opts.ensureAliasmodeChromium ?? ((root) => ensureAliasmodeChromium(root));
     this.ensureDownloadedCloakBrowserFn = opts.ensureDownloadedCloakBrowser
@@ -1610,6 +1615,12 @@ export class Launcher {
     const hasAssignedExtensions = extDirs.length > 0;
     const accessControlDir = syncAccessControlExtension(userDataDir, profile.accessControl);
     if (accessControlDir) extDirs.unshift(accessControlDir);
+    if (!headless && !this.unsafeDisableIdentityGates) {
+      const displayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profile.id));
+      const labelMode = parseProfileLabelMode(this.store.getUiPreference("profileLabelMode"));
+      const profileCardDir = syncProfileCardExtension(userDataDir, profile, displayNo, labelMode);
+      extDirs.unshift(profileCardDir);
+    }
     if (this.autofill) extDirs.unshift(autofillExtensionDir(userDataDir));
     if (extDirs.length) {
       args.push(`--load-extension=${extDirs.join(",")}`);
@@ -2317,7 +2328,7 @@ export class Launcher {
     try {
       // Bring up the loopback HTTP/auth-or-SOCKS bridge before launch. Started
       // here (inside the try) so a later failure rolls it back too.
-      if (needsProxyRelay(profile)) {
+      if (needsProxyRelay(profile) || (!this.unsafeDisableIdentityGates && !!profile.proxy)) {
         const p = profile.proxy!;
         let relay: ProxyRelay;
         try {
@@ -2329,7 +2340,7 @@ export class Launcher {
               user: p.user,
               pass: p.pass,
             },
-            {},
+            { shouldBypass: (host) => this.directBypass.shouldBypassHost(host) },
           );
         } catch {
           throw new BrowserLaunchError("relay_setup");
@@ -2880,12 +2891,12 @@ export class Launcher {
       : undefined;
     let reserved = false;
     try {
-      if (needsProxyRelay(profile)) {
+      if (needsProxyRelay(profile) || (!this.unsafeDisableIdentityGates && !!profile.proxy)) {
         const proxy = profile.proxy!;
         const relay = await startProxyRelay({
           type: proxy.type === "socks5" ? "socks5" : "http",
           host: proxy.host, port: Number(proxy.port), user: proxy.user, pass: proxy.pass,
-        }, {});
+        }, { shouldBypass: (host) => this.directBypass.shouldBypassHost(host) });
         this.closeRelay(profileId);
         this.relays.set(profileId, relay);
         launch.relayPort = relay.port;
@@ -3688,7 +3699,7 @@ export class Launcher {
   private async ensureSurvivorRelay(stored: Profile, launch: LaunchInfo): Promise<boolean> {
     // The browser points at the relay for the proxy it was launched with.
     const profile = launchedProfile(stored, launch);
-    if (!needsProxyRelay(profile)) return false;
+    if (!needsProxyRelay(profile) && !launch.relayPort) return false;
     if (this.relays.has(profile.id)) return false;
     if (!launch.relayPort) {
       throw new Error(`proxied survivor ${profile.id} predates the required relay; close it and reopen with the current manager`);
@@ -3703,7 +3714,7 @@ export class Launcher {
           user: profile.proxy!.user,
           pass: profile.proxy!.pass,
         },
-        { port: launch.relayPort },
+        { port: launch.relayPort, shouldBypass: (host) => this.directBypass.shouldBypassHost(host) },
       );
     } catch {
       throw new BrowserLaunchError("relay_setup");

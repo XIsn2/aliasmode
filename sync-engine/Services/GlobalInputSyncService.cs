@@ -89,6 +89,8 @@ public class GlobalInputSyncService : IDisposable
     private CancellationTokenSource _delayCts = new();
     private PendingDelayedPress? _pendingDelayedPress;
     private long _lastMouseMoveTick;
+    private long _mainWebMouseSeq;
+    private long _zoomMetricsRefreshGen;
     private long _lastLeftClickTick;
     private long _lastMasterImeProcessKeyTick;
     private Win32.POINT _lastLeftClickPt;
@@ -925,6 +927,9 @@ public class GlobalInputSyncService : IDisposable
                 AttachMasterImeIfPossible();
             }
 
+            if (isButtonDown || isButtonUp || isWheel)
+                Interlocked.Increment(ref _mainWebMouseSeq);
+
             double webScale = _cdp.GetEffectiveRenderScale(master.DebugPort, CdpSurfaceKind.MainTab, vpRect, master.Hwnd);
             double contentPhysW = _cdp.GetContentPhysicalWidth(master.DebugPort, master.Hwnd, vpRect.Width, vpRect.Height);
             double normX = (hs.pt.X - vpRect.Left) / contentPhysW;
@@ -939,6 +944,22 @@ public class GlobalInputSyncService : IDisposable
             if (isWheel)
             {
                 short wheelDelta = unchecked((short)((hs.mouseData >> 16) & 0xFFFF));
+                bool isCtrlZoom = (modifiers & 2) != 0 && (modifiers & 1) == 0 && wheelDelta != 0;
+                if (isCtrlZoom)
+                {
+                    int zoomVk = wheelDelta > 0 ? 0xBB : 0xBD;
+                    int steps = Math.Clamp(Math.Max(1, Math.Abs(wheelDelta) / 120), 1, 5);
+                    DispatchToSlaves(isClickAction: false, slave =>
+                    {
+                        if (slave.Hwnd == IntPtr.Zero || !Win32.IsWindow(slave.Hwnd)) return Task.CompletedTask;
+                        for (int i = 0; i < steps; i++)
+                            Win32.SendWindowModifiedKey(slave.Hwnd, zoomVk, ctrl: true);
+                        return Task.CompletedTask;
+                    });
+                    SchedulePostZoomMetricsRefresh(master);
+                    return;
+                }
+
                 double cdpDeltaY = -wheelDelta;
                 DispatchToSlaves(isClickAction: false, slave =>
                     _cdp.DispatchSmartMouseAsync(slave.DebugPort, slave.Hwnd, "mouseWheel",
@@ -1046,9 +1067,25 @@ public class GlobalInputSyncService : IDisposable
                 return;
             }
 
-            if (isButtonDown || (isMove && buttonsMask == 0))
+            if (isMove && buttonsMask == 0)
             {
-                Task<MasterHitElement?> sharedHitTask = _cdp.ResolveMasterHitElementAsync(master.DebugPort, master.Hwnd, masterCssX, masterCssY, isHover: isMove);
+                long moveSeq = Interlocked.Increment(ref _mainWebMouseSeq);
+                Task<MasterHitElement?> sharedHitTask = _cdp.ResolveMasterHitElementAsync(master.DebugPort, master.Hwnd, masterCssX, masterCssY, isHover: true);
+
+                DispatchToSlaves(isClickAction: false, async slave =>
+                {
+                    if (Volatile.Read(ref _mainWebMouseSeq) != moveSeq) return;
+                    var hit = await sharedHitTask;
+                    if (Volatile.Read(ref _mainWebMouseSeq) != moveSeq) return;
+                    await _cdp.DispatchSmartMouseAsync(slave.DebugPort, slave.Hwnd, cdpType,
+                        masterCssX, masterCssY, effMasterCssW, effMasterCssH, normX, normY, button, buttonsMask, clickCount, modifiers, hit);
+                });
+                return;
+            }
+
+            if (isButtonDown)
+            {
+                Task<MasterHitElement?> sharedHitTask = _cdp.ResolveMasterHitElementAsync(master.DebugPort, master.Hwnd, masterCssX, masterCssY, isHover: false);
 
                 DispatchToSlaves(isClickAction: false, async slave =>
                 {
@@ -2550,12 +2587,30 @@ public class GlobalInputSyncService : IDisposable
                 _omniboxUsedIme = false;
                 _sidePanelFocused = false;
                 _surfaceFocusKnownSinceStart = true;
+                _cdp.MarkPortNeedsTabRefresh(master.DebugPort);
                 DispatchToSlaves(false, async slave =>
                 {
                     await _cdp.OpenUrlAsync(slave.DebugPort, "about:blank", inNewTab: true, slave.Hwnd);
                     await Task.Delay(50);
                     FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
                 });
+                return;
+            }
+            if (vk is 0xBB or 0x6B or 0xBD or 0x6D or 0x30 or 0x60) // Ctrl + '+' / '-' / '0' page zoom
+            {
+                int zoomVk = vk switch
+                {
+                    0xBB or 0x6B => 0xBB, // VK_OEM_PLUS
+                    0xBD or 0x6D => 0xBD, // VK_OEM_MINUS
+                    _ => 0x30,            // '0' reset zoom to 100%
+                };
+                DispatchToSlaves(false, slave =>
+                {
+                    if (slave.Hwnd != IntPtr.Zero && Win32.IsWindow(slave.Hwnd))
+                        Win32.SendWindowModifiedKey(slave.Hwnd, zoomVk, ctrl: true);
+                    return Task.CompletedTask;
+                });
+                SchedulePostZoomMetricsRefresh(master);
                 return;
             }
             if (vk == 0x57) // Ctrl+W
@@ -2659,6 +2714,14 @@ public class GlobalInputSyncService : IDisposable
                         SendOmniboxKey(slave.Hwnd, 0x0D, enterScan);
                         await Task.Delay(300);
                         await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
+                    });
+
+                    // Also refresh Master's active tab binding & viewport metrics after Omnibox Enter navigation
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(320);
+                        if (_isSyncing && !_isPaused)
+                            await _cdp.RefreshActiveTabBindingAsync(master.DebugPort, master.Hwnd);
                     });
 
                     if (needsUrlReconcile)
@@ -2910,6 +2973,23 @@ public class GlobalInputSyncService : IDisposable
             });
         }
         catch { }
+    }
+
+    private void SchedulePostZoomMetricsRefresh(ProfileItem master)
+    {
+        long gen = Interlocked.Increment(ref _zoomMetricsRefreshGen);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(120);
+            if (Volatile.Read(ref _zoomMetricsRefreshGen) != gen || !_isSyncing || _isPaused)
+                return;
+            var targets = _getOrderedSlaves()
+                .Where(s => s.IsRunning && s.DebugPort > 0)
+                .Select(s => (s.DebugPort, s.Hwnd))
+                .Append((master.DebugPort, master.Hwnd))
+                .ToList();
+            _cdp.InvalidateAllMetrics(targets);
+        });
     }
 
     private static bool IsSearchEngineResultsUrl(string url)

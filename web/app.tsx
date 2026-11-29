@@ -12,6 +12,7 @@ import { ProxiesPage } from "./proxies.tsx";
 import { ServicesPage } from "./services.tsx";
 import { ClearCacheModal, type ClearCacheProfile } from "./clear-cache-modal.tsx";
 import { BatchEditModals, type BatchEditModalKind } from "./batch-edit-modals.tsx";
+import { DirectBypassCard } from "./direct-bypass-card.tsx";
 import { ProxyProviderOffer, ProxyStoreContext } from "./proxy-offer.tsx";
 import { useCloudStore } from "./store.tsx";
 import { useStoreEvents } from "./store-events.ts";
@@ -267,19 +268,23 @@ function readRailForced(): boolean {
   try { return window.matchMedia(RAIL_MEDIA).matches; } catch { return false; }
 }
 const HIDDEN_COLUMNS_KEY = "aliasmode.roster.hiddenColumns";
+const HIDDEN_COLUMNS_COOKIE = "aliasmode_hidden_cols";
 const PAGE_SIZE_KEY = "aliasmode.roster.pageSize";
 
 /** Tags are off until an operator asks for them — most rosters do not use them. */
 const DEFAULT_HIDDEN_COLUMNS: ColumnKey[] = ["tags"];
 
+function parseHiddenColumnsList(raw: unknown): Set<ColumnKey> {
+  const known = new Set(COLUMNS.map((column) => column.key as string));
+  return new Set((Array.isArray(raw) ? raw : []).filter((key) => typeof key === "string" && known.has(key)) as ColumnKey[]);
+}
+
 /** Roster layout preferences are a convenience: a hostile/empty store must not break the view. */
 function readHiddenColumns(): Set<ColumnKey> {
   try {
-    const stored = localStorage.getItem(HIDDEN_COLUMNS_KEY);
+    const stored = localStorage.getItem(HIDDEN_COLUMNS_KEY) ?? readCookieValue(HIDDEN_COLUMNS_COOKIE);
     if (stored === null) return new Set(DEFAULT_HIDDEN_COLUMNS);
-    const raw = JSON.parse(stored);
-    const known = new Set(COLUMNS.map((column) => column.key as string));
-    return new Set((Array.isArray(raw) ? raw : []).filter((key) => known.has(key)) as ColumnKey[]);
+    return parseHiddenColumnsList(JSON.parse(stored));
   } catch { return new Set(DEFAULT_HIDDEN_COLUMNS); }
 }
 
@@ -302,6 +307,17 @@ const COLUMN_WIDTHS_KEY = "aliasmode.roster.columnWidths";
 const COLUMN_WIDTHS_COOKIE = "aliasmode_col_widths";
 const LAUNCH_INTERVAL_KEY = "aliasmode.batchLaunch.interval";
 const LAUNCH_INTERVAL_COOKIE = "aliasmode_launch_interval";
+const PROFILE_LABEL_MODE_KEY = "aliasmode.profileWindow.labelMode";
+const PROFILE_LABEL_MODE_COOKIE = "aliasmode_profile_label_mode";
+
+type ProfileLabelMode = "name" | "number";
+
+function readProfileLabelMode(): ProfileLabelMode {
+  try {
+    const raw = localStorage.getItem(PROFILE_LABEL_MODE_KEY) ?? readCookieValue(PROFILE_LABEL_MODE_COOKIE);
+    return raw === "number" ? "number" : "name";
+  } catch { return "name"; }
+}
 
 function readCookieValue(name: string): string | null {
   try {
@@ -1496,6 +1512,9 @@ function App() {
   const [pageSize, setPageSize] = useState(readPageSize);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "no", dir: 1 });
   const [hiddenCols, setHiddenCols] = useState<Set<ColumnKey>>(readHiddenColumns);
+  const hiddenColsTouchedRef = useRef(false);
+  const [profileLabelMode, setProfileLabelMode] = useState<ProfileLabelMode>(readProfileLabelMode);
+  const profileLabelModeTouchedRef = useRef(false);
   const [colsOpen, setColsOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [nodesOpen, setNodesOpen] = useState(false);
@@ -2370,6 +2389,18 @@ function App() {
       if (prefs.columnWidths && Object.keys(prefs.columnWidths).length > 0) {
         setColumnWidths((prev) => (Object.keys(prev).length > 0 ? prev : prefs.columnWidths!));
       }
+      if (Array.isArray(prefs.hiddenColumns) && !hiddenColsTouchedRef.current) {
+        const nextHidden = parseHiddenColumnsList(prefs.hiddenColumns);
+        setHiddenCols(nextHidden);
+        const json = JSON.stringify([...nextHidden]);
+        writeSetting(HIDDEN_COLUMNS_KEY, json);
+        writeCookieValue(HIDDEN_COLUMNS_COOKIE, json);
+      }
+      if ((prefs.profileLabelMode === "name" || prefs.profileLabelMode === "number") && !profileLabelModeTouchedRef.current) {
+        setProfileLabelMode(prefs.profileLabelMode);
+        writeSetting(PROFILE_LABEL_MODE_KEY, prefs.profileLabelMode);
+        writeCookieValue(PROFILE_LABEL_MODE_COOKIE, prefs.profileLabelMode);
+      }
       if (prefs.theme) {
         const nextTheme = readThemeChoice("", prefs.theme);
         if (nextTheme === prefs.theme) {
@@ -2633,10 +2664,7 @@ function App() {
       }
       return true;
     });
-    // Running profiles stay on top regardless of the chosen column: an open
-    // browser is the row an operator acts on next.
     return matched.sort((a, b) => {
-      if (a.running !== b.running) return a.running ? -1 : 1;
       const left = sortField(a, sort.key);
       const right = sortField(b, sort.key);
       if (left < right) return -sort.dir;
@@ -2667,14 +2695,20 @@ function App() {
   const exportRef = useDismiss<HTMLDivElement>(exportOpen, () => setExportOpen(false));
 
   const columnVisible = (key: ColumnKey) => !hiddenCols.has(key);
-  const toggleColumn = (key: ColumnKey) =>
+  const toggleColumn = (key: ColumnKey) => {
+    hiddenColsTouchedRef.current = true;
     setHiddenCols((current) => {
       const next = new Set(current);
       if (next.has(key)) next.delete(key);
       else next.add(key);
-      writeSetting(HIDDEN_COLUMNS_KEY, JSON.stringify([...next]));
+      const arr = [...next];
+      const json = JSON.stringify(arr);
+      writeSetting(HIDDEN_COLUMNS_KEY, json);
+      writeCookieValue(HIDDEN_COLUMNS_COOKIE, json);
+      void saveUiPreferences({ hiddenColumns: arr });
       return next;
     });
+  };
   const applyPageSize = (size: number) => {
     const safe = Math.min(MAX_PAGE_SIZE, Math.max(MIN_PAGE_SIZE, Math.trunc(size) || PROFILE_PAGE_SIZE));
     setPageSize(safe);
@@ -2685,6 +2719,13 @@ function App() {
     writeSetting(THEME_KEY, choice);
     try { document.cookie = themeCookie(choice); } catch {}
     void saveUiPreferences({ theme: choice });
+  };
+  const chooseProfileLabelMode = (mode: ProfileLabelMode) => {
+    profileLabelModeTouchedRef.current = true;
+    setProfileLabelMode(mode);
+    writeSetting(PROFILE_LABEL_MODE_KEY, mode);
+    writeCookieValue(PROFILE_LABEL_MODE_COOKIE, mode);
+    void saveUiPreferences({ profileLabelMode: mode });
   };
   const [servicesSettingErr, setServicesSettingErr] = useState("");
   const showServices = async (shown: boolean) => {
@@ -4348,7 +4389,13 @@ function App() {
         </div>
       )}
 
-      <aside className={`sidebar${sidebarCollapsed || railForced ? " collapsed" : ""}`}>
+      <aside
+        className={`sidebar${sidebarCollapsed || railForced ? " collapsed" : ""}`}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+      >
         {/* A too-narrow window forces the rail; the toggle would be a no-op. */}
         {!railForced && (
           <button
@@ -5055,6 +5102,12 @@ function App() {
                 const canEditRow = !isCloudMode || (p.permission === "edit" && !p.lockedBy);
                 return (
                 <tr key={p.id} className={`${p.running ? "running" : ""}${!p.running && busy[p.id] ? " launching" : ""}${archivingIds[p.id] ? " closing" : ""}${selected.has(p.id) ? " selected" : ""}`}
+                  onContextMenu={(e) => {
+                    const target = e.target as HTMLElement;
+                    if (target.closest("input[type='text'], textarea")) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
                   onClick={(e) => {
                     // F1: Row click with Shift/Ctrl triggers multi-select (skip if clicking interactive elements)
                     const target = e.target as HTMLElement;
@@ -5089,28 +5142,26 @@ function App() {
                     <td className="col-name" title={`${p.name}\n${p.id}`}>
                       <span className="name-cell">
                         <span className="n">{p.name}<FingerprintBadge p={p} /></span>
-                        <span className="sub">
-                          {p.id}
-                          <span title={p.engine === "firefox" ? "Native Firefox profile · Playwright, MCP, and Firefox add-ons" : `${browserLabel(p.engine, p.chromiumRuntime)} · CDP, PDF, and Chrome extensions`}>
-                            {browserLabel(p.engine, p.chromiumRuntime)}
+                        {(p.running || (!p.running && archivingIds[p.id]) || p.lockedBy || p.cloudUnsavedSince) && (
+                          <span className="sub">
+                            {p.running && <span className="live"><StatusDot running />{t("running")}</span>}
+                            {!p.running && archivingIds[p.id] && (
+                              <span className="archiving-chip"><span className="archiving-dot" />{t("Archiving…")}</span>
+                            )}
+                            {p.lockedBy && (
+                              <span className="lockedby" title={`in use by ${p.lockedBy}`}>
+                                <Icon name="lock" className="sm" />{p.lockedBy}
+                              </span>
+                            )}
+                            {p.cloudUnsavedSince && (
+                              <span className="unsaved" title={p.running
+                                ? t("Cloud has an older copy since {time}. This device keeps the latest session and retries.", { time: new Date(p.cloudUnsavedSince).toLocaleString() })
+                                : t("Closed at {time} without its latest session in Cloud. This device saves it to Cloud the next time the profile opens here.", { time: new Date(p.cloudUnsavedSince).toLocaleString() })}>
+                                <Icon name="warning" className="sm" />{t("not saved to Cloud yet")}
+                              </span>
+                            )}
                           </span>
-                          {p.running && <span className="live"><StatusDot running />{t("running")}</span>}
-                          {!p.running && archivingIds[p.id] && (
-                            <span className="archiving-chip"><span className="archiving-dot" />{t("Archiving…")}</span>
-                          )}
-                          {p.lockedBy && (
-                            <span className="lockedby" title={`in use by ${p.lockedBy}`}>
-                              <Icon name="lock" className="sm" />{p.lockedBy}
-                            </span>
-                          )}
-                          {p.cloudUnsavedSince && (
-                            <span className="unsaved" title={p.running
-                              ? t("Cloud has an older copy since {time}. This device keeps the latest session and retries.", { time: new Date(p.cloudUnsavedSince).toLocaleString() })
-                              : t("Closed at {time} without its latest session in Cloud. This device saves it to Cloud the next time the profile opens here.", { time: new Date(p.cloudUnsavedSince).toLocaleString() })}>
-                              <Icon name="warning" className="sm" />{t("not saved to Cloud yet")}
-                            </span>
-                          )}
-                        </span>
+                        )}
                         {(p.restartPending || !!p.pendingCookieCount) && (
                           <span className="status">
                             {p.restartPending && (
@@ -5686,6 +5737,47 @@ function App() {
               {servicesSettingErr && <p className="modal-err" role="alert">{t(servicesSettingErr)}</p>}
             </div>
           </section>
+          <section className="settings-card">
+            <header><Icon name="window" className="sm" /><h2>{t("Profile window label")}</h2></header>
+            <div className="card-body">
+              <p>{t("Choose whether a launched browser window's first identity tab and address bar badge display the profile name or number. Takes effect the next time a profile starts.")}</p>
+              <div className="label-mode-grid" role="radiogroup" aria-label={t("Profile window label")}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={profileLabelMode === "name"}
+                  className={`label-mode-card${profileLabelMode === "name" ? " active" : ""}`}
+                  onClick={() => chooseProfileLabelMode("name")}
+                >
+                  <span className="label-mode-preview" aria-hidden="true">
+                    <span className="lmp-tab"><span className="lmp-dot" /><span>{t("Sample profile name")}</span></span>
+                    <span className="lmp-bar"><span className="lmp-pill">{t("Sample profile name")}</span><span className="lmp-url" /></span>
+                  </span>
+                  <span className="label-mode-meta">
+                    <span>{t("Show profile name")}</span>
+                    {profileLabelMode === "name" && <Icon name="check" className="sm" />}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={profileLabelMode === "number"}
+                  className={`label-mode-card${profileLabelMode === "number" ? " active" : ""}`}
+                  onClick={() => chooseProfileLabelMode("number")}
+                >
+                  <span className="label-mode-preview" aria-hidden="true">
+                    <span className="lmp-tab"><span className="lmp-dot" /><span>A147</span></span>
+                    <span className="lmp-bar"><span className="lmp-pill">A147</span><span className="lmp-url" /></span>
+                  </span>
+                  <span className="label-mode-meta">
+                    <span>{t("Show profile number")}</span>
+                    {profileLabelMode === "number" && <Icon name="check" className="sm" />}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </section>
+          <DirectBypassCard />
           <section className="settings-card">
             <header><Icon name={isCloudMode ? "laptop" : "cloud"} className="sm" /><h2>{t("Switch mode")}</h2></header>
             <div className="card-body settings-mode">

@@ -29,6 +29,7 @@ public partial class MainWindow : Window, ISyncBarHost
     private ProfileItem? _lastShiftAnchor;
     private int _scanBusy;
     private bool _initialFilterEvaluated;
+    private bool _isPinnedTop;
     private HashSet<string>? _pendingSelect;
 
     public SyncConfig Config { get; } = SyncConfig.LoadOrDefault();
@@ -249,7 +250,7 @@ public partial class MainWindow : Window, ISyncBarHost
             Show();
             Activate();
             Topmost = true;
-            Topmost = false;
+            Topmost = _isPinnedTop;
             if (!string.IsNullOrWhiteSpace(selectCsv))
             {
                 _pendingSelect = ParseSelect(selectCsv);
@@ -734,14 +735,14 @@ public partial class MainWindow : Window, ISyncBarHost
             int n = Math.Min(targets.Count, dlg.Urls.Count);
             var tasks = new List<Task>(n);
             for (int i = 0; i < n; i++)
-                tasks.Add(_cdp.OpenUrlAsync(targets[i].DebugPort, dlg.Urls[i], dlg.OpenInNewTab));
+                tasks.Add(_cdp.OpenUrlAsync(targets[i].DebugPort, dlg.Urls[i], dlg.OpenInNewTab, targets[i].Hwnd));
             await Task.WhenAll(tasks);
         }
         else
         {
             foreach (string url in dlg.Urls)
             {
-                await Task.WhenAll(targets.Select(t => _cdp.OpenUrlAsync(t.DebugPort, url, dlg.OpenInNewTab)));
+                await Task.WhenAll(targets.Select(t => _cdp.OpenUrlAsync(t.DebugPort, url, dlg.OpenInNewTab, t.Hwnd)));
             }
         }
     }
@@ -766,6 +767,36 @@ public partial class MainWindow : Window, ISyncBarHost
             dep = VisualTreeHelper.GetParent(dep);
         }
         return false;
+    }
+
+    private static readonly SolidColorBrush PinActiveBg = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#EEF4FF"));
+    private static readonly SolidColorBrush PinActiveStroke = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#386BFF"));
+    private static readonly SolidColorBrush PinIdleStroke = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#5B6370"));
+
+    private void BtnPinTop_Click(object sender, RoutedEventArgs e)
+    {
+        SetPinnedTop(!_isPinnedTop);
+    }
+
+    private void SetPinnedTop(bool pinned)
+    {
+        _isPinnedTop = pinned;
+        Topmost = pinned;
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            Win32.SetWindowPos(
+                hwnd,
+                pinned ? Win32.HWND_TOPMOST : Win32.HWND_NOTOPMOST,
+                0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+        }
+
+        BtnPinTop.Background = pinned ? PinActiveBg : System.Windows.Media.Brushes.Transparent;
+        IconPinPath.Stroke = pinned ? PinActiveStroke : PinIdleStroke;
+        IconPinPath.Fill = pinned ? PinActiveStroke : System.Windows.Media.Brushes.Transparent;
+        IconPinRotate.Angle = pinned ? 0 : 45;
+        BtnPinTop.ToolTip = pinned ? "已置顶（点击取消置顶）" : "置顶窗口（点击开启置顶）";
     }
 
     private async void BtnRefresh_Click(object sender, RoutedEventArgs e) => await ReloadProfilesFromAliasModeAsync();

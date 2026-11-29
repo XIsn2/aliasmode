@@ -382,6 +382,7 @@ public class CdpController : IDisposable
         public long LastOopifFocusProbeTick { get; set; }
         public string LastSyncedFocusKey { get; set; } = "";
         public (double X, double Y)? LastResolvedPressCoords { get; set; }
+        public (double X, double Y, long Tick)? LastDispatchedMousePos { get; set; }
         public HoverHitCacheEntry? LastHoverHitCache { get; set; }
         public (double X, double Y, long Tick) LastEmptyHoverProbe { get; set; }
         public int HoverResolveBusy;
@@ -418,6 +419,7 @@ public class CdpController : IDisposable
     private readonly ConcurrentDictionary<string, long> _slaveSidePanelOpenCooldown = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _announcedMasterExtTargetIds = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, int> _bgMetricsRefreshBusy = new();
+    private readonly ConcurrentDictionary<int, int> _portHoverProbeBusy = new();
     private readonly ConcurrentDictionary<int, List<string>> _visualTabOrder = new();
     private int _watchedMasterPort;
 
@@ -603,6 +605,11 @@ public class CdpController : IDisposable
             if (!live.Contains(port))
                 _masterSidePanelTargetCache.TryRemove(port, out _);
         }
+        foreach (var port in _portHoverProbeBusy.Keys.ToList())
+        {
+            if (!live.Contains(port))
+                _portHoverProbeBusy.TryRemove(port, out _);
+        }
     }
 
     public (double CssWidth, double CssHeight) GetCachedViewportCssSize(int debugPort, IntPtr hwnd = default)
@@ -740,6 +747,7 @@ public class CdpController : IDisposable
         if (dict.TryGetValue(port, out var conn) && conn.Socket.State == WebSocketState.Open)
         {
             conn.LastHoverHitCache = null;
+            conn.LastDispatchedMousePos = null;
             var leavePayload = new
             {
                 type = "mouseMoved",
@@ -894,9 +902,24 @@ public class CdpController : IDisposable
         double masterCssY,
         bool isHover = false)
     {
-        var conn = await EnsureActivePageConnectionAsync(masterPort, masterHwnd);
-        if (conn == null) return null;
-        return await ResolveHitOnMasterConnectionAsync(conn, masterCssX, masterCssY, isHover);
+        if (isHover)
+        {
+            _portHoverProbeBusy.GetOrAdd(masterPort, 0);
+            if (!_portHoverProbeBusy.TryUpdate(masterPort, 1, 0))
+                return null;
+        }
+
+        try
+        {
+            var conn = await EnsureActivePageConnectionAsync(masterPort, masterHwnd, refreshActiveTab: false, isHoverProbe: isHover);
+            if (conn == null) return null;
+            return await ResolveHitOnMasterConnectionAsync(conn, masterCssX, masterCssY, isHover);
+        }
+        finally
+        {
+            if (isHover)
+                _portHoverProbeBusy[masterPort] = 0;
+        }
     }
 
     public async Task<MasterHitElement?> ResolveMasterPopupHitElementAsync(
@@ -1013,7 +1036,23 @@ public class CdpController : IDisposable
             if (conn.MasterMainIsolatedCtxId <= 0) return null;
 
             string expr = $"window.__amResolveHit ? window.__amResolveHit({masterCssX.ToString("0.0", CultureInfo.InvariantCulture)}, {masterCssY.ToString("0.0", CultureInfo.InvariantCulture)}) : ''";
-            string raw = await EvalStringInContextAsync(conn, expr, conn.MasterMainIsolatedCtxId, null, isHover ? 180 : 350);
+            var (raw, ctxLost) = await EvalStringInContextDetailedAsync(conn, expr, conn.MasterMainIsolatedCtxId, null, isHover ? 180 : 350);
+            if (ctxLost)
+            {
+                // Cross-origin navigation / redirect destroyed the cached isolated world — rebuild and retry once!
+                conn.MasterMainIsolatedCtxId = 0;
+                conn.LastHoverHitCache = null;
+                var tree = await SendCommandAsync(conn, "Page.getFrameTree", null, 350);
+                if (tree is { ValueKind: JsonValueKind.Object } tEl &&
+                    tEl.TryGetProperty("frameTree", out var ft))
+                {
+                    await AttachIsolatedWorldRecursiveAsync(conn, ft, isMainFrame: true, sessionId: null);
+                }
+                if (conn.MasterMainIsolatedCtxId > 0)
+                {
+                    (raw, _) = await EvalStringInContextDetailedAsync(conn, expr, conn.MasterMainIsolatedCtxId, null, isHover ? 180 : 350);
+                }
+            }
 
             if (raw.StartsWith("HIT|", StringComparison.Ordinal))
             {
@@ -1048,7 +1087,15 @@ public class CdpController : IDisposable
                         if (childSess.MasterIsolatedCtxId > 0)
                         {
                             string childExpr = $"window.__amResolveHit ? window.__amResolveHit({innerX.ToString("0.0", CultureInfo.InvariantCulture)}, {innerY.ToString("0.0", CultureInfo.InvariantCulture)}) : ''";
-                            string childRaw = await EvalStringInContextAsync(conn, childExpr, childSess.MasterIsolatedCtxId, childSess.SessionId, isHover ? 180 : 350);
+                            var (childRaw, childCtxLost) = await EvalStringInContextDetailedAsync(conn, childExpr, childSess.MasterIsolatedCtxId, childSess.SessionId, isHover ? 180 : 350);
+                            if (childCtxLost)
+                            {
+                                childSess.MasterImeAttached = false;
+                                childSess.MasterIsolatedCtxId = 0;
+                                await InitializeMasterChildSessionAsync(conn, childSess);
+                                if (childSess.MasterIsolatedCtxId > 0)
+                                    (childRaw, _) = await EvalStringInContextDetailedAsync(conn, childExpr, childSess.MasterIsolatedCtxId, childSess.SessionId, isHover ? 180 : 350);
+                            }
                             if (childRaw.StartsWith("HIT|", StringComparison.Ordinal))
                             {
                                 string urlHint = ExtractCleanPathHint(!string.IsNullOrEmpty(iframeSrc) ? iframeSrc : childSess.Url);
@@ -1111,6 +1158,12 @@ public class CdpController : IDisposable
 
     private static async Task<string> EvalStringInContextAsync(PageConnection conn, string expression, int contextId, string? sessionId, int timeoutMs)
     {
+        var (val, _) = await EvalStringInContextDetailedAsync(conn, expression, contextId, sessionId, timeoutMs);
+        return val;
+    }
+
+    private static async Task<(string Value, bool ContextLost)> EvalStringInContextDetailedAsync(PageConnection conn, string expression, int contextId, string? sessionId, int timeoutMs)
+    {
         var res = await SendCommandAsync(conn, "Runtime.evaluate", new
         {
             expression,
@@ -1118,14 +1171,17 @@ public class CdpController : IDisposable
             returnByValue = true,
         }, timeoutMs, sessionId);
 
-        if (res is { ValueKind: JsonValueKind.Object } rEl &&
-            rEl.TryGetProperty("result", out var inner) &&
-            inner.TryGetProperty("value", out var valEl) &&
-            valEl.ValueKind == JsonValueKind.String)
+        if (res is { ValueKind: JsonValueKind.Object } rEl)
         {
-            return valEl.GetString() ?? "";
+            if (rEl.TryGetProperty("result", out var inner) &&
+                inner.TryGetProperty("value", out var valEl) &&
+                valEl.ValueKind == JsonValueKind.String)
+            {
+                return (valEl.GetString() ?? "", false);
+            }
+            return ("", false);
         }
-        return "";
+        return ("", true);
     }
 
     /// <summary>
@@ -2610,7 +2666,7 @@ public class CdpController : IDisposable
         }
     }
 
-    private async Task<PageConnection?> EnsureActivePageConnectionAsync(int debugPort, IntPtr hwnd = default, bool refreshActiveTab = false)
+    private async Task<PageConnection?> EnsureActivePageConnectionAsync(int debugPort, IntPtr hwnd = default, bool refreshActiveTab = false, bool isHoverProbe = false)
     {
         if (debugPort <= 0) return null;
 
@@ -2626,16 +2682,39 @@ public class CdpController : IDisposable
                     !string.IsNullOrEmpty(existing.LastObservedRawWindowTitle) &&
                     !string.Equals(rawNow, existing.LastObservedRawWindowTitle, StringComparison.Ordinal))
                 {
-                    existing.NeedsActiveTabCheck = true;
+                    // Same-tab navigation updates AttachedTitle via Target.targetInfoChanged:
+                    // if the window title already matches our currently attached tab, avoid an unnecessary tab-switch probe!
+                    string cleanNow = ExtractCleanTabTitleFromWindowTitle(rawNow);
+                    if (!string.IsNullOrEmpty(cleanNow) &&
+                        !string.IsNullOrEmpty(existing.AttachedTitle) &&
+                        string.Equals(cleanNow, existing.AttachedTitle, StringComparison.Ordinal))
+                    {
+                        existing.LastObservedRawWindowTitle = rawNow;
+                    }
+                    else
+                    {
+                        existing.NeedsActiveTabCheck = true;
+                    }
                 }
             }
 
             if (!existing.NeedsActiveTabCheck)
             {
-                await EnsureFreshViewportMetricsAsync(existing, hwnd);
+                if (!isHoverProbe)
+                {
+                    await EnsureFreshViewportMetricsAsync(existing, hwnd);
+                }
+                else if ((DateTime.UtcNow - existing.LastMetricsAt).TotalSeconds > 2.0)
+                {
+                    TriggerBackgroundMetricsRefresh(debugPort, hwnd);
+                }
                 return existing;
             }
         }
+
+        var gate = _connectLocks.GetOrAdd(debugPort, _ => new SemaphoreSlim(1, 1));
+        if (isHoverProbe && gate.CurrentCount == 0)
+            return null;
 
         if (existing != null && existing.NeedsActiveTabCheck)
         {
@@ -2644,10 +2723,45 @@ public class CdpController : IDisposable
                 await Task.Delay((int)(75 - elapsed));
         }
 
-        var gate = _connectLocks.GetOrAdd(debugPort, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync();
         try
         {
+            // Double-check after acquiring gate so concurrent waiters never stampede /json/list!
+            if (!refreshActiveTab &&
+                _connections.TryGetValue(debugPort, out var rechecked) &&
+                rechecked.Socket.State == WebSocketState.Open &&
+                !rechecked.NeedsActiveTabCheck)
+            {
+                bool titleMatches = true;
+                if (hwnd != IntPtr.Zero && Win32.IsWindow(hwnd))
+                {
+                    string rawCheck = Win32.GetWindowTitle(hwnd);
+                    if (!string.IsNullOrEmpty(rawCheck) &&
+                        !string.IsNullOrEmpty(rechecked.LastObservedRawWindowTitle) &&
+                        !string.Equals(rawCheck, rechecked.LastObservedRawWindowTitle, StringComparison.Ordinal))
+                    {
+                        string cleanCheck = ExtractCleanTabTitleFromWindowTitle(rawCheck);
+                        if (!string.IsNullOrEmpty(cleanCheck) &&
+                            !string.IsNullOrEmpty(rechecked.AttachedTitle) &&
+                            string.Equals(cleanCheck, rechecked.AttachedTitle, StringComparison.Ordinal))
+                        {
+                            rechecked.LastObservedRawWindowTitle = rawCheck;
+                        }
+                        else
+                        {
+                            titleMatches = false;
+                        }
+                    }
+                }
+
+                if (titleMatches)
+                {
+                    if (!isHoverProbe)
+                        await EnsureFreshViewportMetricsAsync(rechecked, hwnd);
+                    return rechecked;
+                }
+            }
+
             var targets = await GetPageTargetsAsync(debugPort);
             var active = await PickVisibleActiveTargetAsync(debugPort, targets, hwnd);
             if (active == null) return null;
@@ -2868,6 +2982,15 @@ public class CdpController : IDisposable
                             string tId = ti.TryGetProperty("targetId", out var tidEl) ? tidEl.GetString() ?? "" : "";
                             string tTitle = ti.TryGetProperty("title", out var ttlEl) ? ttlEl.GetString() ?? "" : "";
 
+                            // Keep attached tab's own title/url fresh so same-tab title changes never trigger false tab-switch checks
+                            if (tId == conn.TargetId)
+                            {
+                                if (!string.IsNullOrWhiteSpace(tTitle))
+                                    conn.AttachedTitle = tTitle.Trim();
+                                if (!string.IsNullOrEmpty(tUrl))
+                                    conn.TargetUrl = tUrl;
+                            }
+
                             // Update child OOPIF URL if it changed dynamically
                             foreach (var cs in conn.ChildSessions.Values)
                             {
@@ -2879,6 +3002,7 @@ public class CdpController : IDisposable
                                 conn.SurfaceKind == CdpSurfaceKind.MainTab &&
                                 tType is "page" or "app" or "other" &&
                                 tUrl.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) &&
+                                !tUrl.StartsWith("chrome-extension://bjdlgjbidlpbjgnpdchafhpmggfffjfi/", StringComparison.OrdinalIgnoreCase) &&
                                 !IsOffscreenOrSandboxUrl(tUrl) &&
                                 !tUrl.EndsWith("/manifest.json", StringComparison.OrdinalIgnoreCase) &&
                                 !string.IsNullOrEmpty(tId))
@@ -2919,8 +3043,43 @@ public class CdpController : IDisposable
                     continue;
                 }
 
-                if ((conn.IsMasterConnection || conn.DebugPort == _watchedMasterPort) &&
-                    method == "Page.frameNavigated" &&
+                if (method == "Runtime.executionContextsCleared")
+                {
+                    if (!string.IsNullOrEmpty(eventSessionId) && conn.ChildSessions.TryGetValue(eventSessionId, out var clearedChild))
+                    {
+                        clearedChild.MasterIsolatedCtxId = 0;
+                        clearedChild.CachedDomRootNodeId = 0;
+                        clearedChild.CachedElementBoxes.Clear();
+                    }
+                    else
+                    {
+                        conn.MasterMainIsolatedCtxId = 0;
+                        conn.CachedDomRootNodeId = 0;
+                        conn.InvalidateDomBoxCache();
+                        conn.LastResolvedPressCoords = null;
+                        conn.LastDispatchedMousePos = null;
+                    }
+                    continue;
+                }
+
+                if (method == "Runtime.executionContextDestroyed" &&
+                    root.TryGetProperty("params", out var edParams) &&
+                    edParams.TryGetProperty("executionContextId", out var edIdEl) &&
+                    edIdEl.TryGetInt32(out int deadCtxId))
+                {
+                    if (!string.IsNullOrEmpty(eventSessionId) && conn.ChildSessions.TryGetValue(eventSessionId, out var deadChild))
+                    {
+                        if (deadChild.MasterIsolatedCtxId == deadCtxId)
+                            deadChild.MasterIsolatedCtxId = 0;
+                    }
+                    else if (conn.MasterMainIsolatedCtxId == deadCtxId)
+                    {
+                        conn.MasterMainIsolatedCtxId = 0;
+                    }
+                    continue;
+                }
+
+                if (method == "Page.frameNavigated" &&
                     root.TryGetProperty("params", out var fnParams) &&
                     fnParams.TryGetProperty("frame", out var fnFrame) &&
                     fnFrame.TryGetProperty("id", out var fnIdEl))
@@ -2928,6 +3087,7 @@ public class CdpController : IDisposable
                     string frameId = fnIdEl.GetString() ?? "";
                     string navUrl = fnFrame.TryGetProperty("url", out var nuEl) ? nuEl.GetString() ?? "" : "";
                     bool isChild = fnFrame.TryGetProperty("parentId", out _);
+                    bool isMasterConn = conn.IsMasterConnection || conn.DebugPort == _watchedMasterPort;
 
                     if (!string.IsNullOrEmpty(eventSessionId) && conn.ChildSessions.TryGetValue(eventSessionId, out var childSess))
                     {
@@ -2935,8 +3095,10 @@ public class CdpController : IDisposable
                         childSess.CachedElementBoxes.Clear();
                         if (!isChild && !string.IsNullOrEmpty(navUrl))
                             childSess.Url = navUrl;
-                        if (!string.IsNullOrEmpty(frameId))
+
+                        if (isMasterConn && !string.IsNullOrEmpty(frameId))
                         {
+                            if (!isChild) childSess.MasterIsolatedCtxId = 0;
                             string capturedSid = eventSessionId;
                             _ = Task.Run(async () =>
                             {
@@ -2945,20 +3107,45 @@ public class CdpController : IDisposable
                                     childSess.MasterIsolatedCtxId = ctxId;
                             });
                         }
+                        else if (!isMasterConn)
+                        {
+                            string capturedSid = eventSessionId;
+                            _ = Task.Run(async () =>
+                            {
+                                await SendFireAndForgetAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true }, capturedSid);
+                            });
+                        }
                     }
                     else
                     {
                         conn.CachedDomRootNodeId = 0;
                         conn.InvalidateDomBoxCache();
-                        if (!isChild && !string.IsNullOrEmpty(navUrl))
-                            conn.TargetUrl = navUrl;
-                        if (!string.IsNullOrEmpty(frameId))
+                        conn.LastResolvedPressCoords = null;
+                        conn.LastDispatchedMousePos = null;
+                        if (!isChild)
                         {
+                            if (!string.IsNullOrEmpty(navUrl))
+                                conn.TargetUrl = navUrl;
+                            conn.HasSyncedInitialAutoFocus = false;
+                        }
+
+                        if (isMasterConn && !string.IsNullOrEmpty(frameId))
+                        {
+                            if (!isChild) conn.MasterMainIsolatedCtxId = 0;
                             _ = Task.Run(async () =>
                             {
                                 int ctxId = await AttachIsolatedWorldSingleFrameAsync(conn, frameId, null);
                                 if (!isChild && ctxId > 0)
                                     conn.MasterMainIsolatedCtxId = ctxId;
+                            });
+                        }
+                        else if (!isMasterConn && !isChild)
+                        {
+                            // Re-assert Blink focus & active lifecycle on Slave after cross-origin navigation!
+                            _ = Task.Run(async () =>
+                            {
+                                await SendFireAndForgetAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true });
+                                await SendFireAndForgetAsync(conn, "Page.setWebLifecycleState", new { state = "active" });
                             });
                         }
                     }
@@ -3200,7 +3387,8 @@ public class CdpController : IDisposable
         if (type == "mousePressed")
         {
             conn.HasSyncedInitialAutoFocus = true;
-            // Ensure focus emulation is enabled on both parent and any attached OOPIF sessions before click!
+            // Ensure focus emulation is enabled on BOTH parent main frame AND any attached OOPIF sessions before click!
+            await SendFireAndForgetAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true });
             foreach (var cs in conn.ChildSessions.Values)
             {
                 if (cs.Type == "iframe")
@@ -3272,17 +3460,47 @@ public class CdpController : IDisposable
         }
         else
         {
+            double rx = Math.Round(x, 1);
+            double ry = Math.Round(y, 1);
+
+            // Before first mousePressed on a target coordinate (e.g. fresh page, after ClearSurfaceHoverAsync(-5,-5),
+            // or when hover moves were skipped), prime Chromium's pointer position with mouseMoved(rx, ry) so
+            // pointerenter/mouseenter/:hover/hit-test state is guaranteed active before mousedown/click!
+            if (type == "mousePressed")
+            {
+                long nowTick = Environment.TickCount64;
+                bool needsPrimeMove = conn.LastDispatchedMousePos is not { } prevPos ||
+                                      nowTick - prevPos.Tick > 1500 ||
+                                      Math.Abs(prevPos.X - rx) > 2.0 ||
+                                      Math.Abs(prevPos.Y - ry) > 2.0;
+                if (needsPrimeMove)
+                {
+                    await SendFireAndForgetAsync(conn, "Input.dispatchMouseEvent", new
+                    {
+                        type = "mouseMoved",
+                        x = rx,
+                        y = ry,
+                        button = "none",
+                        buttons = 0,
+                        clickCount = 0,
+                        modifiers,
+                        pointerType = "mouse",
+                    });
+                }
+            }
+
             await SendFireAndForgetAsync(conn, "Input.dispatchMouseEvent", new
             {
                 type,
-                x = Math.Round(x, 1),
-                y = Math.Round(y, 1),
+                x = rx,
+                y = ry,
                 button,
                 buttons = buttonsMask,
                 clickCount,
                 modifiers,
                 pointerType = "mouse",
             });
+            conn.LastDispatchedMousePos = (rx, ry, Environment.TickCount64);
         }
     }
 
@@ -3872,6 +4090,8 @@ public class CdpController : IDisposable
                 }
                 _connections.TryRemove(debugPort, out var old);
                 old?.Dispose();
+                // Immediately re-warm connection on the newly opened tab so viewport metrics & focus emulation are warm before Click #1!
+                await EnsureActivePageConnectionAsync(debugPort, hwnd, refreshActiveTab: true);
             }
             else
             {
