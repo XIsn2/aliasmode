@@ -1321,5 +1321,22 @@
   "Choose whether a launched browser window's first identity tab and address bar badge display the profile name or number. Takes effect the next time a profile starts.": "设置打开浏览器环境窗口时，第一个环境标签页与地址栏前置标识优先显示环境名还是编号（下次启动环境生效）。",
   "Show profile name": "显示环境名",
   "Show profile number": "显示编号",
-  "Sample profile name": "我的环境"
+  "Sample profile name": "我的环境",
+  "Direct bypass": "独立 IP 分流",
+  "Workspace & Mode": "工作区与模式",
+  "Updates & Diagnostics": "更新与诊断",
+  "System error logs": "系统错误日志",
+  "Save settings": "保存设置",
+  "Settings saved": "设置已保存并生效",
+  "No unsaved changes": "所有设置均已保存",
+  "Unsaved changes": "有未保存的设置更改",
+  "Unsaved settings reminder": "存在未保存的设置",
+  "You have unsaved changes in Settings. Leaving now will discard your changes. Do you want to save them before leaving?": "您修改的设置尚未保存，直接离开将丢失当前更改。是否先保存设置后再离开？",
+  "Discard changes": "放弃更改",
+  "Save and leave": "保存并离开",
+  "Open log folder": "打开日志文件夹",
+  "View error logs": "查看系统错误日志",
+  "Error log folder": "日志保存目录",
+  "No error logs recorded yet": "暂无错误日志记录",
+  "System error logs automatically record runtime exceptions and critical errors by date inside the installation directory.": "程序运行异常与关键错误将自动按日期保存至安装目录下的专用 logs 文件夹中，便于故障排查。"
 }

@@ -500,6 +500,54 @@ export async function fetchLogs(): Promise<{ file: string; content: string }> {
   return { file: String(body.file), content: String(body.content ?? "") };
 }
 
+export interface SystemErrorLogFile {
+  name: string;
+  size: number;
+  mtimeMs: number;
+}
+
+export interface SystemErrorLogSnapshot {
+  dir: string;
+  files: SystemErrorLogFile[];
+  activeFile: string | null;
+  content: string;
+}
+
+export async function fetchErrorLogs(): Promise<SystemErrorLogSnapshot> {
+  const path = "/ui/api/error-logs";
+  const response = await fetch(path, { cache: "no-store" });
+  const body = await apiJson(response, path);
+  if (!response.ok || body?.ok !== true) {
+    throw new Error(typeof body?.error === "string" && body.error ? body.error : "系统错误日志读取失败");
+  }
+  return {
+    dir: String(body.dir ?? ""),
+    files: Array.isArray(body.files) ? (body.files as SystemErrorLogFile[]) : [],
+    activeFile: typeof body.activeFile === "string" ? body.activeFile : null,
+    content: String(body.content ?? ""),
+  };
+}
+
+export function reportSystemErrorToServer(source: string, message: string, stack?: string): void {
+  try {
+    void fetch("/ui/api/error-logs/report", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source, message, stack }),
+    }).catch(() => {});
+  } catch {}
+}
+
+export async function openErrorLogFolder(): Promise<{ dir: string }> {
+  const path = "/ui/api/error-logs/open-folder";
+  const response = await fetch(path, { method: "POST" });
+  const body = await apiJson(response, path);
+  if (!response.ok || body?.ok !== true) {
+    throw new Error(typeof body?.error === "string" && body.error ? body.error : "无法打开日志文件夹");
+  }
+  return { dir: String(body.dir ?? "") };
+}
+
 export async function fetchHealth(): Promise<HealthResult> {
   const path = "/ui/api/health";
   const response = await fetch(path);

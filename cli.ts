@@ -79,6 +79,7 @@ import { installFirefox } from "./firefox-install.ts";
 import { applySourceRuntime, setupSourceRuntime } from "./source-runtime.ts";
 import { resolveEgressEndpoints } from "./egress.ts";
 import { ALIASMODE_VERSION } from "./version.ts";
+import { initSystemErrorLogging, recordSystemError } from "./error-log.ts";
 import {
   DESKTOP_PROTOCOL,
   DesktopCredentialBridge,
@@ -2500,18 +2501,24 @@ function installFileLogging(root: string): void {
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `aliasmode-${new Date().toISOString().slice(0, 10)}.log`);
     appendFileSync(file, `${new Date().toISOString()} sidecar start v${ALIASMODE_VERSION} pid=${process.pid}\n`);
-    const write = (stream: NodeJS.WriteStream, args: unknown[]) => {
+      const write = (stream: NodeJS.WriteStream, args: unknown[], isError = false) => {
+      const formatted = args
+        .map((a) => (a instanceof Error ? (a.stack || `${a.name}: ${a.message}`) : typeof a === "string" ? a : String(a)))
+        .join(" ");
       try {
-        const line = new Date().toISOString() + " " + args.map((a) => (typeof a === "string" ? a : String(a))).join(" ") + "\n";
+        const line = new Date().toISOString() + " " + formatted + "\n";
         if (statSync(file).size > MAX_LOG_FILE_BYTES) renameSync(file, file.replace(/\.log$/, ".1.log"));
         appendFileSync(file, line);
       } catch {
         try { appendFileSync(file, new Date().toISOString() + " " + args.join(" ") + "\n"); } catch {}
       }
-      stream.write(args.map((a) => (typeof a === "string" ? a : String(a))).join(" ") + "\n");
+      if (isError && formatted && !formatted.includes("Bun ws-upgrade noise")) {
+        recordSystemError("sidecar.stderr", formatted);
+      }
+      stream.write(formatted + "\n");
     };
-    console.log = (...args: unknown[]) => write(process.stdout, args);
-    console.error = (...args: unknown[]) => write(process.stderr, args);
+    console.log = (...args: unknown[]) => write(process.stdout, args, false);
+    console.error = (...args: unknown[]) => write(process.stderr, args, true);
   } catch {
     // Logging must never break startup.
   }
@@ -2534,6 +2541,12 @@ async function main() {
   // ("ws.WebSocket 'upgrade' event is not implemented in bun"). Left unhandled,
   // Bun exits the process — which would crash the long-running manager or cut a
   // diagnose run short. Log and continue instead.
+  process.on("uncaughtException", (err) => {
+    recordSystemError("sidecar.uncaughtException", err);
+    console.error("[aliasmode] FATAL uncaught exception:", err instanceof Error ? (err.stack || err.message) : String(err));
+    process.exit(1);
+  });
+
   process.on("unhandledRejection", (reason) => {
     const msg = reason instanceof Error ? reason.message : String(reason);
     // ONLY the known Bun+Playwright ws-upgrade noise is non-fatal. Anything
@@ -2544,6 +2557,7 @@ async function main() {
       console.error("[aliasmode] (non-fatal) Bun ws-upgrade noise");
       return;
     }
+    recordSystemError("sidecar.unhandledRejection", reason);
     console.error("[aliasmode] FATAL unhandled rejection");
     process.exit(1);
   });
@@ -2583,7 +2597,9 @@ async function main() {
   const desktop = has(rest, "desktop-stdio");
   // The desktop sidecar's stdout/stderr are discarded by the Tauri shell, which
   // made device-only failures undebuggable. Mirror every log line to a rotating
-  // file under <state-root>/logs/ so a failed open can be diagnosed for real.
+  // file under <state-root>/logs/ so a failed open can be diagnosed for real, and
+  // mirror all critical errors/exceptions to <install-dir>/logs/error-YYYY-MM-DD.log.
+  initSystemErrorLogging(paths.root);
   installFileLogging(paths.root);
   if (desktop && cmd !== "start") throw new Error("--desktop-stdio is supported only by the start command");
   const desktopHealth = desktop

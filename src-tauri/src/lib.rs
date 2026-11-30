@@ -515,7 +515,66 @@ mod tests {
     }
 }
 
+fn format_unix_date(secs: u64) -> (i64, u32, u32, u64, u64, u64) {
+    let days = (secs / 86400) as i64;
+    let rem = secs % 86400;
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    let ss = rem % 60;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm)
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32, hh, mm, ss)
+}
+
+pub(crate) fn record_rust_error_log(source: &str, message: &str) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(install_dir) = exe.parent() else {
+        return;
+    };
+    let logs_dir = install_dir.join("logs");
+    if fs::create_dir_all(&logs_dir).is_err() {
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let (year, month, day, hh, mm, ss) = format_unix_date(now);
+    let path = logs_dir.join(format!("error-{year:04}-{month:02}-{day:02}.log"));
+    let line = format!("[{year:04}-{month:02}-{day:02} {hh:02}:{mm:02}:{ss:02} UTC] [{source}] {message}\n");
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = io::Write::write_all(&mut file, line.as_bytes());
+    }
+}
+
 pub fn run() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_owned()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "unknown panic".to_owned()
+        };
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown location".to_owned());
+        record_rust_error_log("desktop.panic", &format!("{payload} @ {location}"));
+        default_hook(info);
+    }));
     // WebKitGTK's DMA-BUF renderer shows an empty window with several graphics drivers
     // (NVIDIA in particular). The dashboard needs no GPU path.
     #[cfg(target_os = "linux")]

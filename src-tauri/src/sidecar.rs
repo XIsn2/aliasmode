@@ -276,7 +276,7 @@ async fn wait_for_health(port: u16, nonce: &str, root: &Path) -> Result<(), Stri
 }
 
 fn scrubbed_sidecar_command(app: &AppHandle) -> Result<Command, String> {
-    Ok(app
+    let mut cmd = app
         .shell()
         .sidecar("aliasmode-sidecar")
         .map_err(|error| error.to_string())?
@@ -286,7 +286,13 @@ fn scrubbed_sidecar_command(app: &AppHandle) -> Result<Command, String> {
         .env("ALIASMODE_DEVICE_CREDENTIAL", "")
         .env("ALIASMODE_QUEUE_ENCRYPTION_KEY", "")
         .env("HUB_URL", "")
-        .env("HUB_PASSWORD", ""))
+        .env("HUB_PASSWORD", "");
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            cmd = cmd.env("MLIONIX_INSTALL_DIR", parent);
+        }
+    }
+    Ok(cmd)
 }
 
 fn import_command_args(
@@ -536,7 +542,8 @@ pub async fn launch_and_verify(
                 CommandEvent::Stderr(_) => {
                     eprintln!("AliasMode sidecar emitted stderr");
                 }
-                CommandEvent::Error(_) => {
+                    CommandEvent::Error(ref err) => {
+                    crate::record_rust_error_log("sidecar.event_error", err);
                     status.send_replace(ChildStatus::ShutdownFailed);
                 }
                 CommandEvent::Terminated(exit) => {
@@ -548,6 +555,10 @@ pub async fn launch_and_verify(
                         let _ = runtime.remove_owned();
                     }
                     if should_present_unexpected_exit(shutting_down.load(Ordering::Acquire)) {
+                        crate::record_rust_error_log(
+                            "sidecar.unexpected_exit",
+                            &format!("AliasMode sidecar exited unexpectedly (code {:?})", exit.code),
+                        );
                         eprintln!(
                             "AliasMode sidecar exited unexpectedly (code {:?})",
                             exit.code

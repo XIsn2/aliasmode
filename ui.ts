@@ -65,7 +65,9 @@ import { normalizeProxySpec, proxyHostPort, proxyLegacyString, type ProxyInput }
 import { convertMobilePersonaToDesktop, editedProfileHardware, generateProfileHardware, hostPlatformOs, isMobileUserAgent } from "./fingerprint.ts";
 import { setFirefoxScreen, syncFirefoxTimezone } from "./firefox-config.ts";
 import { join, resolve, dirname } from "node:path";
+import { spawn as spawnChild } from "node:child_process";
 import { readdirSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { getSystemErrorLogsSnapshot, recordSystemError, resolveErrorLogDir } from "./error-log.ts";
 import { validAgentAuthorization } from "./agent-control.ts";
 import { ScriptError, prefetchPythonFor, type ScriptLibrary, type ScriptSupervisor } from "./scripts.ts";
 import { AgentError, type AgentRunner } from "./agent-runner.ts";
@@ -1006,6 +1008,52 @@ export async function handleUiRequest(
       return Response.json({ ok: true, file: name, content: content.slice(-64 * 1024) });
     } catch {
       return Response.json({ ok: false, error: "log file could not be read" });
+    }
+  }
+
+  if (pathname === "/ui/api/error-logs" && req.method === "GET") {
+    try {
+      const snapshot = getSystemErrorLogsSnapshot();
+      return noStoreJson({ ok: true, ...snapshot });
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
+  if (pathname === "/ui/api/error-logs/report" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json().catch(() => ({}))) as {
+        source?: unknown;
+        message?: unknown;
+        stack?: unknown;
+      };
+      const source = typeof body.source === "string" && body.source.trim() ? body.source.trim().slice(0, 64) : "web.ui";
+      const message = typeof body.message === "string" ? body.message.trim().slice(0, 2000) : "";
+      const stack = typeof body.stack === "string" ? body.stack.trim().slice(0, 4000) : "";
+      if (message) {
+        recordSystemError(source, stack ? `${message}\n${stack}` : message);
+      }
+      return noStoreJson({ ok: true });
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 400);
+    }
+  }
+
+  if (pathname === "/ui/api/error-logs/open-folder" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const dir = resolveErrorLogDir();
+      mkdirSync(dir, { recursive: true });
+      const opener = process.platform === "win32" ? "explorer.exe" : process.platform === "darwin" ? "open" : "xdg-open";
+      const child = spawnChild(opener, [dir], { detached: true, stdio: "ignore", windowsHide: false });
+      child.unref();
+      return noStoreJson({ ok: true, dir });
+    } catch (error) {
+      recordSystemError("ui.openErrorLogFolder", error);
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
     }
   }
 

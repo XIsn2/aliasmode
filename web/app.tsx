@@ -1,18 +1,18 @@
 import { Channel } from "@tauri-apps/api/core";
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import "./proxies.css";
 import "./services.css";
 import "./agent.css";
-import mlionixWordmark from "./mlionix-wordmark.png";
+import mlioMEmblem from "./mlio-m-emblem.png";
 import mlioLogoIcon from "./mlio-logo.png";
 import { AgentHost } from "./agent.tsx";
 import { ProxiesPage } from "./proxies.tsx";
 import { ServicesPage } from "./services.tsx";
 import { ClearCacheModal, type ClearCacheProfile } from "./clear-cache-modal.tsx";
 import { BatchEditModals, type BatchEditModalKind } from "./batch-edit-modals.tsx";
-import { DirectBypassCard } from "./direct-bypass-card.tsx";
+import { DirectBypassCard, type DirectBypassDraftHandle } from "./direct-bypass-card.tsx";
 import { ProxyProviderOffer, ProxyStoreContext } from "./proxy-offer.tsx";
 import { useCloudStore } from "./store.tsx";
 import { useStoreEvents } from "./store-events.ts";
@@ -72,6 +72,10 @@ import {
   fetchDiskSpace,
   type DiskSpace,
   fetchLogs,
+  fetchErrorLogs,
+  openErrorLogFolder,
+  reportSystemErrorToServer,
+  type SystemErrorLogSnapshot,
   fetchDiagnose,
   checkProxy,
   ProxyCheckError,
@@ -186,13 +190,24 @@ const PAGE_TITLES: Record<"profiles" | "scripts" | "settings" | "extensions" | "
   agent: "Agent",
 };
 
-const SETTINGS_TABS = [
-  { key: "account", label: "Account" },
-  { key: "team", label: "Workspace" },
-  { key: "advanced", label: "Advanced" },
+const SETTINGS_SECTIONS = [
+  { id: "settings-account", label: "Account" },
+  { id: "settings-appearance", label: "Appearance" },
+  { id: "settings-profile-label", label: "Profile window label" },
+  { id: "settings-direct-bypass", label: "Direct bypass" },
+  { id: "settings-workspace", label: "Workspace & Mode" },
+  { id: "settings-updates", label: "Updates & Diagnostics" },
+  { id: "settings-logs", label: "System error logs" },
 ] as const;
 
-type SettingsTab = (typeof SETTINGS_TABS)[number]["key"];
+type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]["id"];
+
+interface SettingsDraftState {
+  theme: ThemeChoice;
+  language: string;
+  servicesHidden: boolean;
+  profileLabelMode: ProfileLabelMode;
+}
 
 /** Mirrors MAX_CUSTOM_NO_LENGTH in parse.ts — the server rejects anything longer. */
 const MAX_CUSTOM_NO = 12;
@@ -1464,7 +1479,25 @@ function App() {
   const [batchStart, setBatchStart] = useState("1");
   const [batchProxies, setBatchProxies] = useState("");
   const [createProxyOpen, setCreateProxyOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("account");
+  const [activeSettingsSection, setActiveSettingsSection] = useState<SettingsSectionId>("settings-account");
+  const settingsScrollRef = useRef<HTMLDivElement | null>(null);
+  const settingsSectionRefs = useRef<Record<string, HTMLElement | null>>({});
+  const settingsAnchorItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const settingsAnchorListRef = useRef<HTMLDivElement | null>(null);
+  const scrollSpyLockUntilRef = useRef(0);
+  const [settingsIndicator, setSettingsIndicator] = useState<{ top: number; height: number; visible: boolean }>({
+    top: 0,
+    height: 36,
+    visible: false,
+  });
+  const directBypassDraftRef = useRef<DirectBypassDraftHandle | null>(null);
+  const [directBypassDirty, setDirectBypassDirty] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [unsavedLeaveOpen, setUnsavedLeaveOpen] = useState(false);
+  const pendingLeaveActionRef = useRef<(() => void) | null>(null);
+  const [errorLogSnapshot, setErrorLogSnapshot] = useState<SystemErrorLogSnapshot | null>(null);
+  const [errorLogBusy, setErrorLogBusy] = useState(false);
+  const [errorLogErr, setErrorLogErr] = useState<string | null>(null);
   const [remoteMcp, setRemoteMcp] = useState<RemoteMcpSettings>({ state: "idle" });
   const [remoteMcpTokenVisible, setRemoteMcpTokenVisible] = useState(false);
   const [remoteMcpCopied, setRemoteMcpCopied] = useState<"url" | "token" | null>(null);
@@ -1737,6 +1770,13 @@ function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (unsavedLeaveOpen) {
+        if (!savingSettings) {
+          pendingLeaveActionRef.current = null;
+          setUnsavedLeaveOpen(false);
+        }
+        return;
+      }
       if (accessTarget) { if (!teamBusy) setAccessTarget(null); return; }
       if (movingFolder) { if (!folderMoveBusy) setMovingFolder(null); return; }
       if (pendingMode) { if (!modeBusy) setPendingMode(null); return; }
@@ -2048,13 +2088,28 @@ function App() {
     }
   };
 
+  const loadErrorLogsSnapshot = useCallback(async () => {
+    setErrorLogBusy(true);
+    setErrorLogErr(null);
+    try {
+      setErrorLogSnapshot(await fetchErrorLogs());
+    } catch (error) {
+      setErrorLogErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      setErrorLogBusy(false);
+    }
+  }, []);
+
   const openAccountSettings = () => {
+    if (view === "settings") return;
     setModeErr(null);
     setView("settings");
+    setActiveSettingsSection("settings-account");
     setRemoteMcpTokenVisible(false);
     void loadRemoteMcp();
     void loadCloudEvents();
     void loadTeam();
+    void loadErrorLogsSnapshot();
   };
 
   /** Leaving Settings must never keep a revealed Remote MCP key on screen. */
@@ -2609,7 +2664,6 @@ function App() {
   const sharedProfiles = useMemo(() => isCloudMode
     ? profiles.filter((profile) => !folders.some((folder) => folder.name === profile.group)) : [], [isCloudMode, profiles, folders]);
   const breadcrumb = tree.find((folder) => folder.name === group);
-  const selectFolder = (name: string) => { setSharedOnly(false); setGroup(name); setView("profiles"); };
   const folderLabel = (name: string) => folders.find((folder) => folder.name === name)?.label ?? name;
 
   /**
@@ -2738,6 +2792,199 @@ function App() {
       setServicesSettingErr(error instanceof Error ? error.message : String(error));
     }
   };
+
+  // Generic Settings Draft (Dirty State) & Anchor Navigation + ScrollSpy
+  const committedSettings = useMemo<SettingsDraftState>(
+    () => ({
+      theme,
+      language,
+      servicesHidden: appMode?.servicesHidden === true,
+      profileLabelMode,
+    }),
+    [theme, language, appMode?.servicesHidden, profileLabelMode],
+  );
+  const [settingsDraft, setSettingsDraft] = useState<SettingsDraftState>(committedSettings);
+  const prevCommittedRef = useRef<SettingsDraftState>(committedSettings);
+  useEffect(() => {
+    const prev = prevCommittedRef.current;
+    prevCommittedRef.current = committedSettings;
+    setSettingsDraft((draft) => ({
+      theme: draft.theme === prev.theme ? committedSettings.theme : draft.theme,
+      language: draft.language === prev.language ? committedSettings.language : draft.language,
+      servicesHidden: draft.servicesHidden === prev.servicesHidden ? committedSettings.servicesHidden : draft.servicesHidden,
+      profileLabelMode: draft.profileLabelMode === prev.profileLabelMode ? committedSettings.profileLabelMode : draft.profileLabelMode,
+    }));
+  }, [committedSettings]);
+
+  const updateSettingsDraft = useCallback((patch: Partial<SettingsDraftState>) => {
+    setSettingsDraft((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const settingsDirtyBySection = useMemo(
+    () => ({
+      appearance:
+        settingsDraft.theme !== committedSettings.theme ||
+        settingsDraft.language !== committedSettings.language ||
+        settingsDraft.servicesHidden !== committedSettings.servicesHidden,
+      profileLabel: settingsDraft.profileLabelMode !== committedSettings.profileLabelMode,
+      directBypass: directBypassDirty,
+    }),
+    [settingsDraft, committedSettings, directBypassDirty],
+  );
+
+  const isSettingsDirty =
+    settingsDirtyBySection.appearance ||
+    settingsDirtyBySection.profileLabel ||
+    settingsDirtyBySection.directBypass;
+
+  const commitAllSettings = async (): Promise<boolean> => {
+    setSavingSettings(true);
+    try {
+      if (settingsDraft.theme !== committedSettings.theme) {
+        chooseTheme(settingsDraft.theme);
+      }
+      if (settingsDraft.language !== committedSettings.language) {
+        setLanguage(settingsDraft.language);
+      }
+      if (settingsDraft.servicesHidden !== committedSettings.servicesHidden) {
+        await showServices(!settingsDraft.servicesHidden);
+      }
+      if (settingsDraft.profileLabelMode !== committedSettings.profileLabelMode) {
+        chooseProfileLabelMode(settingsDraft.profileLabelMode);
+      }
+      await directBypassDraftRef.current?.save();
+      flash(t("Settings saved"));
+      return true;
+    } catch (error) {
+      setActionErr(error instanceof Error ? error.message : String(error));
+      return false;
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const discardAllSettings = () => {
+    setSettingsDraft(committedSettings);
+    directBypassDraftRef.current?.discard();
+    setServicesSettingErr("");
+  };
+
+  const guardedSettingsNavigate = (action: () => void) => {
+    if (view === "settings" && isSettingsDirty) {
+      pendingLeaveActionRef.current = action;
+      setUnsavedLeaveOpen(true);
+      return;
+    }
+    action();
+  };
+
+  const selectFolder = (name: string) => {
+    guardedSettingsNavigate(() => {
+      setSharedOnly(false);
+      setGroup(name);
+      setView("profiles");
+    });
+  };
+
+  const scrollToSettingsSection = (id: SettingsSectionId) => {
+    const container = settingsScrollRef.current;
+    const target = settingsSectionRefs.current[id];
+    scrollSpyLockUntilRef.current = performance.now() + 560;
+    setActiveSettingsSection(id);
+    if (container && target) {
+      const delta = target.getBoundingClientRect().top - container.getBoundingClientRect().top;
+      container.scrollTo({
+        top: Math.max(0, container.scrollTop + delta - 16),
+        behavior: "smooth",
+      });
+    }
+  };
+
+  const scrollSpyRafRef = useRef<number | null>(null);
+  const handleSettingsScroll = () => {
+    if (scrollSpyRafRef.current !== null) return;
+    scrollSpyRafRef.current = window.requestAnimationFrame(() => {
+      scrollSpyRafRef.current = null;
+      if (performance.now() < scrollSpyLockUntilRef.current) return;
+      const container = settingsScrollRef.current;
+      if (!container) return;
+      if (container.scrollTop + container.clientHeight >= container.scrollHeight - 20) {
+        const last = SETTINGS_SECTIONS[SETTINGS_SECTIONS.length - 1]!.id;
+        setActiveSettingsSection(last);
+        return;
+      }
+      const containerTop = container.getBoundingClientRect().top;
+      let current: SettingsSectionId = SETTINGS_SECTIONS[0]!.id;
+      for (const sec of SETTINGS_SECTIONS) {
+        const el = settingsSectionRefs.current[sec.id];
+        if (!el) continue;
+        if (el.getBoundingClientRect().top - containerTop <= 96) {
+          current = sec.id;
+        }
+      }
+      setActiveSettingsSection(current);
+    });
+  };
+
+  const syncAnchorIndicator = useCallback(() => {
+    const item = settingsAnchorItemRefs.current[activeSettingsSection];
+    if (!item || view !== "settings") {
+      setSettingsIndicator((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      return;
+    }
+    setSettingsIndicator({
+      top: item.offsetTop,
+      height: item.offsetHeight,
+      visible: true,
+    });
+  }, [activeSettingsSection, view]);
+
+  useLayoutEffect(() => {
+    syncAnchorIndicator();
+  }, [syncAnchorIndicator, language, isCloudMode, settingsDirtyBySection]);
+
+  useEffect(() => {
+    if (view !== "settings") return;
+    const listEl = settingsAnchorListRef.current;
+    if (!listEl || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => syncAnchorIndicator());
+    ro.observe(listEl);
+    return () => ro.disconnect();
+  }, [view, syncAnchorIndicator]);
+
+  useEffect(() => {
+    const recent = new Map<string, number>();
+    const reportOnce = (source: string, message: string, stack?: string) => {
+      const msgText = message.trim();
+      if (!msgText) return;
+      const key = `${source}:${msgText.slice(0, 140)}`;
+      const now = Date.now();
+      const prev = recent.get(key) ?? 0;
+      if (now - prev < 5000) return;
+      recent.set(key, now);
+      reportSystemErrorToServer(source, msgText, stack);
+    };
+    const onWinError = (event: ErrorEvent) => {
+      const err = event.error instanceof Error ? event.error : null;
+      reportOnce(
+        "web.error",
+        err?.message || event.message || "Unhandled window error",
+        err?.stack || `${event.filename ?? ""}:${event.lineno ?? 0}:${event.colno ?? 0}`,
+      );
+    };
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      const msgText = reason instanceof Error ? reason.message : String(reason ?? "Unhandled promise rejection");
+      const stack = reason instanceof Error ? reason.stack : undefined;
+      reportOnce("web.unhandledRejection", msgText, stack);
+    };
+    window.addEventListener("error", onWinError);
+    window.addEventListener("unhandledrejection", onUnhandledRejection);
+    return () => {
+      window.removeEventListener("error", onWinError);
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
+    };
+  }, []);
   const toggleSidebar = () =>
     setSidebarCollapsed((collapsed) => {
       writeSetting(SIDEBAR_KEY, collapsed ? "0" : "1");
@@ -4141,7 +4388,10 @@ function App() {
         <main className="onboarding">
         <section className="onboarding-card" aria-labelledby="onboarding-title">
           <div className="onboarding-brand">
-            <img className="brand-wordmark" src={mlionixWordmark} alt="MlioNix" />
+            <div className="brand-lockup">
+              <img className="brand-m-emblem" src={mlioMEmblem} alt="" />
+              <span className="brand-wordmark-text">MlioNix</span>
+            </div>
           </div>
           {restartRequired ? (
             <>
@@ -4405,7 +4655,10 @@ function App() {
         )}
         <div className="brandrow" title={appVersion ? `MlioNix ${appVersion}` : "MlioNix"}>
           <div className="brand">
-            <img className="brand-wordmark" src={mlionixWordmark} alt="MlioNix" />
+            <div className="brand-lockup">
+              <img className="brand-m-emblem" src={mlioMEmblem} alt="" />
+              <span className="brand-wordmark-text">MlioNix</span>
+            </div>
             <img className="brand-mark" src={mlioLogoIcon} alt="MlioNix" />
           </div>
         </div>
@@ -4443,7 +4696,7 @@ function App() {
             <span className="cnt">{profiles.length}</span>
           </button>
           {!appMode?.legacyRemote && (
-            <button type="button" className={`navitem${view === "proxies" ? " active" : ""}`} data-tip={t("Proxies")} title={t("Proxies")} onClick={() => setView("proxies")}>
+            <button type="button" className={`navitem${view === "proxies" ? " active" : ""}`} data-tip={t("Proxies")} title={t("Proxies")} onClick={() => guardedSettingsNavigate(() => setView("proxies"))}>
               <Icon name="activity" /><span className="navlabel">{t("Proxies")}</span>
             </button>
           )}
@@ -4456,14 +4709,14 @@ function App() {
           >
             <Icon name="synchronizer" /><span className="navlabel">{t("Window Synchronizer")}</span>
           </button>
-          <button type="button" className={`navitem${view === "agent" ? " active" : ""}`} data-tip={t("Agent")} title={t("Agent")} onClick={() => setView("agent")}>
+          <button type="button" className={`navitem${view === "agent" ? " active" : ""}`} data-tip={t("Agent")} title={t("Agent")} onClick={() => guardedSettingsNavigate(() => setView("agent"))}>
             <Icon name="agent" /><span className="navlabel">{t("Agent")}</span>
           </button>
-          {isCloudMode && sharedProfiles.length > 0 && <button type="button" className={`navitem${view === "profiles" && sharedOnly ? " active" : ""}`} title={t("Shared with me")} onClick={() => { setGroup("all"); setSharedOnly(true); setView("profiles"); }}>
+          {isCloudMode && sharedProfiles.length > 0 && <button type="button" className={`navitem${view === "profiles" && sharedOnly ? " active" : ""}`} title={t("Shared with me")} onClick={() => guardedSettingsNavigate(() => { setGroup("all"); setSharedOnly(true); setView("profiles"); })}>
             <Icon name="user" /><span className="navlabel">{t("Shared with me")}</span><span className="cnt">{sharedProfiles.length}</span>
           </button>}
           {!appMode?.legacyRemote && (
-            <button type="button" className={`navitem${view === "trash" ? " active" : ""}`} data-tip={t("Trash")} title={t("Trash")} onClick={() => setView("trash")}>
+            <button type="button" className={`navitem${view === "trash" ? " active" : ""}`} data-tip={t("Trash")} title={t("Trash")} onClick={() => guardedSettingsNavigate(() => setView("trash"))}>
               <Icon name="trash" /><span className="navlabel">{t("Trash")}</span>
             </button>
           )}
@@ -4472,7 +4725,7 @@ function App() {
             className={`navitem${view === "extensions" ? " active" : ""}`}
             data-tip={t("Manage extensions")}
             title={t("Manage extensions")}
-            onClick={() => { setExtErr(null); setView("extensions"); }}
+            onClick={() => guardedSettingsNavigate(() => { setExtErr(null); setView("extensions"); })}
           >
             <Icon name="puzzle" /><span className="navlabel">{t("Manage extensions")}</span>
             {extensions.length > 0 && <span className="cnt">{extensions.length}</span>}
@@ -4482,11 +4735,11 @@ function App() {
             className={`navitem${view === "scripts" ? " active" : ""}`}
             data-tip={t("Scripts")}
             title={t("Scripts")}
-            onClick={() => setView("scripts")}
+            onClick={() => guardedSettingsNavigate(() => setView("scripts"))}
           >
             <Icon name="file" /><span className="navlabel">{t("Scripts")}</span>
           </button>
-          {!appMode?.servicesHidden && <button type="button" className={`navitem${view === "services" ? " active" : ""}`} data-tip={t("Services")} title={t("Services")} onClick={() => setView("services")}>
+          {!appMode?.servicesHidden && <button type="button" className={`navitem${view === "services" ? " active" : ""}`} data-tip={t("Services")} title={t("Services")} onClick={() => guardedSettingsNavigate(() => setView("services"))}>
             <Icon name="services" /><span className="navlabel">{t("Services")}</span>
           </button>}
         </nav>
@@ -5579,372 +5832,595 @@ function App() {
         </footer>
       </div>
       ) : view === "settings" ? (
-      <div className="workspace">
-        <div className="tabs" role="tablist" aria-label={t("Settings sections")}>
-          {SETTINGS_TABS.map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              role="tab"
-              aria-selected={settingsTab === tab.key}
-              className={`tab${settingsTab === tab.key ? " active" : ""}`}
-              onClick={() => setSettingsTab(tab.key)}
-            >
-              {tab.key === "team" && isCloudMode ? t("Team") : t(tab.label)}
-            </button>
-          ))}
-        </div>
-        <div className="settingspage">
-          {settingsTab === "account" && (
-            <>
-              <h2 className="sect-title">{t("Account information")}</h2>
-              <div className="identity-card">
-                <span className="identity-avatar"><Icon name="user" className="lg" /></span>
-                <span className="identity-lines">
-                  <b>{isCloudMode ? cloudAuth?.user?.email ?? t("Cloud account") : t("Local workspace")}</b>
-                  <span>
-                    {isCloudMode
-                      ? `${t(cloudAuth?.workspace?.role ?? "member")} · ${cloudAuth?.workspace?.name ?? t("Cloud workspace")}`
-                      : t("No account · profile data stays on this computer")}
-                  </span>
-                </span>
-                <span className="chip">{isCloudMode ? t("Cloud") : t("Local")}</span>
-              </div>
-<section className="settings-card">
-            <header><Icon name="user" className="sm" /><h2>{t("Account")}</h2></header>
-            <div className="card-body">
-            <div className="settings-row"><span>{t("Signed in as")}</span><strong>{isCloudMode ? cloudAuth?.user?.email ?? t("Cloud account") : t("Local · no account")}</strong></div>
-            <div className="settings-row"><span>{t("Profiles stored")}</span><strong>{profiles.length}</strong></div>
-            {isCloudMode && cloudAuth?.authenticated && (
-              <button className="btn danger" type="button" disabled={authBusy} onClick={() => void signOut()}>
-                <Icon name="power" className="sm" />{authBusy ? t("Signing out…") : t("Sign out / Switch account")}
-              </button>
-            )}
-            {authErr && <p className="modal-err" role="alert">{authErr}</p>}
-            </div>
-          </section>
-
-          {isCloudMode && cloudAuth?.authenticated && (
-            <section className="settings-card remote-mcp-settings">
-              <header>
-                <Icon name="cloud" className="sm" /><h2>{t("Remote MCP")}</h2>
-                <span className={`remote-mcp-status ${remoteMcp.state}`}>
-                  {remoteMcp.state === "active" ? t("Ready") : remoteMcp.state === "disabled" ? t("Disabled") : remoteMcp.state === "loading" ? t("Preparing") : remoteMcp.state === "error" ? t("Unavailable") : t("Not ready")}
-                </span>
-              </header>
-              <div className="card-body">
-                <p>{t("Connect an AI client on another computer. Browser windows open on this Windows PC, so keep MlioNix running.")}</p>
-                {remoteMcp.state === "loading" && <p className="hint" role="status">{t("Preparing your secure connection…")}</p>}
-                {remoteMcp.state === "active" && remoteMcp.url && remoteMcp.token && (
-                  <>
-                    <label className="fld remote-mcp-field">
-                      <span>{t("MCP server URL")}</span>
-                      <span className="remote-mcp-value">
-                        <input className="mono" value={remoteMcp.url} readOnly />
-                        <button className="btn" type="button" disabled={authBusy} onClick={() => void copyRemoteMcp("url", remoteMcp.url!)}>{remoteMcpCopied === "url" ? t("Copied") : t("Copy")}</button>
-                      </span>
-                    </label>
-                    <label className="fld remote-mcp-field">
-                      <span>{t("Access key")}</span>
-                      <span className="remote-mcp-value">
-                        <input className="mono" value={remoteMcpTokenVisible ? remoteMcp.token : "••••••••••••••••••••••••"} readOnly aria-label={t("Remote MCP access key")} />
-                        <button className="btn" type="button" disabled={authBusy} onClick={() => setRemoteMcpTokenVisible((visible) => !visible)}>{remoteMcpTokenVisible ? t("Hide") : t("Reveal")}</button>
-                        <button className="btn" type="button" disabled={authBusy} onClick={() => void copyRemoteMcp("token", remoteMcp.token!)}>{remoteMcpCopied === "token" ? t("Copied") : t("Copy")}</button>
-                      </span>
-                    </label>
-                    <div className="hint remote-mcp-guide">
-                      <strong>{t("Connect Claude.ai or ChatGPT")}</strong>
-                      <ol>
-                        <li>{t("Add a custom MCP connector or app.")}</li>
-                        <li>{t("Paste the MCP server URL and select Connect.")}</li>
-                        <li>{t("Sign into MlioNix and select Allow.")}</li>
-                      </ol>
-                      <details>
-                        <summary>{t("Claude Code and other clients")}</summary>
-                        <p>{t("Claude Code uses an HTTP entry in {file}. Keep the access key in an environment variable. Other bearer-capable MCP clients can use the same URL and secret header.", { file: ".mcp.json" })}</p>
-                        <p>{t("Claude.ai and ChatGPT use OAuth and do not need the access key.")}</p>
-                      </details>
-                    </div>
-                    <div className="update-actions">
-                      <button className="btn" type="button" disabled={authBusy} onClick={() => void regenerateRemoteMcp()}>{t("Regenerate key")}</button>
-                      <button className="btn danger" type="button" disabled={authBusy} onClick={() => void disableRemoteMcp()}>{t("Disable")}</button>
-                    </div>
-                  </>
-                )}
-                {remoteMcp.state === "disabled" && (
-                  <>
-                    <p>{t("Remote connections are disabled for this Windows device.")}</p>
-                    <button className="btn" type="button" disabled={authBusy} onClick={() => void enableRemoteMcp()}>{t("Enable Remote MCP")}</button>
-                  </>
-                )}
-                {remoteMcp.error && <div className="modal-err" role="alert">{t(remoteMcp.error)}</div>}
-                {remoteMcp.state === "error" && <button className="btn" type="button" disabled={authBusy} onClick={() => void loadRemoteMcp()}>{t("Try again")}</button>}
-              </div>
-            </section>
-          )}
-
-<section className="settings-card">
-            <header><Icon name="sun" className="sm" /><h2>{t("Appearance")}</h2></header>
-            <div className="card-body">
-              <p>{t("Choose how MlioNix looks. System follows your operating system setting.")}</p>
-              <label className="fld"><span>{t("language.label")}</span>
-                <select className="select" value={language} onChange={(event) => setLanguage(event.target.value)}>
-                  {availableLanguages().map((lang) => (
-                    <option key={lang} value={lang}>{languageNativeName(lang)}</option>
-                  ))}
-                </select>
-              </label>
-              <div className="theme-card-grid" role="radiogroup" aria-label={t("Theme")}>
-                {THEMES.map((option) => (
+      <div className="workspace settings-workspace">
+        <aside className="settings-anchor-rail" aria-label={t("Settings sections")}>
+          <nav className="settings-anchor-nav">
+            <div className="settings-anchor-title">{t("Settings")}</div>
+            <div className="settings-anchor-list" ref={settingsAnchorListRef}>
+              <span
+                className="settings-anchor-indicator"
+                aria-hidden="true"
+                style={{
+                  transform: `translateY(${settingsIndicator.top}px)`,
+                  height: `${settingsIndicator.height}px`,
+                  opacity: settingsIndicator.visible ? 1 : 0,
+                }}
+              />
+              {SETTINGS_SECTIONS.map((sec) => {
+                const isActive = activeSettingsSection === sec.id;
+                const sectionDirty =
+                  (sec.id === "settings-appearance" && settingsDirtyBySection.appearance) ||
+                  (sec.id === "settings-profile-label" && settingsDirtyBySection.profileLabel) ||
+                  (sec.id === "settings-direct-bypass" && settingsDirtyBySection.directBypass);
+                const navLabel = sec.id === "settings-workspace" && isCloudMode
+                  ? t("Team")
+                  : t(sec.label);
+                return (
                   <button
-                    key={option.key}
+                    key={sec.id}
+                    ref={(el) => { settingsAnchorItemRefs.current[sec.id] = el; }}
                     type="button"
-                    role="radio"
-                    aria-checked={theme === option.key}
-                    className={`theme-card${theme === option.key ? " active" : ""}`}
-                    onClick={() => chooseTheme(option.key)}
+                    className={`settings-anchor-item${isActive ? " active" : ""}`}
+                    aria-current={isActive ? "location" : undefined}
+                    onClick={() => scrollToSettingsSection(sec.id)}
                   >
-                    <span className="theme-card-preview" style={{ background: option.bg }}>
-                      <span className="theme-card-preview-side" style={{ background: option.surface }} />
-                      <span className="theme-card-preview-card" style={{ background: option.key === "system" ? "#ffffff" : option.surface }}>
-                        <span className="theme-card-preview-pill" style={{ background: option.accent }} />
-                        <span className="theme-card-preview-line" style={{ background: option.ink }} />
-                      </span>
-                    </span>
-                    <span className="theme-card-meta">
-                      <span>{t(option.label)}</span>
-                      {theme === option.key ? <Icon name="check" className="sm" /> : <Icon name={option.icon} className="sm" />}
-                    </span>
+                    <span>{navLabel}</span>
+                    {sectionDirty && <span className="settings-anchor-dot" title={t("Unsaved changes")} />}
                   </button>
-                ))}
-              </div>
-              {appMode && <label className="extchk">
-                <input type="checkbox" checked={!appMode.servicesHidden} onChange={(event) => void showServices(event.target.checked)} />
-                <span>{t("Show Services in the sidebar")}</span>
-              </label>}
-              {servicesSettingErr && <p className="modal-err" role="alert">{t(servicesSettingErr)}</p>}
+                );
+              })}
             </div>
-          </section>
-          <section className="settings-card">
-            <header><Icon name="window" className="sm" /><h2>{t("Profile window label")}</h2></header>
-            <div className="card-body">
-              <p>{t("Choose whether a launched browser window's first identity tab and address bar badge display the profile name or number. Takes effect the next time a profile starts.")}</p>
-              <div className="label-mode-grid" role="radiogroup" aria-label={t("Profile window label")}>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={profileLabelMode === "name"}
-                  className={`label-mode-card${profileLabelMode === "name" ? " active" : ""}`}
-                  onClick={() => chooseProfileLabelMode("name")}
-                >
-                  <span className="label-mode-preview" aria-hidden="true">
-                    <span className="lmp-tab"><span className="lmp-dot" /><span>{t("Sample profile name")}</span></span>
-                    <span className="lmp-bar"><span className="lmp-pill">{t("Sample profile name")}</span><span className="lmp-url" /></span>
+          </nav>
+          <div className="settings-rail-save">
+            {isSettingsDirty && (
+              <span className="settings-dirty-pill">
+                <Icon name="alert" className="sm" />
+                {t("Unsaved changes")}
+              </span>
+            )}
+            <button
+              className="btn primary save-settings-btn"
+              type="button"
+              disabled={savingSettings}
+              onClick={() => void commitAllSettings()}
+            >
+              <Icon name="check" className="sm" />
+              <span>{savingSettings ? t("Saving…") : t("Save settings")}</span>
+            </button>
+          </div>
+        </aside>
+
+        <div
+          className="settings-scroll"
+          ref={settingsScrollRef}
+          onScroll={handleSettingsScroll}
+        >
+          <div className="settings-anchor-content">
+              <section
+                id="settings-account"
+                data-settings-section="settings-account"
+                ref={(el) => { settingsSectionRefs.current["settings-account"] = el; }}
+                className="settings-section"
+              >
+                <h2 className="sect-title">{t("Account information")}</h2>
+                <div className="identity-card">
+                  <span className="identity-avatar"><Icon name="user" className="lg" /></span>
+                  <span className="identity-lines">
+                    <b>{isCloudMode ? cloudAuth?.user?.email ?? t("Cloud account") : t("Local workspace")}</b>
+                    <span>
+                      {isCloudMode
+                        ? `${t(cloudAuth?.workspace?.role ?? "member")} · ${cloudAuth?.workspace?.name ?? t("Cloud workspace")}`
+                        : t("No account · profile data stays on this computer")}
+                    </span>
                   </span>
-                  <span className="label-mode-meta">
-                    <span>{t("Show profile name")}</span>
-                    {profileLabelMode === "name" && <Icon name="check" className="sm" />}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={profileLabelMode === "number"}
-                  className={`label-mode-card${profileLabelMode === "number" ? " active" : ""}`}
-                  onClick={() => chooseProfileLabelMode("number")}
-                >
-                  <span className="label-mode-preview" aria-hidden="true">
-                    <span className="lmp-tab"><span className="lmp-dot" /><span>A147</span></span>
-                    <span className="lmp-bar"><span className="lmp-pill">A147</span><span className="lmp-url" /></span>
-                  </span>
-                  <span className="label-mode-meta">
-                    <span>{t("Show profile number")}</span>
-                    {profileLabelMode === "number" && <Icon name="check" className="sm" />}
-                  </span>
-                </button>
-              </div>
-            </div>
-          </section>
-          <DirectBypassCard />
-          <section className="settings-card">
-            <header><Icon name={isCloudMode ? "laptop" : "cloud"} className="sm" /><h2>{t("Switch mode")}</h2></header>
-            <div className="card-body settings-mode">
-              <p>{isCloudMode ? t("Local mode keeps this installation offline from MlioNix Cloud.") : t("Cloud mode requires an account and does not upload Local profiles automatically.")}</p>
-              <button className="btn" type="button" disabled={modeBusy || desktopUpdateInstalling} onClick={() => requestModeSwitch(isCloudMode ? "local" : "cloud")}>
-                <Icon name={isCloudMode ? "laptop" : "cloud"} className="sm" />
-                {t("Switch to {target}", { target: isCloudMode ? t("Local") : t("Cloud") })}
-              </button>
-            </div>
-          </section>
-          
-            </>
-          )}
-          {settingsTab === "team" && (
-            <>
-              <h2 className="sect-title">{isCloudMode ? t("Team and folder access") : t("Workspace")}</h2>
-<section className="settings-card">
-            <header><Icon name="folders" className="sm" /><h2>{isCloudMode ? t("Team") : t("Workspace")}</h2></header>
-            <div className="card-body">
-            {isCloudMode ? (
-              <>
-                <div className="settings-row"><span>{t("Workspace")}</span><strong>{cloudAuth?.workspace?.name ?? t("Cloud workspace")}</strong></div>
-                <div className="settings-row"><span>{t("Role")}</span><strong>{t(cloudAuth?.workspace?.role ?? "member")}</strong></div>
-                {teamBusy && !team && <p className="hint" role="status">{t("Loading team…")}</p>}
-                <h3 className="settings-subhead">{t("Members")}</h3>
-                {team?.members.map((member) => (
-                  <div className="team-member" key={member.accountId}>
-                    <div className="settings-row">
-                      <span>{member.email}<small> · {member.grants.map((grant) => `${grant.folderName}: ${grant.permission}`).join(", ") || t("No folder access")}</small></span>
-                      {member.role === "owner" || cloudAuth?.workspace?.role !== "owner" ? <strong>{t(member.role)}</strong> : (
-                        <select className="select" aria-label={t("Role for {email}", { email: member.email })} value={member.role} disabled={teamBusy} onChange={(event) => void runTeamAction("role", { accountId: member.accountId, role: event.target.value })}>
-                          <option value="member">{t("member")}</option><option value="admin">{t("admin")}</option>
-                        </select>
+                  <span className="chip">{isCloudMode ? t("Cloud") : t("Local")}</span>
+                </div>
+                <section className="settings-card">
+                  <header><Icon name="user" className="sm" /><h2>{t("Account")}</h2></header>
+                  <div className="card-body">
+                    <div className="settings-row"><span>{t("Signed in as")}</span><strong>{isCloudMode ? cloudAuth?.user?.email ?? t("Cloud account") : t("Local · no account")}</strong></div>
+                    <div className="settings-row"><span>{t("Profiles stored")}</span><strong>{profiles.length}</strong></div>
+                    {isCloudMode && cloudAuth?.authenticated && (
+                      <button className="btn danger" type="button" disabled={authBusy} onClick={() => void signOut()}>
+                        <Icon name="power" className="sm" />{authBusy ? t("Signing out…") : t("Sign out / Switch account")}
+                      </button>
+                    )}
+                    {authErr && <p className="modal-err" role="alert">{authErr}</p>}
+                  </div>
+                </section>
+
+                {isCloudMode && cloudAuth?.authenticated && (
+                  <section className="settings-card remote-mcp-settings">
+                    <header>
+                      <Icon name="cloud" className="sm" /><h2>{t("Remote MCP")}</h2>
+                      <span className={`remote-mcp-status ${remoteMcp.state}`}>
+                        {remoteMcp.state === "active" ? t("Ready") : remoteMcp.state === "disabled" ? t("Disabled") : remoteMcp.state === "loading" ? t("Preparing") : remoteMcp.state === "error" ? t("Unavailable") : t("Not ready")}
+                      </span>
+                    </header>
+                    <div className="card-body">
+                      <p>{t("Connect an AI client on another computer. Browser windows open on this Windows PC, so keep MlioNix running.")}</p>
+                      {remoteMcp.state === "loading" && <p className="hint" role="status">{t("Preparing your secure connection…")}</p>}
+                      {remoteMcp.state === "active" && remoteMcp.url && remoteMcp.token && (
+                        <>
+                          <label className="fld remote-mcp-field">
+                            <span>{t("MCP server URL")}</span>
+                            <span className="remote-mcp-value">
+                              <input className="mono" value={remoteMcp.url} readOnly />
+                              <button className="btn" type="button" disabled={authBusy} onClick={() => void copyRemoteMcp("url", remoteMcp.url!)}>{remoteMcpCopied === "url" ? t("Copied") : t("Copy")}</button>
+                            </span>
+                          </label>
+                          <label className="fld remote-mcp-field">
+                            <span>{t("Access key")}</span>
+                            <span className="remote-mcp-value">
+                              <input className="mono" value={remoteMcpTokenVisible ? remoteMcp.token : "••••••••••••••••••••••••"} readOnly aria-label={t("Remote MCP access key")} />
+                              <button className="btn" type="button" disabled={authBusy} onClick={() => setRemoteMcpTokenVisible((visible) => !visible)}>{remoteMcpTokenVisible ? t("Hide") : t("Reveal")}</button>
+                              <button className="btn" type="button" disabled={authBusy} onClick={() => void copyRemoteMcp("token", remoteMcp.token!)}>{remoteMcpCopied === "token" ? t("Copied") : t("Copy")}</button>
+                            </span>
+                          </label>
+                          <div className="hint remote-mcp-guide">
+                            <strong>{t("Connect Claude.ai or ChatGPT")}</strong>
+                            <ol>
+                              <li>{t("Add a custom MCP connector or app.")}</li>
+                              <li>{t("Paste the MCP server URL and select Connect.")}</li>
+                              <li>{t("Sign into MlioNix and select Allow.")}</li>
+                            </ol>
+                            <details>
+                              <summary>{t("Claude Code and other clients")}</summary>
+                              <p>{t("Claude Code uses an HTTP entry in {file}. Keep the access key in an environment variable. Other bearer-capable MCP clients can use the same URL and secret header.", { file: ".mcp.json" })}</p>
+                              <p>{t("Claude.ai and ChatGPT use OAuth and do not need the access key.")}</p>
+                            </details>
+                          </div>
+                          <div className="update-actions">
+                            <button className="btn" type="button" disabled={authBusy} onClick={() => void regenerateRemoteMcp()}>{t("Regenerate key")}</button>
+                            <button className="btn danger" type="button" disabled={authBusy} onClick={() => void disableRemoteMcp()}>{t("Disable")}</button>
+                          </div>
+                        </>
                       )}
-                      {member.role !== "owner" && (cloudAuth?.workspace?.role === "owner" || (cloudAuth?.workspace?.role === "admin" && member.role === "member")) && (
-                        <button className="btn xs" type="button" aria-label={t("Send password reset to {email}", { email: member.email })} disabled={teamBusy} onClick={() => void runTeamAction("reset-password", { accountId: member.accountId }, t("Password reset email sent to {email}", { email: member.email }))}>{t("Reset password")}</button>
+                      {remoteMcp.state === "disabled" && (
+                        <>
+                          <p>{t("Remote connections are disabled for this Windows device.")}</p>
+                          <button className="btn" type="button" disabled={authBusy} onClick={() => void enableRemoteMcp()}>{t("Enable Remote MCP")}</button>
+                        </>
                       )}
+                      {remoteMcp.error && <div className="modal-err" role="alert">{t(remoteMcp.error)}</div>}
+                      {remoteMcp.state === "error" && <button className="btn" type="button" disabled={authBusy} onClick={() => void loadRemoteMcp()}>{t("Try again")}</button>}
                     </div>
-                    {member.role === "member" && (cloudAuth?.workspace?.role === "owner" || cloudAuth?.workspace?.role === "admin") && (
-                      <div className="team-grants">
-                        {team.folders.filter((folder) => !folder.archivedAt).map((folder) => {
-                          const permission = member.grants.find((grant) => grant.folderName === folder.name)?.permission ?? "";
-                          return <GrantControl key={folder.name} label={t("{folder} access for {email}", { folder: folder.name, email: member.email })} direct={permission} inherited={folderGrantPermission(team.folders, member.grants, folder.name, false)} busy={teamBusy} onChange={(permission) => void runTeamAction(permission ? "grant" : "remove-grant", { folderName: folder.name, accountId: member.accountId, permission })} />;
-                        })}
-                        <button className="btn xs danger" type="button" aria-label={t("Remove {email}", { email: member.email })} disabled={teamBusy} onClick={() => void runTeamAction("remove-member", { accountId: member.accountId }, t("Removed {email}", { email: member.email }))}>{t("Remove")}</button>
+                  </section>
+                )}
+              </section>
+
+              <section
+                id="settings-appearance"
+                data-settings-section="settings-appearance"
+                ref={(el) => { settingsSectionRefs.current["settings-appearance"] = el; }}
+                className="settings-section"
+              >
+                <section className="settings-card">
+                  <header><Icon name="sun" className="sm" /><h2>{t("Appearance")}</h2></header>
+                  <div className="card-body">
+                    <p>{t("Choose how MlioNix looks. System follows your operating system setting.")}</p>
+                    <label className="fld"><span>{t("language.label")}</span>
+                      <select
+                        className="select"
+                        value={settingsDraft.language}
+                        onChange={(event) => updateSettingsDraft({ language: event.target.value })}
+                      >
+                        {availableLanguages().map((lang) => (
+                          <option key={lang} value={lang}>{languageNativeName(lang)}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="theme-card-grid" role="radiogroup" aria-label={t("Theme")}>
+                      {THEMES.map((option) => (
+                        <button
+                          key={option.key}
+                          type="button"
+                          role="radio"
+                          aria-checked={settingsDraft.theme === option.key}
+                          className={`theme-card${settingsDraft.theme === option.key ? " active" : ""}`}
+                          onClick={() => updateSettingsDraft({ theme: option.key })}
+                        >
+                          <span className="theme-card-preview" style={{ background: option.bg }}>
+                            <span className="theme-card-preview-side" style={{ background: option.surface }} />
+                            <span className="theme-card-preview-card" style={{ background: option.key === "system" ? "#ffffff" : option.surface }}>
+                              <span className="theme-card-preview-pill" style={{ background: option.accent }} />
+                              <span className="theme-card-preview-line" style={{ background: option.ink }} />
+                            </span>
+                          </span>
+                          <span className="theme-card-meta">
+                            <span>{t(option.label)}</span>
+                            {settingsDraft.theme === option.key ? <Icon name="check" className="sm" /> : <Icon name={option.icon} className="sm" />}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                    {appMode && <label className="extchk">
+                      <input
+                        type="checkbox"
+                        checked={!settingsDraft.servicesHidden}
+                        onChange={(event) => updateSettingsDraft({ servicesHidden: !event.target.checked })}
+                      />
+                      <span>{t("Show Services in the sidebar")}</span>
+                    </label>}
+                    {servicesSettingErr && <p className="modal-err" role="alert">{t(servicesSettingErr)}</p>}
+                  </div>
+                </section>
+              </section>
+
+              <section
+                id="settings-profile-label"
+                data-settings-section="settings-profile-label"
+                ref={(el) => { settingsSectionRefs.current["settings-profile-label"] = el; }}
+                className="settings-section"
+              >
+                <section className="settings-card">
+                  <header><Icon name="window" className="sm" /><h2>{t("Profile window label")}</h2></header>
+                  <div className="card-body">
+                    <p>{t("Choose whether a launched browser window's first identity tab and address bar badge display the profile name or number. Takes effect the next time a profile starts.")}</p>
+                    <div className="label-mode-grid" role="radiogroup" aria-label={t("Profile window label")}>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={settingsDraft.profileLabelMode === "name"}
+                        className={`label-mode-card${settingsDraft.profileLabelMode === "name" ? " active" : ""}`}
+                        onClick={() => updateSettingsDraft({ profileLabelMode: "name" })}
+                      >
+                        <span className="label-mode-preview" aria-hidden="true">
+                          <span className="lmp-tab"><span className="lmp-dot" /><span>{t("Sample profile name")}</span></span>
+                          <span className="lmp-bar"><span className="lmp-pill">{t("Sample profile name")}</span><span className="lmp-url" /></span>
+                        </span>
+                        <span className="label-mode-meta">
+                          <span>{t("Show profile name")}</span>
+                          {settingsDraft.profileLabelMode === "name" && <Icon name="check" className="sm" />}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={settingsDraft.profileLabelMode === "number"}
+                        className={`label-mode-card${settingsDraft.profileLabelMode === "number" ? " active" : ""}`}
+                        onClick={() => updateSettingsDraft({ profileLabelMode: "number" })}
+                      >
+                        <span className="label-mode-preview" aria-hidden="true">
+                          <span className="lmp-tab"><span className="lmp-dot" /><span>A147</span></span>
+                          <span className="lmp-bar"><span className="lmp-pill">A147</span><span className="lmp-url" /></span>
+                        </span>
+                        <span className="label-mode-meta">
+                          <span>{t("Show profile number")}</span>
+                          {settingsDraft.profileLabelMode === "number" && <Icon name="check" className="sm" />}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              </section>
+
+              <section
+                id="settings-direct-bypass"
+                data-settings-section="settings-direct-bypass"
+                ref={(el) => { settingsSectionRefs.current["settings-direct-bypass"] = el; }}
+                className="settings-section"
+              >
+                <DirectBypassCard ref={directBypassDraftRef} onDirtyChange={setDirectBypassDirty} />
+              </section>
+
+              <section
+                id="settings-workspace"
+                data-settings-section="settings-workspace"
+                ref={(el) => { settingsSectionRefs.current["settings-workspace"] = el; }}
+                className="settings-section"
+              >
+                <h2 className="sect-title">{isCloudMode ? t("Team and folder access") : t("Workspace & Mode")}</h2>
+                <section className="settings-card">
+                  <header><Icon name="folders" className="sm" /><h2>{isCloudMode ? t("Team") : t("Workspace")}</h2></header>
+                  <div className="card-body">
+                  {isCloudMode ? (
+                    <>
+                      <div className="settings-row"><span>{t("Workspace")}</span><strong>{cloudAuth?.workspace?.name ?? t("Cloud workspace")}</strong></div>
+                      <div className="settings-row"><span>{t("Role")}</span><strong>{t(cloudAuth?.workspace?.role ?? "member")}</strong></div>
+                      {teamBusy && !team && <p className="hint" role="status">{t("Loading team…")}</p>}
+                      <h3 className="settings-subhead">{t("Members")}</h3>
+                      {team?.members.map((member) => (
+                        <div className="team-member" key={member.accountId}>
+                          <div className="settings-row">
+                            <span>{member.email}<small> · {member.grants.map((grant) => `${grant.folderName}: ${grant.permission}`).join(", ") || t("No folder access")}</small></span>
+                            {member.role === "owner" || cloudAuth?.workspace?.role !== "owner" ? <strong>{t(member.role)}</strong> : (
+                              <select className="select" aria-label={t("Role for {email}", { email: member.email })} value={member.role} disabled={teamBusy} onChange={(event) => void runTeamAction("role", { accountId: member.accountId, role: event.target.value })}>
+                                <option value="member">{t("member")}</option><option value="admin">{t("admin")}</option>
+                              </select>
+                            )}
+                            {member.role !== "owner" && (cloudAuth?.workspace?.role === "owner" || (cloudAuth?.workspace?.role === "admin" && member.role === "member")) && (
+                              <button className="btn xs" type="button" aria-label={t("Send password reset to {email}", { email: member.email })} disabled={teamBusy} onClick={() => void runTeamAction("reset-password", { accountId: member.accountId }, t("Password reset email sent to {email}", { email: member.email }))}>{t("Reset password")}</button>
+                            )}
+                          </div>
+                          {member.role === "member" && (cloudAuth?.workspace?.role === "owner" || cloudAuth?.workspace?.role === "admin") && (
+                            <div className="team-grants">
+                              {team.folders.filter((folder) => !folder.archivedAt).map((folder) => {
+                                const permission = member.grants.find((grant) => grant.folderName === folder.name)?.permission ?? "";
+                                return <GrantControl key={folder.name} label={t("{folder} access for {email}", { folder: folder.name, email: member.email })} direct={permission} inherited={folderGrantPermission(team.folders, member.grants, folder.name, false)} busy={teamBusy} onChange={(permission) => void runTeamAction(permission ? "grant" : "remove-grant", { folderName: folder.name, accountId: member.accountId, permission })} />;
+                              })}
+                              <button className="btn xs danger" type="button" aria-label={t("Remove {email}", { email: member.email })} disabled={teamBusy} onClick={() => void runTeamAction("remove-member", { accountId: member.accountId }, t("Removed {email}", { email: member.email }))}>{t("Remove")}</button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                      {(cloudAuth?.workspace?.role === "owner" || cloudAuth?.workspace?.role === "admin") && (
+                        <>
+                          <h3 className="settings-subhead">{t("Invitations")}</h3>
+                          <form className="team-code" onSubmit={(event) => { event.preventDefault(); void inviteTeamMember(); }}>
+                            <input className="input" type="email" aria-label={t("Invite email")} aria-describedby="invite-team-help" placeholder={t("Staff email address")} value={teamEmail} disabled={teamBusy} onChange={(event) => setTeamEmail(event.target.value)} />
+                            {cloudAuth?.workspace?.role === "owner" && <select className="select" aria-label={t("Invitation role")} value={teamRole} disabled={teamBusy} onChange={(event) => setTeamRole(event.target.value as "admin" | "member")}><option value="member">{t("Member")}</option><option value="admin">{t("Admin")}</option></select>}
+                            <button className="btn primary" type="submit" disabled={teamBusy || !teamEmail.trim()}>{t("Send invite")}</button>
+                          </form>
+                          <p className="hint" id="invite-team-help">{t("Invitations go to that exact verified email. New members see no folders until you grant access here.")}</p>
+                          {team?.invitations.filter((invite) => !invite.acceptedAt && !invite.revokedAt).map((invite) => {
+                            const statusCode = invite.expiresAt <= Date.now() ? "expired" : "pending";
+                            const status = t(statusCode === "expired" ? "Expired" : "Pending");
+                            return <div className="settings-row" key={invite.id}>
+                              <span>{invite.email}<small>{invite.role}</small></span>
+                              <span>
+                                <span className={`team-tag ${statusCode}`}>{status}</span>
+                                {(cloudAuth?.workspace?.role === "owner" || invite.role === "member") && <> <button className="btn xs" type="button" aria-label={t("Resend invitation to {email}", { email: invite.email })} disabled={teamBusy} onClick={() => void runTeamAction("resend", { id: invite.id }, t("Invitation resent"))}>{t("Resend")}</button> <button className="btn xs danger" type="button" aria-label={t("Revoke invitation to {email}", { email: invite.email })} disabled={teamBusy} onClick={() => void runTeamAction("revoke", { id: invite.id }, t("Invitation revoked"))}>{t("Revoke")}</button></>}
+                              </span>
+                            </div>;
+                          })}
+                        </>
+                      )}
+                      {teamErr && <p className="modal-err" role="alert">{t(teamErr)}</p>}
+                      <h3 className="settings-subhead">{t("Join another workspace")}</h3>
+                      <form className="team-code" onSubmit={(event) => { event.preventDefault(); void acceptInvitation(); }}>
+                        <input className="input" aria-label={t("Invitation code")} placeholder={t("Paste invitation code")} value={invitationCode} onChange={(event) => setInvitationCode(event.target.value)} />
+                        <button className="btn primary" type="submit" disabled={authBusy || !invitationCode.trim()}>{t("Accept")}</button>
+                      </form>
+                      <p className="hint">{t("Paste the code from your invitation email. It works only for the email you signed in with.")}</p>
+                      {authNotice && <p className="hint" role="status">{t(authNotice)}</p>}
+                      {authErr && <p className="modal-err" role="alert">{t(authErr)}</p>}
+                    </>
+                  ) : <p>{t("Local mode has no Cloud workspace.")}</p>}
+                  </div>
+                </section>
+                <section className="settings-card">
+                  <header><Icon name={isCloudMode ? "laptop" : "cloud"} className="sm" /><h2>{t("Switch mode")}</h2></header>
+                  <div className="card-body settings-mode">
+                    <p>{isCloudMode ? t("Local mode keeps this installation offline from MlioNix Cloud.") : t("Cloud mode requires an account and does not upload Local profiles automatically.")}</p>
+                    <button className="btn" type="button" disabled={modeBusy || desktopUpdateInstalling} onClick={() => requestModeSwitch(isCloudMode ? "local" : "cloud")}>
+                      <Icon name={isCloudMode ? "laptop" : "cloud"} className="sm" />
+                      {t("Switch to {target}", { target: isCloudMode ? t("Local") : t("Cloud") })}
+                    </button>
+                  </div>
+                </section>
+                {modeErr && <div className="modal-err" role="alert"><Icon name="alert" className="sm" />{t(modeErr)}</div>}
+              </section>
+
+              <section
+                id="settings-updates"
+                data-settings-section="settings-updates"
+                ref={(el) => { settingsSectionRefs.current["settings-updates"] = el; }}
+                className="settings-section"
+              >
+                <h2 className="sect-title">{t("Updates and diagnostics")}</h2>
+                <section className="settings-card update-settings">
+                  <header><Icon name="import" className="sm" /><h2>{t("Updates")}</h2></header>
+                  <div className="card-body">
+                    <div className="settings-row"><span>{t("Installed version")}</span><strong className="mono">{appVersion || desktopUpdate?.currentVersion || "—"}</strong></div>
+                    {desktopUpdateResultSummary && (
+                      <div
+                        className={`update-last-result ${desktopUpdateResultSummary.tone}`}
+                        role={desktopUpdateResultSummary.tone === "success" ? "status" : "alert"}
+                      >
+                        <strong>{t(desktopUpdateResultSummary.title)}</strong>
+                        <span>{t(desktopUpdateResultSummary.detail)}</span>
                       </div>
                     )}
-                  </div>
-                ))}
-                {(cloudAuth?.workspace?.role === "owner" || cloudAuth?.workspace?.role === "admin") && (
-                  <>
-                    <h3 className="settings-subhead">{t("Invitations")}</h3>
-                    <form className="team-code" onSubmit={(event) => { event.preventDefault(); void inviteTeamMember(); }}>
-                      <input className="input" type="email" aria-label={t("Invite email")} aria-describedby="invite-team-help" placeholder={t("Staff email address")} value={teamEmail} disabled={teamBusy} onChange={(event) => setTeamEmail(event.target.value)} />
-                      {cloudAuth?.workspace?.role === "owner" && <select className="select" aria-label={t("Invitation role")} value={teamRole} disabled={teamBusy} onChange={(event) => setTeamRole(event.target.value as "admin" | "member")}><option value="member">{t("Member")}</option><option value="admin">{t("Admin")}</option></select>}
-                      <button className="btn primary" type="submit" disabled={teamBusy || !teamEmail.trim()}>{t("Send invite")}</button>
-                    </form>
-                    <p className="hint" id="invite-team-help">{t("Invitations go to that exact verified email. New members see no folders until you grant access here.")}</p>
-                    {team?.invitations.filter((invite) => !invite.acceptedAt && !invite.revokedAt).map((invite) => {
-                      const statusCode = invite.expiresAt <= Date.now() ? "expired" : "pending";
-                      const status = t(statusCode === "expired" ? "Expired" : "Pending");
-                      return <div className="settings-row" key={invite.id}>
-                        <span>{invite.email}<small>{invite.role}</small></span>
-                        <span>
-                          <span className={`team-tag ${statusCode}`}>{status}</span>
-                          {(cloudAuth?.workspace?.role === "owner" || invite.role === "member") && <> <button className="btn xs" type="button" aria-label={t("Resend invitation to {email}", { email: invite.email })} disabled={teamBusy} onClick={() => void runTeamAction("resend", { id: invite.id }, t("Invitation resent"))}>{t("Resend")}</button> <button className="btn xs danger" type="button" aria-label={t("Revoke invitation to {email}", { email: invite.email })} disabled={teamBusy} onClick={() => void runTeamAction("revoke", { id: invite.id }, t("Invitation revoked"))}>{t("Revoke")}</button></>}
-                        </span>
-                      </div>;
-                    })}
-                  </>
-                )}
-                {teamErr && <p className="modal-err" role="alert">{t(teamErr)}</p>}
-                <h3 className="settings-subhead">{t("Join another workspace")}</h3>
-                <form className="team-code" onSubmit={(event) => { event.preventDefault(); void acceptInvitation(); }}>
-                  <input className="input" aria-label={t("Invitation code")} placeholder={t("Paste invitation code")} value={invitationCode} onChange={(event) => setInvitationCode(event.target.value)} />
-                  <button className="btn primary" type="submit" disabled={authBusy || !invitationCode.trim()}>{t("Accept")}</button>
-                </form>
-                <p className="hint">{t("Paste the code from your invitation email. It works only for the email you signed in with.")}</p>
-                {authNotice && <p className="hint" role="status">{t(authNotice)}</p>}
-                {authErr && <p className="modal-err" role="alert">{t(authErr)}</p>}
-              </>
-            ) : <p>{t("Local mode has no Cloud workspace.")}</p>}
-            </div>
-          </section>
-          
-            </>
-          )}
-          {settingsTab === "advanced" && (
-            <>
-              <h2 className="sect-title">{t("Updates and diagnostics")}</h2>
-<section className="settings-card update-settings">
-            <header><Icon name="import" className="sm" /><h2>{t("Updates")}</h2></header>
-            <div className="card-body">
-            <div className="settings-row"><span>{t("Installed version")}</span><strong className="mono">{appVersion || desktopUpdate?.currentVersion || "—"}</strong></div>
-            {desktopUpdateResultSummary && (
-              <div
-                className={`update-last-result ${desktopUpdateResultSummary.tone}`}
-                role={desktopUpdateResultSummary.tone === "success" ? "status" : "alert"}
-              >
-                <strong>{t(desktopUpdateResultSummary.title)}</strong>
-                <span>{t(desktopUpdateResultSummary.detail)}</span>
-              </div>
-            )}
-            {desktopUpdate?.state === "upToDate" && <p role="status">{t("MlioNix is up to date.")}</p>}
-            {desktopUpdate?.state === "available" && (
-              <>
-                <p role="status">{t("Version {version} is ready. Active browsers will be saved and closed.", { version: desktopUpdate.version })}</p>
-                <UpdateHighlights version={desktopUpdate.version} highlights={desktopUpdate.highlights} />
-              </>
-            )}
-            {!desktopUpdate && !desktopUpdateChecking && <p>{t("MlioNix checks for updates when it starts.")}</p>}
-            {desktopUpdateProgress && <DesktopUpdateProgressView progress={desktopUpdateProgress} />}
-            {desktopUpdateErr && <div className="modal-err" role="alert">{t(desktopUpdateErr)}</div>}
-            <div className="update-actions">
-              <button className="btn" type="button" disabled={desktopUpdateChecking || desktopUpdateInstalling} onClick={() => void checkDesktopUpdate(true)}>
-                <Icon name="refresh" className="sm" />{desktopUpdateChecking ? t("Checking…") : t("Check for updates")}
-              </button>
-              {desktopUpdate?.state === "available" && (
-                <button className="btn primary" type="button" disabled={desktopUpdateChecking || desktopUpdateInstalling} onClick={() => void installDesktopUpdate()}>
-                  {desktopUpdateInstalling ? t("Updating…") : t("Update now")}
-                </button>
-              )}
-            </div>
-            </div>
-          </section>
-          
-{isCloudMode && (
-            <section className="settings-card diagnostics-section">
-              <header>
-                <Icon name="activity" className="sm" /><h2>{t("Recent diagnostics")}</h2>
-                <button className="btn xs" type="button" disabled={cloudEventsBusy} onClick={() => void loadCloudEvents()}>
-                  {cloudEventsBusy ? t("Loading…") : t("Refresh")}
-                </button>
-              </header>
-              <div className="card-body">
-              {cloudEventsErr && <div className="diagnostics-error" role="alert">{t(cloudEventsErr)}</div>}
-              {!cloudEventsErr && cloudEvents.length === 0 && (
-                <p>{cloudEventsBusy ? t("Loading recent Cloud events…") : t("No Cloud lifecycle events in this run.")}</p>
-              )}
-              {cloudEvents.length > 0 && (
-                <div className="diagnostics-list" role="log" aria-label={t("Recent Cloud diagnostics")}>
-                  {cloudEvents.map((event, index) => (
-                    <div className={`diagnostics-row${cloudDiagnosticFailed(event.type) ? " failed" : ""}`} key={`${event.timestamp}-${index}`}>
-                      <time dateTime={new Date(event.timestamp).toISOString()}>{new Date(event.timestamp).toLocaleTimeString()}</time>
-                      <span>{t(CLOUD_DIAGNOSTIC_LABELS[event.type])}</span>
+                    {desktopUpdate?.state === "upToDate" && <p role="status">{t("MlioNix is up to date.")}</p>}
+                    {desktopUpdate?.state === "available" && (
+                      <>
+                        <p role="status">{t("Version {version} is ready. Active browsers will be saved and closed.", { version: desktopUpdate.version })}</p>
+                        <UpdateHighlights version={desktopUpdate.version} highlights={desktopUpdate.highlights} />
+                      </>
+                    )}
+                    {!desktopUpdate && !desktopUpdateChecking && <p>{t("MlioNix checks for updates when it starts.")}</p>}
+                    {desktopUpdateProgress && <DesktopUpdateProgressView progress={desktopUpdateProgress} />}
+                    {desktopUpdateErr && <div className="modal-err" role="alert">{t(desktopUpdateErr)}</div>}
+                    <div className="update-actions">
+                      <button className="btn" type="button" disabled={desktopUpdateChecking || desktopUpdateInstalling} onClick={() => void checkDesktopUpdate(true)}>
+                        <Icon name="refresh" className="sm" />{desktopUpdateChecking ? t("Checking…") : t("Check for updates")}
+                      </button>
+                      {desktopUpdate?.state === "available" && (
+                        <button className="btn primary" type="button" disabled={desktopUpdateChecking || desktopUpdateInstalling} onClick={() => void installDesktopUpdate()}>
+                          {desktopUpdateInstalling ? t("Updating…") : t("Update now")}
+                        </button>
+                      )}
                     </div>
-                  ))}
-                </div>
-              )}
-              <p>{t("Diagnostics contain fixed lifecycle labels only. They exclude profile data and credentials.")}</p>
-              </div>
-            </section>
-          )}
-          {/* Logs are not a Cloud feature — a Local install needs them just as
-              much, so this card is the one part of Advanced that always shows. */}
-          <section className="settings-card">
-            <header><Icon name="logs" className="sm" /><h2>{t("Logs")}</h2></header>
-            <div className="card-body">
-              <p>{t("The detailed log records launches, proxy setup and browser lifecycle for this installation.")}</p>
-              <button type="button" className="btn" onClick={() => {
-                setLogErr(null);
-                fetchLogs().then(setLogView).catch((e) => setLogErr(e instanceof Error ? e.message : String(e)));
-              }}><Icon name="logs" className="sm" />{t("View detailed logs")}</button>
-              {logErr && <p className="cardnote">{t("Logs")}: {t(logErr)}</p>}
-              {logDir && <p className="cardnote">{t("File")}: {logDir}</p>}
-            </div>
-          </section>
-          
-            </>
-          )}
-          {modeErr && <div className="modal-err" role="alert"><Icon name="alert" className="sm" />{t(modeErr)}</div>}
+                  </div>
+                </section>
+                {isCloudMode && (
+                  <section className="settings-card diagnostics-section">
+                    <header>
+                      <Icon name="activity" className="sm" /><h2>{t("Recent diagnostics")}</h2>
+                      <button className="btn xs" type="button" disabled={cloudEventsBusy} onClick={() => void loadCloudEvents()}>
+                        {cloudEventsBusy ? t("Loading…") : t("Refresh")}
+                      </button>
+                    </header>
+                    <div className="card-body">
+                      {cloudEventsErr && <div className="diagnostics-error" role="alert">{t(cloudEventsErr)}</div>}
+                      {!cloudEventsErr && cloudEvents.length === 0 && (
+                        <p>{cloudEventsBusy ? t("Loading recent Cloud events…") : t("No Cloud lifecycle events in this run.")}</p>
+                      )}
+                      {cloudEvents.length > 0 && (
+                        <div className="diagnostics-list" role="log" aria-label={t("Recent Cloud diagnostics")}>
+                          {cloudEvents.map((event, index) => (
+                            <div className={`diagnostics-row${cloudDiagnosticFailed(event.type) ? " failed" : ""}`} key={`${event.timestamp}-${index}`}>
+                              <time dateTime={new Date(event.timestamp).toISOString()}>{new Date(event.timestamp).toLocaleTimeString()}</time>
+                              <span>{t(CLOUD_DIAGNOSTIC_LABELS[event.type])}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <p>{t("Diagnostics contain fixed lifecycle labels only. They exclude profile data and credentials.")}</p>
+                    </div>
+                  </section>
+                )}
+              </section>
+
+              <section
+                id="settings-logs"
+                data-settings-section="settings-logs"
+                ref={(el) => { settingsSectionRefs.current["settings-logs"] = el; }}
+                className="settings-section"
+              >
+                <section className="settings-card">
+                  <header>
+                    <Icon name="alert" className="sm" /><h2>{t("System error logs")}</h2>
+                    <button type="button" className="btn xs" disabled={errorLogBusy} onClick={() => void loadErrorLogsSnapshot()}>
+                      {errorLogBusy ? t("Loading…") : t("Refresh")}
+                    </button>
+                  </header>
+                  <div className="card-body">
+                    <p>{t("System error logs automatically record runtime exceptions and critical errors by date inside the installation directory.")}</p>
+                    <div className="fld">
+                      <span>{t("Error log folder")}</span>
+                      <div className="error-log-path-box">{errorLogSnapshot?.dir || logDir || "—"}</div>
+                    </div>
+                    <div className="update-actions">
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setErrorLogErr(null);
+                          openErrorLogFolder()
+                            .then((res) => setErrorLogSnapshot((prev) => (prev ? { ...prev, dir: res.dir } : prev)))
+                            .catch((e) => setErrorLogErr(e instanceof Error ? e.message : String(e)));
+                        }}
+                      >
+                        <Icon name="folder" className="sm" />{t("Open log folder")}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setLogErr(null);
+                          fetchErrorLogs()
+                            .then((snap) => {
+                              setErrorLogSnapshot(snap);
+                              setLogView({
+                                file: snap.activeFile ? `${snap.dir}\\${snap.activeFile}` : snap.dir,
+                                content: snap.content || t("No error logs recorded yet"),
+                              });
+                            })
+                            .catch((e) => setLogErr(e instanceof Error ? e.message : String(e)));
+                        }}
+                      >
+                        <Icon name="logs" className="sm" />{t("View error logs")}
+                      </button>
+                    </div>
+                    {errorLogErr && <div className="modal-err" role="alert"><Icon name="alert" className="sm" />{errorLogErr}</div>}
+                  </div>
+                </section>
+
+                <section className="settings-card">
+                  <header><Icon name="logs" className="sm" /><h2>{t("Logs")}</h2></header>
+                  <div className="card-body">
+                    <p>{t("The detailed log records launches, proxy setup and browser lifecycle for this installation.")}</p>
+                    <button type="button" className="btn" onClick={() => {
+                      setLogErr(null);
+                      fetchLogs().then(setLogView).catch((e) => setLogErr(e instanceof Error ? e.message : String(e)));
+                    }}><Icon name="logs" className="sm" />{t("View detailed logs")}</button>
+                    {logErr && <p className="cardnote">{t("Logs")}: {t(logErr)}</p>}
+                    {logDir && <p className="cardnote">{t("File")}: {logDir}</p>}
+                  </div>
+                </section>
+              </section>
+          </div>
         </div>
-        <footer className="pagefoot">
-          <span className="spacer" />
-          <button className="btn primary" type="button" onClick={() => setView("profiles")}>{t("Done")}</button>
-        </footer>
       </div>
       ) : null}
       </div>
+
+      {unsavedLeaveOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!savingSettings) {
+              pendingLeaveActionRef.current = null;
+              setUnsavedLeaveOpen(false);
+            }
+          }}
+        >
+          <div
+            className="modal unsaved-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="unsaved-settings-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal-head" id="unsaved-settings-title">
+              <Icon name="alert" />
+              {t("Unsaved settings reminder")}
+              <button
+                type="button"
+                className="modal-close"
+                aria-label={t("Close")}
+                disabled={savingSettings}
+                onClick={() => {
+                  pendingLeaveActionRef.current = null;
+                  setUnsavedLeaveOpen(false);
+                }}
+              >
+                <Icon name="close" className="sm" />
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="unsaved-modal-lead">
+                <span className="unsaved-modal-icon"><Icon name="alert" /></span>
+                <span>{t("You have unsaved changes in Settings. Leaving now will discard your changes. Do you want to save them before leaving?")}</span>
+              </div>
+            </div>
+            <div className="modal-foot">
+              <button
+                className="btn ghost"
+                type="button"
+                disabled={savingSettings}
+                onClick={() => {
+                  pendingLeaveActionRef.current = null;
+                  setUnsavedLeaveOpen(false);
+                }}
+              >
+                {t("Cancel")}
+              </button>
+              <button
+                className="btn danger"
+                type="button"
+                disabled={savingSettings}
+                onClick={() => {
+                  discardAllSettings();
+                  setUnsavedLeaveOpen(false);
+                  const nextAction = pendingLeaveActionRef.current;
+                  pendingLeaveActionRef.current = null;
+                  nextAction?.();
+                }}
+              >
+                {t("Discard changes")}
+              </button>
+              <button
+                className="btn primary"
+                type="button"
+                disabled={savingSettings}
+                onClick={async () => {
+                  const ok = await commitAllSettings();
+                  if (!ok) return;
+                  setUnsavedLeaveOpen(false);
+                  const nextAction = pendingLeaveActionRef.current;
+                  pendingLeaveActionRef.current = null;
+                  nextAction?.();
+                }}
+              >
+                {savingSettings ? t("Saving…") : t("Save and leave")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {(logView || logErr) && (
         <div className="modal-backdrop" onClick={() => { setLogView(null); setLogErr(null); }}>

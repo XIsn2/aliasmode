@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import {
   type DirectBypassStatus,
   type DirectBypassTestResult,
@@ -37,8 +37,17 @@ function describeReason(result: DirectBypassTestResult): string {
   }
 }
 
-export function DirectBypassCard() {
+export interface DirectBypassDraftHandle {
+  save: () => Promise<void>;
+  discard: () => void;
+}
+
+export const DirectBypassCard = forwardRef<
+  DirectBypassDraftHandle,
+  { onDirtyChange?: (dirty: boolean) => void }
+>(function DirectBypassCard({ onDirtyChange }, ref) {
   const [status, setStatus] = useState<DirectBypassStatus | null>(null);
+  const [draftEnabled, setDraftEnabled] = useState(false);
   const [subUrl, setSubUrl] = useState(METACUBEX_CN_URL);
   const [customDirect, setCustomDirect] = useState("");
   const [customProxy, setCustomProxy] = useState("");
@@ -53,11 +62,24 @@ export function DirectBypassCard() {
   const syncFromStatus = (next: DirectBypassStatus, preserveDraft = false) => {
     setStatus(next);
     if (!preserveDraft) {
+      setDraftEnabled(next.enabled === true);
       setSubUrl(next.subscriptionUrl || METACUBEX_CN_URL);
       setCustomDirect(next.customDirectRules || "");
       setCustomProxy(next.customProxyRules || "");
     }
   };
+
+  const isDirty = Boolean(
+    status &&
+      (draftEnabled !== (status.enabled === true) ||
+        (subUrl.trim() || METACUBEX_CN_URL) !== (status.subscriptionUrl || METACUBEX_CN_URL) ||
+        customDirect !== (status.customDirectRules || "") ||
+        customProxy !== (status.customProxyRules || "")),
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
 
   const reload = async (preserveDraft = false) => {
     try {
@@ -72,30 +94,13 @@ export function DirectBypassCard() {
     void reload(false);
   }, []);
 
-  const toggleEnabled = async (enabled: boolean) => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      const next = await saveDirectBypassConfig({ enabled });
-      syncFromStatus(next, true);
-      setNotice({
-        tone: "ok",
-        text: enabled
-          ? "已开启独立 IP 直连分流，已打开与新启动的环境均立即热生效。"
-          : "已关闭直连分流，所有独立 IP 环境恢复全局走环境代理。",
-      });
-    } catch (e) {
-      setNotice({ tone: "err", text: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveCustomLists = async () => {
+  const saveDraftConfig = async () => {
+    if (!status) return;
     setBusy(true);
     setNotice(null);
     try {
       const next = await saveDirectBypassConfig({
+        enabled: draftEnabled,
         subscriptionUrl: subUrl.trim() || METACUBEX_CN_URL,
         customDirectRules: customDirect,
         customProxyRules: customProxy,
@@ -103,14 +108,28 @@ export function DirectBypassCard() {
       syncFromStatus(next, false);
       setNotice({
         tone: "ok",
-        text: `规则已保存并热生效（自定义直连 ${next.customDirectCount} 条，强制代理排除 ${next.customProxyCount} 条）。`,
+        text: `配置已保存并热生效（${next.enabled ? "已开启" : "已关闭"}，自定义直连 ${next.customDirectCount} 条，强制代理排除 ${next.customProxyCount} 条）。`,
       });
     } catch (e) {
-      setNotice({ tone: "err", text: e instanceof Error ? e.message : String(e) });
+      const msg = e instanceof Error ? e.message : String(e);
+      setNotice({ tone: "err", text: msg });
+      throw e;
     } finally {
       setBusy(false);
     }
   };
+
+  useImperativeHandle(ref, () => ({
+    save: async () => {
+      if (!isDirty) return;
+      await saveDraftConfig();
+    },
+    discard: () => {
+      if (!status) return;
+      syncFromStatus(status, false);
+      setNotice(null);
+    },
+  }));
 
   const handleFetchSubscription = async (overrideUrl?: string) => {
     const targetUrl = (overrideUrl ?? subUrl).trim();
@@ -183,7 +202,7 @@ export function DirectBypassCard() {
     }
   };
 
-  const enabled = status?.enabled === true;
+  const enabled = draftEnabled;
 
   return (
     <section className="settings-card direct-bypass-card">
@@ -210,9 +229,9 @@ export function DirectBypassCard() {
             type="checkbox"
             checked={enabled}
             disabled={busy || !status}
-            onChange={(e) => void toggleEnabled(e.target.checked)}
+            onChange={(e) => setDraftEnabled(e.target.checked)}
           />
-          <span>开启独立 IP 环境直连分流（热生效，无需重启环境）</span>
+          <span>开启独立 IP 环境直连分流（点击底部「保存设置」后热生效）</span>
         </label>
 
         <div className="db-block">
@@ -324,15 +343,6 @@ export function DirectBypassCard() {
         </div>
 
         <div className="db-actions-row">
-          <button
-            type="button"
-            className="btn primary"
-            disabled={busy || !status}
-            onClick={() => void saveCustomLists()}
-          >
-            {busy ? "保存中…" : "保存自定义名单"}
-          </button>
-
           <div className="db-tester">
             <input
               type="text"
@@ -351,6 +361,11 @@ export function DirectBypassCard() {
               测试分流
             </button>
           </div>
+          {isDirty && (
+            <span className="muted" style={{ fontSize: 12 }}>
+              修改已暂存草稿，点击底部「保存设置」后生效
+            </span>
+          )}
         </div>
 
         {testResult && (
@@ -371,4 +386,4 @@ export function DirectBypassCard() {
       </div>
     </section>
   );
-}
+});
