@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { ProfileStore } from "./store.ts";
 import {
   DEFAULT_ACCESS_CONTROL_PRESET,
+  DEFAULT_SIMULATED_PASTE_SETTINGS,
   DEFAULT_STARTUP_PRESET,
   DEFAULT_TRANSLATE_SETTINGS,
   accessControlFromPreset,
@@ -11,11 +12,14 @@ import {
   normalizeLocalAccessEntries,
   normalizeStartupUrl,
   parseAccessControlPreset,
+  parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
 } from "./settings-presets.ts";
 import { handleUiRequest } from "./ui.ts";
 import { Launcher } from "./launcher.ts";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { syncAccessControlExtension } from "./access-control-extension.ts";
 import {
   connectImageFetchMonitor,
   measureResponseBodyBytes,
@@ -144,6 +148,62 @@ test("UI preferences API persists presets, syncs existing profiles immediately, 
   });
   expect(store.getProfile(preJson.id)?.accessControl).toBeUndefined();
   expect(store.getProfile(createJson.id)?.accessControl).toBeUndefined();
+  store.close();
+});
+
+test("simulatedPasteSettings parses ranges, persists via /ui/api/ui-preferences, and builds extension assets", async () => {
+  expect(parseSimulatedPasteSettings(null)).toEqual(DEFAULT_SIMULATED_PASTE_SETTINGS);
+  expect(parseSimulatedPasteSettings({ enabled: true, minDelayMs: 180, maxDelayMs: 90 })).toEqual({
+    enabled: true,
+    minDelayMs: 180,
+    maxDelayMs: 180,
+  });
+
+  const store = new ProfileStore(":memory:");
+  const dataRoot = join(tmpdir(), `aliasmode-sim-paste-${crypto.randomUUID()}`);
+  const launcher = new Launcher({ store, dataRoot, binaryPath: "/fake/cloak", unsafeDisableIdentityGates: true });
+  const call = (path: string, method = "GET", body?: unknown) =>
+    handleUiRequest(
+      new Request(`http://127.0.0.1:50400${path}`, {
+        method,
+        headers: {
+          Host: "127.0.0.1:50400",
+          ...(body !== undefined ? { "Content-Type": "application/json", Origin: "http://127.0.0.1:50400" } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      }),
+      launcher,
+      store,
+    );
+
+  const postRes = await call("/ui/api/ui-preferences", "POST", {
+    simulatedPasteSettings: { enabled: true, minDelayMs: 60, maxDelayMs: 240 },
+  });
+  expect(postRes?.status).toBe(200);
+
+  const getRes = await call("/ui/api/ui-preferences", "GET");
+  const getJson = await getRes?.json() as any;
+  expect(getJson.simulatedPasteSettings).toEqual({ enabled: true, minDelayMs: 60, maxDelayMs: 240 });
+
+  const extRoot = mkdtempSync(join(tmpdir(), "sim-paste-ext-"));
+  try {
+    const dir = syncAccessControlExtension(extRoot, undefined, {
+      simulatedPaste: getJson.simulatedPasteSettings,
+    });
+    expect(dir).toBeTruthy();
+    const manifest = JSON.parse(readFileSync(join(dir!, "manifest.json"), "utf8"));
+    expect(manifest.permissions).toContain("contextMenus");
+    expect(manifest.permissions).toContain("offscreen");
+    expect(manifest.permissions).toContain("clipboardRead");
+    expect(existsSync(join(dir!, "offscreen.html"))).toBe(true);
+    expect(existsSync(join(dir!, "offscreen.js"))).toBe(true);
+    const guardJs = readFileSync(join(dir!, "guard.js"), "utf8");
+    expect(guardJs).toContain("execCommand");
+    expect(guardJs).toContain("setNativeInputValue");
+    expect(guardJs).toContain("isContentEditable");
+  } finally {
+    rmSync(extRoot, { recursive: true, force: true });
+  }
   store.close();
 });
 

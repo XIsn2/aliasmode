@@ -1359,5 +1359,16 @@
   "Browser profiles will stop loading videos to improve speed and save traffic": "浏览器环境将不再加载视频，以提升速度并节省流量",
   "Block images larger than": "禁止加载超过",
   "KB": "KB 的图片",
-  "Browser profiles will stop loading images above this size to improve speed and save traffic. Recommended >= 10 KB so image CAPTCHAs still load": "浏览器环境将不再加载指定大小的图片，以提升速度并节省流量。建议值不小于 10 KB，防止图形验证码无法加载"
+  "Browser profiles will stop loading images above this size to improve speed and save traffic. Recommended >= 10 KB so image CAPTCHAs still load": "浏览器环境将不再加载指定大小的图片，以提升速度并节省流量。建议值不小于 10 KB，防止图形验证码无法加载",
+  "Simulated paste settings": "粘贴仿真设置",
+  "Simulated paste settings (randomly operates within the configured delay range)": "粘贴仿真设置（在设置的延迟时间范围内随机操作）",
+  "Simulated paste": "粘贴仿真",
+  "Simulated paste delay": "粘贴仿真延迟",
+  "ms": "毫秒",
+  "[Warm Tips]": "【温馨提示】",
+  "1. Turn on the \"Simulated paste\" switch first before using it inside browser profiles;": "1、需先将“粘贴仿真”的开关开启，才可在环境内使用；",
+  "2. Larger delay values mean slower typing; <= 500 ms is recommended (1000 ms = 1 second);": "2、设置延迟时间时，值越大延迟越久，建议不超过500毫秒（1000毫秒=1秒）；",
+  "3. Firefox browser is not supported yet.": "3、Firefox 浏览器暂不支持。",
+  "[Usage]": "【使用方法】",
+  "In any webpage input box, right-click \"Simulated paste\" or press Ctrl+Shift+Y to type clipboard text character by character with a random delay selected from your configured range.": "在网页的输入框中，鼠标右键点击“粘贴仿真”或按快捷键 Ctrl+Shift+Y，可按照您的延迟速度区间，输入每个字符时，在设置的区间内随机选择一个速度，自动将剪贴板中的内容逐个输入。"
 }

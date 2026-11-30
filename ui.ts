@@ -46,6 +46,7 @@ import { localeForCountry, localeForTimezone, normalizeProfileLocale } from "./p
 import {
   accessControlFromPreset,
   parseAccessControlPreset,
+  parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
 } from "./settings-presets.ts";
@@ -1709,6 +1710,7 @@ export async function handleUiRequest(
     const startupPreset = parseStartupPreset(store.getUiPreference("startupPreset"));
     const translateSettings = parseTranslateSettings(store.getUiPreference("translateSettings"));
     const accessControlPreset = parseAccessControlPreset(store.getUiPreference("accessControlPreset"));
+    const simulatedPasteSettings = parseSimulatedPasteSettings(store.getUiPreference("simulatedPasteSettings"));
     let columnWidths: Record<string, number> | undefined;
     if (columnWidthsRaw) {
       try {
@@ -1739,6 +1741,7 @@ export async function handleUiRequest(
       startupPreset,
       translateSettings,
       accessControlPreset,
+      simulatedPasteSettings,
     });
   }
 
@@ -1755,6 +1758,7 @@ export async function handleUiRequest(
         startupPreset?: unknown;
         translateSettings?: unknown;
         accessControlPreset?: unknown;
+        simulatedPasteSettings?: unknown;
       };
       if (body.launchInterval !== undefined) {
         const val = Number(body.launchInterval);
@@ -1783,6 +1787,8 @@ export async function handleUiRequest(
       if (body.translateSettings !== undefined && typeof body.translateSettings === "object" && body.translateSettings !== null) {
         store.setUiPreference("translateSettings", JSON.stringify(parseTranslateSettings(body.translateSettings)));
       }
+      let hotSyncAc = false;
+      let nextAcForHot = accessControlFromPreset(parseAccessControlPreset(store.getUiPreference("accessControlPreset")));
       if (body.accessControlPreset !== undefined && typeof body.accessControlPreset === "object" && body.accessControlPreset !== null) {
         const parsedAc = {
           ...parseAccessControlPreset(body.accessControlPreset),
@@ -1790,17 +1796,24 @@ export async function handleUiRequest(
           localAccessUrls: [],
         };
         store.setUiPreference("accessControlPreset", JSON.stringify(parsedAc));
-        const nextAc = accessControlFromPreset(parsedAc);
+        nextAcForHot = accessControlFromPreset(parsedAc);
         for (const existing of store.listProfiles()) {
-          if (nextAc) {
-            store.upsertProfile({ ...existing, accessControl: { ...nextAc } });
+          if (nextAcForHot) {
+            store.upsertProfile({ ...existing, accessControl: { ...nextAcForHot } });
           } else if (existing.accessControl !== undefined) {
             const copy = { ...existing };
             delete copy.accessControl;
             store.upsertProfile(copy);
           }
         }
-        await launcher.applyHotMediaControl(nextAc);
+        hotSyncAc = true;
+      }
+      if (body.simulatedPasteSettings !== undefined && typeof body.simulatedPasteSettings === "object" && body.simulatedPasteSettings !== null) {
+        store.setUiPreference("simulatedPasteSettings", JSON.stringify(parseSimulatedPasteSettings(body.simulatedPasteSettings)));
+        hotSyncAc = true;
+      }
+      if (hotSyncAc) {
+        await launcher.applyHotMediaControl(nextAcForHot);
       }
       return noStoreJson({ ok: true });
     } catch (error) {

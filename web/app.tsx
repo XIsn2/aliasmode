@@ -26,12 +26,15 @@ import { folderTree, folderScope, folderGrantPermission, type FolderInfo } from 
 import { THEME_KEY, readThemeChoice, themeCookie, type ThemeChoice } from "./theme.ts";
 import {
   DEFAULT_ACCESS_CONTROL_PRESET,
+  DEFAULT_SIMULATED_PASTE_SETTINGS,
   DEFAULT_STARTUP_PRESET,
   DEFAULT_TRANSLATE_SETTINGS,
   parseAccessControlPreset,
+  parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
   type AccessControlPresetSettings,
+  type SimulatedPasteSettings,
   type StartupPresetSettings,
   type TranslateSettings,
 } from "../settings-presets.ts";
@@ -208,6 +211,7 @@ const SETTINGS_SECTIONS = [
   { id: "settings-startup", label: "Browser startup page" },
   { id: "settings-translate", label: "Webpage translation" },
   { id: "settings-access-control", label: "Media resource control" },
+  { id: "settings-simulated-paste", label: "Simulated paste settings" },
   { id: "settings-direct-bypass", label: "Direct bypass" },
   { id: "settings-workspace", label: "Workspace & Mode" },
   { id: "settings-updates", label: "Updates & Diagnostics" },
@@ -224,6 +228,7 @@ interface SettingsDraftState {
   startupPreset: StartupPresetSettings;
   translateSettings: TranslateSettings;
   accessControlPreset: AccessControlPresetSettings;
+  simulatedPasteSettings: SimulatedPasteSettings;
 }
 
 /** Mirrors MAX_CUSTOM_NO_LENGTH in parse.ts — the server rejects anything longer. */
@@ -2486,6 +2491,7 @@ function App() {
       if (prefs.accessControlPreset) {
         setAccessControlPreset({ ...prefs.accessControlPreset, localAccessEnabled: false, localAccessUrls: [] });
       }
+      if (prefs.simulatedPasteSettings) setSimulatedPasteSettings(prefs.simulatedPasteSettings);
     }).catch(() => {});
   }, []);
 
@@ -2818,6 +2824,7 @@ function App() {
   const [startupPreset, setStartupPreset] = useState<StartupPresetSettings>(DEFAULT_STARTUP_PRESET);
   const [translateSettings, setTranslateSettings] = useState<TranslateSettings>(DEFAULT_TRANSLATE_SETTINGS);
   const [accessControlPreset, setAccessControlPreset] = useState<AccessControlPresetSettings>(DEFAULT_ACCESS_CONTROL_PRESET);
+  const [simulatedPasteSettings, setSimulatedPasteSettings] = useState<SimulatedPasteSettings>(DEFAULT_SIMULATED_PASTE_SETTINGS);
 
   // Generic Settings Draft (Dirty State) & Anchor Navigation + ScrollSpy
   const committedSettings = useMemo<SettingsDraftState>(
@@ -2829,8 +2836,9 @@ function App() {
       startupPreset,
       translateSettings,
       accessControlPreset,
+      simulatedPasteSettings,
     }),
-    [theme, language, appMode?.servicesHidden, profileLabelMode, startupPreset, translateSettings, accessControlPreset],
+    [theme, language, appMode?.servicesHidden, profileLabelMode, startupPreset, translateSettings, accessControlPreset, simulatedPasteSettings],
   );
   const [settingsDraft, setSettingsDraft] = useState<SettingsDraftState>(committedSettings);
   const prevCommittedRef = useRef<SettingsDraftState>(committedSettings);
@@ -2851,6 +2859,9 @@ function App() {
       accessControlPreset: JSON.stringify(draft.accessControlPreset) === JSON.stringify(prev.accessControlPreset)
         ? committedSettings.accessControlPreset
         : draft.accessControlPreset,
+      simulatedPasteSettings: JSON.stringify(draft.simulatedPasteSettings) === JSON.stringify(prev.simulatedPasteSettings)
+        ? committedSettings.simulatedPasteSettings
+        : draft.simulatedPasteSettings,
     }));
   }, [committedSettings]);
 
@@ -2868,6 +2879,7 @@ function App() {
       startup: JSON.stringify(settingsDraft.startupPreset) !== JSON.stringify(committedSettings.startupPreset),
       translate: JSON.stringify(settingsDraft.translateSettings) !== JSON.stringify(committedSettings.translateSettings),
       accessControl: JSON.stringify(settingsDraft.accessControlPreset) !== JSON.stringify(committedSettings.accessControlPreset),
+      simulatedPaste: JSON.stringify(settingsDraft.simulatedPasteSettings) !== JSON.stringify(committedSettings.simulatedPasteSettings),
       directBypass: directBypassDirty,
     }),
     [settingsDraft, committedSettings, directBypassDirty],
@@ -2879,6 +2891,7 @@ function App() {
     settingsDirtyBySection.startup ||
     settingsDirtyBySection.translate ||
     settingsDirtyBySection.accessControl ||
+    settingsDirtyBySection.simulatedPaste ||
     settingsDirtyBySection.directBypass;
 
   const commitAllSettings = async (): Promise<boolean> => {
@@ -2896,7 +2909,12 @@ function App() {
       if (settingsDraft.profileLabelMode !== committedSettings.profileLabelMode) {
         chooseProfileLabelMode(settingsDraft.profileLabelMode);
       }
-      if (settingsDirtyBySection.startup || settingsDirtyBySection.translate || settingsDirtyBySection.accessControl) {
+      if (
+        settingsDirtyBySection.startup ||
+        settingsDirtyBySection.translate ||
+        settingsDirtyBySection.accessControl ||
+        settingsDirtyBySection.simulatedPaste
+      ) {
         const nextStartup = parseStartupPreset(settingsDraft.startupPreset);
         const nextTranslate = parseTranslateSettings(settingsDraft.translateSettings);
         const nextAccessControl = {
@@ -2904,20 +2922,24 @@ function App() {
           localAccessEnabled: false,
           localAccessUrls: [],
         };
+        const nextSimulatedPaste = parseSimulatedPasteSettings(settingsDraft.simulatedPasteSettings);
         const savedOk = await saveUiPreferences({
           startupPreset: nextStartup,
           translateSettings: nextTranslate,
           accessControlPreset: nextAccessControl,
+          simulatedPasteSettings: nextSimulatedPaste,
         });
         if (!savedOk) throw new Error(t("Failed to save settings"));
         setStartupPreset(nextStartup);
         setTranslateSettings(nextTranslate);
         setAccessControlPreset(nextAccessControl);
+        setSimulatedPasteSettings(nextSimulatedPaste);
         setSettingsDraft((draft) => ({
           ...draft,
           startupPreset: nextStartup,
           translateSettings: nextTranslate,
           accessControlPreset: nextAccessControl,
+          simulatedPasteSettings: nextSimulatedPaste,
         }));
         if (settingsDirtyBySection.accessControl) void load();
       }
@@ -5923,6 +5945,7 @@ function App() {
                   (sec.id === "settings-startup" && settingsDirtyBySection.startup) ||
                   (sec.id === "settings-translate" && settingsDirtyBySection.translate) ||
                   (sec.id === "settings-access-control" && settingsDirtyBySection.accessControl) ||
+                  (sec.id === "settings-simulated-paste" && settingsDirtyBySection.simulatedPaste) ||
                   (sec.id === "settings-direct-bypass" && settingsDirtyBySection.directBypass);
                 const navLabel = sec.id === "settings-workspace" && isCloudMode
                   ? t("Team")
@@ -6434,6 +6457,117 @@ function App() {
                         />
                         <span className="be-switch-track" aria-hidden="true" />
                       </label>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section
+                id="settings-simulated-paste"
+                data-settings-section="settings-simulated-paste"
+                ref={(el) => { settingsSectionRefs.current["settings-simulated-paste"] = el; }}
+                className="settings-section"
+              >
+                <div className="settings-title-with-tip">
+                  <h2 className="sect-title">{t("Simulated paste settings (randomly operates within the configured delay range)")}</h2>
+                  <span className="settings-help-tip-wrap">
+                    <button
+                      type="button"
+                      className="settings-help-btn"
+                      aria-label={t("Simulated paste settings")}
+                    >?</button>
+                    <div className="settings-help-bubble" role="tooltip">
+                      <div className="settings-help-bubble-sec">
+                        <div className="settings-help-bubble-title">{t("[Warm Tips]")}</div>
+                        <div>{t("1. Turn on the \"Simulated paste\" switch first before using it inside browser profiles;")}</div>
+                        <div>{t("2. Larger delay values mean slower typing; <= 500 ms is recommended (1000 ms = 1 second);")}</div>
+                        <div>{t("3. Firefox browser is not supported yet.")}</div>
+                      </div>
+                      <div className="settings-help-bubble-sec">
+                        <div className="settings-help-bubble-title">{t("[Usage]")}</div>
+                        <div>{t("In any webpage input box, right-click \"Simulated paste\" or press Ctrl+Shift+Y to type clipboard text character by character with a random delay selected from your configured range.")}</div>
+                      </div>
+                    </div>
+                  </span>
+                </div>
+                <div className="settings-grouped-card">
+                  <div className="settings-group-block">
+                    <div className="settings-toggle-row">
+                      <div className="settings-toggle-copy">
+                        <span className="settings-toggle-title">{t("Simulated paste")}</span>
+                      </div>
+                      <label className="settings-switch-control">
+                        <input
+                          type="checkbox"
+                          className="be-switch-input"
+                          checked={settingsDraft.simulatedPasteSettings.enabled}
+                          onChange={(e) => updateSettingsDraft({
+                            simulatedPasteSettings: {
+                              ...settingsDraft.simulatedPasteSettings,
+                              enabled: e.target.checked,
+                            },
+                          })}
+                        />
+                        <span className="be-switch-track" aria-hidden="true" />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="settings-group-block">
+                    <div className="settings-delay-row">
+                      <span className="settings-delay-label">{t("Simulated paste delay")}</span>
+                      <div className="settings-delay-range">
+                        <input
+                          type="number"
+                          min={0}
+                          max={10000}
+                          className="be-input settings-delay-input"
+                          value={settingsDraft.simulatedPasteSettings.minDelayMs}
+                          onChange={(e) => {
+                            const val = Math.max(0, Math.min(10000, Math.round(Number(e.target.value) || 0)));
+                            updateSettingsDraft({
+                              simulatedPasteSettings: {
+                                ...settingsDraft.simulatedPasteSettings,
+                                minDelayMs: val,
+                                maxDelayMs: Math.max(val, settingsDraft.simulatedPasteSettings.maxDelayMs),
+                              },
+                            });
+                          }}
+                        />
+                        <span className="settings-delay-dash">—</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10000}
+                          className="be-input settings-delay-input"
+                          value={settingsDraft.simulatedPasteSettings.maxDelayMs}
+                          onChange={(e) => {
+                            const val = Math.max(0, Math.min(10000, Math.round(Number(e.target.value) || 0)));
+                            updateSettingsDraft({
+                              simulatedPasteSettings: {
+                                ...settingsDraft.simulatedPasteSettings,
+                                maxDelayMs: val,
+                              },
+                            });
+                          }}
+                        />
+                        <span className="settings-delay-unit">{t("ms")}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="settings-paste-guide">
+                    <div>
+                      <div className="settings-paste-guide-title">{t("[Warm Tips]")}</div>
+                      <ul className="settings-paste-guide-list">
+                        <li>{t("1. Turn on the \"Simulated paste\" switch first before using it inside browser profiles;")}</li>
+                        <li>{t("2. Larger delay values mean slower typing; <= 500 ms is recommended (1000 ms = 1 second);")}</li>
+                        <li>{t("3. Firefox browser is not supported yet.")}</li>
+                      </ul>
+                    </div>
+                    <div>
+                      <div className="settings-paste-guide-title">{t("[Usage]")}</div>
+                      <div>{t("In any webpage input box, right-click \"Simulated paste\" or press Ctrl+Shift+Y to type clipboard text character by character with a random delay selected from your configured range.")}</div>
                     </div>
                   </div>
                 </div>

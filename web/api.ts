@@ -26,9 +26,11 @@ import {
 } from "../cloud-diagnostics.ts";
 import {
   parseAccessControlPreset,
+  parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
   type AccessControlPresetSettings,
+  type SimulatedPasteSettings,
   type StartupPresetSettings,
   type TranslateSettings,
 } from "../settings-presets.ts";
@@ -1472,6 +1474,7 @@ export async function fetchUiPreferences(): Promise<{
   startupPreset?: StartupPresetSettings;
   translateSettings?: TranslateSettings;
   accessControlPreset?: AccessControlPresetSettings;
+  simulatedPasteSettings?: SimulatedPasteSettings;
 }> {
   const path = "/ui/api/ui-preferences";
   const body = await apiJson(await fetch(path, { cache: "no-store" }), path);
@@ -1485,6 +1488,7 @@ export async function fetchUiPreferences(): Promise<{
     ...(body.startupPreset ? { startupPreset: parseStartupPreset(body.startupPreset) } : {}),
     ...(body.translateSettings ? { translateSettings: parseTranslateSettings(body.translateSettings) } : {}),
     ...(body.accessControlPreset ? { accessControlPreset: parseAccessControlPreset(body.accessControlPreset) } : {}),
+    ...(body.simulatedPasteSettings ? { simulatedPasteSettings: parseSimulatedPasteSettings(body.simulatedPasteSettings) } : {}),
   };
 }
 
@@ -1497,6 +1501,7 @@ export async function saveUiPreferences(prefs: {
   startupPreset?: StartupPresetSettings;
   translateSettings?: TranslateSettings;
   accessControlPreset?: AccessControlPresetSettings;
+  simulatedPasteSettings?: SimulatedPasteSettings;
 }): Promise<boolean> {
   try {
     const res = await fetch("/ui/api/ui-preferences", {

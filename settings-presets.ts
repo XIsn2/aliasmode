@@ -21,6 +21,12 @@ export interface AccessControlPresetSettings {
   blockImagesOverKb: number;
 }
 
+export interface SimulatedPasteSettings {
+  enabled: boolean;
+  minDelayMs: number;
+  maxDelayMs: number;
+}
+
 export const DEFAULT_STARTUP_PRESET: StartupPresetSettings = {
   startupMode: "last",
   startupUrls: ["https://www.google.com"],
@@ -40,6 +46,12 @@ export const DEFAULT_ACCESS_CONTROL_PRESET: AccessControlPresetSettings = {
   blockVideo: false,
   blockImagesOverKbEnabled: false,
   blockImagesOverKb: 10,
+};
+
+export const DEFAULT_SIMULATED_PASTE_SETTINGS: SimulatedPasteSettings = {
+  enabled: false,
+  minDelayMs: 50,
+  maxDelayMs: 200,
 };
 
 export function normalizeStartupUrl(raw: string): string | null {
@@ -161,6 +173,31 @@ export function parseAccessControlPreset(raw: unknown): AccessControlPresetSetti
     blockVideo: r.blockVideo === true,
     blockImagesOverKbEnabled: r.blockImagesOverKbEnabled === true,
     blockImagesOverKb: kb,
+  };
+}
+
+export function parseSimulatedPasteSettings(raw: unknown): SimulatedPasteSettings {
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      obj = null;
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { ...DEFAULT_SIMULATED_PASTE_SETTINGS };
+  }
+  const r = obj as Record<string, unknown>;
+  const rawMin = Number(r.minDelayMs);
+  const rawMax = Number(r.maxDelayMs);
+  const minDelayMs = Number.isFinite(rawMin) ? Math.max(0, Math.min(10_000, Math.round(rawMin))) : DEFAULT_SIMULATED_PASTE_SETTINGS.minDelayMs;
+  const maxCandidate = Number.isFinite(rawMax) ? Math.max(0, Math.min(10_000, Math.round(rawMax))) : DEFAULT_SIMULATED_PASTE_SETTINGS.maxDelayMs;
+  const maxDelayMs = Math.max(minDelayMs, maxCandidate);
+  return {
+    enabled: r.enabled === true,
+    minDelayMs,
+    maxDelayMs,
   };
 }
 

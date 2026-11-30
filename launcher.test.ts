@@ -6167,6 +6167,7 @@ test("applyHotMediaControl updates active browser extension config without trigg
     muteAudio: true,
     blockVideo: true,
     maxKb: 25,
+    simulatedPaste: { enabled: false, minDelayMs: 50, maxDelayMs: 200 },
   });
 
   await launcher.applyHotMediaControl(undefined);
@@ -6174,6 +6175,7 @@ test("applyHotMediaControl updates active browser extension config without trigg
     muteAudio: false,
     blockVideo: false,
     maxKb: 0,
+    simulatedPaste: { enabled: false, minDelayMs: 50, maxDelayMs: 200 },
   });
   await launcher.stop(profile.id);
   store.close();

@@ -55,8 +55,10 @@ import { DirectBypassManager } from "./direct-bypass.ts";
 import {
   matchesLocalAccessRule,
   parseAccessControlPreset,
+  parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
+  type SimulatedPasteSettings,
   type StartupPresetSettings,
 } from "./settings-presets.ts";
 import type { SearchProviderBootstrapOptions, SearchProviderSetupResult } from "./search-provider.ts";
@@ -1611,7 +1613,11 @@ export class Launcher {
     // Headful matches AdsPower (real windows) and avoids the headless signal.
     if (headless) args.push("--headless=new");
     const keepAccessControlLoaded = !this.unsafeDisableIdentityGates && !headless;
-    const accessControlDir = syncAccessControlExtension(userDataDir, profile.accessControl, { keepLoaded: keepAccessControlLoaded });
+    const simulatedPaste = this.resolveSimulatedPasteSettings();
+    const accessControlDir = syncAccessControlExtension(userDataDir, profile.accessControl, {
+      keepLoaded: keepAccessControlLoaded,
+      simulatedPaste,
+    });
     if (profile.accessControl?.muteAudio && !accessControlDir) args.push("--mute-audio");
     if (restoreLastSession) args.push("--restore-last-session");
     // Only AliasMode's own builds keep running after the last window closes with a usable browser
@@ -4619,6 +4625,10 @@ export class Launcher {
     return parseAccessControlPreset(this.store.getUiPreference("accessControlPreset"));
   }
 
+  private resolveSimulatedPasteSettings(): SimulatedPasteSettings {
+    return parseSimulatedPasteSettings(this.store.getUiPreference("simulatedPasteSettings"));
+  }
+
   private async ensureImageFetchMonitor(profileId: string, ws: string, maxBytes: number): Promise<void> {
     if (this.unsafeDisableIdentityGates) return;
     const existing = this.imageFetchMonitors.get(profileId);
@@ -4641,8 +4651,9 @@ export class Launcher {
     this.imageFetchMonitors.set(profileId, monitor);
   }
 
-  async applyHotMediaControl(accessControl?: ProfileAccessControl): Promise<void> {
-    const cfg = normalizeMediaControlConfig(accessControl);
+  async applyHotMediaControl(accessControl?: ProfileAccessControl, simulatedPaste?: SimulatedPasteSettings): Promise<void> {
+    const effectivePaste = simulatedPaste ?? this.resolveSimulatedPasteSettings();
+    const cfg = normalizeMediaControlConfig(accessControl, effectivePaste);
     const launches = this.store.listLaunches();
     for (const launch of launches) {
       if (launch.persona) {
@@ -4654,7 +4665,10 @@ export class Launcher {
       if (launch.engine === "firefox") continue;
       if (launch.userDataDir && existsSync(launch.userDataDir)) {
         try {
-          syncAccessControlExtension(launch.userDataDir, accessControl, { keepLoaded: true });
+          syncAccessControlExtension(launch.userDataDir, accessControl, {
+            keepLoaded: true,
+            simulatedPaste: effectivePaste,
+          });
         } catch {}
       }
       if (launch.ws) {
