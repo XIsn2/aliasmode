@@ -27,6 +27,22 @@ export interface SimulatedPasteSettings {
   maxDelayMs: number;
 }
 
+export type IpLookupChannel = "ip2location" | "maxmind" | "db-ip" | "ip-api";
+
+export interface IpChannelSettings {
+  channel: IpLookupChannel;
+}
+
+export interface DownloadSettings {
+  askBeforeDownload: boolean;
+}
+
+export interface CacheManagementSettings {
+  cacheDir: string;
+  autoCleanEnabled: boolean;
+  autoCleanDays: number;
+}
+
 export const DEFAULT_STARTUP_PRESET: StartupPresetSettings = {
   startupMode: "last",
   startupUrls: ["https://www.google.com"],
@@ -52,6 +68,20 @@ export const DEFAULT_SIMULATED_PASTE_SETTINGS: SimulatedPasteSettings = {
   enabled: false,
   minDelayMs: 50,
   maxDelayMs: 200,
+};
+
+export const DEFAULT_IP_CHANNEL_SETTINGS: IpChannelSettings = {
+  channel: "ip2location",
+};
+
+export const DEFAULT_DOWNLOAD_SETTINGS: DownloadSettings = {
+  askBeforeDownload: false,
+};
+
+export const DEFAULT_CACHE_MANAGEMENT_SETTINGS: CacheManagementSettings = {
+  cacheDir: "",
+  autoCleanEnabled: false,
+  autoCleanDays: 30,
 };
 
 export function normalizeStartupUrl(raw: string): string | null {
@@ -198,6 +228,77 @@ export function parseSimulatedPasteSettings(raw: unknown): SimulatedPasteSetting
     enabled: r.enabled === true,
     minDelayMs,
     maxDelayMs,
+  };
+}
+
+export function normalizeIpLookupChannel(raw: unknown): IpLookupChannel | undefined {
+  if (raw === "ip2location" || raw === "maxmind" || raw === "db-ip" || raw === "ip-api") {
+    return raw;
+  }
+  return undefined;
+}
+
+export function parseIpChannelSettings(raw: unknown): IpChannelSettings {
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      obj = null;
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { ...DEFAULT_IP_CHANNEL_SETTINGS };
+  }
+  const ch = normalizeIpLookupChannel((obj as Record<string, unknown>).channel);
+  return {
+    channel: ch ?? DEFAULT_IP_CHANNEL_SETTINGS.channel,
+  };
+}
+
+export function parseDownloadSettings(raw: unknown): DownloadSettings {
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      obj = null;
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { ...DEFAULT_DOWNLOAD_SETTINGS };
+  }
+  return {
+    askBeforeDownload: (obj as Record<string, unknown>).askBeforeDownload === true,
+  };
+}
+
+export function parseCacheManagementSettings(raw: unknown, fallbackDir = ""): CacheManagementSettings {
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      obj = null;
+    }
+  }
+  const fallback = typeof fallbackDir === "string" ? fallbackDir.trim() : "";
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return {
+      ...DEFAULT_CACHE_MANAGEMENT_SETTINGS,
+      cacheDir: fallback,
+    };
+  }
+  const r = obj as Record<string, unknown>;
+  const rawDir = typeof r.cacheDir === "string" ? r.cacheDir.trim() : "";
+  const rawDays = Number(r.autoCleanDays);
+  const autoCleanDays = Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 3650
+    ? Math.round(rawDays)
+    : DEFAULT_CACHE_MANAGEMENT_SETTINGS.autoCleanDays;
+  return {
+    cacheDir: rawDir || fallback,
+    autoCleanEnabled: r.autoCleanEnabled === true,
+    autoCleanDays,
   };
 }
 

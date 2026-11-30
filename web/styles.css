@@ -4387,3 +4387,180 @@ button.newgroup:hover:not(:disabled) {
   padding: 0;
   list-style: none;
 }
+.settings-two-line-sub {
+  margin: -6px 0 12px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.settings-two-line-sub > div + div {
+  margin-top: 2px;
+}
+.settings-ip-radio-stack {
+  gap: 12px;
+}
+.settings-inline-highlight {
+  color: var(--accent);
+  font-weight: 500;
+}
+.settings-cache-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.settings-cache-action-copy {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+.settings-secondary-action-btn {
+  flex-shrink: 0;
+  min-width: 96px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong, var(--line));
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color .16s var(--ease), background-color .16s var(--ease), color .16s var(--ease);
+}
+.settings-secondary-action-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--surface-hover);
+}
+.settings-secondary-action-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.settings-cache-block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.settings-cache-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.settings-cache-path-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.settings-cache-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+.settings-cache-path-input {
+  width: 100%;
+  padding-right: 64px;
+  color: var(--ink);
+  background: var(--surface-sunken);
+  border-color: var(--line-strong, var(--line));
+  text-overflow: ellipsis;
+}
+.settings-cache-change-btn {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color .15s var(--ease), opacity .15s var(--ease);
+}
+.settings-cache-change-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+.settings-cache-change-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.settings-folder-icon-btn {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong, var(--line));
+  background: var(--surface);
+  color: var(--ink-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color .16s var(--ease), background-color .16s var(--ease), color .16s var(--ease);
+}
+.settings-folder-icon-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--surface-hover);
+}
+.settings-folder-icon-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.settings-cache-auto-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+.settings-cache-auto-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+.settings-cache-auto-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.settings-cache-days-input {
+  width: 72px;
+  height: 30px;
+  padding: 0 8px;
+  text-align: center;
+  font-size: 13px;
+}
+.settings-cache-days-input:disabled {
+  background: var(--surface-sunken);
+  color: var(--muted);
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+.settings-cache-auto-unit {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+@media (max-width: 720px) {
+  .settings-cache-action-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

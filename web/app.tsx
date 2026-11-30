@@ -26,14 +26,25 @@ import { folderTree, folderScope, folderGrantPermission, type FolderInfo } from 
 import { THEME_KEY, readThemeChoice, themeCookie, type ThemeChoice } from "./theme.ts";
 import {
   DEFAULT_ACCESS_CONTROL_PRESET,
+  DEFAULT_CACHE_MANAGEMENT_SETTINGS,
+  DEFAULT_DOWNLOAD_SETTINGS,
+  DEFAULT_IP_CHANNEL_SETTINGS,
   DEFAULT_SIMULATED_PASTE_SETTINGS,
   DEFAULT_STARTUP_PRESET,
   DEFAULT_TRANSLATE_SETTINGS,
+  normalizeIpLookupChannel,
   parseAccessControlPreset,
+  parseCacheManagementSettings,
+  parseDownloadSettings,
+  parseIpChannelSettings,
   parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
   type AccessControlPresetSettings,
+  type CacheManagementSettings,
+  type DownloadSettings,
+  type IpChannelSettings,
+  type IpLookupChannel,
   type SimulatedPasteSettings,
   type StartupPresetSettings,
   type TranslateSettings,
@@ -135,9 +146,27 @@ import {
   checkProfileProxy,
   fetchUiPreferences,
   saveUiPreferences,
+  cleanCacheNow,
+  repairCacheData,
+  openCacheFolder,
+  pickCacheFolderFallback,
   openSyncPopupWindow,
   type SavedProxyView,
 } from "./api.ts";
+
+const IP_CHANNEL_OPTIONS: ReadonlyArray<{ value: IpLookupChannel; label: string }> = [
+  { value: "ip2location", label: "IP2Location" },
+  { value: "maxmind", label: "MaxMind" },
+  { value: "db-ip", label: "DB-IP" },
+  { value: "ip-api", label: "IP-API" },
+];
+
+function formatFreedBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
 
 /** Run async tasks with bounded concurrency (so "Open 50" isn't 50 at once). */
 async function runPool<T>(items: T[], n: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -212,6 +241,9 @@ const SETTINGS_SECTIONS = [
   { id: "settings-translate", label: "Webpage translation" },
   { id: "settings-access-control", label: "Media resource control" },
   { id: "settings-simulated-paste", label: "Simulated paste settings" },
+  { id: "settings-ip-channel", label: "IP lookup channel" },
+  { id: "settings-download-behavior", label: "Profile file save location" },
+  { id: "settings-cache-management", label: "Cache management" },
   { id: "settings-direct-bypass", label: "Direct bypass" },
   { id: "settings-workspace", label: "Workspace & Mode" },
   { id: "settings-updates", label: "Updates & Diagnostics" },
@@ -229,6 +261,9 @@ interface SettingsDraftState {
   translateSettings: TranslateSettings;
   accessControlPreset: AccessControlPresetSettings;
   simulatedPasteSettings: SimulatedPasteSettings;
+  ipChannelSettings: IpChannelSettings;
+  downloadSettings: DownloadSettings;
+  cacheSettings: CacheManagementSettings;
 }
 
 /** Mirrors MAX_CUSTOM_NO_LENGTH in parse.ts — the server rejects anything longer. */
@@ -1405,7 +1440,7 @@ function ProxyCheckFeedback({ hasProxy, state }: { hasProxy: boolean; state: Pro
       <>
         <div className="proxy-check-result working" role="status">
           <Icon name="check" className="sm" />
-          <span><strong>{t("Proxy is working.")}</strong>{exit && <> {exit}.</>}{result.rotating && <> Rotating exit IPs detected.</>}</span>
+          <span><strong>{t("Proxy is working.")}</strong>{exit && <> {exit}.</>}{result.rotating && <> Rotating exit IPs detected.</>}{result.fallbackUsed && result.channel && <> ({t("Fallback channel used: {channel}", { channel: IP_CHANNEL_OPTIONS.find((opt) => opt.value === result.channel)?.label ?? result.channel })})</>}</span>
         </div>
         <ProxyProviderOffer placement="profile-dialog" />
       </>
@@ -2492,6 +2527,9 @@ function App() {
         setAccessControlPreset({ ...prefs.accessControlPreset, localAccessEnabled: false, localAccessUrls: [] });
       }
       if (prefs.simulatedPasteSettings) setSimulatedPasteSettings(prefs.simulatedPasteSettings);
+      if (prefs.ipChannelSettings) setIpChannelSettings(parseIpChannelSettings(prefs.ipChannelSettings));
+      if (prefs.downloadSettings) setDownloadSettings(parseDownloadSettings(prefs.downloadSettings));
+      if (prefs.cacheSettings) setCacheSettings(parseCacheManagementSettings(prefs.cacheSettings));
     }).catch(() => {});
   }, []);
 
@@ -2825,6 +2863,10 @@ function App() {
   const [translateSettings, setTranslateSettings] = useState<TranslateSettings>(DEFAULT_TRANSLATE_SETTINGS);
   const [accessControlPreset, setAccessControlPreset] = useState<AccessControlPresetSettings>(DEFAULT_ACCESS_CONTROL_PRESET);
   const [simulatedPasteSettings, setSimulatedPasteSettings] = useState<SimulatedPasteSettings>(DEFAULT_SIMULATED_PASTE_SETTINGS);
+  const [ipChannelSettings, setIpChannelSettings] = useState<IpChannelSettings>(DEFAULT_IP_CHANNEL_SETTINGS);
+  const [downloadSettings, setDownloadSettings] = useState<DownloadSettings>(DEFAULT_DOWNLOAD_SETTINGS);
+  const [cacheSettings, setCacheSettings] = useState<CacheManagementSettings>(DEFAULT_CACHE_MANAGEMENT_SETTINGS);
+  const [cacheActionBusy, setCacheActionBusy] = useState<"clean" | "repair" | "pick" | "open" | null>(null);
 
   // Generic Settings Draft (Dirty State) & Anchor Navigation + ScrollSpy
   const committedSettings = useMemo<SettingsDraftState>(
@@ -2837,8 +2879,11 @@ function App() {
       translateSettings,
       accessControlPreset,
       simulatedPasteSettings,
+      ipChannelSettings,
+      downloadSettings,
+      cacheSettings,
     }),
-    [theme, language, appMode?.servicesHidden, profileLabelMode, startupPreset, translateSettings, accessControlPreset, simulatedPasteSettings],
+    [theme, language, appMode?.servicesHidden, profileLabelMode, startupPreset, translateSettings, accessControlPreset, simulatedPasteSettings, ipChannelSettings, downloadSettings, cacheSettings],
   );
   const [settingsDraft, setSettingsDraft] = useState<SettingsDraftState>(committedSettings);
   const prevCommittedRef = useRef<SettingsDraftState>(committedSettings);
@@ -2862,6 +2907,15 @@ function App() {
       simulatedPasteSettings: JSON.stringify(draft.simulatedPasteSettings) === JSON.stringify(prev.simulatedPasteSettings)
         ? committedSettings.simulatedPasteSettings
         : draft.simulatedPasteSettings,
+      ipChannelSettings: JSON.stringify(draft.ipChannelSettings) === JSON.stringify(prev.ipChannelSettings)
+        ? committedSettings.ipChannelSettings
+        : draft.ipChannelSettings,
+      downloadSettings: JSON.stringify(draft.downloadSettings) === JSON.stringify(prev.downloadSettings)
+        ? committedSettings.downloadSettings
+        : draft.downloadSettings,
+      cacheSettings: JSON.stringify(draft.cacheSettings) === JSON.stringify(prev.cacheSettings)
+        ? committedSettings.cacheSettings
+        : draft.cacheSettings,
     }));
   }, [committedSettings]);
 
@@ -2880,6 +2934,9 @@ function App() {
       translate: JSON.stringify(settingsDraft.translateSettings) !== JSON.stringify(committedSettings.translateSettings),
       accessControl: JSON.stringify(settingsDraft.accessControlPreset) !== JSON.stringify(committedSettings.accessControlPreset),
       simulatedPaste: JSON.stringify(settingsDraft.simulatedPasteSettings) !== JSON.stringify(committedSettings.simulatedPasteSettings),
+      ipChannel: JSON.stringify(settingsDraft.ipChannelSettings) !== JSON.stringify(committedSettings.ipChannelSettings),
+      downloadBehavior: JSON.stringify(settingsDraft.downloadSettings) !== JSON.stringify(committedSettings.downloadSettings),
+      cacheManagement: JSON.stringify(settingsDraft.cacheSettings) !== JSON.stringify(committedSettings.cacheSettings),
       directBypass: directBypassDirty,
     }),
     [settingsDraft, committedSettings, directBypassDirty],
@@ -2892,10 +2949,14 @@ function App() {
     settingsDirtyBySection.translate ||
     settingsDirtyBySection.accessControl ||
     settingsDirtyBySection.simulatedPaste ||
+    settingsDirtyBySection.ipChannel ||
+    settingsDirtyBySection.downloadBehavior ||
+    settingsDirtyBySection.cacheManagement ||
     settingsDirtyBySection.directBypass;
 
   const commitAllSettings = async (): Promise<boolean> => {
     setSavingSettings(true);
+    setActionErr(null);
     try {
       if (settingsDraft.theme !== committedSettings.theme) {
         chooseTheme(settingsDraft.theme);
@@ -2913,7 +2974,10 @@ function App() {
         settingsDirtyBySection.startup ||
         settingsDirtyBySection.translate ||
         settingsDirtyBySection.accessControl ||
-        settingsDirtyBySection.simulatedPaste
+        settingsDirtyBySection.simulatedPaste ||
+        settingsDirtyBySection.ipChannel ||
+        settingsDirtyBySection.downloadBehavior ||
+        settingsDirtyBySection.cacheManagement
       ) {
         const nextStartup = parseStartupPreset(settingsDraft.startupPreset);
         const nextTranslate = parseTranslateSettings(settingsDraft.translateSettings);
@@ -2923,25 +2987,37 @@ function App() {
           localAccessUrls: [],
         };
         const nextSimulatedPaste = parseSimulatedPasteSettings(settingsDraft.simulatedPasteSettings);
+        const nextIpChannel = parseIpChannelSettings(settingsDraft.ipChannelSettings);
+        const nextDownload = parseDownloadSettings(settingsDraft.downloadSettings);
+        const nextCache = parseCacheManagementSettings(settingsDraft.cacheSettings, cacheSettings.cacheDir);
         const savedOk = await saveUiPreferences({
           startupPreset: nextStartup,
           translateSettings: nextTranslate,
           accessControlPreset: nextAccessControl,
           simulatedPasteSettings: nextSimulatedPaste,
+          ipChannelSettings: nextIpChannel,
+          downloadSettings: nextDownload,
+          cacheSettings: nextCache,
         });
         if (!savedOk) throw new Error(t("Failed to save settings"));
         setStartupPreset(nextStartup);
         setTranslateSettings(nextTranslate);
         setAccessControlPreset(nextAccessControl);
         setSimulatedPasteSettings(nextSimulatedPaste);
+        setIpChannelSettings(nextIpChannel);
+        setDownloadSettings(nextDownload);
+        setCacheSettings(nextCache);
         setSettingsDraft((draft) => ({
           ...draft,
           startupPreset: nextStartup,
           translateSettings: nextTranslate,
           accessControlPreset: nextAccessControl,
           simulatedPasteSettings: nextSimulatedPaste,
+          ipChannelSettings: nextIpChannel,
+          downloadSettings: nextDownload,
+          cacheSettings: nextCache,
         }));
-        if (settingsDirtyBySection.accessControl) void load();
+        if (settingsDirtyBySection.accessControl || settingsDirtyBySection.cacheManagement) void load();
       }
       await directBypassDraftRef.current?.save();
       flash(t("Settings saved"));
@@ -2951,6 +3027,97 @@ function App() {
       return false;
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleCleanCacheNow = async () => {
+    if (cacheActionBusy) return;
+    setCacheActionBusy("clean");
+    setActionErr(null);
+    try {
+      const res = await cleanCacheNow();
+      if (!res.ok) throw new Error(res.error || t("Failed to save settings"));
+      const freed = res.freedBytes ?? 0;
+      if (freed > 0) {
+        flash(t("Cache cleaned: {profiles} profile(s), freed {size}.", {
+          profiles: String(res.cleanedProfiles ?? 0),
+          size: formatFreedBytes(freed),
+        }));
+      } else {
+        flash(t("Cache cleaned ({profiles} closed profile(s) inspected; {skipped} running profile(s) skipped).", {
+          profiles: String(res.cleanedProfiles ?? 0),
+          skipped: String(res.skippedRunning ?? 0),
+        }));
+      }
+    } catch (error) {
+      setActionErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCacheActionBusy(null);
+    }
+  };
+
+  const handleRepairCacheData = async () => {
+    if (cacheActionBusy) return;
+    setCacheActionBusy("repair");
+    setActionErr(null);
+    try {
+      const res = await repairCacheData();
+      if (!res.ok) throw new Error(res.error || t("Conversion failed"));
+      flash(t("Data repair complete: inspected {inspected} directory(s), repaired {repaired}.", {
+        inspected: String(res.inspected ?? 0),
+        repaired: String(res.repaired ?? 0),
+      }));
+      void load();
+    } catch (error) {
+      setActionErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCacheActionBusy(null);
+    }
+  };
+
+  const handlePickCacheDir = async () => {
+    if (cacheActionBusy) return;
+    setCacheActionBusy("pick");
+    setActionErr(null);
+    const initialDir = settingsDraft.cacheSettings.cacheDir || cacheSettings.cacheDir || undefined;
+    try {
+      const invoke = desktopInvoke();
+      let picked: string | null = null;
+      if (invoke) {
+        const result = await invoke("pick_folder", { initialDir });
+        picked = typeof result === "string" && result.trim() ? result.trim() : null;
+      } else {
+        const res = await pickCacheFolderFallback(initialDir);
+        if (!res.ok && res.error) throw new Error(res.error);
+        if (!res.cancelled && res.dir?.trim()) picked = res.dir.trim();
+      }
+      if (picked) {
+        updateSettingsDraft({
+          cacheSettings: {
+            ...settingsDraft.cacheSettings,
+            cacheDir: picked,
+          },
+        });
+      }
+    } catch (error) {
+      setActionErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCacheActionBusy(null);
+    }
+  };
+
+  const handleOpenCacheFolder = async () => {
+    if (cacheActionBusy) return;
+    setCacheActionBusy("open");
+    setActionErr(null);
+    try {
+      const res = await openCacheFolder(settingsDraft.cacheSettings.cacheDir || cacheSettings.cacheDir || undefined);
+      if (!res.ok) throw new Error(res.error || t("Proxy check is unavailable. Try again later."));
+      flash(t("Opened cache folder") + (res.dir ? `: ${res.dir}` : ""));
+    } catch (error) {
+      setActionErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCacheActionBusy(null);
     }
   };
 
@@ -3662,6 +3829,7 @@ function App() {
           locale: p.locale ?? "",
           cores: p.cores ?? "",
           fingerprintSeed: p.fingerprintSeed ?? "",
+          ipChannel: p.ipChannel ?? "",
         });
         setEditInitialProxy({ proxy: p.proxy, proxyType: p.proxyType || "http" });
         setEditInitialFingerprint({
@@ -3719,7 +3887,7 @@ function App() {
       return;
     }
     try {
-      const result = await checkProxy(proxy);
+      const result = await checkProxy(proxy, normalizeIpLookupChannel(editForm.ipChannel));
       if (generation === editProxyCheckGeneration.current) {
         setEditProxyCheck({ checking: false, result, error: null });
       }
@@ -3767,6 +3935,7 @@ function App() {
         username: editForm.username ?? "", password: editForm.password ?? "",
         email: editForm.email ?? "", emailPassword: editForm.emailPassword ?? "", twofa: editForm.twofa ?? "",
         tags: editForm.tags ?? "", notes: editForm.notes ?? "", ...fingerprintEdits,
+        ipChannel: editForm.ipChannel ?? "",
         ...(!isCloudMode ? { customNo: editForm.customNo ?? "" } : {}),
         ...(!sameExtensionSelection(editExts, editInitialExts) ? { extensions: editExts } : {}),
       }, isCloudMode && !editLive ? editExpectedVersion ?? undefined : undefined);
@@ -5946,6 +6115,9 @@ function App() {
                   (sec.id === "settings-translate" && settingsDirtyBySection.translate) ||
                   (sec.id === "settings-access-control" && settingsDirtyBySection.accessControl) ||
                   (sec.id === "settings-simulated-paste" && settingsDirtyBySection.simulatedPaste) ||
+                  (sec.id === "settings-ip-channel" && settingsDirtyBySection.ipChannel) ||
+                  (sec.id === "settings-download-behavior" && settingsDirtyBySection.downloadBehavior) ||
+                  (sec.id === "settings-cache-management" && settingsDirtyBySection.cacheManagement) ||
                   (sec.id === "settings-direct-bypass" && settingsDirtyBySection.directBypass);
                 const navLabel = sec.id === "settings-workspace" && isCloudMode
                   ? t("Team")
@@ -6568,6 +6740,182 @@ function App() {
                     <div>
                       <div className="settings-paste-guide-title">{t("[Usage]")}</div>
                       <div>{t("In any webpage input box, right-click \"Simulated paste\" or press Ctrl+Shift+Y to type clipboard text character by character with a random delay selected from your configured range.")}</div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section
+                id="settings-ip-channel"
+                data-settings-section="settings-ip-channel"
+                ref={(el) => { settingsSectionRefs.current["settings-ip-channel"] = el; }}
+                className="settings-section"
+              >
+                <h2 className="sect-title">{t("IP lookup channel")}</h2>
+                <div className="settings-two-line-sub">
+                  <div>{t("1. Set the default IP lookup channel. You can still override it per profile in proxy settings.")}</div>
+                  <div>{t("2. Different IP lookup channels may return slightly different results. If the proxy check result does not match actual info, switch channels for better accuracy.")}</div>
+                </div>
+                <div className="settings-grouped-card">
+                  <div className="settings-group-block">
+                    <div className="be-radio-stack settings-ip-radio-stack" role="radiogroup" aria-label={t("IP lookup channel")}>
+                      {IP_CHANNEL_OPTIONS.map((opt) => (
+                        <label className="be-radio-row" key={opt.value}>
+                          <input
+                            type="radio"
+                            name="settings-ip-lookup-channel"
+                            checked={settingsDraft.ipChannelSettings.channel === opt.value}
+                            onChange={() => updateSettingsDraft({
+                              ipChannelSettings: { channel: opt.value },
+                            })}
+                          />
+                          <span>{opt.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section
+                id="settings-download-behavior"
+                data-settings-section="settings-download-behavior"
+                ref={(el) => { settingsSectionRefs.current["settings-download-behavior"] = el; }}
+                className="settings-section"
+              >
+                <h2 className="sect-title">{t("Profile file save location")}</h2>
+                <div className="settings-grouped-card">
+                  <div className="settings-group-block">
+                    <div className="settings-toggle-row">
+                      <div className="settings-toggle-copy">
+                        <span className="settings-toggle-title">{t("Ask where to save each file before downloading")}</span>
+                      </div>
+                      <label className="settings-switch-control">
+                        <input
+                          type="checkbox"
+                          className="be-switch-input"
+                          checked={settingsDraft.downloadSettings.askBeforeDownload}
+                          onChange={(e) => updateSettingsDraft({
+                            downloadSettings: { askBeforeDownload: e.target.checked },
+                          })}
+                        />
+                        <span className="be-switch-track" aria-hidden="true" />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section
+                id="settings-cache-management"
+                data-settings-section="settings-cache-management"
+                ref={(el) => { settingsSectionRefs.current["settings-cache-management"] = el; }}
+                className="settings-section"
+              >
+                <h2 className="sect-title">{t("Cache management")}</h2>
+                <div className="settings-grouped-card">
+                  <div className="settings-group-block">
+                    <div className="settings-cache-action-row">
+                      <div className="settings-cache-action-copy">
+                        {t("Regularly performing")}
+                        <span className="settings-inline-highlight">{t("file cleanup")}</span>
+                        {t("can effectively save hard disk space")}
+                      </div>
+                      <button
+                        type="button"
+                        className="settings-secondary-action-btn"
+                        disabled={cacheActionBusy !== null}
+                        aria-busy={cacheActionBusy === "clean"}
+                        onClick={() => void handleCleanCacheNow()}
+                      >
+                        {cacheActionBusy === "clean" ? t("Cleaning…") : t("Clean now")}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="settings-group-block">
+                    <div className="settings-cache-block">
+                      <div className="settings-cache-label">{t("Default temporary cache files are saved in this folder:")}</div>
+                      <div className="settings-cache-path-row">
+                        <div className="settings-cache-input-wrap">
+                          <input
+                            type="text"
+                            readOnly
+                            className="be-input settings-cache-path-input"
+                            value={settingsDraft.cacheSettings.cacheDir}
+                            title={settingsDraft.cacheSettings.cacheDir}
+                            aria-label={t("Default temporary cache files are saved in this folder:")}
+                          />
+                          <button
+                            type="button"
+                            className="settings-cache-change-btn"
+                            disabled={cacheActionBusy !== null}
+                            onClick={() => void handlePickCacheDir()}
+                          >
+                            {cacheActionBusy === "pick" ? t("Selecting…") : t("Change")}
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          className="settings-folder-icon-btn"
+                          disabled={cacheActionBusy !== null}
+                          aria-label={t("Open cache folder")}
+                          title={t("Open cache folder")}
+                          onClick={() => void handleOpenCacheFolder()}
+                        >
+                          <Icon name="folder" className="sm" />
+                        </button>
+                      </div>
+                      <div className="settings-cache-auto-row">
+                        <label className="settings-cache-auto-check">
+                          <input
+                            type="checkbox"
+                            checked={settingsDraft.cacheSettings.autoCleanEnabled}
+                            onChange={(e) => updateSettingsDraft({
+                              cacheSettings: {
+                                ...settingsDraft.cacheSettings,
+                                autoCleanEnabled: e.target.checked,
+                              },
+                            })}
+                          />
+                          <span>{t("Auto-clean cache data older than")}</span>
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={3650}
+                          disabled={!settingsDraft.cacheSettings.autoCleanEnabled}
+                          className="be-input settings-cache-days-input"
+                          value={settingsDraft.cacheSettings.autoCleanDays}
+                          onChange={(e) => {
+                            const val = Math.max(1, Math.min(3650, Math.round(Number(e.target.value) || 30)));
+                            updateSettingsDraft({
+                              cacheSettings: {
+                                ...settingsDraft.cacheSettings,
+                                autoCleanDays: val,
+                              },
+                            });
+                          }}
+                        />
+                        <span className="settings-cache-auto-unit">{t("days")}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="settings-group-block">
+                    <div className="settings-cache-action-row">
+                      <div className="settings-cache-action-copy">
+                        {t("If you manually migrated old data into the current client cache directory, run [Data repair] first to ensure new environments work properly.")}
+                      </div>
+                      <button
+                        type="button"
+                        className="settings-secondary-action-btn"
+                        disabled={cacheActionBusy !== null}
+                        aria-busy={cacheActionBusy === "repair"}
+                        onClick={() => void handleRepairCacheData()}
+                      >
+                        {cacheActionBusy === "repair" ? t("Repairing…") : t("Data repair")}
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -7328,6 +7676,21 @@ function App() {
                       <span>Proxy</span>
                       <input value={editForm.proxy ?? ""} placeholder="host:port:username:password" onChange={(e) => setEF("proxy", e.target.value)} />
                       <small>{t("Leave blank to launch on a direct connection.")}</small>
+                    </label>
+                  </div>
+                  <div className="fld-row">
+                    <label className="fld grow">
+                      <span>{t("IP lookup channel override")}</span>
+                      <select value={editForm.ipChannel ?? ""} onChange={(e) => setEF("ipChannel", e.target.value)}>
+                        <option value="">
+                          {t("Follow global setting ({channel})", {
+                            channel: IP_CHANNEL_OPTIONS.find((opt) => opt.value === ipChannelSettings.channel)?.label ?? "IP2Location",
+                          })}
+                        </option>
+                        {IP_CHANNEL_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
                     </label>
                   </div>
                   <div className="proxy-check-actions">

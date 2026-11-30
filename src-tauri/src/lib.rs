@@ -313,6 +313,26 @@ fn raise_window(pid: u32) {
     let _ = pid;
 }
 
+#[tauri::command]
+async fn pick_folder(app: tauri::AppHandle, initial_dir: Option<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app.dialog().file();
+        if let Some(dir) = initial_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let path = PathBuf::from(dir);
+            if path.is_dir() {
+                builder = builder.set_directory(path);
+            }
+        }
+        builder
+            .blocking_pick_folder()
+            .and_then(|fp| fp.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -608,6 +628,7 @@ pub fn run() {
             credential_set,
             credential_delete,
             raise_window,
+            pick_folder,
             runtime_descriptor::agent_runtime_ready,
             runtime_descriptor::script_capability,
             shutdown::restart_after_mode_change,

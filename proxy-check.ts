@@ -1,6 +1,7 @@
 /** Pre-save proxy connectivity checks through the same relay used by launched browsers. */
 
-import { fetchDirectEgress, type EgressInfo, type EgressLookupOptions } from "./egress.ts";
+import { fetchDirectEgress, resolveEgressEndpointsForChannel, type EgressInfo, type EgressLookupOptions } from "./egress.ts";
+import type { IpLookupChannel } from "./settings-presets.ts";
 import { normalizeProxySpec, type ProxyInput } from "./proxy.ts";
 import { startProxyRelay, type ProxyRelay, type RelayOptions, type UpstreamProxy } from "./proxy-relay.ts";
 import type { ProxySpec } from "./types.ts";
@@ -38,6 +39,8 @@ export interface ProxyCheckResult {
   region?: string;
   city?: string;
   rotating?: boolean;
+  channel?: IpLookupChannel;
+  fallbackUsed?: boolean;
 }
 
 type RelayFactory = (upstream: UpstreamProxy, options?: RelayOptions) => Promise<ProxyRelay>;
@@ -174,7 +177,18 @@ export async function checkProxy(
 
   const fetchFn = options.fetchFn ?? fetch;
   const relayFactory = options.relayFactory ?? startProxyRelay;
-  const lookupOptions = { endpoints: options.endpoints, timeoutMs: options.timeoutMs };
+  const channel = options.channel;
+  const endpoints = options.endpoints ?? (channel ? resolveEgressEndpointsForChannel(channel) : undefined);
+  let fallbackUsed = false;
+  const lookupOptions: EgressLookupOptions = {
+    ...(endpoints ? { endpoints } : {}),
+    timeoutMs: options.timeoutMs,
+    ...(channel ? {
+      onEndpointUsed: (_endpoint, fallback) => {
+        if (fallback) fallbackUsed = true;
+      },
+    } : {}),
+  };
   const [direct, attempts] = await Promise.all([
     options.direct === undefined ? fetchDirectEgress(lookupOptions, fetchFn) : options.direct,
     Promise.all(Array.from(
@@ -182,5 +196,6 @@ export async function checkProxy(
       () => proxyAttempt(proxy, { ...lookupOptions, fetchFn, relayFactory }),
     )),
   ]);
-  return classifyProxyAttempts(attempts, direct);
+  const result = classifyProxyAttempts(attempts, direct);
+  return channel ? { ...result, channel, ...(fallbackUsed ? { fallbackUsed: true } : {}) } : result;
 }

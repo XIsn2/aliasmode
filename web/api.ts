@@ -26,10 +26,17 @@ import {
 } from "../cloud-diagnostics.ts";
 import {
   parseAccessControlPreset,
+  parseCacheManagementSettings,
+  parseDownloadSettings,
+  parseIpChannelSettings,
   parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
   type AccessControlPresetSettings,
+  type CacheManagementSettings,
+  type DownloadSettings,
+  type IpChannelSettings,
+  type IpLookupChannel,
   type SimulatedPasteSettings,
   type StartupPresetSettings,
   type TranslateSettings,
@@ -818,6 +825,8 @@ export interface ProxyCheckResult {
   region?: string;
   city?: string;
   rotating?: boolean;
+  channel?: IpLookupChannel;
+  fallbackUsed?: boolean;
 }
 
 const PROXY_CHECK_STATUSES = new Set<ProxyCheckStatus>(["working", "unstable", "failed", "unavailable"]);
@@ -856,6 +865,8 @@ function proxyCheckResult(body: any): ProxyCheckResult {
     ...(body.region ? { region: body.region } : {}),
     ...(body.city ? { city: body.city } : {}),
     ...(body.rotating !== undefined ? { rotating: body.rotating } : {}),
+    ...(body.channel ? { channel: body.channel } : {}),
+    ...(body.fallbackUsed ? { fallbackUsed: true } : {}),
   };
 }
 
@@ -866,12 +877,12 @@ export class ProxyCheckError extends Error {
   }
 }
 
-export async function checkProxy(proxy: ProxyCheckInput): Promise<ProxyCheckResult> {
+export async function checkProxy(proxy: ProxyCheckInput, ipChannel?: IpLookupChannel | ""): Promise<ProxyCheckResult> {
   const path = "/ui/api/proxy/check";
   const response = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ proxy }),
+    body: JSON.stringify({ proxy, ...(ipChannel ? { ipChannel } : {}) }),
   });
   const body = await apiJson(response, path);
   if (!response.ok || body.ok !== true) {
@@ -984,6 +995,7 @@ export interface EditProfile {
   timezoneManual?: boolean;
   /** Processor count the profile reports, or "" when the engine chooses. */
   cores?: string;
+  ipChannel?: IpLookupChannel | "";
   fingerprintSeed?: string;
 
   cookieCount: number;
@@ -1452,13 +1464,14 @@ export async function batchModifyProfileProxies(
 export async function checkProfileProxy(
   id: string,
   signal?: AbortSignal,
+  ipChannel?: IpLookupChannel | "",
 ): Promise<{ ok: boolean; missing?: boolean; result?: UiProfileProxyCheck; error?: string }> {
   const path = `/ui/api/profiles/${encodeURIComponent(id)}/check-proxy`;
   return apiJson(
     await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: "{}",
+      body: JSON.stringify(ipChannel ? { ipChannel } : {}),
       signal,
     }),
     path,
@@ -1475,6 +1488,9 @@ export async function fetchUiPreferences(): Promise<{
   translateSettings?: TranslateSettings;
   accessControlPreset?: AccessControlPresetSettings;
   simulatedPasteSettings?: SimulatedPasteSettings;
+  ipChannelSettings?: IpChannelSettings;
+  downloadSettings?: DownloadSettings;
+  cacheSettings?: CacheManagementSettings;
 }> {
   const path = "/ui/api/ui-preferences";
   const body = await apiJson(await fetch(path, { cache: "no-store" }), path);
@@ -1489,6 +1505,9 @@ export async function fetchUiPreferences(): Promise<{
     ...(body.translateSettings ? { translateSettings: parseTranslateSettings(body.translateSettings) } : {}),
     ...(body.accessControlPreset ? { accessControlPreset: parseAccessControlPreset(body.accessControlPreset) } : {}),
     ...(body.simulatedPasteSettings ? { simulatedPasteSettings: parseSimulatedPasteSettings(body.simulatedPasteSettings) } : {}),
+    ...(body.ipChannelSettings ? { ipChannelSettings: parseIpChannelSettings(body.ipChannelSettings) } : {}),
+    ...(body.downloadSettings ? { downloadSettings: parseDownloadSettings(body.downloadSettings) } : {}),
+    ...(body.cacheSettings ? { cacheSettings: parseCacheManagementSettings(body.cacheSettings) } : {}),
   };
 }
 
@@ -1502,6 +1521,9 @@ export async function saveUiPreferences(prefs: {
   translateSettings?: TranslateSettings;
   accessControlPreset?: AccessControlPresetSettings;
   simulatedPasteSettings?: SimulatedPasteSettings;
+  ipChannelSettings?: IpChannelSettings;
+  downloadSettings?: DownloadSettings;
+  cacheSettings?: CacheManagementSettings;
 }): Promise<boolean> {
   try {
     const res = await fetch("/ui/api/ui-preferences", {
@@ -1513,6 +1535,66 @@ export async function saveUiPreferences(prefs: {
   } catch {
     return false;
   }
+}
+
+export async function cleanCacheNow(): Promise<{
+  ok: boolean;
+  cleanedProfiles?: number;
+  skippedRunning?: number;
+  freedBytes?: number;
+  error?: string;
+}> {
+  const path = "/ui/api/cache/clean-now";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    }),
+    path,
+  );
+}
+
+export async function repairCacheData(): Promise<{
+  ok: boolean;
+  inspected?: number;
+  repaired?: number;
+  skippedRunning?: number;
+  error?: string;
+}> {
+  const path = "/ui/api/cache/repair-data";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    }),
+    path,
+  );
+}
+
+export async function openCacheFolder(dir?: string): Promise<{ ok: boolean; dir?: string; error?: string }> {
+  const path = "/ui/api/cache/open-folder";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(dir ? { dir } : {}),
+    }),
+    path,
+  );
+}
+
+export async function pickCacheFolderFallback(initialDir?: string): Promise<{ ok: boolean; dir?: string; cancelled?: boolean; error?: string }> {
+  const path = "/ui/api/cache/pick-folder";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(initialDir ? { initialDir } : {}),
+    }),
+    path,
+  );
 }
 
 export interface DirectBypassStatus {

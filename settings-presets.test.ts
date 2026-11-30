@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { ProfileStore } from "./store.ts";
 import {
   DEFAULT_ACCESS_CONTROL_PRESET,
+  DEFAULT_CACHE_MANAGEMENT_SETTINGS,
+  DEFAULT_DOWNLOAD_SETTINGS,
+  DEFAULT_IP_CHANNEL_SETTINGS,
   DEFAULT_SIMULATED_PASTE_SETTINGS,
   DEFAULT_STARTUP_PRESET,
   DEFAULT_TRANSLATE_SETTINGS,
@@ -12,13 +15,16 @@ import {
   normalizeLocalAccessEntries,
   normalizeStartupUrl,
   parseAccessControlPreset,
+  parseCacheManagementSettings,
+  parseDownloadSettings,
+  parseIpChannelSettings,
   parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
 } from "./settings-presets.ts";
 import { handleUiRequest } from "./ui.ts";
 import { Launcher } from "./launcher.ts";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncAccessControlExtension } from "./access-control-extension.ts";
 import {
   connectImageFetchMonitor,
@@ -296,5 +302,99 @@ test("media-fetch-guard intercepts oversized images over CDP Fetch including chu
     monitor.stop();
   } finally {
     server.stop(true);
+  }
+});
+
+test("IP channel, download prompt, and cache management presets & APIs persist and execute cleanly", async () => {
+  expect(parseIpChannelSettings(null)).toEqual(DEFAULT_IP_CHANNEL_SETTINGS);
+  expect(parseIpChannelSettings({ channel: "maxmind" })).toEqual({ channel: "maxmind" });
+  expect(parseIpChannelSettings({ channel: "invalid" })).toEqual({ channel: "ip2location" });
+
+  expect(parseDownloadSettings(null)).toEqual(DEFAULT_DOWNLOAD_SETTINGS);
+  expect(parseDownloadSettings({ askBeforeDownload: true })).toEqual({ askBeforeDownload: true });
+
+  expect(parseCacheManagementSettings(null, "D:\\MlioNix\\profiles")).toEqual({
+    ...DEFAULT_CACHE_MANAGEMENT_SETTINGS,
+    cacheDir: "D:\\MlioNix\\profiles",
+  });
+  expect(parseCacheManagementSettings({ cacheDir: "", autoCleanEnabled: true, autoCleanDays: 99999 }, "D:\\Default")).toEqual({
+    cacheDir: "D:\\Default",
+    autoCleanEnabled: true,
+    autoCleanDays: 30,
+  });
+
+  const store = new ProfileStore(":memory:");
+  const dataRoot = mkdtempSync(join(tmpdir(), "aliasmode-cache-api-"));
+  const launcher = new Launcher({ store, dataRoot, binaryPath: "/fake/cloak", unsafeDisableIdentityGates: true });
+  const call = (path: string, method = "GET", body?: unknown) =>
+    handleUiRequest(
+      new Request(`http://127.0.0.1:50400${path}`, {
+        method,
+        headers: {
+          Host: "127.0.0.1:50400",
+          ...(body !== undefined ? { "Content-Type": "application/json", Origin: "http://127.0.0.1:50400" } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      }),
+      launcher,
+      store,
+    );
+
+  try {
+    const initialPrefsRes = await call("/ui/api/ui-preferences", "GET");
+    const initialPrefs = await initialPrefsRes?.json() as any;
+    expect(initialPrefs.ipChannelSettings).toEqual({ channel: "ip2location" });
+    expect(initialPrefs.downloadSettings).toEqual({ askBeforeDownload: false });
+    expect(initialPrefs.cacheSettings.cacheDir).toBe(dataRoot);
+
+    const nextCacheDir = join(dataRoot, "custom-cache");
+    const saveRes = await call("/ui/api/ui-preferences", "POST", {
+      ipChannelSettings: { channel: "db-ip" },
+      downloadSettings: { askBeforeDownload: true },
+      cacheSettings: { cacheDir: nextCacheDir, autoCleanEnabled: true, autoCleanDays: 14 },
+    });
+    expect(saveRes?.status).toBe(200);
+    expect(launcher.getDataRoot()).toBe(nextCacheDir);
+
+    const savedPrefsRes = await call("/ui/api/ui-preferences", "GET");
+    const savedPrefs = await savedPrefsRes?.json() as any;
+    expect(savedPrefs.ipChannelSettings).toEqual({ channel: "db-ip" });
+    expect(savedPrefs.downloadSettings).toEqual({ askBeforeDownload: true });
+    expect(savedPrefs.cacheSettings).toEqual({
+      cacheDir: nextCacheDir,
+      autoCleanEnabled: true,
+      autoCleanDays: 14,
+    });
+
+    const createdRes = await call("/ui/api/profiles", "POST", { name: "proxy-override-test" });
+    const created = await createdRes?.json() as any;
+    const updRes = await call(`/ui/api/profiles/${created.id}/update`, "POST", {
+      set: { ipChannel: "ip-api" },
+    });
+    expect(updRes?.status).toBe(200);
+    const editRes = await call(`/ui/api/profiles/${created.id}`, "GET");
+    const editJson = await editRes?.json() as any;
+    expect(editJson.profile.ipChannel).toBe("ip-api");
+
+    const legacyDir = join(nextCacheDir, created.id);
+    mkdirSync(legacyDir, { recursive: true });
+
+    const repairRes = await call("/ui/api/cache/repair-data", "POST", {});
+    const repairJson = await repairRes?.json() as any;
+    expect(repairJson.ok).toBe(true);
+    expect(repairJson.repaired).toBeGreaterThanOrEqual(1);
+    expect(existsSync(join(legacyDir, "Default", "Preferences"))).toBe(true);
+
+    mkdirSync(join(legacyDir, "Default", "Cache"), { recursive: true });
+    writeFileSync(join(legacyDir, "Default", "Cache", "data_0"), "x".repeat(2048));
+
+    const cleanRes = await call("/ui/api/cache/clean-now", "POST", {});
+    const cleanJson = await cleanRes?.json() as any;
+    expect(cleanJson.ok).toBe(true);
+    expect(cleanJson.cleanedProfiles).toBeGreaterThanOrEqual(1);
+    expect(cleanJson.freedBytes).toBeGreaterThanOrEqual(2048);
+  } finally {
+    store.close();
+    rmSync(dataRoot, { recursive: true, force: true });
   }
 });

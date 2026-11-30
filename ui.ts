@@ -45,10 +45,15 @@ import { attachTimezones, lookupExitLocation, type FetchLike } from "./geoip.ts"
 import { localeForCountry, localeForTimezone, normalizeProfileLocale } from "./profile-locale.ts";
 import {
   accessControlFromPreset,
+  normalizeIpLookupChannel,
   parseAccessControlPreset,
+  parseCacheManagementSettings,
+  parseDownloadSettings,
+  parseIpChannelSettings,
   parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
+  type IpLookupChannel,
 } from "./settings-presets.ts";
 import { parseUpdateFile, rowsToUpdates, serializeCsv, serializeAdsTxt, serializeXlsxRows, parseStrictProxy, parseStrictResolution, parseStrictPlatformOs, parseStrictTimezone, parseStrictCustomNo, parseStrictCores, parseStrictSeed, decodeText, parseCookieText, cookiesForEngine } from "./parse.ts";
 import type { ProfileExport } from "./parse.ts";
@@ -248,14 +253,58 @@ function formatHttpsProxyUrl(spec: ProxySpec): string {
   return `https://${auth}${host}:${spec.port}`;
 }
 
-/** Check HTTP, SOCKS5, or HTTPS proxy specs with shared direct-IP caching for fast sequential checks. */
-async function checkAnyProxySpec(spec: ProxySpec): Promise<ProxyCheckResult> {
+function readProfileIpChannels(store: ProfileStore): Record<string, IpLookupChannel> {
+  const raw = store.getUiPreference("profileIpChannels");
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, IpLookupChannel> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const ch = normalizeIpLookupChannel(v);
+      if (ch) out[k] = ch;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function setProfileIpChannelOverride(store: ProfileStore, profileId: string, channelRaw: unknown): void {
+  const map = readProfileIpChannels(store);
+  const ch = normalizeIpLookupChannel(channelRaw);
+  if (ch) map[profileId] = ch;
+  else delete map[profileId];
+  store.setUiPreference("profileIpChannels", JSON.stringify(map));
+}
+
+function resolveEffectiveIpChannel(store: ProfileStore, profileId?: string, explicit?: unknown): IpLookupChannel {
+  const direct = normalizeIpLookupChannel(explicit);
+  if (direct) return direct;
+  if (profileId) {
+    const override = readProfileIpChannels(store)[profileId];
+    if (override) return override;
+  }
+  return parseIpChannelSettings(store.getUiPreference("ipChannelSettings")).channel;
+}
+
+/** Check HTTP, SOCKS5, or HTTPS proxy specs with shared direct-IP caching and IP channel selection. */
+async function checkAnyProxySpec(spec: ProxySpec, channel?: IpLookupChannel): Promise<ProxyCheckResult> {
   const direct = await getSharedDirectEgress();
   if (spec.type === "https") {
     const proxyUrl = formatHttpsProxyUrl(spec);
     let authFailed = false;
+    let fallbackUsed = false;
     const info = await fetchDirectEgress(
-      { timeoutMs: 8_000 },
+      {
+        timeoutMs: 8_000,
+        ...(channel ? {
+          channel,
+          onEndpointUsed: (_endpoint, fb) => {
+            if (fb) fallbackUsed = true;
+          },
+        } : {}),
+      },
       ((input: RequestInfo | URL, init?: RequestInit) =>
         fetch(input, { ...init, proxy: proxyUrl })) as typeof fetch,
       (failure) => {
@@ -268,10 +317,11 @@ async function checkAnyProxySpec(spec: ProxySpec): Promise<ProxyCheckResult> {
         attempts: 1,
         successes: 0,
         reason: authFailed ? "authentication_failed" : "connection_failed",
+        ...(channel ? { channel } : {}),
       };
     }
     if (direct && info.ip === direct.ip) {
-      return { status: "failed", attempts: 1, successes: 0, reason: "proxy_bypassed" };
+      return { status: "failed", attempts: 1, successes: 0, reason: "proxy_bypassed", ...(channel ? { channel } : {}) };
     }
     return {
       status: "working",
@@ -281,9 +331,10 @@ async function checkAnyProxySpec(spec: ProxySpec): Promise<ProxyCheckResult> {
       ...(info.country ? { country: info.country } : {}),
       ...(info.region ? { region: info.region } : {}),
       ...(info.city ? { city: info.city } : {}),
+      ...(channel ? { channel, ...(fallbackUsed ? { fallbackUsed: true } : {}) } : {}),
     };
   }
-  return runProxyCheck(spec, { direct, timeoutMs: 8_000 });
+  return runProxyCheck(spec, { direct, timeoutMs: 8_000, ...(channel ? { channel } : {}) });
 }
 
 /**
@@ -1120,6 +1171,75 @@ export async function handleUiRequest(
     return noStoreJson({ downloads: runtimeDownloads() });
   }
 
+  if (pathname === "/ui/api/cache/clean-now" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const result = await launcher.cleanAllClosedCaches();
+      return noStoreJson({ ok: true, ...result });
+    } catch (error) {
+      recordSystemError("ui.cacheCleanNow", error);
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
+  if (pathname === "/ui/api/cache/repair-data" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const result = await launcher.repairProfileDirectories();
+      return noStoreJson({ ok: true, ...result });
+    } catch (error) {
+      recordSystemError("ui.cacheRepairData", error);
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
+  if (pathname === "/ui/api/cache/open-folder" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json().catch(() => ({}))) as { dir?: unknown };
+      const requested = typeof body.dir === "string" && body.dir.trim() ? body.dir.trim() : launcher.getDataRoot();
+      mkdirSync(requested, { recursive: true });
+      const opener = process.platform === "win32" ? "explorer.exe" : process.platform === "darwin" ? "open" : "xdg-open";
+      const child = spawnChild(opener, [requested], { detached: true, stdio: "ignore", windowsHide: false });
+      child.unref();
+      return noStoreJson({ ok: true, dir: requested });
+    } catch (error) {
+      recordSystemError("ui.openCacheFolder", error);
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
+  if (pathname === "/ui/api/cache/pick-folder" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json().catch(() => ({}))) as { initialDir?: unknown };
+      const initialDir = typeof body.initialDir === "string" && body.initialDir.trim()
+        ? body.initialDir.trim()
+        : launcher.getDataRoot();
+      if (process.platform === "win32") {
+        const safeInit = initialDir.replace(/'/g, "''");
+        const script = [
+          "Add-Type -AssemblyName System.Windows.Forms",
+          "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog",
+          `$dlg.SelectedPath = '${safeInit}'`,
+          "$dlg.ShowNewFolderButton = $true",
+          "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath }",
+        ].join("; ");
+        const proc = Bun.spawn(["powershell.exe", "-NoProfile", "-STA", "-Command", script], { stdout: "pipe", stderr: "ignore" });
+        const out = (await new Response(proc.stdout).text()).trim();
+        await proc.exited;
+        return noStoreJson({ ok: true, ...(out ? { dir: out } : { cancelled: true }) });
+      }
+      return noStoreJson({ ok: false, error: "Native folder picker requires Windows desktop mode" }, 400);
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
   if (pathname === "/ui/api/proxy/check" && req.method === "POST") {
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) {
@@ -1127,8 +1247,9 @@ export async function handleUiRequest(
       return rejected;
     }
     let proxy: ProxySpec;
+    let explicitChannel: IpLookupChannel | undefined;
     try {
-      const body = await req.json() as { proxy?: unknown };
+      const body = await req.json() as { proxy?: unknown; ipChannel?: unknown };
       if (!body || typeof body !== "object" || !body.proxy || typeof body.proxy !== "object" || Array.isArray(body.proxy)) {
         throw new Error("invalid proxy input");
       }
@@ -1137,12 +1258,21 @@ export async function handleUiRequest(
         throw new Error("unsupported proxy input");
       }
       proxy = normalized;
+      explicitChannel = normalizeIpLookupChannel(body.ipChannel);
     } catch {
       return noStoreJson({ ok: false, error: "Invalid proxy settings" }, 400);
     }
     try {
-      const result = await (options.proxyCheck ?? runProxyCheck)(proxy);
-      return noStoreJson({ ok: true, ...proxyCheckView(result) });
+      const channel = resolveEffectiveIpChannel(store, undefined, explicitChannel);
+      const result = await (options.proxyCheck
+        ? options.proxyCheck(proxy)
+        : runProxyCheck(proxy, { channel }));
+      return noStoreJson({
+        ok: true,
+        ...proxyCheckView(result),
+        ...(result.channel ? { channel: result.channel } : { channel }),
+        ...(result.fallbackUsed ? { fallbackUsed: true } : {}),
+      });
     } catch {
       return noStoreJson({ ok: false, error: "Proxy check failed" }, 500);
     }
@@ -1711,6 +1841,9 @@ export async function handleUiRequest(
     const translateSettings = parseTranslateSettings(store.getUiPreference("translateSettings"));
     const accessControlPreset = parseAccessControlPreset(store.getUiPreference("accessControlPreset"));
     const simulatedPasteSettings = parseSimulatedPasteSettings(store.getUiPreference("simulatedPasteSettings"));
+    const ipChannelSettings = parseIpChannelSettings(store.getUiPreference("ipChannelSettings"));
+    const downloadSettings = parseDownloadSettings(store.getUiPreference("downloadSettings"));
+    const cacheSettings = parseCacheManagementSettings(store.getUiPreference("cacheSettings"), launcher.getDataRoot());
     let columnWidths: Record<string, number> | undefined;
     if (columnWidthsRaw) {
       try {
@@ -1742,6 +1875,9 @@ export async function handleUiRequest(
       translateSettings,
       accessControlPreset,
       simulatedPasteSettings,
+      ipChannelSettings,
+      downloadSettings,
+      cacheSettings,
     });
   }
 
@@ -1759,6 +1895,9 @@ export async function handleUiRequest(
         translateSettings?: unknown;
         accessControlPreset?: unknown;
         simulatedPasteSettings?: unknown;
+        ipChannelSettings?: unknown;
+        downloadSettings?: unknown;
+        cacheSettings?: unknown;
       };
       if (body.launchInterval !== undefined) {
         const val = Number(body.launchInterval);
@@ -1811,6 +1950,21 @@ export async function handleUiRequest(
       if (body.simulatedPasteSettings !== undefined && typeof body.simulatedPasteSettings === "object" && body.simulatedPasteSettings !== null) {
         store.setUiPreference("simulatedPasteSettings", JSON.stringify(parseSimulatedPasteSettings(body.simulatedPasteSettings)));
         hotSyncAc = true;
+      }
+      if (body.ipChannelSettings !== undefined && typeof body.ipChannelSettings === "object" && body.ipChannelSettings !== null) {
+        store.setUiPreference("ipChannelSettings", JSON.stringify(parseIpChannelSettings(body.ipChannelSettings)));
+      }
+      if (body.downloadSettings !== undefined && typeof body.downloadSettings === "object" && body.downloadSettings !== null) {
+        store.setUiPreference("downloadSettings", JSON.stringify(parseDownloadSettings(body.downloadSettings)));
+      }
+      if (body.cacheSettings !== undefined && typeof body.cacheSettings === "object" && body.cacheSettings !== null) {
+        const parsedCache = parseCacheManagementSettings(body.cacheSettings, launcher.getDefaultDataRoot());
+        const resolvedDir = launcher.setDataRoot(parsedCache.cacheDir);
+        const persistedCache = { ...parsedCache, cacheDir: resolvedDir };
+        store.setUiPreference("cacheSettings", JSON.stringify(persistedCache));
+        if (persistedCache.autoCleanEnabled) {
+          void launcher.cleanAllClosedCaches({ olderThanDays: persistedCache.autoCleanDays }).catch(() => {});
+        }
       }
       if (hotSyncAc) {
         await launcher.applyHotMediaControl(nextAcForHot);
@@ -1985,7 +2139,7 @@ export async function handleUiRequest(
       const body = (await req.json()) as { ids?: unknown };
       const requestedIds = Array.isArray(body.ids) ? new Set(body.ids.map(String)) : null;
       const targets = store.listSavedProxies().filter((p) => !requestedIds || requestedIds.has(p.id));
-      const checker = options.proxyCheck ?? ((spec: ProxySpec) => checkAnyProxySpec(spec));
+      const checker = options.proxyCheck ?? ((spec: ProxySpec) => checkAnyProxySpec(spec, resolveEffectiveIpChannel(store)));
       const results: Array<{ id: string; status: SavedProxyRecord["status"]; ip?: string; country?: string; region?: string; city?: string }> = [];
       let cursor = 0;
       const worker = async () => {
@@ -3425,7 +3579,9 @@ export async function handleUiRequest(
       return noStoreJson({ ok: true, missing: true });
     }
     try {
-      const checker = options.proxyCheck ?? ((spec: ProxySpec) => checkAnyProxySpec(spec));
+      const body = (await req.json().catch(() => ({}))) as { ipChannel?: unknown };
+      const channel = resolveEffectiveIpChannel(store, id, body.ipChannel);
+      const checker = options.proxyCheck ?? ((spec: ProxySpec) => checkAnyProxySpec(spec, channel));
       const res = await checker(p.proxy);
       const result: StoredProxyCheckStatus = {
         status: res.status,
@@ -3529,7 +3685,8 @@ export async function handleUiRequest(
       ? await remote.getProfile(id).catch(() => null)
       : store.getProfile(id);
     if (!p) return Response.json({ ok: false, error: "no such profile" }, { status: 404 });
-    return Response.json({ ok: true, profile: profileEditView(p) });
+    const ipChannel = readProfileIpChannels(store)[p.id] ?? "";
+    return Response.json({ ok: true, profile: { ...profileEditView(p), ipChannel } });
   }
 
   // Apply edits to one profile (Edit modal save).
@@ -3620,6 +3777,7 @@ export async function handleUiRequest(
       if (remote) await remote.saveProfile(p);
       else {
         store.upsertProfile(p);
+        if ("ipChannel" in set) setProfileIpChannelOverride(store, id, set.ipChannel);
         if ("timezone" in set) store.setTimezone(id, p.timezone);
         if ("cores" in set) store.setHardware(id, p.hardware);
       }

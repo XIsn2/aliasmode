@@ -55,6 +55,8 @@ import { DirectBypassManager } from "./direct-bypass.ts";
 import {
   matchesLocalAccessRule,
   parseAccessControlPreset,
+  parseCacheManagementSettings,
+  parseDownloadSettings,
   parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
@@ -964,6 +966,7 @@ export class Launcher {
     promise: Promise<{ key: string; path: string; sha256: string }>;
   };
   private dataRoot: string;
+  private readonly defaultDataRoot: string;
   private headless: boolean;
   private portRange: { start: number; end: number };
   private portProbeFn?: (port: number) => boolean;
@@ -1081,9 +1084,11 @@ export class Launcher {
     for (const launch of this.store.listLaunches()) {
       if (launch.engine === "firefox" && launch.firefoxOwner) firefoxEndpoint(launch.firefoxOwner);
     }
-    this.dataRoot = opts.dataRoot ?? DEFAULT_DATA_ROOT;
+    this.defaultDataRoot = resolve(opts.dataRoot ?? DEFAULT_DATA_ROOT);
+    const savedCache = parseCacheManagementSettings(this.store.getUiPreference("cacheSettings"), this.defaultDataRoot);
+    this.dataRoot = savedCache.cacheDir || this.defaultDataRoot;
     this.directBypass = new DirectBypassManager(this.store, this.dataRoot);
-    this.chromiumRuntimeRoot = opts.chromiumRuntimeRoot ?? join(dirname(resolve(this.dataRoot)), "runtimes");
+    this.chromiumRuntimeRoot = opts.chromiumRuntimeRoot ?? join(dirname(this.defaultDataRoot), "runtimes");
     this.ensureAliasmodeChromiumFn = opts.ensureAliasmodeChromium ?? ((root) => ensureAliasmodeChromium(root));
     this.ensureDownloadedCloakBrowserFn = opts.ensureDownloadedCloakBrowser
       ?? ((root) => ensureCloakBrowser(root, this.hostPlatform, this.hostArch));
@@ -1156,6 +1161,25 @@ export class Launcher {
     this.cdpReadyTimeoutMs = opts.cdpReadyTimeoutMs ?? DEFAULT_CDP_READY_TIMEOUT_MS;
     this.resetStorageOnUncleanExit = opts.resetStorageOnUncleanExit ?? false;
     this.log = opts.log ?? ((m) => console.log(`[aliasmode] ${m}`));
+    if (!this.unsafeDisableIdentityGates && savedCache.autoCleanEnabled) {
+      void this.cleanAllClosedCaches({ olderThanDays: savedCache.autoCleanDays }).catch(() => {});
+    }
+  }
+
+  getDataRoot(): string {
+    return resolve(this.dataRoot);
+  }
+
+  getDefaultDataRoot(): string {
+    return this.defaultDataRoot;
+  }
+
+  setDataRoot(nextDir: string): string {
+    const trimmed = nextDir.trim();
+    const target = trimmed ? resolve(trimmed) : this.defaultDataRoot;
+    mkdirSync(target, { recursive: true });
+    this.dataRoot = target;
+    return target;
   }
 
   /**
@@ -2332,11 +2356,13 @@ export class Launcher {
 
     const hasStartupPref = this.store.getUiPreference("startupPreset") !== null || profile.startupMode !== undefined;
     const hasTranslatePref = this.store.getUiPreference("translateSettings") !== null;
-    if (profile.proxy || hasStartupPref || hasTranslatePref) {
+    const hasDownloadPref = this.store.getUiPreference("downloadSettings") !== null;
+    if (profile.proxy || hasStartupPref || hasTranslatePref || hasDownloadPref) {
       await this.persistLaunchPreferences(profileId, {
         webRtcProxy: !!profile.proxy,
         ...(hasStartupPref ? { startupMode: effectiveStartupMode, startupUrls: configuredStartupUrls } : {}),
         ...(hasTranslatePref ? { translateEnabled: this.resolveTranslateSettings().googleTranslatePrompt } : {}),
+        ...(hasDownloadPref ? { downloadPromptForDownload: parseDownloadSettings(this.store.getUiPreference("downloadSettings")).askBeforeDownload } : {}),
       });
     }
 
@@ -2969,6 +2995,9 @@ export class Launcher {
             : {}),
           ...(this.store.getUiPreference("translateSettings") !== null
             ? { "browser.translations.enable": this.resolveTranslateSettings().googleTranslatePrompt }
+            : {}),
+          ...(this.store.getUiPreference("downloadSettings") !== null
+            ? { "browser.download.useDownloadDir": !parseDownloadSettings(this.store.getUiPreference("downloadSettings")).askBeforeDownload }
             : {}),
           ...(profile.accessControl?.muteAudio ? { "media.volume_scale": "0.0" } : {}),
           ...(profile.accessControl?.blockVideo ? { "media.autoplay.default": 5, "media.mp4.enabled": false, "media.webm.enabled": false } : {}),
@@ -4700,6 +4729,105 @@ export class Launcher {
     return [...urls, home];
   }
 
+  async cleanAllClosedCaches(opts?: { olderThanDays?: number }): Promise<{
+    cleanedProfiles: number;
+    skippedRunning: number;
+    freedBytes: number;
+  }> {
+    const cutoffMs = opts?.olderThanDays !== undefined && opts.olderThanDays > 0
+      ? Date.now() - opts.olderThanDays * 86_400_000
+      : undefined;
+    let cleanedProfiles = 0;
+    let skippedRunning = 0;
+    let freedBytes = 0;
+
+    for (const profile of this.store.listProfiles()) {
+      if (this.store.getLaunch(profile.id)) {
+        skippedRunning++;
+        continue;
+      }
+      const base = this.containedUserDataDir(profile.id, "cleanAllClosedCaches");
+      if (!base || !existsSync(base)) continue;
+      const dirs = profile.engine === "firefox" ? FIREFOX_CACHE_DIRS : CACHE_DIRS;
+      const toRemove: string[] = [];
+      let profileBytes = 0;
+      for (const rel of dirs) {
+        const target = join(base, rel);
+        if (!existsSync(target)) continue;
+        if (cutoffMs !== undefined) {
+          let newest = 0;
+          try {
+            newest = statSync(target).mtimeMs;
+            const entries = await readdir(target, { recursive: true, withFileTypes: true });
+            for (const entry of entries) {
+              if (!entry.isFile()) continue;
+              const st = await lstat(join(entry.parentPath, entry.name)).catch(() => null);
+              if (st && st.mtimeMs > newest) newest = st.mtimeMs;
+            }
+          } catch {}
+          if (newest > cutoffMs) continue;
+        }
+        profileBytes += await directoryBytes(target);
+        toRemove.push(rel);
+      }
+      if (toRemove.length > 0) {
+        const res = await this.clearCacheDirs(profile.id, toRemove, "cleanAllClosedCaches");
+        if (res.cleared) {
+          cleanedProfiles++;
+          freedBytes += profileBytes;
+        }
+      }
+    }
+    return { cleanedProfiles, skippedRunning, freedBytes };
+  }
+
+  async repairProfileDirectories(): Promise<{
+    inspected: number;
+    repaired: number;
+    skippedRunning: number;
+  }> {
+    let inspected = 0;
+    let repaired = 0;
+    let skippedRunning = 0;
+    const simulatedPaste = this.resolveSimulatedPasteSettings();
+    const hasDownloadPref = this.store.getUiPreference("downloadSettings") !== null;
+    const downloadPrompt = hasDownloadPref
+      ? parseDownloadSettings(this.store.getUiPreference("downloadSettings")).askBeforeDownload
+      : undefined;
+
+    for (const profile of this.store.listProfiles()) {
+      if (this.store.getLaunch(profile.id)) {
+        skippedRunning++;
+        continue;
+      }
+      const base = this.containedUserDataDir(profile.id, "repairProfileDirectories");
+      if (!base || !existsSync(base)) continue;
+      inspected++;
+      let touched = false;
+      try {
+        await this.repairCorruptPrefs(profile.id);
+        await this.clearStaleProfileState(profile.id, false);
+        touched = true;
+        if (profile.engine !== "firefox") {
+          syncAccessControlExtension(base, profile.accessControl, {
+            keepLoaded: !this.unsafeDisableIdentityGates,
+            simulatedPaste,
+          });
+          if (downloadPrompt !== undefined || profile.proxy) {
+            await this.persistLaunchPreferences(profile.id, {
+              webRtcProxy: !!profile.proxy,
+              ...(downloadPrompt !== undefined ? { downloadPromptForDownload: downloadPrompt } : {}),
+            });
+          }
+        }
+      } catch (error) {
+        this.log(`repair ${profile.id} warning: ${error instanceof Error ? error.message : error}`);
+      }
+      if (touched) repaired++;
+    }
+    return { inspected, repaired, skippedRunning };
+  }
+
   private async persistLaunchPreferences(
     profileId: string,
     opts: {
@@ -4707,6 +4835,7 @@ export class Launcher {
       startupMode?: "last" | "urls";
       startupUrls?: string[];
       translateEnabled?: boolean;
+      downloadPromptForDownload?: boolean;
     },
   ): Promise<void> {
     const base = this.containedUserDataDir(profileId, "persistLaunchPreferences");
@@ -4757,6 +4886,15 @@ export class Launcher {
       prefs.translate = {
         ...priorTranslate,
         enabled: opts.translateEnabled,
+      };
+    }
+    if (opts.downloadPromptForDownload !== undefined) {
+      const priorDownload = prefs.download && typeof prefs.download === "object" && !Array.isArray(prefs.download)
+        ? prefs.download
+        : {};
+      prefs.download = {
+        ...priorDownload,
+        prompt_for_download: opts.downloadPromptForDownload,
       };
     }
     try {

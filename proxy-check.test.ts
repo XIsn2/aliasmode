@@ -251,3 +251,38 @@ test("proxy check rejects blank and unsupported proxy input before network activ
     "use http or socks5",
   );
 });
+
+test("proxy check uses selected IP lookup channel and gracefully falls back when primary channel fails", async () => {
+  const seenUrls: string[] = [];
+  const result = await checkProxy({
+    type: "http",
+    host: "proxy.example",
+    port: "8080",
+    user: "",
+    pass: "",
+  }, {
+    channel: "ip-api",
+    relayFactory: async () => ({ port: 44123, close() {} }),
+    fetchFn: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      seenUrls.push(url);
+      if (url.includes("ip-api.com")) {
+        throw new Error("timeout");
+      }
+      if ((init as RequestInit & { proxy?: string } | undefined)?.proxy) {
+        return Response.json({ ip: "203.0.113.77", country_code: "US", city_name: "Seattle" });
+      }
+      return Response.json({ ip: "198.51.100.10" });
+    }) as typeof fetch,
+  });
+
+  expect(seenUrls.some((u) => u.includes("ip-api.com"))).toBe(true);
+  expect(result).toMatchObject({
+    status: "working",
+    ip: "203.0.113.77",
+    country: "US",
+    city: "Seattle",
+    fallbackUsed: true,
+  });
+  expect(result.channel).toBe("ip-api");
+});

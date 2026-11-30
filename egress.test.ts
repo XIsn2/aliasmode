@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { fetchDirectEgress, parseEgressResponse, resolveEgressEndpoints } from "./egress.ts";
+import {
+  fetchDirectEgress,
+  parseEgressResponse,
+  resolveEgressEndpoints,
+  resolveEgressEndpointsForChannel,
+} from "./egress.ts";
 
 test("parseEgressResponse accepts JSON and plain IPv4/IPv6 responses", () => {
   expect(parseEgressResponse('{"ip":"203.0.113.4","country":"US"}')).toEqual({ ip: "203.0.113.4", country: "US" });
@@ -52,4 +57,78 @@ test("direct egress reports request and service failures without exposing raw er
     "service_failed",
     "proxy_authentication_failed",
   ]);
+});
+
+test("parseEgressResponse handles IP2Location, DB-IP, and IP-API schemas and rejects failed IP-API status", () => {
+  expect(parseEgressResponse(JSON.stringify({
+    ip: "198.51.100.20",
+    country_code: "US",
+    region_name: "California",
+    city_name: "Los Angeles",
+    as: "AS15169 Google LLC",
+  }))).toEqual({
+    ip: "198.51.100.20",
+    country: "US",
+    region: "California",
+    city: "Los Angeles",
+    org: "AS15169 Google LLC",
+  });
+
+  expect(parseEgressResponse(JSON.stringify({
+    ipAddress: "203.0.113.45",
+    countryCode: "JP",
+    stateProv: "Tokyo",
+    city: "Minato",
+  }))).toEqual({
+    ip: "203.0.113.45",
+    country: "JP",
+    region: "Tokyo",
+    city: "Minato",
+  });
+
+  expect(parseEgressResponse(JSON.stringify({
+    status: "success",
+    query: "192.0.2.88",
+    countryCode: "DE",
+    regionName: "Hesse",
+    city: "Frankfurt",
+    isp: "Example ISP",
+  }))).toEqual({
+    ip: "192.0.2.88",
+    country: "DE",
+    region: "Hesse",
+    city: "Frankfurt",
+    org: "Example ISP",
+  });
+
+  expect(parseEgressResponse(JSON.stringify({
+    status: "fail",
+    query: "192.0.2.88",
+    message: "reserved range",
+  }))).toBeNull();
+});
+
+test("resolveEgressEndpointsForChannel prioritizes selected channel and tracks fallback usage", async () => {
+  const ipApiOrder = resolveEgressEndpointsForChannel("ip-api");
+  expect(ipApiOrder[0]).toContain("ip-api.com");
+  expect(ipApiOrder.length).toBeGreaterThan(2);
+
+  const dbIpOrder = resolveEgressEndpointsForChannel("db-ip");
+  expect(dbIpOrder[0]).toContain("db-ip.com");
+
+  let usedEndpoint = "";
+  const info = await fetchDirectEgress({
+    channel: "ip-api",
+    onEndpointUsed: (endpoint) => {
+      usedEndpoint = endpoint;
+    },
+  }, (async (endpoint: string) => {
+    if (endpoint.includes("ip-api.com")) {
+      return new Response("rate limit", { status: 429 });
+    }
+    return new Response(JSON.stringify({ ipAddress: "203.0.113.9", countryCode: "SG" }));
+  }) as typeof fetch);
+
+  expect(info).toEqual({ ip: "203.0.113.9", country: "SG" });
+  expect(usedEndpoint).not.toContain("ip-api.com");
 });

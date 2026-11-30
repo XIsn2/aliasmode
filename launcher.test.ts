@@ -6181,3 +6181,25 @@ test("applyHotMediaControl updates active browser extension config without trigg
   store.close();
 });
 
+test("downloadSettings askBeforeDownload writes download.prompt_for_download into Chromium Preferences on start", async () => {
+  const store = seeded();
+  const profile = store.getProfile("k1d0cd11")!;
+  const f = fleet();
+  const spawnedArgs: string[][] = [];
+  const launcher = newLauncher(store, f, spawnedArgs);
+
+  store.setUiPreference("downloadSettings", JSON.stringify({ askBeforeDownload: true }));
+  await launcher.start(profile.id);
+  const prefsPath = join(testDataRoot(store), profile.id, "Default", "Preferences");
+  const prefsEnabled = JSON.parse(readFileSync(prefsPath, "utf8"));
+  expect(prefsEnabled.download?.prompt_for_download).toBe(true);
+  await launcher.stop(profile.id);
+
+  store.setUiPreference("downloadSettings", JSON.stringify({ askBeforeDownload: false }));
+  await launcher.start(profile.id);
+  const prefsDisabled = JSON.parse(readFileSync(prefsPath, "utf8"));
+  expect(prefsDisabled.download?.prompt_for_download).toBe(false);
+  await launcher.stop(profile.id);
+  store.close();
+});
+
