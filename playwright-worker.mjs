@@ -1217,12 +1217,30 @@ export async function operatePersistentContext(browser, context, operation, payl
     return null;
   }
   if (operation === "profile-card") {
-    if (!payload.temporary && context.pages().some((page) => {
+    const existing = context.pages().find((page) => {
       try { return typeof page.url === "function" && page.url() === payload.url; } catch { return false; }
-    })) return { createdPageTargetIds: [] };
+    });
+    if (!payload.temporary && existing) {
+      if (payload.active === true && typeof existing.bringToFront === "function") {
+        await existing.bringToFront().catch(() => {});
+      }
+      return { createdPageTargetIds: [] };
+    }
+    const previousPage = [...context.pages()].reverse().find((page) => {
+      try {
+        const u = typeof page.url === "function" ? page.url() : "";
+        return u && u !== "about:blank";
+      } catch { return false; }
+    }) ?? context.pages()[0];
     const page = await context.newPage();
     try { await page.goto(payload.url, { waitUntil: "domcontentloaded", timeout: 15_000 }); } catch {}
-    if (payload.temporary) await page.close().catch(() => {});
+    if (payload.temporary) {
+      await page.close().catch(() => {});
+    } else if (payload.active === false && previousPage && previousPage !== page) {
+      await previousPage.bringToFront?.().catch(() => {});
+    } else if (payload.active === true) {
+      await page.bringToFront?.().catch(() => {});
+    }
     return { createdPageTargetIds: [] };
   }
   if (operation === "label-window") {
@@ -1414,9 +1432,15 @@ async function operate(chromium, operation, payload) {
       return null;
     }
     if (operation === "profile-card") {
-      if (!payload.temporary && context.pages().some((page) => {
+      const existing = context.pages().find((page) => {
         try { return typeof page.url === "function" && page.url() === payload.url; } catch { return false; }
-      })) return { createdPageTargetIds: [] };
+      });
+      if (!payload.temporary && existing) {
+        if (payload.active === true && typeof existing.bringToFront === "function") {
+          await existing.bringToFront().catch(() => {});
+        }
+        return { createdPageTargetIds: [] };
+      }
       if (typeof browser.newBrowserCDPSession !== "function") throw new Error("browser target observation is unavailable");
       const targetCdp = await browser.newBrowserCDPSession();
       const existingPageTargetIds = new Set();
@@ -1444,6 +1468,12 @@ async function operate(chromium, operation, payload) {
         await targetCdp.send("Target.setDiscoverTargets", { discover: true });
 
         const automation = context.pages()[0];
+        const previousPage = [...context.pages()].reverse().find((page) => {
+          try {
+            const u = typeof page.url === "function" ? page.url() : "";
+            return u && u !== "about:blank";
+          } catch { return false; }
+        }) ?? automation;
         if (payload.temporary) {
           temporaryPage = await context.newPage();
           await temporaryPage.goto(payload.url, { waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
@@ -1462,11 +1492,15 @@ async function operate(chromium, operation, payload) {
               await cdp.detach().catch(() => {});
             }
           }
-          // The card opens as a background tab, so the user's tab stays in front without being
-          // activated again, which would focus it.
+          // Open detection card, then focus either it or the user's restored/target page.
           if (canCreate) {
             const page = await context.newPage();
             await page.goto(payload.url, { waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+            if (payload.active === false && previousPage && previousPage !== page) {
+              await previousPage.bringToFront?.().catch(() => {});
+            } else if (payload.active === true) {
+              await page.bringToFront?.().catch(() => {});
+            }
           }
         }
         await targetCdp.send("Target.getTargets");

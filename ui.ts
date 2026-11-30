@@ -43,6 +43,12 @@ import { buildNewProfile, defaultProfileEngine, defaultScreen, expandBatchProfil
 import { createFirefoxProfileConfig, firefoxGraphicsRenderer, normalizeChromiumRuntime } from "./firefox-config.ts";
 import { attachTimezones, lookupExitLocation, type FetchLike } from "./geoip.ts";
 import { localeForCountry, localeForTimezone, normalizeProfileLocale } from "./profile-locale.ts";
+import {
+  accessControlFromPreset,
+  parseAccessControlPreset,
+  parseStartupPreset,
+  parseTranslateSettings,
+} from "./settings-presets.ts";
 import { parseUpdateFile, rowsToUpdates, serializeCsv, serializeAdsTxt, serializeXlsxRows, parseStrictProxy, parseStrictResolution, parseStrictPlatformOs, parseStrictTimezone, parseStrictCustomNo, parseStrictCores, parseStrictSeed, decodeText, parseCookieText, cookiesForEngine } from "./parse.ts";
 import type { ProfileExport } from "./parse.ts";
 import { writeXlsx, readXlsx } from "./xlsx.ts";
@@ -1700,6 +1706,9 @@ export async function handleUiRequest(
     const hiddenColumnsRaw = store.getUiPreference("hiddenColumns");
     const profileLabelModeRaw = store.getUiPreference("profileLabelMode");
     const themeRaw = store.getUiPreference("theme");
+    const startupPreset = parseStartupPreset(store.getUiPreference("startupPreset"));
+    const translateSettings = parseTranslateSettings(store.getUiPreference("translateSettings"));
+    const accessControlPreset = parseAccessControlPreset(store.getUiPreference("accessControlPreset"));
     let columnWidths: Record<string, number> | undefined;
     if (columnWidthsRaw) {
       try {
@@ -1727,6 +1736,9 @@ export async function handleUiRequest(
       ...(hiddenColumns !== undefined ? { hiddenColumns } : {}),
       profileLabelMode,
       ...(themeRaw && themeRaw.length <= 32 ? { theme: themeRaw } : {}),
+      startupPreset,
+      translateSettings,
+      accessControlPreset,
     });
   }
 
@@ -1740,6 +1752,9 @@ export async function handleUiRequest(
         hiddenColumns?: unknown;
         profileLabelMode?: unknown;
         theme?: unknown;
+        startupPreset?: unknown;
+        translateSettings?: unknown;
+        accessControlPreset?: unknown;
       };
       if (body.launchInterval !== undefined) {
         const val = Number(body.launchInterval);
@@ -1761,6 +1776,31 @@ export async function handleUiRequest(
       }
       if (typeof body.theme === "string" && body.theme.length > 0 && body.theme.length <= 32 && /^[a-z0-9-]+$/.test(body.theme)) {
         store.setUiPreference("theme", body.theme);
+      }
+      if (body.startupPreset !== undefined && typeof body.startupPreset === "object" && body.startupPreset !== null) {
+        store.setUiPreference("startupPreset", JSON.stringify(parseStartupPreset(body.startupPreset)));
+      }
+      if (body.translateSettings !== undefined && typeof body.translateSettings === "object" && body.translateSettings !== null) {
+        store.setUiPreference("translateSettings", JSON.stringify(parseTranslateSettings(body.translateSettings)));
+      }
+      if (body.accessControlPreset !== undefined && typeof body.accessControlPreset === "object" && body.accessControlPreset !== null) {
+        const parsedAc = {
+          ...parseAccessControlPreset(body.accessControlPreset),
+          localAccessEnabled: false,
+          localAccessUrls: [],
+        };
+        store.setUiPreference("accessControlPreset", JSON.stringify(parsedAc));
+        const nextAc = accessControlFromPreset(parsedAc);
+        for (const existing of store.listProfiles()) {
+          if (nextAc) {
+            store.upsertProfile({ ...existing, accessControl: { ...nextAc } });
+          } else if (existing.accessControl !== undefined) {
+            const copy = { ...existing };
+            delete copy.accessControl;
+            store.upsertProfile(copy);
+          }
+        }
+        await launcher.applyHotMediaControl(nextAc);
       }
       return noStoreJson({ ok: true });
     } catch (error) {
@@ -2456,9 +2496,11 @@ export async function handleUiRequest(
         for (const input of inputs) ids.push((await remote.createProfile(input)).id);
         return Response.json({ ok: true, created: ids.length, ids });
       }
+      const defaultAccessControl = accessControlFromPreset(parseAccessControlPreset(store.getUiPreference("accessControlPreset")));
       const pending = new Set<string>();
       built = inputs.map((input) => {
         const profile = buildNewProfile(input, (id) => pending.has(id) || !!store.getProfile(id));
+        if (!profile.accessControl && defaultAccessControl) profile.accessControl = { ...defaultAccessControl };
         if (!options.cloudBrowser) store.applyGroupExtensionDefaults(profile, null, false);
         pending.add(profile.id);
         return profile;
@@ -2508,6 +2550,10 @@ export async function handleUiRequest(
         return Response.json({ ok: true, id });
       }
       const profile = buildNewProfile(input, (id) => !!store.getProfile(id));
+      if (!profile.accessControl) {
+        const defaultAccessControl = accessControlFromPreset(parseAccessControlPreset(store.getUiPreference("accessControlPreset")));
+        if (defaultAccessControl) profile.accessControl = { ...defaultAccessControl };
+      }
       if (!options.cloudBrowser) store.applyGroupExtensionDefaults(profile, null, false);
       // Best-effort: match the browser clock to the proxy's exit location. A
       // failed lookup keeps the host timezone.

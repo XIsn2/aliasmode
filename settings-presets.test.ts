@@ -1,0 +1,240 @@
+import { test, expect } from "bun:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ProfileStore } from "./store.ts";
+import {
+  DEFAULT_ACCESS_CONTROL_PRESET,
+  DEFAULT_STARTUP_PRESET,
+  DEFAULT_TRANSLATE_SETTINGS,
+  accessControlFromPreset,
+  matchesLocalAccessRule,
+  normalizeLocalAccessEntries,
+  normalizeStartupUrl,
+  parseAccessControlPreset,
+  parseStartupPreset,
+  parseTranslateSettings,
+} from "./settings-presets.ts";
+import { handleUiRequest } from "./ui.ts";
+import { Launcher } from "./launcher.ts";
+import {
+  connectImageFetchMonitor,
+  measureResponseBodyBytes,
+  parseContentLengthHeader,
+  shouldBlockImageResponse,
+} from "./media-fetch-guard.ts";
+
+test("settings-presets parses startup, translate, and access control safely", () => {
+  expect(normalizeStartupUrl("google.com")).toBe("https://google.com/");
+  expect(normalizeStartupUrl("javascript:alert(1)")).toBeNull();
+  expect(parseStartupPreset(null)).toEqual(DEFAULT_STARTUP_PRESET);
+  expect(parseStartupPreset(JSON.stringify({
+    startupMode: "urls",
+    startupUrls: ["example.com", "https://foo.test/a"],
+    openAccountPlatformPage: true,
+    stayOnDetectionPage: false,
+    skipDetectionPage: true,
+  }))).toEqual({
+    startupMode: "urls",
+    startupUrls: ["https://example.com/", "https://foo.test/a"],
+    openAccountPlatformPage: true,
+    stayOnDetectionPage: false,
+    skipDetectionPage: true,
+  });
+
+  expect(parseTranslateSettings(null)).toEqual(DEFAULT_TRANSLATE_SETTINGS);
+  expect(parseTranslateSettings({ googleTranslatePrompt: false })).toEqual({ googleTranslatePrompt: false });
+
+  expect(parseAccessControlPreset(null)).toEqual(DEFAULT_ACCESS_CONTROL_PRESET);
+  expect(normalizeLocalAccessEntries(["https://intranet.local:8443/app", " *.corp.local ", "192.168.1.0/24"])).toEqual([
+    "intranet.local",
+    "*.corp.local",
+    "192.168.1.0/24",
+  ]);
+
+  const acPreset = parseAccessControlPreset({
+    localAccessEnabled: true,
+    localAccessUrls: ["localhost", "*.internal.net", "192.168.10.0/24"],
+    muteAudio: true,
+    blockVideo: true,
+    blockImagesOverKbEnabled: true,
+    blockImagesOverKb: 25,
+  });
+  expect(accessControlFromPreset(acPreset)).toEqual({
+    muteAudio: true,
+    blockVideo: true,
+    blockImagesOverKb: 25,
+  });
+  expect(matchesLocalAccessRule("localhost", acPreset.localAccessUrls)).toBe(true);
+  expect(matchesLocalAccessRule("app.internal.net", acPreset.localAccessUrls)).toBe(true);
+  expect(matchesLocalAccessRule("192.168.10.55", acPreset.localAccessUrls)).toBe(true);
+  expect(matchesLocalAccessRule("google.com", acPreset.localAccessUrls)).toBe(false);
+});
+
+test("UI preferences API persists presets, syncs existing profiles immediately, and applies to new profiles", async () => {
+  const store = new ProfileStore(":memory:");
+  const dataRoot = join(tmpdir(), `aliasmode-ui-presets-${crypto.randomUUID()}`);
+  const launcher = new Launcher({ store, dataRoot, binaryPath: "/fake/cloak", unsafeDisableIdentityGates: true });
+  const call = (path: string, method = "GET", body?: unknown) =>
+    handleUiRequest(
+      new Request(`http://127.0.0.1:50400${path}`, {
+        method,
+        headers: {
+          Host: "127.0.0.1:50400",
+          ...(body !== undefined ? { "Content-Type": "application/json", Origin: "http://127.0.0.1:50400" } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      }),
+      launcher,
+      store,
+    );
+
+  // Create an existing profile before updating global media resource control
+  const preRes = await call("/ui/api/profiles", "POST", { name: "existing-profile" });
+  const preJson = await preRes?.json() as any;
+  expect(preJson.ok).toBe(true);
+  expect(store.getProfile(preJson.id)?.accessControl).toBeUndefined();
+
+  const saveRes = await call("/ui/api/ui-preferences", "POST", {
+    startupPreset: {
+      startupMode: "urls",
+      startupUrls: ["https://news.ycombinator.com"],
+      openAccountPlatformPage: true,
+      stayOnDetectionPage: false,
+      skipDetectionPage: false,
+    },
+    translateSettings: { googleTranslatePrompt: false },
+    accessControlPreset: {
+      localAccessEnabled: true,
+      localAccessUrls: ["10.0.0.0/8", "*.lan"],
+      muteAudio: true,
+      blockVideo: false,
+      blockImagesOverKbEnabled: true,
+      blockImagesOverKb: 16,
+    },
+  });
+  expect(saveRes?.status).toBe(200);
+
+  // Existing profile updated immediately + localAccess forced disabled
+  expect(store.getProfile(preJson.id)?.accessControl).toEqual({ muteAudio: true, blockImagesOverKb: 16 });
+
+  const getRes = await call("/ui/api/ui-preferences", "GET");
+  const getJson = await getRes?.json() as any;
+  expect(getJson.ok).toBe(true);
+  expect(getJson.startupPreset.startupMode).toBe("urls");
+  expect(getJson.startupPreset.startupUrls).toEqual(["https://news.ycombinator.com/"]);
+  expect(getJson.translateSettings).toEqual({ googleTranslatePrompt: false });
+  expect(getJson.accessControlPreset.localAccessEnabled).toBe(false);
+  expect(getJson.accessControlPreset.muteAudio).toBe(true);
+  expect(getJson.accessControlPreset.blockImagesOverKb).toBe(16);
+
+  const createRes = await call("/ui/api/profiles", "POST", { name: "preset-profile" });
+  const createJson = await createRes?.json() as any;
+  expect(createJson.ok).toBe(true);
+  const created = store.getProfile(createJson.id);
+  expect(created?.accessControl).toEqual({ muteAudio: true, blockImagesOverKb: 16 });
+
+  // Disabling all media resource rules clears accessControl across all existing profiles immediately
+  await call("/ui/api/ui-preferences", "POST", {
+    accessControlPreset: {
+      muteAudio: false,
+      blockVideo: false,
+      blockImagesOverKbEnabled: false,
+      blockImagesOverKb: 10,
+    },
+  });
+  expect(store.getProfile(preJson.id)?.accessControl).toBeUndefined();
+  expect(store.getProfile(createJson.id)?.accessControl).toBeUndefined();
+  store.close();
+});
+
+test("media-fetch-guard intercepts oversized images over CDP Fetch including chunked bodies", async () => {
+  expect(parseContentLengthHeader([{ name: "Content-Length", value: "20480" }])).toBe(20480);
+  expect(shouldBlockImageResponse(15 * 1024, 200, [{ name: "content-length", value: "20480" }], "Image")).toBe("block");
+  expect(shouldBlockImageResponse(15 * 1024, 200, [{ name: "content-length", value: "8192" }], "Image")).toBe("allow");
+  expect(shouldBlockImageResponse(15 * 1024, 304, [], "Image")).toBe("allow");
+  expect(shouldBlockImageResponse(15 * 1024, 200, [], "Image")).toBe("inspect_body");
+
+  const smallB64 = Buffer.alloc(1024, 1).toString("base64");
+  const bigB64 = Buffer.alloc(20 * 1024, 2).toString("base64");
+  expect(measureResponseBodyBytes(bigB64, true)).toBe(20 * 1024);
+
+  const actions: Array<{ id: number; method: string; params?: any; sessionId?: string }> = [];
+  const server = Bun.serve({
+    port: 0,
+    fetch(req, srv) {
+      if (srv.upgrade(req)) return;
+      return new Response("ok");
+    },
+    websocket: {
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw));
+        actions.push(msg);
+        if (msg.method === "Target.setAutoAttach") {
+          ws.send(JSON.stringify({ id: msg.id, result: {} }));
+        } else if (msg.method === "Target.getTargets") {
+          ws.send(JSON.stringify({
+            id: msg.id,
+            result: { targetInfos: [{ targetId: "page-1", type: "page", url: "https://bizhi99.com/" }] },
+          }));
+        } else if (msg.method === "Target.attachToTarget") {
+          ws.send(JSON.stringify({ id: msg.id, result: { sessionId: "sess-1" } }));
+        } else if (msg.method === "Fetch.enable") {
+          ws.send(JSON.stringify({ id: msg.id, result: {} }));
+          // Simulate: 1) CDN image with Content-Length > 15KB, 2) small icon <= 15KB, 3) chunked image > 15KB
+          ws.send(JSON.stringify({
+            method: "Fetch.requestPaused",
+            sessionId: "sess-1",
+            params: {
+              requestId: "req-big-cl",
+              resourceType: "Image",
+              responseStatusCode: 200,
+              responseHeaders: [{ name: "Content-Length", value: String(150 * 1024) }],
+            },
+          }));
+          ws.send(JSON.stringify({
+            method: "Fetch.requestPaused",
+            sessionId: "sess-1",
+            params: {
+              requestId: "req-small-cl",
+              resourceType: "Image",
+              responseStatusCode: 200,
+              responseHeaders: [{ name: "Content-Length", value: String(4 * 1024) }],
+            },
+          }));
+          ws.send(JSON.stringify({
+            method: "Fetch.requestPaused",
+            sessionId: "sess-1",
+            params: {
+              requestId: "req-chunked-big",
+              resourceType: "Image",
+              responseStatusCode: 200,
+              responseHeaders: [],
+            },
+          }));
+        } else if (msg.method === "Fetch.getResponseBody") {
+          ws.send(JSON.stringify({
+            id: msg.id,
+            result: { body: msg.params.requestId === "req-chunked-big" ? bigB64 : smallB64, base64Encoded: true },
+          }));
+        } else {
+          ws.send(JSON.stringify({ id: msg.id, result: {} }));
+        }
+      },
+    },
+  });
+
+  try {
+    const monitor = await connectImageFetchMonitor(`ws://127.0.0.1:${server.port}`, 15 * 1024);
+    await Bun.sleep(60);
+    const failIds = actions.filter((a) => a.method === "Fetch.failRequest").map((a) => a.params?.requestId);
+    const allowIds = actions.filter((a) => a.method === "Fetch.continueResponse").map((a) => a.params?.requestId);
+    expect(failIds).toContain("req-big-cl");
+    expect(failIds).toContain("req-chunked-big");
+    expect(allowIds).toContain("req-small-cl");
+    await monitor.setMaxBytes(0);
+    expect(actions.some((a) => a.method === "Fetch.disable")).toBe(true);
+    monitor.stop();
+  } finally {
+    server.stop(true);
+  }
+});

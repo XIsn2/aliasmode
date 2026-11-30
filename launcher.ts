@@ -32,13 +32,14 @@ import {
 import { lstat, readdir, rm } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { dlopen, ptr } from "bun:ffi";
-import type { CookieRecord, LaunchInfo, LaunchPersona, Profile, ProxySpec, StoredWindowBounds } from "./types.ts";
+import type { CookieRecord, LaunchInfo, LaunchPersona, Profile, ProfileAccessControl, ProxySpec, StoredWindowBounds } from "./types.ts";
 import { cookiesForEngine } from "./parse.ts";
 import type { ProfileStore } from "./store.ts";
 import { lookupProxyExitLocation, type ExitLocation } from "./geoip.ts";
 import type { AutofillBridge } from "./autofill-bridge.ts";
 import { AUTOFILL_EXTENSION_REVISION, autofillExtensionDir } from "./autofill-extension.ts";
-import { syncAccessControlExtension } from "./access-control-extension.ts";
+import { normalizeMediaControlConfig, syncAccessControlExtension, type MediaControlRuntimeConfig } from "./access-control-extension.ts";
+import { connectImageFetchMonitor, type ImageFetchMonitor } from "./media-fetch-guard.ts";
 import { parseProfileLabelMode, resolveProfileDisplayLabel } from "./profile-card-extension.ts";
 import { localeForCountry, localeForTimezone } from "./profile-locale.ts";
 import { isFirefoxAddonId } from "./extensions.ts";
@@ -49,7 +50,15 @@ import {
 } from "./fingerprint.ts";
 export { isMobileUserAgent } from "./fingerprint.ts";
 import { startProxyRelay, type ProxyRelay } from "./proxy-relay.ts";
+import { checkProxy as runProxyCheck, type ProxyCheckResult } from "./proxy-check.ts";
 import { DirectBypassManager } from "./direct-bypass.ts";
+import {
+  matchesLocalAccessRule,
+  parseAccessControlPreset,
+  parseStartupPreset,
+  parseTranslateSettings,
+  type StartupPresetSettings,
+} from "./settings-presets.ts";
 import type { SearchProviderBootstrapOptions, SearchProviderSetupResult } from "./search-provider.ts";
 import { assertSafeProfileId } from "./profile-id.ts";
 import { dpapiKeysReadable, localStateDpapiKey } from "./dpapi.ts";
@@ -273,6 +282,7 @@ const PREFLIGHT_GUIDANCE = {
   firefox_setup: "Firefox runtime approval is missing or invalid. Run bun cli.ts setup, then restart AliasMode.",
   proxy_invalid: "Saved proxy settings are invalid. Edit or clear this profile's proxy.",
   proxy_https_auth: "Authenticated HTTPS proxies are unsupported. Use HTTP or SOCKS5.",
+  proxy_connectivity_failed: "代理连通性检测失败，请检查代理配置或网络后重试。",
   persona_mobile: "This profile has a mobile user agent. Use a desktop browser profile.",
   persona_unsupported: "This profile's user agent has no recognized desktop platform. Check its saved browser identity.",
   firefox_configuration: "The saved Firefox configuration is missing or incompatible with this runtime. Use a matching AliasMode runtime and profile export.",
@@ -411,7 +421,7 @@ export function launchedProfile(profile: Profile, launch: Pick<LaunchInfo, "pers
 export function launchIdentityChanged(profile: Profile, launch: Pick<LaunchInfo, "persona"> | null | undefined): boolean {
   if (!launch?.persona) return false;
   const value = (v: unknown) => JSON.stringify(v === undefined || v === "" || (Array.isArray(v) && !v.length) ? null : v);
-  return LAUNCH_PERSONA_KEYS.some((key) => key !== "platform" && value(profile[key]) !== value(launch.persona![key]));
+  return LAUNCH_PERSONA_KEYS.some((key) => key !== "platform" && key !== "accessControl" && value(profile[key]) !== value(launch.persona![key]));
 }
 
 function cookieIsCurrent(c: CookieRecord): boolean {
@@ -656,6 +666,10 @@ export interface LauncherOptions {
    * Injectable for tests.
    */
   browserClose?: (ws: string, timeoutMs: number) => Promise<boolean>;
+  /** Pre-launch proxy connectivity check when "不打开检测页" is active. */
+  checkProxy?: (proxy: ProxySpec) => Promise<ProxyCheckResult>;
+  /** Open the per-profile detection/identity card tab. */
+  openProfileCardTab?: (ws: string, url: string, opts?: { active?: boolean }) => Promise<void>;
   /**
    * Read the live fingerprint from a launched browser. Injectable for tests;
    * defaults to the real CDP probe. Never allowed to fail a launch.
@@ -985,6 +999,7 @@ export class Launcher {
   private applyTaskbarIconFn?: TaskbarIconApplier;
   private watchWindowBoundsFn?: typeof watchBrowserWindowBounds;
   private windowBoundsWatchers = new Map<string, { stop(): void }>();
+  private imageFetchMonitors = new Map<string, ImageFetchMonitor>();
   private killPidFn: (pid: number) => Promise<void>;
   private killProcessGroupFn: (processGroupId: number) => Promise<void>;
   private readProcessSnapshotFn?: () => Promise<HostProcessSnapshot | null>;
@@ -997,6 +1012,8 @@ export class Launcher {
   private findProfileDirHolderPidsFn: (userDataDir: string) => Promise<number[] | null>;
   private skipDefaultProfileDirHolderScan: boolean;
   private browserCloseFn: (ws: string, timeoutMs: number) => Promise<boolean>;
+  private checkProxyFn?: (proxy: ProxySpec) => Promise<ProxyCheckResult>;
+  private openProfileCardTabFn?: (ws: string, url: string, opts?: { active?: boolean }) => Promise<void>;
   private gracefulStopMs: number;
   private cdpReadyTimeoutMs: number;
   private resetStorageOnUncleanExit: boolean;
@@ -1125,7 +1142,15 @@ export class Launcher {
     this.skipDefaultProfileDirHolderScan = this.unsafeDisableIdentityGates
       && opts.findProfileDirHolderPids === undefined;
     this.browserCloseFn = opts.browserClose ?? defaultBrowserClose;
-    this.gracefulStopMs = opts.gracefulStopMs ?? 4000;
+    this.checkProxyFn = opts.checkProxy ?? (this.unsafeDisableIdentityGates ? undefined : (proxy) => runProxyCheck(proxy));
+    this.openProfileCardTabFn = opts.openProfileCardTab ?? (
+      this.unsafeDisableIdentityGates
+        ? (SESSION_LAUNCH ? defaultOpenProfileCardTab : undefined)
+        : (SESSION_LAUNCH || process.env.ALIASMODE_DASHBOARD_PORT || process.env.ALIASMODE_PORT
+          ? defaultOpenProfileCardTab
+          : undefined)
+    );
+    this.gracefulStopMs = opts.gracefulStopMs ?? 8000;
     this.cdpReadyTimeoutMs = opts.cdpReadyTimeoutMs ?? DEFAULT_CDP_READY_TIMEOUT_MS;
     this.resetStorageOnUncleanExit = opts.resetStorageOnUncleanExit ?? false;
     this.log = opts.log ?? ((m) => console.log(`[aliasmode] ${m}`));
@@ -1585,7 +1610,9 @@ export class Launcher {
     // headless ON. So headful = omit the flag entirely; headless = pass it.
     // Headful matches AdsPower (real windows) and avoids the headless signal.
     if (headless) args.push("--headless=new");
-    if (profile.accessControl?.muteAudio) args.push("--mute-audio");
+    const keepAccessControlLoaded = !this.unsafeDisableIdentityGates && !headless;
+    const accessControlDir = syncAccessControlExtension(userDataDir, profile.accessControl, { keepLoaded: keepAccessControlLoaded });
+    if (profile.accessControl?.muteAudio && !accessControlDir) args.push("--mute-audio");
     if (restoreLastSession) args.push("--restore-last-session");
     // Only AliasMode's own builds keep running after the last window closes with a usable browser
     // context. On macOS the process stays without it, but reading cookies then fails.
@@ -1598,6 +1625,12 @@ export class Launcher {
     else {
       const proxy = proxyServerFlag(profile);
       if (proxy) args.push(proxy);
+    }
+    if (profile.proxy) {
+      const accessPreset = this.resolveAccessControlPreset();
+      if (accessPreset.localAccessEnabled && accessPreset.localAccessUrls.length > 0) {
+        args.push(`--proxy-bypass-list=${accessPreset.localAccessUrls.join(";")}`);
+      }
     }
     // Load any assigned (unpacked) extensions. Resolve ids → install dirs and
     // skip any that are not installed on this device. --disable-extensions-except
@@ -1618,7 +1651,6 @@ export class Launcher {
       );
     }
     const hasAssignedExtensions = extDirs.length > 0;
-    const accessControlDir = syncAccessControlExtension(userDataDir, profile.accessControl);
     if (accessControlDir) extDirs.unshift(accessControlDir);
     try { rmSync(join(userDataDir, "mlionix-profile-card"), { recursive: true, force: true }); } catch {}
     if (this.autofill) extDirs.unshift(autofillExtensionDir(userDataDir));
@@ -1639,6 +1671,7 @@ export class Launcher {
     const disableFeatures = "--disable-features=";
     if (profile.chromiumRuntime) {
       const features = ["DeviceBoundSessions", "EnableBoundSessionCredentials"];
+      if (!this.resolveTranslateSettings().googleTranslatePrompt) features.push("Translate");
       for (const arg of forwardedArgs) if (arg.startsWith(disableFeatures)) features.push(arg.slice(disableFeatures.length));
       args.push(`${disableFeatures}${features.join(",")}`);
       // A Google web login also signs Chromium 155 itself in (Dice). The build has no OAuth client,
@@ -2271,39 +2304,35 @@ export class Launcher {
       throw new BrowserLaunchError("preflight", "cookie_key_unreadable");
     }
 
-    const configuredStartupUrls = profile.startupMode === "urls" && profile.startupUrls?.length ? profile.startupUrls : [];
-    const nativeRestoreRequested = !pendingSession && opts.restoreLastSession !== false && configuredStartupUrls.length === 0;
+    const { mode: effectiveStartupMode, urls: configuredStartupUrls, preset: startupPreset } = this.resolveEffectiveStartup(profile);
+    const nativeRestoreRequested = !pendingSession && opts.restoreLastSession !== false && configuredStartupUrls.length === 0 && effectiveStartupMode !== "urls";
+    const skipDetection = !headless && !pendingSession && startupPreset.skipDetectionPage;
+    if (skipDetection && profile.proxy && this.checkProxyFn) {
+      const proxyResult = await this.checkProxyFn(profile.proxy);
+      try { this.store.setProxyCheckStatus(profileId, { ...proxyResult, checkedAt: Date.now() }); } catch {}
+      this.log(`pre-launch proxy check (${profileId}): ${proxyResult.status}${proxyResult.reason ? ` (${proxyResult.reason})` : ""}`);
+      if (proxyResult.status === "failed") {
+        throw new BrowserLaunchError("preflight", "proxy_connectivity_failed");
+      }
+    }
     let searchBootstrapRevision: number | undefined;
 
-    // Repair a corrupt Preferences before launch. A previous unclean exit (force-kill
-    // mid-write, or two Chromes racing the same persistent dir when a browser leaked)
-    // can leave Default/Preferences unparseable — Chromium then pops a modal "Your
-    // preferences can not be read" dialog that BLOCKS the page, so automation login hangs
-    // and the rotated session never saves. Resetting only the corrupt prefs lets Chromium
-    // regenerate defaults; the login session is untouched (cookies live in
-    // Default/Network/Cookies, the cookie-encryption key in the root Local State).
     await this.cacheClears.get(profileId);
     await this.repairCorruptPrefs(profileId);
-
-    // …and clear the OTHER leftovers an unclean exit leaves behind, which repairCorruptPrefs
-    // doesn't cover: a stale Singleton lock (the next Chrome stalls trying to hand off to the
-    // dead singleton — the same SingletonLock hazard killByPid guards against) and a "Crashed"
-    // exit marker (valid JSON, so repairCorruptPrefs keeps it, but it surfaces a session-restore
-    // prompt over the automated page). Without this, a profile whose browser was force-killed on
-    // a hung reconnect comes up WEDGED every launch, so every reconnect on it hangs — which then
-    // force-kills it again: a self-perpetuating loop. Only runs on the fresh-launch path, where
-    // aliasmode has already established no live browser holds this profile, so these ARE leftovers.
-    // resetStorage gates the crash-corruption storage reset for THIS launch (default true for direct
-    // callers; remote mode passes false when the bundle it's about to inject can't restore the login —
-    // e.g. a first-migration Telegram open with no hub session — so we never wipe the only local auth).
     await this.clearStaleProfileState(profileId, opts.resetStorage ?? true);
 
-    // Only existence is inspected. Chromium owns the opaque session bytes. Check
-    // after stale-state cleanup because remote recovery can delete those files.
     const nativeSessionAvailable = nativeRestoreRequested && this.hasNativeSessionArtifacts(userDataDir);
     const restoreLastSession = nativeSessionAvailable;
 
-    if (profile.proxy) await this.persistWebRtcPolicyPreference(profileId);
+    const hasStartupPref = this.store.getUiPreference("startupPreset") !== null || profile.startupMode !== undefined;
+    const hasTranslatePref = this.store.getUiPreference("translateSettings") !== null;
+    if (profile.proxy || hasStartupPref || hasTranslatePref) {
+      await this.persistLaunchPreferences(profileId, {
+        webRtcProxy: !!profile.proxy,
+        ...(hasStartupPref ? { startupMode: effectiveStartupMode, startupUrls: configuredStartupUrls } : {}),
+        ...(hasTranslatePref ? { translateEnabled: this.resolveTranslateSettings().googleTranslatePrompt } : {}),
+      });
+    }
 
     // Identity bookmark (#2): `<name> · #<serial>` on a visible bookmark bar, pointing at the card.
     if (SESSION_LAUNCH) {
@@ -2340,7 +2369,7 @@ export class Launcher {
               user: p.user,
               pass: p.pass,
             },
-            { shouldBypass: (host) => this.directBypass.shouldBypassHost(host) },
+            { shouldBypass: (host) => this.shouldBypassProxyHost(host) },
           );
         } catch {
           throw new BrowserLaunchError("relay_setup");
@@ -2536,6 +2565,13 @@ export class Launcher {
         }
       }
 
+      const startupMediaCfg = normalizeMediaControlConfig(profile.accessControl);
+      if (!this.unsafeDisableIdentityGates && startupMediaCfg.maxKb > 1) {
+        await this.ensureImageFetchMonitor(profileId, ws, startupMediaCfg.maxKb * 1024).catch((err) => {
+          this.log(`image fetch guard setup failed for ${profileId} (continuing): ${err instanceof Error ? err.message : err}`);
+        });
+      }
+
       if (await this.ensureSearchProvider(profileId, {
         executablePath: launchBinaryPath,
         executableSha256: verifiedBinary.sha256,
@@ -2570,15 +2606,7 @@ export class Launcher {
         }
       }
 
-      // Identity card (#3): open the AdsPower-style landing page in its OWN tab (leaves the
-      // automation's tab 0 untouched). Native session restore may already contain it.
-      if (SESSION_LAUNCH && startupTargets && !startupTargets.profileCardPresent) {
-        try {
-          await openProfileCardTab(ws, profileCardUrl(profileId));
-        } catch (err) {
-          this.log(`profile card tab failed for ${profileId} (continuing): ${err instanceof Error ? err.message : err}`);
-        }
-      }
+      // Card opens after startup navigation below so focus follows stayOnDetectionPage.
 
       // Restore a pending snapshot authoritatively. Otherwise, import unexpired
       // cookies for every site without replacing cookies already in the browser.
@@ -2627,24 +2655,35 @@ export class Launcher {
       // not replace a page that Chromium may still be restoring.
       if (!pendingSession && (opts.autoNavigate ?? true)) {
         profile = this.requireUnchangedProfile(profileId, profileSnapshot, "account navigation");
-        // Standalone mode has no roamed bundle carrying the last A/K choice, so platformHomeUrl keeps
-        // its historical K fallback. Remote mode passes the captured client explicitly (defaulting A).
         const home = platformHomeUrl(profile.platform);
-        // Native artifacts remain authoritative even when the bounded target
-        // probe sees no user page. A late restore must not race a platform-home
-        // fallback and leave an extra tab beside the restored session.
-        const urlsToOpen = startupUrls.length > 0
-          ? startupUrls
+        let urlsToOpen = startupUrls.length > 0
+          ? [...startupUrls]
           : configuredStartupUrls.length > 0
-            ? configuredStartupUrls
+            ? [...configuredStartupUrls]
             : !restoreLastSession && home
               ? [home]
               : [];
+        if (startupPreset.openAccountPlatformPage && home) {
+          urlsToOpen = this.mergePlatformHomeUrl(urlsToOpen, home, startupTargets?.userUrls ?? []);
+        }
         if (urlsToOpen.length > 0) {
           try {
             await this.navigate(ws, urlsToOpen);
           } catch (err) {
             this.log(`startup navigation failed for ${profileId} (continuing): ${err instanceof Error ? err.message : err}`);
+          }
+        }
+      }
+
+      if (!headless && !startupPreset.skipDetectionPage && this.openProfileCardTabFn && (SESSION_LAUNCH ? !!startupTargets : (opts.autoNavigate ?? true))) {
+        const shouldOpenOrFocusCard = !startupTargets?.profileCardPresent || startupPreset.stayOnDetectionPage;
+        if (shouldOpenOrFocusCard && (!pendingSession || SESSION_LAUNCH)) {
+          try {
+            await this.openProfileCardTabFn(ws, profileCardUrl(profileId), {
+              active: startupPreset.stayOnDetectionPage,
+            });
+          } catch (err) {
+            this.log(`profile card tab failed for ${profileId} (continuing): ${err instanceof Error ? err.message : err}`);
           }
         }
       }
@@ -2866,8 +2905,8 @@ export class Launcher {
       }
     }
     mkdirSync(userDataDir, { recursive: true });
-    const configuredStartupUrls = profile.startupMode === "urls" && profile.startupUrls?.length ? profile.startupUrls : [];
-    const nativeRestoreRequested = !pendingSession && opts.restoreLastSession !== false && configuredStartupUrls.length === 0;
+    const { mode: effectiveStartupMode, urls: configuredStartupUrls, preset: startupPreset } = this.resolveEffectiveStartup(profile);
+    const nativeRestoreRequested = !pendingSession && opts.restoreLastSession !== false && configuredStartupUrls.length === 0 && effectiveStartupMode !== "urls";
     const closedTabs = nativeRestoreRequested ? this.closedFirefoxTabs(profileId) : undefined;
     const sessionFileExists = nativeRestoreRequested && [
       "sessionstore.jsonlz4", "sessionstore-backups/recovery.jsonlz4", "sessionstore-backups/previous.jsonlz4",
@@ -2896,7 +2935,7 @@ export class Launcher {
         const relay = await startProxyRelay({
           type: proxy.type === "socks5" ? "socks5" : "http",
           host: proxy.host, port: Number(proxy.port), user: proxy.user, pass: proxy.pass,
-        }, { shouldBypass: (host) => this.directBypass.shouldBypassHost(host) });
+        }, { shouldBypass: (host) => this.shouldBypassProxyHost(host) });
         this.closeRelay(profileId);
         this.relays.set(profileId, relay);
         launch.relayPort = relay.port;
@@ -2919,6 +2958,12 @@ export class Launcher {
         prefs: {
           ...firefoxStartupPrefs(profile, this.hostPlatform, this.hostArch),
           ...(fontsDir ? firefoxFontPackPrefs(fontsDir, this.hostPlatform) : {}),
+          ...(this.resolveAccessControlPreset().localAccessEnabled && this.resolveAccessControlPreset().localAccessUrls.length > 0
+            ? { "network.proxy.no_proxies_on": this.resolveAccessControlPreset().localAccessUrls.join(", ") }
+            : {}),
+          ...(this.store.getUiPreference("translateSettings") !== null
+            ? { "browser.translations.enable": this.resolveTranslateSettings().googleTranslatePrompt }
+            : {}),
           ...(profile.accessControl?.muteAudio ? { "media.volume_scale": "0.0" } : {}),
           ...(profile.accessControl?.blockVideo ? { "media.autoplay.default": 5, "media.mp4.enabled": false, "media.webm.enabled": false } : {}),
           ...(profile.accessControl?.blockImagesOverKb === 1 ? { "permissions.default.image": 2 } : {}),
@@ -3001,11 +3046,14 @@ export class Launcher {
         if (opts.autoNavigate ?? true) {
           const savedTabs = opts.restoreLastSession === false ? [] : bundleTabUrls(this.store.getSessionBundle(profileId) ?? "");
           const home = platformHomeUrl(profile.platform);
-          const urls = startupUrls.length
-            ? startupUrls
+          let urls = startupUrls.length
+            ? [...startupUrls]
             : configuredStartupUrls.length
-              ? configuredStartupUrls
+              ? [...configuredStartupUrls]
               : nativeSessionRestored ? [] : closedTabs ?? (savedTabs.length ? savedTabs : home ? [home] : []);
+          if (startupPreset.openAccountPlatformPage && home) {
+            urls = this.mergePlatformHomeUrl(urls, home, startupStatus.pageTargets.map((t) => t.url));
+          }
           await this.navigate(launch.ws, urls).catch(() => {
             this.log(`${profileId}: startup navigation failed; open the site manually`);
           });
@@ -3437,6 +3485,8 @@ export class Launcher {
     this.windowFits.get(profileId)?.stop();
     this.windowBoundsWatchers.get(profileId)?.stop();
     this.windowBoundsWatchers.delete(profileId);
+    this.imageFetchMonitors.get(profileId)?.stop();
+    this.imageFetchMonitors.delete(profileId);
     // F7: Harvest Chromium's freshly flushed Default/Preferences window_placement on exit
     // (covers both native OS 'X' button closes discovered by reconciliation and stop()).
     if (launch.engine !== "firefox" && !launch.headless && launch.userDataDir && !this.unsafeDisableIdentityGates) {
@@ -3714,7 +3764,7 @@ export class Launcher {
           user: profile.proxy!.user,
           pass: profile.proxy!.pass,
         },
-        { port: launch.relayPort, shouldBypass: (host) => this.directBypass.shouldBypassHost(host) },
+        { port: launch.relayPort, shouldBypass: (host) => this.shouldBypassProxyHost(host) },
       );
     } catch {
       throw new BrowserLaunchError("relay_setup");
@@ -4542,9 +4592,111 @@ export class Launcher {
   }
 
   /** Persist the WebRTC routing floor as profile state as well as argv state. */
-  private async persistWebRtcPolicyPreference(profileId: string): Promise<void> {
-    const base = this.containedUserDataDir(profileId, "persistWebRtcPolicyPreference");
-    if (!base) throw new Error(`cannot persist WebRTC policy for unsafe profile id ${JSON.stringify(profileId)}`);
+  private resolveEffectiveStartup(profile: Profile): {
+    mode: "last" | "urls";
+    urls: string[];
+    preset: StartupPresetSettings;
+  } {
+    const preset = parseStartupPreset(this.store.getUiPreference("startupPreset"));
+    if (profile.startupMode === "urls" && profile.startupUrls?.length) {
+      return { mode: "urls", urls: profile.startupUrls, preset };
+    }
+    if (profile.startupMode === "last") {
+      return { mode: "last", urls: [], preset };
+    }
+    return {
+      mode: preset.startupMode,
+      urls: preset.startupMode === "urls" ? preset.startupUrls : [],
+      preset,
+    };
+  }
+
+  private resolveTranslateSettings() {
+    return parseTranslateSettings(this.store.getUiPreference("translateSettings"));
+  }
+
+  private resolveAccessControlPreset() {
+    return parseAccessControlPreset(this.store.getUiPreference("accessControlPreset"));
+  }
+
+  private async ensureImageFetchMonitor(profileId: string, ws: string, maxBytes: number): Promise<void> {
+    if (this.unsafeDisableIdentityGates) return;
+    const existing = this.imageFetchMonitors.get(profileId);
+    if (maxBytes <= 0) {
+      if (existing) {
+        existing.stop();
+        this.imageFetchMonitors.delete(profileId);
+      }
+      return;
+    }
+    if (existing) {
+      await existing.setMaxBytes(maxBytes);
+      return;
+    }
+    const monitor = await connectImageFetchMonitor(ws, maxBytes, () => {
+      if (this.imageFetchMonitors.get(profileId) === monitor) {
+        this.imageFetchMonitors.delete(profileId);
+      }
+    });
+    this.imageFetchMonitors.set(profileId, monitor);
+  }
+
+  async applyHotMediaControl(accessControl?: ProfileAccessControl): Promise<void> {
+    const cfg = normalizeMediaControlConfig(accessControl);
+    const launches = this.store.listLaunches();
+    for (const launch of launches) {
+      if (launch.persona) {
+        const nextPersona: LaunchPersona = { ...launch.persona };
+        if (accessControl) nextPersona.accessControl = { ...accessControl };
+        else delete nextPersona.accessControl;
+        this.store.recordLaunch({ ...launch, persona: nextPersona });
+      }
+      if (launch.engine === "firefox") continue;
+      if (launch.userDataDir && existsSync(launch.userDataDir)) {
+        try {
+          syncAccessControlExtension(launch.userDataDir, accessControl, { keepLoaded: true });
+        } catch {}
+      }
+      if (launch.ws) {
+        await this.ensureImageFetchMonitor(launch.profileId, launch.ws, cfg.maxKb > 1 ? cfg.maxKb * 1024 : 0).catch(() => {});
+        await pushHotMediaConfigOverCdp(launch.ws, cfg).catch(() => {});
+      }
+    }
+  }
+
+  shouldBypassProxyHost(host: string): boolean {
+    if (this.directBypass.shouldBypassHost(host)) return true;
+    const preset = this.resolveAccessControlPreset();
+    return preset.localAccessEnabled && matchesLocalAccessRule(host, preset.localAccessUrls);
+  }
+
+  private mergePlatformHomeUrl(urls: string[], home: string, existingUrls: string[] = []): string[] {
+    const normalizeHost = (raw: string) => {
+      try {
+        const u = new URL(raw);
+        return `${u.protocol}//${u.host.toLowerCase()}`;
+      } catch {
+        return raw.trim().toLowerCase();
+      }
+    };
+    const homeHost = normalizeHost(home);
+    if (urls.some((u) => normalizeHost(u) === homeHost) || existingUrls.some((u) => normalizeHost(u) === homeHost)) {
+      return urls;
+    }
+    return [...urls, home];
+  }
+
+  private async persistLaunchPreferences(
+    profileId: string,
+    opts: {
+      webRtcProxy: boolean;
+      startupMode?: "last" | "urls";
+      startupUrls?: string[];
+      translateEnabled?: boolean;
+    },
+  ): Promise<void> {
+    const base = this.containedUserDataDir(profileId, "persistLaunchPreferences");
+    if (!base) throw new Error(`cannot persist preferences for unsafe profile id ${JSON.stringify(profileId)}`);
     const dir = join(base, "Default");
     const file = join(dir, "Preferences");
     mkdirSync(dir, { recursive: true });
@@ -4553,23 +4705,52 @@ export class Launcher {
       try {
         prefs = JSON.parse(readFileSync(file, "utf8"));
       } catch (error) {
-        throw new Error(
-          `cannot persist WebRTC policy for ${profileId}: Preferences is unreadable (${error instanceof Error ? error.message : error})`,
-        );
+        if (opts.webRtcProxy) {
+          throw new Error(
+            `cannot persist WebRTC policy for ${profileId}: Preferences is unreadable (${error instanceof Error ? error.message : error})`,
+          );
+        }
+        return;
       }
     }
     if (!prefs || typeof prefs !== "object" || Array.isArray(prefs)) {
-      throw new Error(`cannot persist WebRTC policy for ${profileId}: Preferences root is not an object`);
+      if (opts.webRtcProxy) {
+        throw new Error(`cannot persist WebRTC policy for ${profileId}: Preferences root is not an object`);
+      }
+      return;
     }
-    const prior = prefs.webrtc;
-    prefs.webrtc = {
-      ...(prior && typeof prior === "object" && !Array.isArray(prior) ? prior : {}),
-      ip_handling_policy: "disable_non_proxied_udp",
-    };
+    if (opts.webRtcProxy) {
+      const prior = prefs.webrtc;
+      prefs.webrtc = {
+        ...(prior && typeof prior === "object" && !Array.isArray(prior) ? prior : {}),
+        ip_handling_policy: "disable_non_proxied_udp",
+      };
+    }
+    if (opts.startupMode) {
+      const priorSession = prefs.session && typeof prefs.session === "object" && !Array.isArray(prefs.session)
+        ? prefs.session
+        : {};
+      prefs.session = {
+        ...priorSession,
+        restore_on_startup: opts.startupMode === "urls" ? 4 : 1,
+        ...(opts.startupMode === "urls" && opts.startupUrls?.length ? { startup_urls: opts.startupUrls } : {}),
+      };
+    }
+    if (opts.translateEnabled !== undefined) {
+      const priorTranslate = prefs.translate && typeof prefs.translate === "object" && !Array.isArray(prefs.translate)
+        ? prefs.translate
+        : {};
+      prefs.translate = {
+        ...priorTranslate,
+        enabled: opts.translateEnabled,
+      };
+    }
     try {
       await writeFileAtomic(file, JSON.stringify(prefs));
     } catch (error) {
-      throw new Error(`cannot persist WebRTC policy for ${profileId}: ${error instanceof Error ? error.message : error}`);
+      if (opts.webRtcProxy) {
+        throw new Error(`cannot persist WebRTC policy for ${profileId}: ${error instanceof Error ? error.message : error}`);
+      }
     }
   }
 
@@ -5581,6 +5762,82 @@ async function signalUnixTarget(target: number): Promise<void> {
  * command (not an OS signal or window close) because a page beforeunload handler
  * can block a window close, but Browser.close cannot.
  */
+async function pushHotMediaConfigOverCdp(ws: string, cfg: MediaControlRuntimeConfig): Promise<void> {
+  let sock: WebSocket | undefined;
+  try {
+    sock = new WebSocket(ws);
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("cdp connect timeout")), 1500);
+      sock!.addEventListener("open", () => { clearTimeout(t); resolve(); }, { once: true });
+      sock!.addEventListener("error", () => { clearTimeout(t); reject(new Error("cdp error")); }, { once: true });
+    });
+    let nextId = 1;
+    const pending = new Map<number, (msg: any) => void>();
+    sock.addEventListener("message", (event) => {
+      try {
+        const msg = JSON.parse(String(event.data));
+        if (typeof msg?.id === "number" && pending.has(msg.id)) {
+          const cb = pending.get(msg.id)!;
+          pending.delete(msg.id);
+          cb(msg);
+        }
+      } catch {}
+    });
+    const send = (method: string, params?: Record<string, unknown>, sessionId?: string): Promise<any> =>
+      new Promise((resolve) => {
+        const id = nextId++;
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          resolve(null);
+        }, 1200);
+        pending.set(id, (msg) => {
+          clearTimeout(timer);
+          resolve(msg?.result ?? null);
+        });
+        try {
+          sock!.send(JSON.stringify({ id, method, ...(params ? { params } : {}), ...(sessionId ? { sessionId } : {}) }));
+        } catch {
+          clearTimeout(timer);
+          pending.delete(id);
+          resolve(null);
+        }
+      });
+
+    const targetsRes = await send("Target.getTargets");
+    const infos: Array<{ targetId?: string; type?: string; url?: string }> = targetsRes?.targetInfos ?? [];
+    const cfgJson = JSON.stringify(cfg);
+
+    for (const target of infos) {
+      if (!target.targetId) continue;
+      if (target.type === "service_worker" && typeof target.url === "string" && target.url.startsWith("chrome-extension://")) {
+        const attached = await send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+        if (attached?.sessionId) {
+          await send("Runtime.evaluate", {
+            expression: `typeof globalThis.__mlionixApplyMediaConfig === "function" && globalThis.__mlionixApplyMediaConfig(${cfgJson})`,
+            awaitPromise: true,
+          }, attached.sessionId);
+          await send("Target.detachFromTarget", { sessionId: attached.sessionId });
+        }
+      } else if (target.type === "page" && typeof target.url === "string" && !target.url.startsWith("devtools://")) {
+        const attached = await send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+        if (attached?.sessionId) {
+          if (cfg.maxKb > 0) {
+            await send("Network.clearBrowserCache", {}, attached.sessionId);
+          }
+          await send("Runtime.evaluate", {
+            expression: `window.dispatchEvent(new CustomEvent("mlionix-media-config", { detail: ${cfgJson} }));`,
+          }, attached.sessionId);
+          await send("Target.detachFromTarget", { sessionId: attached.sessionId });
+        }
+      }
+    }
+  } catch {
+    // best-effort for dead or unresponsive sockets
+  } finally {
+    try { sock?.close(); } catch {}
+  }
+}
+
 async function defaultBrowserClose(ws: string, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   const port = Number(ws.match(/^wss?:\/\/[^/]*:(\d+)\//)?.[1]);
@@ -5788,20 +6045,20 @@ function sessionLaunchSpawn(
 /** True when browsers should be launched onto the interactive desktop (service + opt-in). */
 const SESSION_LAUNCH = shouldLaunchViaWindowsSession();
 
-/** aliasmode's own HTTP port, so the profile card can be served/opened over loopback. */
-const ALIASMODE_PORT = process.env.ALIASMODE_PORT ? Number(process.env.ALIASMODE_PORT) : 50400;
+/** Dynamic active dashboard HTTP port, falling back to ALIASMODE_PORT / 50400. */
 function profileCardUrl(profileId: string): string {
-  return `http://127.0.0.1:${ALIASMODE_PORT}/card?id=${encodeURIComponent(profileId)}`;
+  const port = Number(process.env.ALIASMODE_DASHBOARD_PORT || process.env.ALIASMODE_PORT || 50400);
+  return `http://127.0.0.1:${Number.isFinite(port) && port > 0 ? port : 50400}/card?id=${encodeURIComponent(profileId)}`;
 }
 
 /**
- * Open the profile identity card (AdsPower-style landing page) in a NEW tab, so the
- * automation's own tab (tab 0) is never disturbed. Best-effort — never fails a launch.
+ * Open the profile identity card (AdsPower-style landing page) in a NEW tab. Best-effort.
  */
-async function openProfileCardTab(ws: string, url: string): Promise<void> {
+async function defaultOpenProfileCardTab(ws: string, url: string, opts?: { active?: boolean }): Promise<void> {
   await runPlaywrightWorker("profile-card", {
     endpoint: ws,
     url,
+    ...(opts?.active !== undefined ? { active: opts.active } : {}),
     connectTimeoutMs: 10_000,
   });
 }

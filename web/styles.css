@@ -4178,3 +4178,85 @@ button.newgroup:hover:not(:disabled) {
   color: var(--accent);
   font-weight: 600;
 }
+
+/* Global Settings Preset Modules (Startup Page / Translation / Access Control) */
+.settings-section-sub {
+  margin: -6px 0 2px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.settings-grouped-card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  box-shadow: var(--sh-1);
+  overflow: hidden;
+}
+.settings-group-block {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.settings-group-block + .settings-group-block {
+  border-top: 1px solid var(--line);
+}
+.settings-group-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.settings-toggle-row.is-disabled {
+  opacity: 0.52;
+}
+.settings-toggle-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.settings-toggle-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.4;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings-toggle-desc {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.settings-switch-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  flex: none;
+}
+.settings-switch-control.is-disabled {
+  cursor: not-allowed;
+}
+.settings-inline-urls {
+  padding-left: 0;
+  margin-top: 4px;
+}
+.settings-inline-urls .be-input {
+  max-width: 440px;
+}
+.settings-kb-input {
+  width: 78px;
+  height: 30px;
+  padding: 0 8px;
+}

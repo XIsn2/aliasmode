@@ -24,6 +24,14 @@ import {
   CLOUD_DIAGNOSTIC_TYPES,
   type CloudDiagnosticEvent,
 } from "../cloud-diagnostics.ts";
+import {
+  parseAccessControlPreset,
+  parseStartupPreset,
+  parseTranslateSettings,
+  type AccessControlPresetSettings,
+  type StartupPresetSettings,
+  type TranslateSettings,
+} from "../settings-presets.ts";
 
 export type { CloudDiagnosticEvent } from "../cloud-diagnostics.ts";
 export type { RuntimeDownload } from "../runtime-download.ts";
@@ -1461,6 +1469,9 @@ export async function fetchUiPreferences(): Promise<{
   hiddenColumns?: string[];
   profileLabelMode?: "name" | "number";
   theme?: string;
+  startupPreset?: StartupPresetSettings;
+  translateSettings?: TranslateSettings;
+  accessControlPreset?: AccessControlPresetSettings;
 }> {
   const path = "/ui/api/ui-preferences";
   const body = await apiJson(await fetch(path, { cache: "no-store" }), path);
@@ -1471,6 +1482,9 @@ export async function fetchUiPreferences(): Promise<{
     ...(Array.isArray(body.hiddenColumns) ? { hiddenColumns: body.hiddenColumns } : {}),
     ...(body.profileLabelMode === "name" || body.profileLabelMode === "number" ? { profileLabelMode: body.profileLabelMode } : {}),
     ...(typeof body.theme === "string" && body.theme ? { theme: body.theme } : {}),
+    ...(body.startupPreset ? { startupPreset: parseStartupPreset(body.startupPreset) } : {}),
+    ...(body.translateSettings ? { translateSettings: parseTranslateSettings(body.translateSettings) } : {}),
+    ...(body.accessControlPreset ? { accessControlPreset: parseAccessControlPreset(body.accessControlPreset) } : {}),
   };
 }
 
@@ -1480,12 +1494,20 @@ export async function saveUiPreferences(prefs: {
   hiddenColumns?: string[];
   profileLabelMode?: "name" | "number";
   theme?: string;
-}): Promise<void> {
-  await fetch("/ui/api/ui-preferences", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(prefs),
-  }).catch(() => {});
+  startupPreset?: StartupPresetSettings;
+  translateSettings?: TranslateSettings;
+  accessControlPreset?: AccessControlPresetSettings;
+}): Promise<boolean> {
+  try {
+    const res = await fetch("/ui/api/ui-preferences", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(prefs),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 export interface DirectBypassStatus {

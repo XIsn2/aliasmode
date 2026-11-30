@@ -432,6 +432,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
     },
   });
   if (server.port) {
+    process.env.ALIASMODE_DASHBOARD_PORT = String(server.port);
     sync.setApiBaseUrl(`http://${hostname}:${server.port}`);
   }
   void agentHub?.cleanupTemporaryProfiles();

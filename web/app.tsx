@@ -25,6 +25,17 @@ import { localeTimezoneMismatch } from "../profile-locale.ts";
 import { folderTree, folderScope, folderGrantPermission, type FolderInfo } from "../folders.ts";
 import { THEME_KEY, readThemeChoice, themeCookie, type ThemeChoice } from "./theme.ts";
 import {
+  DEFAULT_ACCESS_CONTROL_PRESET,
+  DEFAULT_STARTUP_PRESET,
+  DEFAULT_TRANSLATE_SETTINGS,
+  parseAccessControlPreset,
+  parseStartupPreset,
+  parseTranslateSettings,
+  type AccessControlPresetSettings,
+  type StartupPresetSettings,
+  type TranslateSettings,
+} from "../settings-presets.ts";
+import {
   describeDesktopUpdateResult,
   parseDesktopUpdateResult,
   type DesktopUpdateResult,
@@ -194,6 +205,9 @@ const SETTINGS_SECTIONS = [
   { id: "settings-account", label: "Account" },
   { id: "settings-appearance", label: "Appearance" },
   { id: "settings-profile-label", label: "Profile window label" },
+  { id: "settings-startup", label: "Browser startup page" },
+  { id: "settings-translate", label: "Webpage translation" },
+  { id: "settings-access-control", label: "Media resource control" },
   { id: "settings-direct-bypass", label: "Direct bypass" },
   { id: "settings-workspace", label: "Workspace & Mode" },
   { id: "settings-updates", label: "Updates & Diagnostics" },
@@ -207,6 +221,9 @@ interface SettingsDraftState {
   language: string;
   servicesHidden: boolean;
   profileLabelMode: ProfileLabelMode;
+  startupPreset: StartupPresetSettings;
+  translateSettings: TranslateSettings;
+  accessControlPreset: AccessControlPresetSettings;
 }
 
 /** Mirrors MAX_CUSTOM_NO_LENGTH in parse.ts — the server rejects anything longer. */
@@ -2464,6 +2481,11 @@ function App() {
           try { document.cookie = themeCookie(nextTheme); } catch {}
         }
       }
+      if (prefs.startupPreset) setStartupPreset(prefs.startupPreset);
+      if (prefs.translateSettings) setTranslateSettings(prefs.translateSettings);
+      if (prefs.accessControlPreset) {
+        setAccessControlPreset({ ...prefs.accessControlPreset, localAccessEnabled: false, localAccessUrls: [] });
+      }
     }).catch(() => {});
   }, []);
 
@@ -2793,6 +2815,10 @@ function App() {
     }
   };
 
+  const [startupPreset, setStartupPreset] = useState<StartupPresetSettings>(DEFAULT_STARTUP_PRESET);
+  const [translateSettings, setTranslateSettings] = useState<TranslateSettings>(DEFAULT_TRANSLATE_SETTINGS);
+  const [accessControlPreset, setAccessControlPreset] = useState<AccessControlPresetSettings>(DEFAULT_ACCESS_CONTROL_PRESET);
+
   // Generic Settings Draft (Dirty State) & Anchor Navigation + ScrollSpy
   const committedSettings = useMemo<SettingsDraftState>(
     () => ({
@@ -2800,8 +2826,11 @@ function App() {
       language,
       servicesHidden: appMode?.servicesHidden === true,
       profileLabelMode,
+      startupPreset,
+      translateSettings,
+      accessControlPreset,
     }),
-    [theme, language, appMode?.servicesHidden, profileLabelMode],
+    [theme, language, appMode?.servicesHidden, profileLabelMode, startupPreset, translateSettings, accessControlPreset],
   );
   const [settingsDraft, setSettingsDraft] = useState<SettingsDraftState>(committedSettings);
   const prevCommittedRef = useRef<SettingsDraftState>(committedSettings);
@@ -2813,6 +2842,15 @@ function App() {
       language: draft.language === prev.language ? committedSettings.language : draft.language,
       servicesHidden: draft.servicesHidden === prev.servicesHidden ? committedSettings.servicesHidden : draft.servicesHidden,
       profileLabelMode: draft.profileLabelMode === prev.profileLabelMode ? committedSettings.profileLabelMode : draft.profileLabelMode,
+      startupPreset: JSON.stringify(draft.startupPreset) === JSON.stringify(prev.startupPreset)
+        ? committedSettings.startupPreset
+        : draft.startupPreset,
+      translateSettings: JSON.stringify(draft.translateSettings) === JSON.stringify(prev.translateSettings)
+        ? committedSettings.translateSettings
+        : draft.translateSettings,
+      accessControlPreset: JSON.stringify(draft.accessControlPreset) === JSON.stringify(prev.accessControlPreset)
+        ? committedSettings.accessControlPreset
+        : draft.accessControlPreset,
     }));
   }, [committedSettings]);
 
@@ -2827,6 +2865,9 @@ function App() {
         settingsDraft.language !== committedSettings.language ||
         settingsDraft.servicesHidden !== committedSettings.servicesHidden,
       profileLabel: settingsDraft.profileLabelMode !== committedSettings.profileLabelMode,
+      startup: JSON.stringify(settingsDraft.startupPreset) !== JSON.stringify(committedSettings.startupPreset),
+      translate: JSON.stringify(settingsDraft.translateSettings) !== JSON.stringify(committedSettings.translateSettings),
+      accessControl: JSON.stringify(settingsDraft.accessControlPreset) !== JSON.stringify(committedSettings.accessControlPreset),
       directBypass: directBypassDirty,
     }),
     [settingsDraft, committedSettings, directBypassDirty],
@@ -2835,6 +2876,9 @@ function App() {
   const isSettingsDirty =
     settingsDirtyBySection.appearance ||
     settingsDirtyBySection.profileLabel ||
+    settingsDirtyBySection.startup ||
+    settingsDirtyBySection.translate ||
+    settingsDirtyBySection.accessControl ||
     settingsDirtyBySection.directBypass;
 
   const commitAllSettings = async (): Promise<boolean> => {
@@ -2851,6 +2895,31 @@ function App() {
       }
       if (settingsDraft.profileLabelMode !== committedSettings.profileLabelMode) {
         chooseProfileLabelMode(settingsDraft.profileLabelMode);
+      }
+      if (settingsDirtyBySection.startup || settingsDirtyBySection.translate || settingsDirtyBySection.accessControl) {
+        const nextStartup = parseStartupPreset(settingsDraft.startupPreset);
+        const nextTranslate = parseTranslateSettings(settingsDraft.translateSettings);
+        const nextAccessControl = {
+          ...parseAccessControlPreset(settingsDraft.accessControlPreset),
+          localAccessEnabled: false,
+          localAccessUrls: [],
+        };
+        const savedOk = await saveUiPreferences({
+          startupPreset: nextStartup,
+          translateSettings: nextTranslate,
+          accessControlPreset: nextAccessControl,
+        });
+        if (!savedOk) throw new Error(t("Failed to save settings"));
+        setStartupPreset(nextStartup);
+        setTranslateSettings(nextTranslate);
+        setAccessControlPreset(nextAccessControl);
+        setSettingsDraft((draft) => ({
+          ...draft,
+          startupPreset: nextStartup,
+          translateSettings: nextTranslate,
+          accessControlPreset: nextAccessControl,
+        }));
+        if (settingsDirtyBySection.accessControl) void load();
       }
       await directBypassDraftRef.current?.save();
       flash(t("Settings saved"));
@@ -5851,6 +5920,9 @@ function App() {
                 const sectionDirty =
                   (sec.id === "settings-appearance" && settingsDirtyBySection.appearance) ||
                   (sec.id === "settings-profile-label" && settingsDirtyBySection.profileLabel) ||
+                  (sec.id === "settings-startup" && settingsDirtyBySection.startup) ||
+                  (sec.id === "settings-translate" && settingsDirtyBySection.translate) ||
+                  (sec.id === "settings-access-control" && settingsDirtyBySection.accessControl) ||
                   (sec.id === "settings-direct-bypass" && settingsDirtyBySection.directBypass);
                 const navLabel = sec.id === "settings-workspace" && isCloudMode
                   ? t("Team")
@@ -6093,6 +6165,278 @@ function App() {
                     </div>
                   </div>
                 </section>
+              </section>
+
+              <section
+                id="settings-startup"
+                data-settings-section="settings-startup"
+                ref={(el) => { settingsSectionRefs.current["settings-startup"] = el; }}
+                className="settings-section"
+              >
+                <h2 className="sect-title">{t("Browser startup page")}</h2>
+                <p className="settings-section-sub">{t("Set default startup page preferences for browser profiles (editable per profile)")}</p>
+                <div className="settings-grouped-card">
+                  <div className="settings-group-block">
+                    <div className="settings-group-label">{t("On startup")}</div>
+                    <div className="be-radio-stack" role="radiogroup" aria-label={t("On startup")}>
+                      <label className="be-radio-row">
+                        <input
+                          type="radio"
+                          name="settings-startup-mode"
+                          checked={settingsDraft.startupPreset.startupMode === "last"}
+                          onChange={() => updateSettingsDraft({
+                            startupPreset: { ...settingsDraft.startupPreset, startupMode: "last" },
+                          })}
+                        />
+                        <span>{t("Continue browsing pages opened last time")}</span>
+                      </label>
+                      <label className="be-radio-row">
+                        <input
+                          type="radio"
+                          name="settings-startup-mode"
+                          checked={settingsDraft.startupPreset.startupMode === "urls"}
+                          onChange={() => updateSettingsDraft({
+                            startupPreset: {
+                              ...settingsDraft.startupPreset,
+                              startupMode: "urls",
+                              startupUrls: settingsDraft.startupPreset.startupUrls.length > 0
+                                ? settingsDraft.startupPreset.startupUrls
+                                : ["https://www.google.com"],
+                            },
+                          })}
+                        />
+                        <span>{t("Open specific pages")}</span>
+                      </label>
+                    </div>
+                    {settingsDraft.startupPreset.startupMode === "urls" && (
+                      <div className="be-url-list">
+                        {(settingsDraft.startupPreset.startupUrls.length > 0
+                          ? settingsDraft.startupPreset.startupUrls
+                          : ["https://www.google.com"]).map((url, idx, list) => (
+                          <div key={idx} className="be-url-row">
+                            <input
+                              className="be-input"
+                              type="text"
+                              value={url}
+                              placeholder="https://www.google.com"
+                              onChange={(e) => {
+                                const next = [...list];
+                                next[idx] = e.target.value;
+                                updateSettingsDraft({
+                                  startupPreset: { ...settingsDraft.startupPreset, startupUrls: next },
+                                });
+                              }}
+                            />
+                            {idx === list.length - 1 ? (
+                              <button
+                                type="button"
+                                className="be-circle-btn"
+                                title={t("Add")}
+                                onClick={() => updateSettingsDraft({
+                                  startupPreset: {
+                                    ...settingsDraft.startupPreset,
+                                    startupUrls: [...list, ""],
+                                  },
+                                })}
+                              >+</button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="be-circle-btn"
+                                title={t("Remove")}
+                                onClick={() => {
+                                  const next = list.filter((_, i) => i !== idx);
+                                  updateSettingsDraft({
+                                    startupPreset: {
+                                      ...settingsDraft.startupPreset,
+                                      startupUrls: next.length ? next : ["https://www.google.com"],
+                                    },
+                                  });
+                                }}
+                              >−</button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="settings-group-block">
+                    <div className="settings-toggle-row">
+                      <div className="settings-toggle-copy">
+                        <span className="settings-toggle-title">{t("Also open platform pages configured in Accounts")}</span>
+                      </div>
+                      <label className="settings-switch-control">
+                        <input
+                          type="checkbox"
+                          className="be-switch-input"
+                          checked={settingsDraft.startupPreset.openAccountPlatformPage}
+                          onChange={(e) => updateSettingsDraft({
+                            startupPreset: { ...settingsDraft.startupPreset, openAccountPlatformPage: e.target.checked },
+                          })}
+                        />
+                        <span className="be-switch-track" aria-hidden="true" />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="settings-group-block">
+                    <div className={`settings-toggle-row${settingsDraft.startupPreset.skipDetectionPage ? " is-disabled" : ""}`}>
+                      <div className="settings-toggle-copy">
+                        <span className="settings-toggle-title">{t("Stay on the detection page by default after opening")}</span>
+                        <span className="settings-toggle-desc">{t("If “Do not open detection page” is enabled, this setting will be disabled")}</span>
+                      </div>
+                      <label className={`settings-switch-control${settingsDraft.startupPreset.skipDetectionPage ? " is-disabled" : ""}`}>
+                        <input
+                          type="checkbox"
+                          className="be-switch-input"
+                          disabled={settingsDraft.startupPreset.skipDetectionPage}
+                          checked={!settingsDraft.startupPreset.skipDetectionPage && settingsDraft.startupPreset.stayOnDetectionPage}
+                          onChange={(e) => updateSettingsDraft({
+                            startupPreset: { ...settingsDraft.startupPreset, stayOnDetectionPage: e.target.checked },
+                          })}
+                        />
+                        <span className="be-switch-track" aria-hidden="true" />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="settings-group-block">
+                    <div className="settings-toggle-row">
+                      <div className="settings-toggle-copy">
+                        <span className="settings-toggle-title">{t("Do not open detection page")}</span>
+                        <span className="settings-toggle-desc">{t("Chrome only. When enabled, proxy connectivity is checked before launching the profile, which may increase startup time.")}</span>
+                      </div>
+                      <label className="settings-switch-control">
+                        <input
+                          type="checkbox"
+                          className="be-switch-input"
+                          checked={settingsDraft.startupPreset.skipDetectionPage}
+                          onChange={(e) => updateSettingsDraft({
+                            startupPreset: { ...settingsDraft.startupPreset, skipDetectionPage: e.target.checked },
+                          })}
+                        />
+                        <span className="be-switch-track" aria-hidden="true" />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section
+                id="settings-translate"
+                data-settings-section="settings-translate"
+                ref={(el) => { settingsSectionRefs.current["settings-translate"] = el; }}
+                className="settings-section"
+              >
+                <h2 className="sect-title">{t("Webpage translation")}</h2>
+                <div className="settings-grouped-card">
+                  <div className="settings-group-block">
+                    <div className="settings-toggle-row">
+                      <div className="settings-toggle-copy">
+                        <span className="settings-toggle-title">{t("Google webpage translation prompt")}</span>
+                        <span className="settings-toggle-desc">{t("When enabled, Chrome asks whether to translate pages written in languages other than the profile language.")}</span>
+                      </div>
+                      <label className="settings-switch-control">
+                        <input
+                          type="checkbox"
+                          className="be-switch-input"
+                          checked={settingsDraft.translateSettings.googleTranslatePrompt}
+                          onChange={(e) => updateSettingsDraft({
+                            translateSettings: { googleTranslatePrompt: e.target.checked },
+                          })}
+                        />
+                        <span className="be-switch-track" aria-hidden="true" />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section
+                id="settings-access-control"
+                data-settings-section="settings-access-control"
+                ref={(el) => { settingsSectionRefs.current["settings-access-control"] = el; }}
+                className="settings-section"
+              >
+                <h2 className="sect-title">{t("Media resource control")}</h2>
+                <div className="settings-grouped-card">
+                  <div className="settings-group-block">
+                    <div className="settings-toggle-row">
+                      <div className="settings-toggle-copy">
+                        <span className="settings-toggle-title">{t("Mute audio playback")}</span>
+                        <span className="settings-toggle-desc">{t("Audio and video playback will be muted by default")}</span>
+                      </div>
+                      <label className="settings-switch-control">
+                        <input
+                          type="checkbox"
+                          className="be-switch-input"
+                          checked={settingsDraft.accessControlPreset.muteAudio}
+                          onChange={(e) => updateSettingsDraft({
+                            accessControlPreset: { ...settingsDraft.accessControlPreset, muteAudio: e.target.checked },
+                          })}
+                        />
+                        <span className="be-switch-track" aria-hidden="true" />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="settings-group-block">
+                    <div className="settings-toggle-row">
+                      <div className="settings-toggle-copy">
+                        <span className="settings-toggle-title">{t("Disable video loading")}</span>
+                        <span className="settings-toggle-desc">{t("Browser profiles will stop loading videos to improve speed and save traffic")}</span>
+                      </div>
+                      <label className="settings-switch-control">
+                        <input
+                          type="checkbox"
+                          className="be-switch-input"
+                          checked={settingsDraft.accessControlPreset.blockVideo}
+                          onChange={(e) => updateSettingsDraft({
+                            accessControlPreset: { ...settingsDraft.accessControlPreset, blockVideo: e.target.checked },
+                          })}
+                        />
+                        <span className="be-switch-track" aria-hidden="true" />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="settings-group-block">
+                    <div className="settings-toggle-row">
+                      <div className="settings-toggle-copy">
+                        <span className="settings-toggle-title">
+                          <span>{t("Block images larger than")}</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={102400}
+                            className="be-input settings-kb-input"
+                            value={settingsDraft.accessControlPreset.blockImagesOverKb}
+                            onChange={(e) => {
+                              const parsed = Math.max(1, Math.min(102400, Math.round(Number(e.target.value) || 10)));
+                              updateSettingsDraft({
+                                accessControlPreset: { ...settingsDraft.accessControlPreset, blockImagesOverKb: parsed },
+                              });
+                            }}
+                          />
+                          <span>{t("KB")}</span>
+                        </span>
+                        <span className="settings-toggle-desc">{t("Browser profiles will stop loading images above this size to improve speed and save traffic. Recommended >= 10 KB so image CAPTCHAs still load")}</span>
+                      </div>
+                      <label className="settings-switch-control">
+                        <input
+                          type="checkbox"
+                          className="be-switch-input"
+                          checked={settingsDraft.accessControlPreset.blockImagesOverKbEnabled}
+                          onChange={(e) => updateSettingsDraft({
+                            accessControlPreset: { ...settingsDraft.accessControlPreset, blockImagesOverKbEnabled: e.target.checked },
+                          })}
+                        />
+                        <span className="be-switch-track" aria-hidden="true" />
+                      </label>
+                    </div>
+                  </div>
+                </div>
               </section>
 
               <section

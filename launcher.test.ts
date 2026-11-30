@@ -6070,3 +6070,112 @@ test("Chromium 155 beta is refused on unsupported hosts before any download", as
   expect(downloads).toBe(0);
   store.close();
 });
+
+test("Global settings presets control startup navigation, detection card, translate flag, and local access bypass", async () => {
+  const store = seeded();
+  const base = store.getProfile("k1d0cd11")!;
+  const profile = {
+    ...buildNewProfile({ name: "preset", chromiumRuntime: "aliasmode", platformOs: "linux", platform: "x.com" }, () => false),
+    proxy: base.proxy,
+  };
+  store.upsertProfile(profile);
+  store.setUiPreference("startupPreset", JSON.stringify({
+    startupMode: "urls",
+    startupUrls: ["https://example.org/home"],
+    openAccountPlatformPage: true,
+    stayOnDetectionPage: false,
+    skipDetectionPage: false,
+  }));
+  store.setUiPreference("translateSettings", JSON.stringify({ googleTranslatePrompt: false }));
+  store.setUiPreference("accessControlPreset", JSON.stringify({
+    localAccessEnabled: true,
+    localAccessUrls: ["127.0.0.1", "localhost", "*.internal.test"],
+    muteAudio: false,
+    blockVideo: false,
+    blockImagesOverKbEnabled: false,
+    blockImagesOverKb: 10,
+  }));
+
+  const f = fleet();
+  const spawnedArgs: string[][] = [];
+  const navigated: string[][] = [];
+  const cardCalls: Array<{ url: string; active?: boolean }> = [];
+  let proxyChecked = 0;
+
+  const launcher = newLauncher(store, f, spawnedArgs, undefined, undefined, {
+    hostPlatform: "linux",
+    hostArch: "x64",
+    ensureAliasmodeChromium: async () => "/fake/chrome155",
+    navigate: async (_ws, urls) => { navigated.push(urls); },
+    openProfileCardTab: async (_ws, url, opts) => { cardCalls.push({ url, active: opts?.active }); },
+    checkProxy: async () => {
+      proxyChecked++;
+      return { status: "working", attempts: 1, successes: 1, ip: "1.2.3.4" };
+    },
+  });
+
+  await launcher.start(profile.id);
+  expect(proxyChecked).toBe(0);
+  expect(navigated).toEqual([["https://example.org/home", "https://x.com/home"]]);
+  expect(cardCalls.length).toBe(1);
+  expect(cardCalls[0]?.active).toBe(false);
+  expect(spawnedArgs[0]?.some((a) => a.startsWith("--disable-features=") && a.includes("Translate"))).toBe(true);
+  expect(spawnedArgs[0]?.some((a) => a === "--proxy-bypass-list=127.0.0.1;localhost;*.internal.test")).toBe(true);
+  expect(launcher.shouldBypassProxyHost("api.internal.test")).toBe(true);
+
+  const prefsPath = join(testDataRoot(store), profile.id, "Default", "Preferences");
+  const prefs = JSON.parse(readFileSync(prefsPath, "utf8"));
+  expect(prefs.session?.restore_on_startup).toBe(4);
+  expect(prefs.session?.startup_urls).toEqual(["https://example.org/home"]);
+  expect(prefs.translate?.enabled).toBe(false);
+
+  await launcher.stop(profile.id);
+
+  store.setUiPreference("startupPreset", JSON.stringify({
+    startupMode: "last",
+    startupUrls: [],
+    openAccountPlatformPage: false,
+    stayOnDetectionPage: true,
+    skipDetectionPage: true,
+  }));
+  store.setUiPreference("translateSettings", JSON.stringify({ googleTranslatePrompt: true }));
+  await launcher.start(profile.id);
+  expect(proxyChecked).toBe(1);
+  expect(cardCalls.length).toBe(1);
+  const prefsAfter = JSON.parse(readFileSync(prefsPath, "utf8"));
+  expect(prefsAfter.session?.restore_on_startup).toBe(1);
+  expect(prefsAfter.translate?.enabled).toBe(true);
+  await launcher.stop(profile.id);
+  store.close();
+});
+
+test("applyHotMediaControl updates active browser extension config without triggering restartPending", async () => {
+  const store = seeded();
+  const profile = store.getProfile("k1d0cd11")!;
+  const f = fleet();
+  const spawnedArgs: string[][] = [];
+  const launcher = newLauncher(store, f, spawnedArgs);
+
+  await launcher.start(profile.id);
+  store.upsertProfile({ ...profile, accessControl: { muteAudio: true, blockVideo: true, blockImagesOverKb: 25 } });
+  expect(launchIdentityChanged(store.getProfile(profile.id)!, store.getLaunch(profile.id))).toBe(false);
+
+  await launcher.applyHotMediaControl({ muteAudio: true, blockVideo: true, blockImagesOverKb: 25 });
+  const cfgPath = join(testDataRoot(store), profile.id, "mlionix-access-control", "config.json");
+  expect(existsSync(cfgPath)).toBe(true);
+  expect(JSON.parse(readFileSync(cfgPath, "utf8"))).toEqual({
+    muteAudio: true,
+    blockVideo: true,
+    maxKb: 25,
+  });
+
+  await launcher.applyHotMediaControl(undefined);
+  expect(JSON.parse(readFileSync(cfgPath, "utf8"))).toEqual({
+    muteAudio: false,
+    blockVideo: false,
+    maxKb: 0,
+  });
+  await launcher.stop(profile.id);
+  store.close();
+});
+
