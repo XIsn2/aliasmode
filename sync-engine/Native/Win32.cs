@@ -1,10 +1,17 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using System.Text;
 
 namespace AliasModeSync.Native;
 
 public static class Win32
 {
+    // O12: diagnostic sink for SendWindowModifiedKey. Assigned by the
+    // GlobalInputSyncService constructor to a lambda that routes through
+    // DiagLog (timestamp + file sink); null means no logging. Win32 never
+    // writes files directly: it has no access to DiagLog, and a file write
+    // here could run on a hook thread.
+    internal static Action<string>? DiagLogSink;
+
     public const int WH_KEYBOARD_LL = 13;
     public const int WH_MOUSE_LL = 14;
 
@@ -687,9 +694,19 @@ public static class Win32
     /// Sends a modifier-chord key (such as Ctrl+L, Ctrl+A, Ctrl+Z, Ctrl+X, Ctrl+Backspace) to an unfocused Chromium Views window
     /// by temporarily syncing the target UI thread's Win32 keyboard state table during SendMessageTimeout.
     /// </summary>
-    public static void SendWindowModifiedKey(IntPtr hwnd, int vk, bool ctrl, bool shift = false, bool alt = false)
+    /// <returns>
+    /// True when the synthetic modifier state was actually shared with the target UI
+    /// thread (AttachThreadInput succeeded, or the key was sent on the same thread).
+    /// False means the target may have seen a BARE key instead of the chord: e.g. a
+    /// Ctrl+'=' zoom key (vk 0xBB) arriving without Ctrl is typed as '=' into whatever
+    /// has focus. Callers must log a false return instead of silently assuming the
+    /// chord landed (O11 diagnostic: this is the prime suspect for the stray '=' in
+    /// the slave Omnibox after paste+Enter; the ';' half has no proven in-code source
+    /// yet and must be pinned by the per-key diagnostic log, not guessed).
+    /// </returns>
+    public static bool SendWindowModifiedKey(IntPtr hwnd, int vk, bool ctrl, bool shift = false, bool alt = false)
     {
-        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
 
         uint targetTid = GetWindowThreadProcessId(hwnd, out _);
         uint curTid = GetCurrentThreadId();
@@ -754,5 +771,12 @@ public static class Win32
             if (attached)
                 AttachThreadInput(curTid, targetTid, false);
         }
+        // O12: per-key diagnostic via the sink (see DiagLogSink). The value
+        // logged as "attached" is this method's return value: AttachThreadInput
+        // success, or true when the key was sent on the target thread itself.
+        bool attachedOk = attached || targetTid == curTid;
+        try { DiagLogSink?.Invoke($"0x{hwnd.ToInt64():X}|vk=0x{vk:X2} ctrl={ctrl} shift={shift} alt={alt} attached={attachedOk}"); }
+        catch { }
+        return attachedOk;
     }
 }

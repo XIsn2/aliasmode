@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Windows;
 using System.Windows.Automation;
 using AliasModeSync.Native;
@@ -13,6 +13,20 @@ namespace AliasModeSync.Services;
 public static class OmniboxAutomationHelper
 {
     private static readonly ConcurrentDictionary<IntPtr, AutomationElement> _cache = new();
+    private static int _setValueInFlight;
+    private static long _lastSetValueTick;
+
+    /// <summary>
+    /// True while UIA ValuePattern.SetValue is executing on any Omnibox or within windowMs afterwards.
+    /// Windows UIA / Chromium / IME can inject synthetic zero-scancode LLKHF_INJECTED keys (0xB9/0xBA/0xBB)
+    /// during concurrent SetValue calls; ProcessMasterKeyCore uses this window to suppress them.
+    /// </summary>
+    public static bool IsSetValueActiveOrRecent(int windowMs = 200)
+    {
+        if (Volatile.Read(ref _setValueInFlight) > 0) return true;
+        long last = Volatile.Read(ref _lastSetValueTick);
+        return last > 0 && (Environment.TickCount64 - last) <= windowMs;
+    }
 
     public static void Evict(IntPtr hwnd)
     {
@@ -73,6 +87,48 @@ public static class OmniboxAutomationHelper
         return false;
     }
 
+    /// <summary>
+    /// Reads the currently SELECTED text of the Omnibox (TextPattern.GetSelection).
+    /// Returns false when the Omnibox does not expose TextPattern: callers must treat
+    /// that as "selection unknown", never as "nothing selected". Used by the O11
+    /// state-alignment step to compare master/slave selection, and by the diagnostic
+    /// log to prove whether a slave Omnibox was left select-all after focusing.
+    /// </summary>
+    public static bool TryGetOmniboxSelectedText(IntPtr mainHwnd, out string selected)
+    {
+        selected = string.Empty;
+        if (mainHwnd == IntPtr.Zero || !Win32.IsWindow(mainHwnd)) return false;
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var edit = GetOrFindOmniboxElement(mainHwnd, forceRefresh: attempt > 0);
+            if (edit == null) return false;
+            try
+            {
+                if (edit.TryGetCurrentPattern(TextPattern.Pattern, out object? patObj) && patObj is TextPattern tp)
+                {
+                    var sels = tp.GetSelection();
+                    if (sels != null && sels.Length > 0)
+                    {
+                        selected = sels[0].GetText(-1) ?? string.Empty;
+                        return true;
+                    }
+                    return false;
+                }
+                return false;
+            }
+            catch (ElementNotAvailableException)
+            {
+                _cache.TryRemove(mainHwnd, out _);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        return false;
+    }
+
     public static bool TrySetOmniboxText(IntPtr mainHwnd, string text)
     {
         if (mainHwnd == IntPtr.Zero || !Win32.IsWindow(mainHwnd)) return false;
@@ -88,7 +144,17 @@ public static class OmniboxAutomationHelper
                 {
                     if (vp.Current.IsReadOnly) return false;
                     Win32.SendMessageTimeout(mainHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 120, out _);
-                    vp.SetValue(safeText);
+                    Interlocked.Increment(ref _setValueInFlight);
+                    Volatile.Write(ref _lastSetValueTick, Environment.TickCount64);
+                    try
+                    {
+                        vp.SetValue(safeText);
+                    }
+                    finally
+                    {
+                        Volatile.Write(ref _lastSetValueTick, Environment.TickCount64);
+                        Interlocked.Decrement(ref _setValueInFlight);
+                    }
                     return true;
                 }
             }

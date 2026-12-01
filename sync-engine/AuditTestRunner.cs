@@ -1,10 +1,12 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using System.Windows;
+using System.Windows.Automation;
 using AliasModeSync.Models;
 using AliasModeSync.Native;
 using AliasModeSync.Services;
@@ -1441,6 +1443,37 @@ window.addEventListener('DOMContentLoaded', () => {
 
 
     /// <summary>
+    /// <summary>
+    /// O11/O12 test helper: reads a native Chromium menu (TYPE_MENU popup) via UIA.
+    /// Returns the visible items in order with names, enabled state and screen bounds.
+    /// Empty list = no menu readable (menu never opened, or UIA unavailable).
+    /// </summary>
+    private static List<(string Name, bool Enabled, Rect Bounds)> ReadNativeMenuItemsForTest(IntPtr menuHwnd)
+    {
+        var list = new List<(string, bool, Rect)>();
+        if (menuHwnd == IntPtr.Zero) return list;
+        try
+        {
+            var root = AutomationElement.FromHandle(menuHwnd);
+            if (root == null) return list;
+            var found = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+            foreach (AutomationElement el in found)
+            {
+                try
+                {
+                    string name = el.Current.Name ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(name)) list.Add((name, el.Current.IsEnabled, el.Current.BoundingRectangle));
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return list;
+    }
+
+    private static string MenuItemsSummaryForTest(List<(string Name, bool Enabled, Rect Bounds)> items)
+        => string.Join(" | ", items.Select(i => (i.Enabled ? "" : "[disabled]") + i.Name));
+
     /// V5 Real OKX Wallet v4.25.0 + Omnibox Clipboard Paste 9-Scenario Suite (O1..O9):
     /// O1: Omnibox Clipboard Paste via Ctrl+V + Enter across all Slaves!
     /// O2: Already-focused Omnibox Ctrl+A Overwrite + Shift+Insert Paste + Enter!
@@ -1451,6 +1484,16 @@ window.addEventListener('DOMContentLoaded', () => {
     /// O7: Side Panel Cross-Balance Token List (Master Row 1='BNB $0.16', Row 3='USDT' vs Slaves Row 1='USDG $0.00', Row 2='USDT') :hover + click via C++ TextAnchor!
     /// O8: Narrowed Main Web Page sync while Side Panel stays open + SidePanel->MainWeb hover-leave clearing + Shift+Insert web paste!
     /// O9: Clicking Master's Side Panel Header [X] close button closes all Slaves' Side Panels cleanly!
+    /// O10: Omnibox Paste "baidu.com" (no scheme) + Enter with NO prior Omnibox click -- regression for
+    /// paste-then-Enter navigating only the Master. Focuses the Master Omnibox with a direct Win32
+    /// Ctrl+L (sync never sees it, like V3's pre-sync focus), then Ctrl+V + Enter via sync only.
+    /// O11: Omnibox Paste "google.com" + immediate Enter, THREE slaves starting on the real Google
+    /// homepage (the exact user repro: slaves already show https://www.google.com/ so Ctrl+L can
+    /// select-all it). Asserts each slave's Omnibox TEXT equals the Master's character for
+    /// character and its URL equals the Master's -- not just "URL contains google.com".
+    /// O12: Omnibox right-click native context menu. Asserts each slave's menu items (names, order,
+    /// enabled state) equal the Master's, then clicks "粘贴" by NAME and asserts each slave's
+    /// Omnibox text equals the Master's afterwards.
     /// </summary>
     public static async Task<int> RunOkxAndOmniboxPasteSuiteAsync(string roundName)
     {
@@ -1464,7 +1507,7 @@ window.addEventListener('DOMContentLoaded', () => {
         string navTarget1Path = Path.Combine(ScratchRoot, "omni_nav_target1.html");
         string navTarget2Path = Path.Combine(ScratchRoot, "omni_nav_target2.html");
 
-        Process? pm = null, ps1 = null, ps2 = null;
+        Process? pm = null, ps1 = null, ps2 = null, ps3 = null;
         int failures = 0;
 
         void Check(string name, bool pass, string detail)
@@ -1912,6 +1955,178 @@ window.addEventListener('DOMContentLoaded', () => {
                 !afterSurfM.HasSidePanel && !afterSurfS1.HasSidePanel && !afterSurfS2.HasSidePanel,
                 $"mSp={afterSurfM.HasSidePanel}, s1Sp={afterSurfS1.HasSidePanel}, s2Sp={afterSurfS2.HasSidePanel}");
 
+            // ==== O10: Omnibox Paste "baidu.com" (no scheme) + Enter WITHOUT a prior Omnibox click ====
+            // Regression for the reported bug: paste alone set the slave Omnibox text via UIA
+            // SetValue but left it unfocused, so Enter landed on the web page and only the
+            // Master navigated; a prior Omnibox click (O1/O2) masked it by focusing slaves.
+            // No CDP OpenUrlAsync drives the MASTER navigation here (No OpenUrl Cheat): the
+            // navigation under test must come from the simulated Enter key only. (Setup
+            // resets via CDP about:blank below are not the navigation under test.)
+            // NOTE: O10 navigates the real baidu.com, so it needs internet on the audit machine.
+            sync.StopSync();
+            sync.StartSync();
+            await Task.Delay(250);
+            LayoutEngine.ForceForegroundWindow(pMaster.Hwnd);
+            await Task.Delay(150);
+
+            // O10a: immediate Enter (<150ms after paste, paste task still in flight).
+            Win32.SendWindowModifiedKey(pMaster.Hwnd, 0x4C, ctrl: true); // Direct Win32 Ctrl+L: focuses Master Omnibox in Chromium; sync never sees it
+            await Task.Delay(150);
+            Win32.TrySetClipboardUnicodeText("baidu.com");
+            sync.SimulateMasterKeyWithModsForTest(0x56, ctrl: true, foregroundOverride: pMaster.Hwnd); // Ctrl+V via sync
+            sync.SimulateMasterKeyForTest(0x0D, pMaster.Hwnd); // Enter immediately
+            await Task.Delay(2500);
+
+            string s1UrlO10a = await cdp.GetActiveTabUrlAsync(59852, pSlave1.Hwnd) ?? "";
+            string s2UrlO10a = await cdp.GetActiveTabUrlAsync(59853, pSlave2.Hwnd) ?? "";
+            Check("O10a_OmniboxPasteBaiduNoClick_ImmediateEnter",
+                s1UrlO10a.Contains("baidu.com", StringComparison.OrdinalIgnoreCase) &&
+                s2UrlO10a.Contains("baidu.com", StringComparison.OrdinalIgnoreCase),
+                $"s1='{s1UrlO10a}', s2='{s2UrlO10a}'");
+
+            // O10b: same flow, but wait 350ms after paste before Enter (paste task settled).
+            await cdp.OpenUrlAsync(59851, "about:blank", inNewTab: false, pMaster.Hwnd);
+            await cdp.OpenUrlAsync(59852, "about:blank", inNewTab: false, pSlave1.Hwnd);
+            await cdp.OpenUrlAsync(59853, "about:blank", inNewTab: false, pSlave2.Hwnd);
+            await Task.Delay(600);
+            LayoutEngine.ForceForegroundWindow(pMaster.Hwnd);
+            await Task.Delay(150);
+            Win32.SendWindowModifiedKey(pMaster.Hwnd, 0x4C, ctrl: true);
+            await Task.Delay(150);
+            Win32.TrySetClipboardUnicodeText("baidu.com");
+            sync.SimulateMasterKeyWithModsForTest(0x56, ctrl: true, foregroundOverride: pMaster.Hwnd);
+            await Task.Delay(350);
+            sync.SimulateMasterKeyForTest(0x0D, pMaster.Hwnd);
+            await Task.Delay(2500);
+
+            string s1UrlO10b = await cdp.GetActiveTabUrlAsync(59852, pSlave1.Hwnd) ?? "";
+            string s2UrlO10b = await cdp.GetActiveTabUrlAsync(59853, pSlave2.Hwnd) ?? "";
+            Check("O10b_OmniboxPasteBaiduNoClick_DelayedEnter",
+                s1UrlO10b.Contains("baidu.com", StringComparison.OrdinalIgnoreCase) &&
+                s2UrlO10b.Contains("baidu.com", StringComparison.OrdinalIgnoreCase),
+                $"s1='{s1UrlO10b}', s2='{s2UrlO10b}'");
+
+            // ==== O11: google.com, THREE slaves, starting on the real Google homepage ====
+            // The exact user repro that O10 missed: slaves already show
+            // https://www.google.com/ (so Ctrl+L can select-all it), 3 slaves (not 2),
+            // paste + IMMEDIATE Enter, and the assertion is on the Omnibox TEXT
+            // (character for character) -- O10 only asserted the CDP URL, so an
+            // Omnibox reading ";=" still passed. No CDP OpenUrlAsync drives the Master
+            // navigation under test; the about:blank / google.com setup navigations
+            // below are preparation only, and the Master navigation must come from the
+            // simulated Enter key. NOTE: needs internet (real google.com).
+            string dirS3 = Path.Combine(ScratchRoot, "okx_s3");
+            try { if (Directory.Exists(dirS3)) Directory.Delete(dirS3, true); } catch { }
+            Directory.CreateDirectory(dirS3);
+            ps3 = Process.Start(new ProcessStartInfo(ChromeExe,
+                $"--user-data-dir=\"{dirS3}\" --remote-debugging-port=59854 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--aliasmode-window-label=4 · #4 —\" --load-extension=\"{OkxExtDir}\" --window-position=3880,0 --window-size=860,816 \"https://www.google.com/\"") { UseShellExecute = false });
+            await Task.Delay(4500);
+            await cdp.OpenUrlAsync(59851, "https://www.google.com/", inNewTab: false, pMaster.Hwnd);
+            await cdp.OpenUrlAsync(59852, "https://www.google.com/", inNewTab: false, pSlave1.Hwnd);
+            await cdp.OpenUrlAsync(59853, "https://www.google.com/", inNewTab: false, pSlave2.Hwnd);
+            await Task.Delay(1500);
+            var wins3 = tracker.ScanRunningWindows();
+            var ws3 = wins3["okx_s3"];
+            var pSlave3 = new ProfileItem { ProfileId = "okx_s3", Name = "04", SerialNumber = 4, IsRunning = true, IsMaster = false, IsSelected = true, IsSynced = true, Pid = ws3.Pid, DebugPort = 59854, Hwnd = ws3.MainHwnd, RenderHwnd = ws3.RenderHwnd };
+            slaves.Add(pSlave3);
+            sync.StopSync();
+            sync.StartSync();
+            await Task.Delay(250);
+            LayoutEngine.ForceForegroundWindow(pMaster.Hwnd);
+            await Task.Delay(150);
+
+            Win32.SendWindowModifiedKey(pMaster.Hwnd, 0x4C, ctrl: true); // Direct Win32 Ctrl+L on Master only
+            await Task.Delay(150);
+            Win32.TrySetClipboardUnicodeText("google.com");
+            sync.SimulateMasterKeyWithModsForTest(0x56, ctrl: true, foregroundOverride: pMaster.Hwnd); // Ctrl+V via sync
+            sync.SimulateMasterKeyForTest(0x0D, pMaster.Hwnd); // Enter immediately, no wait
+            await Task.Delay(2500);
+
+            OmniboxAutomationHelper.TryGetOmniboxText(pMaster.Hwnd, out string mTextO11);
+            OmniboxAutomationHelper.TryGetOmniboxText(pSlave1.Hwnd, out string s1TextO11);
+            OmniboxAutomationHelper.TryGetOmniboxText(pSlave2.Hwnd, out string s2TextO11);
+            OmniboxAutomationHelper.TryGetOmniboxText(pSlave3.Hwnd, out string s3TextO11);
+            string mUrlO11 = await cdp.GetActiveTabUrlAsync(59851, pMaster.Hwnd) ?? "";
+            string s1UrlO11 = await cdp.GetActiveTabUrlAsync(59852, pSlave1.Hwnd) ?? "";
+            string s2UrlO11 = await cdp.GetActiveTabUrlAsync(59853, pSlave2.Hwnd) ?? "";
+            string s3UrlO11 = await cdp.GetActiveTabUrlAsync(59854, pSlave3.Hwnd) ?? "";
+            Check("O11_OmniboxPasteGoogle_ThreeSlaves_ExactText",
+                s1TextO11 == mTextO11 && s2TextO11 == mTextO11 && s3TextO11 == mTextO11 &&
+                !s1TextO11.Contains(';') && !s1TextO11.Contains('=') &&
+                !s2TextO11.Contains(';') && !s2TextO11.Contains('=') &&
+                !s3TextO11.Contains(';') && !s3TextO11.Contains('=') &&
+                s1UrlO11 == mUrlO11 && s2UrlO11 == mUrlO11 && s3UrlO11 == mUrlO11,
+                $"mText='{mTextO11}' s1='{s1TextO11}' s2='{s2TextO11}' s3='{s3TextO11}' mUrl='{mUrlO11}' s1Url='{s1UrlO11}' s2Url='{s2UrlO11}' s3Url='{s3UrlO11}'");
+
+            // ==== O12: Omnibox right-click native context menu, by NAME ====
+            // Master and slaves are all on google.com after O11. Left-click the Master
+            // Omnibox once via sync (slaves get FocusAndSelectAll, so their selection
+            // matches the Master's), then right-click it: every window must show the
+            // same menu items in the same order with the same enabled state. Then the
+            // "粘贴" item is clicked BY NAME (not by relative position) and every
+            // slave's Omnibox text must equal the Master's afterwards.
+            sync.SimulateMasterMouseForTest(Win32.WM_LBUTTONDOWN, omniPt.X, omniPt.Y);
+            sync.SimulateMasterMouseForTest(Win32.WM_LBUTTONUP, omniPt.X, omniPt.Y);
+            await Task.Delay(200);
+            Win32.TrySetClipboardUnicodeText(navUrl1);
+            Win32.SendMessage(pMaster.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero);
+            Win32.PostMessage(pMaster.Hwnd, Win32.WM_RBUTTONDOWN, (IntPtr)Win32.MK_RBUTTON, omniLp);
+            Win32.PostMessage(pMaster.Hwnd, Win32.WM_RBUTTONUP, IntPtr.Zero, omniLp);
+            sync.SimulateMasterMouseForTest(Win32.WM_RBUTTONDOWN, omniPt.X, omniPt.Y);
+            sync.SimulateMasterMouseForTest(Win32.WM_RBUTTONUP, omniPt.X, omniPt.Y);
+            await Task.Delay(400);
+
+            IntPtr mMenuO12 = WindowTracker.FindTopSecondaryPopupWindow(pMaster.Pid, pMaster.Hwnd, requireRenderWidget: false);
+            IntPtr s1MenuO12 = WindowTracker.FindTopSecondaryPopupWindow(pSlave1.Pid, pSlave1.Hwnd, requireRenderWidget: false);
+            IntPtr s2MenuO12 = WindowTracker.FindTopSecondaryPopupWindow(pSlave2.Pid, pSlave2.Hwnd, requireRenderWidget: false);
+            IntPtr s3MenuO12 = WindowTracker.FindTopSecondaryPopupWindow(pSlave3.Pid, pSlave3.Hwnd, requireRenderWidget: false);
+            var mItemsO12 = ReadNativeMenuItemsForTest(mMenuO12);
+            var s1ItemsO12 = ReadNativeMenuItemsForTest(s1MenuO12);
+            var s2ItemsO12 = ReadNativeMenuItemsForTest(s2MenuO12);
+            var s3ItemsO12 = ReadNativeMenuItemsForTest(s3MenuO12);
+            bool menusEqualO12 =
+                mItemsO12.Count > 0 &&
+                s1ItemsO12.Select(i => (i.Name, i.Enabled)).SequenceEqual(mItemsO12.Select(i => (i.Name, i.Enabled))) &&
+                s2ItemsO12.Select(i => (i.Name, i.Enabled)).SequenceEqual(mItemsO12.Select(i => (i.Name, i.Enabled))) &&
+                s3ItemsO12.Select(i => (i.Name, i.Enabled)).SequenceEqual(mItemsO12.Select(i => (i.Name, i.Enabled)));
+            Check("O12a_OmniboxRightClickMenu_ItemsMatchMaster",
+                menusEqualO12,
+                $"m=[{MenuItemsSummaryForTest(mItemsO12)}] s1=[{MenuItemsSummaryForTest(s1ItemsO12)}] s2=[{MenuItemsSummaryForTest(s2ItemsO12)}] s3=[{MenuItemsSummaryForTest(s3ItemsO12)}]");
+
+            // Click "粘贴" (Chinese UI; fall back to "Paste") BY NAME on the Master menu,
+            // and let sync dispatch the same named item to the slaves.
+            string pasteNameO12 = mItemsO12.FirstOrDefault(i => i.Name == "粘贴" || i.Name == "Paste").Name;
+            if (!string.IsNullOrEmpty(pasteNameO12) && mMenuO12 != IntPtr.Zero)
+            {
+                var pasteItem = mItemsO12.First(i => i.Name == pasteNameO12);
+                var pastePt = new Win32.POINT { X = (int)Math.Round(pasteItem.Bounds.Left + pasteItem.Bounds.Width / 2), Y = (int)Math.Round(pasteItem.Bounds.Top + pasteItem.Bounds.Height / 2) };
+                var pasteClient = pastePt;
+                Win32.ScreenToClient(mMenuO12, ref pasteClient);
+                IntPtr pasteLp2 = Win32.MakeLParam(pasteClient.X, pasteClient.Y);
+                Win32.PostMessage(mMenuO12, Win32.WM_LBUTTONDOWN, (IntPtr)Win32.MK_LBUTTON, pasteLp2);
+                Win32.PostMessage(mMenuO12, Win32.WM_LBUTTONUP, IntPtr.Zero, pasteLp2);
+                sync.SimulateMasterMouseForTest(Win32.WM_LBUTTONDOWN, pastePt.X, pastePt.Y);
+                sync.SimulateMasterMouseForTest(Win32.WM_LBUTTONUP, pastePt.X, pastePt.Y);
+                await Task.Delay(900);
+            }
+            else
+            {
+                // No "粘贴"/"Paste" item: dismiss the menus so the suite can finish.
+                uint escScanO12 = Win32.MapVirtualKey(0x1B, 0);
+                Win32.PostMessage(pMaster.Hwnd, Win32.WM_KEYDOWN, (IntPtr)0x1B, Win32.BuildKeyLParam(escScanO12, false));
+                Win32.PostMessage(pMaster.Hwnd, Win32.WM_KEYUP, (IntPtr)0x1B, Win32.BuildKeyLParam(escScanO12, true));
+                await Task.Delay(400);
+            }
+
+            OmniboxAutomationHelper.TryGetOmniboxText(pMaster.Hwnd, out string mTextO12);
+            OmniboxAutomationHelper.TryGetOmniboxText(pSlave1.Hwnd, out string s1TextO12);
+            OmniboxAutomationHelper.TryGetOmniboxText(pSlave2.Hwnd, out string s2TextO12);
+            OmniboxAutomationHelper.TryGetOmniboxText(pSlave3.Hwnd, out string s3TextO12);
+            Check("O12b_OmniboxRightClickMenu_PasteByName_TextMatchesMaster",
+                !string.IsNullOrEmpty(pasteNameO12) &&
+                s1TextO12 == mTextO12 && s2TextO12 == mTextO12 && s3TextO12 == mTextO12,
+                $"paste-item='{pasteNameO12}' m='{mTextO12}' s1='{s1TextO12}' s2='{s2TextO12}' s3='{s3TextO12}'");
+
             sync.StopSync();
         }
         catch (Exception ex)
@@ -1925,6 +2140,7 @@ window.addEventListener('DOMContentLoaded', () => {
             try { pm?.Kill(true); } catch { }
             try { ps1?.Kill(true); } catch { }
             try { ps2?.Kill(true); } catch { }
+            try { ps3?.Kill(true); } catch { }
         }
 
         report.Add($"=== SUMMARY [{roundName}]: FAILURES={failures} ===");

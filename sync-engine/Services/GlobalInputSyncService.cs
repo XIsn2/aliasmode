@@ -1,7 +1,10 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
+using System.Windows;
+using System.Windows.Automation;
 using AliasModeSync.Models;
 using AliasModeSync.Native;
 
@@ -124,6 +127,28 @@ public class GlobalInputSyncService : IDisposable
         _config = config;
         _cdp = cdp;
         _log = log;
+        // O12: Win32.SendWindowModifiedKey cannot call DiagLog (static method in
+        // another class); route its per-key diagnostics through DiagLog here so
+        // they get the same timestamp format and the same file sink. The
+        // last-constructed service instance owns the sink.
+        Win32.DiagLogSink = line =>
+        {
+            try
+            {
+                // Win32 passes "0x<hwnd-hex>|<detail>"; resolve the real slave tag.
+                int sep = line.IndexOf('|');
+                string tag = "win32";
+                string detail = line;
+                if (sep > 2 && line.StartsWith("0x", StringComparison.Ordinal) &&
+                    long.TryParse(line.AsSpan(2, sep - 2), System.Globalization.NumberStyles.HexNumber, null, out long h))
+                {
+                    tag = SlaveTag(new IntPtr(h));
+                    detail = line[(sep + 1)..];
+                }
+                DiagLog(tag, "key-modified", detail);
+            }
+            catch { }
+        };
         _mouseProc = MouseHookCallback;
         _keyboardProc = KeyboardHookCallback;
 
@@ -420,6 +445,13 @@ public class GlobalInputSyncService : IDisposable
         if (!_isSyncing || _isPaused || string.IsNullOrEmpty(payload))
             return;
 
+        // O12: per-key diagnostic: payload kind + first 40 chars (S: = dropdown
+        // select by rank, C: = committed text, P: = process-key-gated text).
+        string imeKind = payload.StartsWith("S:", StringComparison.Ordinal) ? "S:"
+            : payload.StartsWith("C:", StringComparison.Ordinal) ? "C:"
+            : payload.StartsWith("P:", StringComparison.Ordinal) ? "P:" : "other";
+        DiagLog("master", "ime-committed", $"kind={imeKind} payload={QuoteOmni(payload.Length > 40 ? payload[..40] : payload)}");
+
         if (payload.StartsWith("S:", StringComparison.Ordinal))
         {
             if (!_config.SyncMouseClick && !_config.SyncKeyboard) return;
@@ -440,7 +472,7 @@ public class GlobalInputSyncService : IDisposable
 
         if (_chromeUiMode)
         {
-            DispatchToSlaves(isClickAction: false, slave => SendOmniboxStringAsync(slave.Hwnd, committedText, delaySampler));
+            DispatchToSlaves(isClickAction: false, slave => SendOmniboxStringAsync(slave.Hwnd, committedText, delaySampler, caller: "ime-web"));
         }
         else
         {
@@ -558,6 +590,7 @@ public class GlobalInputSyncService : IDisposable
         // 3. Active Omnibox Mode!
         if (_chromeUiMode && _omniboxFocused && target.Hwnd != IntPtr.Zero && Win32.IsWindow(target.Hwnd))
         {
+            DiagLog(SlaveTag(target.Hwnd), "batch-omnibox-entry", $"len={text.Length} clear={clearFirst}");
             if (clearFirst)
             {
                 FocusAndSelectAllSlaveOmnibox(target.Hwnd);
@@ -565,7 +598,7 @@ public class GlobalInputSyncService : IDisposable
                 SendOmniboxKey(target.Hwnd, 0x08);
                 await Task.Delay(15);
             }
-            await SendOmniboxStringAsync(target.Hwnd, SanitizeOmniboxPasteText(text), sampler, stripInlineAutocomplete: true);
+            await SendOmniboxStringAsync(target.Hwnd, SanitizeOmniboxPasteText(text), sampler, stripInlineAutocomplete: true, caller: "batch");
             return;
         }
 
@@ -953,12 +986,22 @@ public class GlobalInputSyncService : IDisposable
                 {
                     int zoomVk = wheelDelta > 0 ? 0xBB : 0xBD;
                     int steps = Math.Clamp(Math.Max(1, Math.Abs(wheelDelta) / 120), 1, 5);
-                    DispatchToSlaves(isClickAction: false, slave =>
+                    DispatchToSlaves(isClickAction: false, async slave =>
                     {
-                        if (slave.Hwnd == IntPtr.Zero || !Win32.IsWindow(slave.Hwnd)) return Task.CompletedTask;
+                        if (slave.Hwnd == IntPtr.Zero || !Win32.IsWindow(slave.Hwnd)) return;
+                        // O11: a Ctrl+'=' zoom key (vk 0xBB) whose Ctrl is lost is typed as '='
+                        // into whatever has focus. Snapshot the Omnibox text first; if the
+                        // zoom key corrupted it, restore the exact text and log it.
+                        OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out string beforeZoom);
+                        bool zoomAttached = true;
                         for (int i = 0; i < steps; i++)
-                            Win32.SendWindowModifiedKey(slave.Hwnd, zoomVk, ctrl: true);
-                        return Task.CompletedTask;
+                            zoomAttached &= Win32.SendWindowModifiedKey(slave.Hwnd, zoomVk, ctrl: true);
+                        DiagLog(SlaveTag(slave.Hwnd), "zoom-wheel", $"vk=0x{zoomVk:X2} steps={steps} attach-ok={zoomAttached} omni-before={QuoteOmni(beforeZoom)}");
+                        if (_chromeUiMode && !string.IsNullOrEmpty(beforeZoom))
+                        {
+                            await Task.Delay(50);
+                            await VerifyAndRestoreSlaveOmniboxTextAsync(slave.Hwnd, beforeZoom, "zoom-wheel");
+                        }
                     });
                     SchedulePostZoomMetricsRefresh(master);
                     return;
@@ -1645,24 +1688,83 @@ public class GlobalInputSyncService : IDisposable
             uint capData = hs.mouseData;
             bool leftDown = _leftButtonDownInMaster;
 
-            DispatchToSlaves(isClickAction: false, slave =>
+            // O11: menu CLICKS go by MENU ITEM NAME, not by relative coordinates.
+            // Relative coordinates only select the same item when both menus have
+            // identical items in identical order; Chromium builds each menu from that
+            // window's own text/selection/clipboard, so a mismatch silently clicks a
+            // different item on the slave. The name lookup uses UIA, so it runs in a
+            // Task.Run (never synchronously on the mouse hook thread); the menu stays
+            // open while it runs, and the dismiss delay below was widened to 400ms so
+            // the click still lands in time. Hover/move events keep the old synchronous
+            // relative-coordinate path (no UIA, no log spam).
+            if (isButtonDown || isButtonUp)
             {
-                var slaveMenus = FindOpenNativeMenus(slave.Pid, slave.Hwnd);
-                if (slaveMenus.Count == 0) return Task.CompletedTask;
-                IntPtr sMenuHwnd = slaveMenus[Math.Min(masterMenuIdx, slaveMenus.Count - 1)];
-                if (Win32.GetClientRect(sMenuHwnd, out var sMenuRc) && sMenuRc.Width > 10 && sMenuRc.Height > 10)
+                IntPtr capMenuHwnd = masterPopupHwnd;
+                Win32.POINT capPt = hs.pt;
+                _ = Task.Run(async () =>
                 {
-                    int tx = Math.Clamp((int)Math.Round(mNx * sMenuRc.Width), 1, sMenuRc.Width - 1);
-                    int ty = Math.Clamp((int)Math.Round(mNy * sMenuRc.Height), 1, sMenuRc.Height - 1);
-                    if (capMsg == Win32.WM_LBUTTONDOWN)
+                    if (!_isSyncing || _isPaused) return;
+                    string? clickedItem = TryGetMenuItemNameAtPoint(capMenuHwnd, capPt);
+                    string? masterMenuText = null;
+                    if (TryReadNativeMenuItems(capMenuHwnd, out var mItems))
+                        masterMenuText = MenuItemsSummary(mItems);
+                    DiagLog("master", "menu-click", $"menu=[{masterMenuText ?? "<unreadable>"}] clicked-item={QuoteOmni(clickedItem)} rel=({mNx:F2},{mNy:F2})");
+                    if (string.IsNullOrEmpty(clickedItem))
                     {
-                        // Ensure Slave menu item is hovered at exact (tx, ty) right before left-click
-                        PostWin32ClientMouse(sMenuHwnd, Win32.WM_MOUSEMOVE, tx, ty, 0, false);
+                        DiagLog("master", "menu-click-no-name", "could not resolve the clicked item by UIA; falling back to relative coordinates");
                     }
-                    PostWin32ClientMouse(sMenuHwnd, capMsg, tx, ty, capData, leftDown);
-                }
-                return Task.CompletedTask;
-            });
+                    DispatchToSlaves(isClickAction: false, slave =>
+                    {
+                        var slaveMenus = FindOpenNativeMenus(slave.Pid, slave.Hwnd);
+                        if (slaveMenus.Count == 0)
+                        {
+                            DiagLog(SlaveTag(slave.Hwnd), "menu-click", "no slave menu open; skipped");
+                            return Task.CompletedTask;
+                        }
+                        IntPtr sMenuHwnd = slaveMenus[Math.Min(masterMenuIdx, slaveMenus.Count - 1)];
+                        if (!Win32.GetClientRect(sMenuHwnd, out var sMenuRc) || sMenuRc.Width <= 10 || sMenuRc.Height <= 10) return Task.CompletedTask;
+                        int tx;
+                        int ty;
+                        bool byName = false;
+                        if (!string.IsNullOrEmpty(clickedItem) && TryFindMenuItemCenter(sMenuHwnd, clickedItem, out int cx, out int cy))
+                        {
+                            tx = cx;
+                            ty = cy;
+                            byName = true;
+                        }
+                        else
+                        {
+                            tx = Math.Clamp((int)Math.Round(mNx * sMenuRc.Width), 1, sMenuRc.Width - 1);
+                            ty = Math.Clamp((int)Math.Round(mNy * sMenuRc.Height), 1, sMenuRc.Height - 1);
+                        }
+                        if (TryReadNativeMenuItems(sMenuHwnd, out var sItems))
+                            DiagLog(SlaveTag(slave.Hwnd), "menu-click", $"by-name={byName} item={QuoteOmni(clickedItem)} slave-menu=[{MenuItemsSummary(sItems)}] master-menu=[{masterMenuText ?? "<unreadable>"}]");
+                        if (capMsg == Win32.WM_LBUTTONDOWN)
+                        {
+                            PostWin32ClientMouse(sMenuHwnd, Win32.WM_MOUSEMOVE, tx, ty, 0, false);
+                        }
+                        PostWin32ClientMouse(sMenuHwnd, capMsg, tx, ty, capData, leftDown);
+                        return Task.CompletedTask;
+                    });
+                    await Task.CompletedTask;
+                });
+            }
+            else
+            {
+                DispatchToSlaves(isClickAction: false, slave =>
+                {
+                    var slaveMenus = FindOpenNativeMenus(slave.Pid, slave.Hwnd);
+                    if (slaveMenus.Count == 0) return Task.CompletedTask;
+                    IntPtr sMenuHwnd = slaveMenus[Math.Min(masterMenuIdx, slaveMenus.Count - 1)];
+                    if (Win32.GetClientRect(sMenuHwnd, out var sMenuRc) && sMenuRc.Width > 10 && sMenuRc.Height > 10)
+                    {
+                        int tx = Math.Clamp((int)Math.Round(mNx * sMenuRc.Width), 1, sMenuRc.Width - 1);
+                        int ty = Math.Clamp((int)Math.Round(mNy * sMenuRc.Height), 1, sMenuRc.Height - 1);
+                        PostWin32ClientMouse(sMenuHwnd, capMsg, tx, ty, capData, leftDown);
+                    }
+                    return Task.CompletedTask;
+                });
+            }
 
             if (msg == Win32.WM_LBUTTONUP)
             {
@@ -1678,10 +1780,12 @@ public class GlobalInputSyncService : IDisposable
                     _pendingOmniboxPasteTask = HandleOmniboxContextMenuSelectionAsync(master, preUrlSnapshot, preTextSnapshot, clipSnapshot, menuNy);
                 }
 
-                // Check shortly after click: if Master's menu closed (not a submenu toggle), close any lingering Slave menu cleanly
+                // Check shortly after click: if Master's menu closed (not a submenu toggle), close any lingering Slave menu cleanly.
+                // O11: 400ms instead of 110ms -- the name-based slave click runs through a
+                // Task.Run UIA lookup first and must land before the menus are dismissed.
                 _ = Task.Run(async () =>
                 {
-                    await Task.Delay(110);
+                    await Task.Delay(400);
                     if (!_isSyncing || _isPaused) return;
                     if (FindOpenNativeMenus(master.Pid, master.Hwnd).Count == 0)
                     {
@@ -1868,6 +1972,7 @@ public class GlobalInputSyncService : IDisposable
     {
         try
         {
+            DiagLog("master", "menu-select-begin", $"pre-url={QuoteOmni(preMenuMasterUrl)} pre-text={QuoteOmni(preMenuMasterText)} clip={QuoteOmni(clipBeforeClick)} menu-rel-y={menuRelativeY:F2}");
             await Task.Delay(170);
             if (!_isSyncing || _isPaused) return;
 
@@ -1889,9 +1994,11 @@ public class GlobalInputSyncService : IDisposable
                 _chromeUiMode = false;
                 _omniboxFocused = false;
                 string navUrl = urlCheck1;
+                DiagLog("master", "menu-select-navigated", $"master-url={QuoteOmni(navUrl)}");
                 DispatchToSlaves(isClickAction: false, async slave =>
                 {
                     string? sUrl = await _cdp.GetActiveTabUrlAsync(slave.DebugPort, slave.Hwnd);
+                    DiagLog(SlaveTag(slave.Hwnd), "menu-select-navigate", $"slave-url={QuoteOmni(sUrl)} target={QuoteOmni(navUrl)} equal={string.Equals(sUrl, navUrl, StringComparison.Ordinal)}");
                     if (!string.Equals(sUrl, navUrl, StringComparison.Ordinal))
                     {
                         await _cdp.OpenUrlAsync(slave.DebugPort, navUrl, inNewTab: false, slave.Hwnd);
@@ -1907,6 +2014,7 @@ public class GlobalInputSyncService : IDisposable
                 !string.Equals(afterText, preMenuMasterText, StringComparison.Ordinal))
             {
                 string targetText = afterText;
+                DiagLog("master", "menu-select-text-changed", $"pre={QuoteOmni(preMenuMasterText)} after={QuoteOmni(afterText)}");
                 _chromeUiMode = true;
                 _omniboxFocused = true;
                 _omniboxNeedsUrlReconcile = !string.IsNullOrWhiteSpace(targetText);
@@ -1914,8 +2022,9 @@ public class GlobalInputSyncService : IDisposable
                 _lastOmniboxPastedText = targetText;
                 DispatchToSlaves(isClickAction: false, async slave =>
                 {
-                    if (!OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out string sCur) ||
-                        !string.Equals(sCur, targetText, StringComparison.Ordinal))
+                    OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out string sCur);
+                    DiagLog(SlaveTag(slave.Hwnd), "menu-select-text", $"slave-text={QuoteOmni(sCur)} target={QuoteOmni(targetText)} equal={string.Equals(sCur, targetText, StringComparison.Ordinal)}");
+                    if (!string.Equals(sCur, targetText, StringComparison.Ordinal))
                     {
                         await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, targetText);
                     }
@@ -1945,6 +2054,73 @@ public class GlobalInputSyncService : IDisposable
             }
         }
         catch { }
+    }
+
+    /// <summary>
+    /// O11: reads a native Chromium menu (TYPE_MENU popup) via UIA: the visible menu
+    /// items in order, with names, enabled state and screen bounds. Chromium builds
+    /// this menu per window from that window's own Omnibox text / selection /
+    /// clipboard, so two windows can legitimately show different items; comparing the
+    /// lists is the only way to prove the menus are identical instead of assuming it
+    /// from the click position. Must only be called off the hook threads (the
+    /// per-slave channel tasks, or a Task.Run) -- never synchronously from
+    /// WH_KEYBOARD_LL / WH_MOUSE_LL.
+    /// </summary>
+    private static bool TryReadNativeMenuItems(IntPtr menuHwnd, out List<(string Name, bool Enabled, Rect Bounds)> items)
+    {
+        items = new List<(string, bool, Rect)>();
+        if (menuHwnd == IntPtr.Zero || !Win32.IsWindow(menuHwnd)) return false;
+        try
+        {
+            var root = AutomationElement.FromHandle(menuHwnd);
+            if (root == null) return false;
+            var found = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+            foreach (AutomationElement el in found)
+            {
+                try
+                {
+                    string name = el.Current.Name ?? string.Empty;
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    items.Add((name, el.Current.IsEnabled, el.Current.BoundingRectangle));
+                }
+                catch { }
+            }
+            return items.Count > 0;
+        }
+        catch { return false; }
+    }
+
+    private static string MenuItemsSummary(List<(string Name, bool Enabled, Rect Bounds)> items)
+        => string.Join(" | ", items.Select(i => (i.Enabled ? "" : "[disabled]") + i.Name));
+
+    private static bool TryFindMenuItemCenter(IntPtr menuHwnd, string name, out int clientX, out int clientY)
+    {
+        clientX = 0;
+        clientY = 0;
+        if (!TryReadNativeMenuItems(menuHwnd, out var items)) return false;
+        foreach (var it in items)
+        {
+            if (!string.Equals(it.Name, name, StringComparison.Ordinal)) continue;
+            if (it.Bounds.IsEmpty) return false;
+            var pt = new Win32.POINT { X = (int)Math.Round(it.Bounds.Left + it.Bounds.Width / 2), Y = (int)Math.Round(it.Bounds.Top + it.Bounds.Height / 2) };
+            if (!Win32.ScreenToClient(menuHwnd, ref pt)) return false;
+            clientX = pt.X;
+            clientY = pt.Y;
+            return true;
+        }
+        return false;
+    }
+
+    private static string? TryGetMenuItemNameAtPoint(IntPtr menuHwnd, Win32.POINT screenPt)
+    {
+        if (!TryReadNativeMenuItems(menuHwnd, out var items)) return null;
+        foreach (var it in items)
+        {
+            if (!it.Bounds.IsEmpty && screenPt.X >= it.Bounds.Left && screenPt.X <= it.Bounds.Right &&
+                screenPt.Y >= it.Bounds.Top && screenPt.Y <= it.Bounds.Bottom)
+                return it.Name;
+        }
+        return null;
     }
 
     private static List<IntPtr> FindOpenNativeMenus(uint pid, IntPtr mainHwnd)
@@ -2047,9 +2223,90 @@ public class GlobalInputSyncService : IDisposable
         return raw.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
     }
 
-    private void FocusAndSelectAllSlaveOmnibox(IntPtr slaveHwnd)
+    // ==================== O11 DIAGNOSTIC LOG + EXACT-MATCH STATE ALIGNMENT ====================
+    // All diagnostic output goes through the existing _log channel (in the audit it
+    // lands in audit_<round>.log as "[SYNC] [DIAG ...]"; in production it lands in
+    // the sync log). Never Console.WriteLine: the audit verdict comes from the report
+    // file, and a stray console write is invisible there.
+    // Every line carries a millisecond timestamp, a slave tag and an event name, so a
+    // ';'/'=' corruption can be pinned to the exact step that produced it.
+    // O12: file sink for DiagLog. Every line is also appended to a per-day file
+    // under AppContext.BaseDirectory (the sync engine exe directory) through a
+    // static background writer task, so no calling thread -- especially never a
+    // hook thread -- ever blocks on file I/O. The writer is lazily started once
+    // per process and drains the queue in order; the file name rolls over at
+    // midnight because it is computed per batch. A failed append (locked file,
+    // full disk) drops that batch rather than taking down the sync service.
+    private static readonly ConcurrentQueue<string> _diagFileQueue = new();
+    private static int _diagFileWriterStarted;
+
+    private static void EnqueueDiagFileLine(string line)
     {
-        if (slaveHwnd == IntPtr.Zero || !Win32.IsWindow(slaveHwnd)) return;
+        try
+        {
+            _diagFileQueue.Enqueue(line);
+            if (Interlocked.CompareExchange(ref _diagFileWriterStarted, 1, 0) == 0)
+                _ = Task.Run(DiagFileWriterLoopAsync);
+        }
+        catch { }
+    }
+
+    private static async Task DiagFileWriterLoopAsync()
+    {
+        var batch = new List<string>(200);
+        while (true)
+        {
+            try
+            {
+                batch.Clear();
+                while (batch.Count < 200 && _diagFileQueue.TryDequeue(out string? line))
+                    batch.Add(line);
+                if (batch.Count > 0)
+                {
+                    string path = Path.Combine(AppContext.BaseDirectory, "sync-diag-" + DateTime.Now.ToString("yyyyMMdd") + ".log");
+                    File.AppendAllLines(path, batch);
+                }
+                await Task.Delay(batch.Count > 0 ? 50 : 200).ConfigureAwait(false);
+            }
+            catch
+            {
+                try { await Task.Delay(500).ConfigureAwait(false); } catch { }
+            }
+        }
+    }
+
+    private void DiagLog(string slaveTag, string evt, string detail)
+    {
+        string line;
+        try { line = $"[DIAG {DateTime.Now:HH:mm:ss.fff} slave={slaveTag} {evt}] {detail}"; }
+        catch { return; }
+        try { _log(line); }
+        catch { }
+        EnqueueDiagFileLine(line);
+    }
+
+    private string SlaveTag(IntPtr hwnd)
+    {
+        try
+        {
+            foreach (var s in _getOrderedSlaves())
+                if (s.Hwnd == hwnd) return s.ProfileId + "#" + s.SerialNumber;
+        }
+        catch { }
+        return "hwnd=0x" + hwnd.ToInt64().ToString("X");
+    }
+
+    private static string QuoteOmni(string? text) => "'" + (text ?? "<null>") + "'";
+
+    // O12: printable chars are logged as 'x'; control chars (CR/LF/TAB ...) as
+    // U+XXXX so a stray control char is visible in the log instead of silently
+    // shifting the line.
+    private static string ReadableKeyChar(char ch)
+        => char.IsControl(ch) ? "U+" + ((int)ch).ToString("X4") : "'" + ch + "'";
+
+    private bool FocusAndSelectAllSlaveOmnibox(IntPtr slaveHwnd)
+    {
+        if (slaveHwnd == IntPtr.Zero || !Win32.IsWindow(slaveHwnd)) return false;
 
         // Always use true Windows DPI scale (Chromium's top toolbar never scales with web page zoom)
         double sDpi = Math.Max(1.0, Win32.GetDpiForWindow(slaveHwnd) / 96.0);
@@ -2079,9 +2336,13 @@ public class GlobalInputSyncService : IDisposable
             Win32.SendMessageTimeout(slaveHwnd, Win32.WM_LBUTTONUP, IntPtr.Zero, lp, 0x0002, 150, out _);
         }
 
-        // Ctrl+L guarantees OmniboxViewViews focus + select-all regardless of site-info chips or prior WebContents focus
-        Win32.SendWindowModifiedKey(slaveHwnd, 0x4C, ctrl: true);
-        Win32.SendWindowModifiedKey(slaveHwnd, 0x41, ctrl: true);
+        // Ctrl+L guarantees OmniboxViewViews focus + select-all regardless of site-info chips or prior WebContents focus.
+        // O11: the return value matters now (see Win32.SendWindowModifiedKey): a false
+        // return means the chord may have landed as a bare key and typed a character.
+        bool lOk = Win32.SendWindowModifiedKey(slaveHwnd, 0x4C, ctrl: true);
+        bool aOk = Win32.SendWindowModifiedKey(slaveHwnd, 0x41, ctrl: true);
+        DiagLog(SlaveTag(slaveHwnd), "focus-select-all", $"ctrlL-attached={lOk} ctrlA-attached={aOk} (false = chord may have landed as a bare key)");
+        return lOk && aOk;
     }
 
     private static int PairDownMsg(int upMsg) => upMsg switch
@@ -2113,29 +2374,183 @@ public class GlobalInputSyncService : IDisposable
         Win32.PostMessage(hwnd, msg, wParam, lParam);
     }
 
+    /// <summary>
+    /// O11 fix (replaces the O10 Ensure): HasKeyboardFocus is almost always false for
+    /// a background slave (only one window in the system can hold keyboard focus), so
+    /// it must NOT be the only verdict and must NOT be retried into a select-all loop.
+    /// New verdict: a slave is "ready" when its UIA Omnibox text equals the expected
+    /// text AND no stray character appeared while focusing. The Omnibox is NEVER left
+    /// select-all: after any Ctrl+L/Ctrl+A the caret is collapsed to the end (End key)
+    /// so a later stray key can append at most one character instead of replacing the
+    /// whole text, and the caller then re-verifies the text and restores it on mismatch.
+    /// Only ONE focus attempt is made per call; the old 2-attempt retry loop is gone.
+    /// MUST only be called off the low-level hook threads (paste/Enter dispatch tasks),
+    /// never synchronously from WH_KEYBOARD_LL / WH_MOUSE_LL, and never uses UIA
+    /// SetFocus() / SetForegroundWindow() on a slave window.
+    /// </summary>
+    private async Task<bool> EnsureSlaveOmniboxReadyAsync(IntPtr slaveHwnd, string expectedText, string context)
+    {
+        string tag = SlaveTag(slaveHwnd);
+        if (slaveHwnd == IntPtr.Zero || !Win32.IsWindow(slaveHwnd)) return false;
+        OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string beforeText);
+        DiagLog(tag, "ensure-begin", $"ctx={context} expect={QuoteOmni(expectedText)} before={QuoteOmni(beforeText)}");
+        bool uiFocused = OmniboxAutomationHelper.IsOmniboxFocused(slaveHwnd);
+        DiagLog(tag, "ensure-focus-check", $"ctx={context} hasKeyboardFocus={uiFocused} (false is NORMAL for a background slave; not a failure by itself)");
+        if (!uiFocused)
+        {
+            bool delivered = FocusAndSelectAllSlaveOmnibox(slaveHwnd);
+            await Task.Delay(60);
+            SendOmniboxKey(slaveHwnd, 0x23); // VK_END: collapse select-all to end
+            await Task.Delay(30);
+            uiFocused = OmniboxAutomationHelper.IsOmniboxFocused(slaveHwnd);
+            DiagLog(tag, "ensure-focus-attempt", $"ctx={context} attach-delivered={delivered} hasKeyboardFocus-after={uiFocused}");
+        }
+        OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string afterText);
+        bool textOk = string.Equals(afterText, expectedText, StringComparison.Ordinal);
+        DiagLog(tag, "ensure-end", $"ctx={context} after={QuoteOmni(afterText)} text-ok={textOk} hasKeyboardFocus={uiFocused}");
+        if (!textOk)
+        {
+            // A stray key landed while focusing (this is how ";=" appeared): restore the exact text once.
+            DiagLog(tag, "ensure-text-restore", $"ctx={context} restoring expected text; before-restore={QuoteOmni(afterText)}");
+            OmniboxAutomationHelper.TrySetOmniboxText(slaveHwnd, expectedText);
+            SendOmniboxKey(slaveHwnd, 0x23); // VK_END: collapse selection after restore SetValue
+            await Task.Delay(30);
+            OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string restored);
+            DiagLog(tag, "ensure-restored", $"ctx={context} restored={QuoteOmni(restored)} ok={string.Equals(restored, expectedText, StringComparison.Ordinal)}");
+            return string.Equals(restored, expectedText, StringComparison.Ordinal);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// O11: re-reads a slave Omnibox and restores the exact expected text if it
+    /// differs (e.g. a stray ';'/'=' landed). Returns true only when the text matches
+    /// afterwards. Every mismatch is logged with before/after text -- never silent.
+    /// </summary>
+    private async Task<bool> VerifyAndRestoreSlaveOmniboxTextAsync(IntPtr slaveHwnd, string expectedText, string context)
+    {
+        string tag = SlaveTag(slaveHwnd);
+        OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string cur);
+        if (string.Equals(cur, expectedText, StringComparison.Ordinal)) return true;
+        DiagLog(tag, "text-mismatch", $"ctx={context} expected={QuoteOmni(expectedText)} actual={QuoteOmni(cur)}; restoring");
+        if (!OmniboxAutomationHelper.TrySetOmniboxText(slaveHwnd, expectedText))
+        {
+            DiagLog(tag, "text-restore-failed", $"ctx={context} TrySetOmniboxText returned false");
+            return false;
+        }
+        await Task.Delay(30);
+        OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string after);
+        bool ok = string.Equals(after, expectedText, StringComparison.Ordinal);
+        DiagLog(tag, "text-restored", $"ctx={context} after={QuoteOmni(after)} ok={ok}");
+        return ok;
+    }
+
+    /// <summary>
+    /// O11 state alignment: makes one slave's Omnibox match the Master's text and
+    /// selection BEFORE an action (Enter / right-click) is dispatched to it. Text is
+    /// compared character by character via UIA and rewritten on mismatch; selection is
+    /// compared via the selected text (TextPattern) and aligned with Ctrl+A when the
+    /// Master has everything selected, otherwise by collapsing to the end (End key).
+    /// Runs synchronously (no awaits) so it can be called from dispatch tasks; it does
+    /// NOT run on a hook thread. Every mismatch is logged; false means "do not send
+    /// the native key/click, use the CDP path instead".
+    /// </summary>
+    private bool AlignSlaveOmnibox(ProfileItem master, ProfileItem slave, string context)
+    {
+        string tag = SlaveTag(slave.Hwnd);
+        OmniboxAutomationHelper.TryGetOmniboxText(master.Hwnd, out string masterText);
+        OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out string slaveText);
+        bool textOk = string.Equals(masterText, slaveText, StringComparison.Ordinal);
+        DiagLog(tag, "align-text", $"ctx={context} master={QuoteOmni(masterText)} slave={QuoteOmni(slaveText)} equal={textOk}");
+        if (!textOk)
+        {
+            if (!OmniboxAutomationHelper.TrySetOmniboxText(slave.Hwnd, masterText))
+            {
+                DiagLog(tag, "align-text-failed", $"ctx={context} TrySetOmniboxText returned false");
+                return false;
+            }
+            OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out slaveText);
+            textOk = string.Equals(masterText, slaveText, StringComparison.Ordinal);
+            DiagLog(tag, "align-text-after", $"ctx={context} slave={QuoteOmni(slaveText)} equal={textOk}");
+            if (!textOk) return false;
+        }
+        OmniboxAutomationHelper.TryGetOmniboxSelectedText(master.Hwnd, out string masterSel);
+        OmniboxAutomationHelper.TryGetOmniboxSelectedText(slave.Hwnd, out string slaveSel);
+        bool selOk = string.Equals(masterSel, slaveSel, StringComparison.Ordinal);
+        DiagLog(tag, "align-selection", $"ctx={context} master-sel={QuoteOmni(masterSel)} slave-sel={QuoteOmni(slaveSel)} equal={selOk}");
+        if (!selOk)
+        {
+            if (!string.IsNullOrEmpty(masterSel) && string.Equals(masterSel, masterText, StringComparison.Ordinal))
+                Win32.SendWindowModifiedKey(slave.Hwnd, 0x41, ctrl: true); // Ctrl+A: Master has everything selected
+            else
+                SendOmniboxKey(slave.Hwnd, 0x23); // VK_END: collapse selection to match Master
+            // Re-verify the text after the selection key: a lost Ctrl must never silently rewrite it.
+            OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out string afterSel);
+            if (!string.Equals(afterSel, masterText, StringComparison.Ordinal))
+            {
+                DiagLog(tag, "align-selection-corrupted-text", $"ctx={context} expected={QuoteOmni(masterText)} actual={QuoteOmni(afterSel)}; restoring");
+                if (!OmniboxAutomationHelper.TrySetOmniboxText(slave.Hwnd, masterText)) return false;
+                SendOmniboxKey(slave.Hwnd, 0x23); // VK_END: collapse selection after restore
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// O10 fix: turn pasted Omnibox text into a navigation fallback target. Only bare
+    /// domains / URLs qualify ("baidu.com" -> "https://baidu.com" via
+    /// CdpController.NormalizeUrl); search queries (spaces, no dot) return null so the
+    /// master's real final URL stays the only reconcile target.
+    /// </summary>
+    private static string? NormalizePastedUrlTarget(string? pastedText)
+    {
+        if (string.IsNullOrWhiteSpace(pastedText)) return null;
+        string s = pastedText.Trim();
+        if (s.Contains(' ') || s.Contains('\t')) return null;
+        if (s.StartsWith("about:", StringComparison.OrdinalIgnoreCase) ||
+            s.StartsWith("chrome://", StringComparison.OrdinalIgnoreCase)) return null;
+        if (!s.Contains('.')) return null;
+        return CdpController.NormalizeUrl(s);
+    }
+
     private async Task PasteTextIntoSlaveOmniboxAsync(IntPtr slaveHwnd, string sanitizedText)
     {
         if (slaveHwnd == IntPtr.Zero || !Win32.IsWindow(slaveHwnd) || string.IsNullOrEmpty(sanitizedText)) return;
         string text = sanitizedText.Length > 2048 ? sanitizedText[..2048] : sanitizedText;
+        string tag = SlaveTag(slaveHwnd);
+        DiagLog(tag, "paste-begin", $"text={QuoteOmni(text)}");
 
         // Primary path: Windows UI Automation ValuePattern.SetValue on OmniboxViewViews.
         // Guaranteed visible update even when Slave is unfocused, WebContents had focus, Ctrl is physically held,
         // or 20+ Chromium windows run simultaneously (zero OpenClipboard contention, zero autocomplete pollution!).
         if (OmniboxAutomationHelper.TrySetOmniboxText(slaveHwnd, text))
+        {
+            DiagLog(tag, "paste-uia-setvalue", "ok");
+            // O11: SetValue leaves the text visible but the Omnibox unfocused, so a
+            // following native Enter would land on the web page. Focus + verify here,
+            // on this background dispatch task (never on a hook thread), then re-verify
+            // the text: a stray key during focusing must not survive unnoticed.
+            await EnsureSlaveOmniboxReadyAsync(slaveHwnd, text, "paste");
+            await VerifyAndRestoreSlaveOmniboxTextAsync(slaveHwnd, text, "paste-after-ensure");
             return;
+        }
 
+        DiagLog(tag, "paste-uia-unavailable", "fallback to focus + WM_CHAR");
         // Fallback path if UIA tree is unavailable: focus via exact center + Ctrl+L + Ctrl+A, then inject WM_CHAR with Ctrl cleared
         FocusAndSelectAllSlaveOmnibox(slaveHwnd);
         await Task.Delay(15);
-        await SendOmniboxStringAsync(slaveHwnd, text, perCharDelaySampler: null, stripInlineAutocomplete: true, clearCtrlState: true);
+        await SendOmniboxStringAsync(slaveHwnd, text, perCharDelaySampler: null, stripInlineAutocomplete: true, clearCtrlState: true, caller: "paste-fallback");
+        await EnsureSlaveOmniboxReadyAsync(slaveHwnd, text, "paste-fallback");
+        await VerifyAndRestoreSlaveOmniboxTextAsync(slaveHwnd, text, "paste-fallback-after-ensure");
     }
 
-    private static async Task SendOmniboxStringAsync(
+    private async Task SendOmniboxStringAsync(
         IntPtr slaveHwnd,
         string text,
         Func<int>? perCharDelaySampler = null,
         bool stripInlineAutocomplete = false,
-        bool clearCtrlState = false)
+        bool clearCtrlState = false,
+        string caller = "unknown")
     {
         if (slaveHwnd == IntPtr.Zero || string.IsNullOrEmpty(text)) return;
 
@@ -2170,6 +2585,8 @@ public class GlobalInputSyncService : IDisposable
             Win32.SendMessageTimeout(slaveHwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, 0x0002, 150, out _);
             foreach (char ch in text)
             {
+                // O12: per-key diagnostic: one line per WM_CHAR, control chars as U+XXXX.
+                DiagLog(SlaveTag(slaveHwnd), "key-wmchar", $"ch={ReadableKeyChar(ch)} caller={caller}");
                 Win32.SendMessageTimeout(slaveHwnd, Win32.WM_CHAR, (IntPtr)ch, (IntPtr)1, 0x0002, 150, out _);
                 if (perCharDelaySampler != null)
                 {
@@ -2194,9 +2611,11 @@ public class GlobalInputSyncService : IDisposable
         }
     }
 
-    private static void SendOmniboxKey(IntPtr slaveHwnd, int vk, uint scanCode = 0)
+    private void SendOmniboxKey(IntPtr slaveHwnd, int vk, uint scanCode = 0)
     {
         if (slaveHwnd == IntPtr.Zero) return;
+        // O12: per-key diagnostic (vk only; the send itself is unchanged).
+        DiagLog(SlaveTag(slaveHwnd), "key-omnibox", $"vk=0x{vk:X2}");
         if (scanCode == 0) scanCode = Win32.MapVirtualKey((uint)vk, 0);
         bool ext = vk is 0x21 or 0x22 or 0x23 or 0x24 or 0x25 or 0x26 or 0x27 or 0x28 or 0x2D or 0x2E;
         Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 150, out _);
@@ -2297,6 +2716,7 @@ public class GlobalInputSyncService : IDisposable
 
         if (vk == Win32.VK_PROCESSKEY)
         {
+            DiagLog("master", "master-key-ime", $"vk=0x{vk:X2} scan=0x{kb.scanCode:X2} flags=0x{kb.flags:X2} ui={(_chromeUiMode ? 1 : 0)} omni={(_omniboxFocused ? 1 : 0)}");
             Interlocked.Exchange(ref _lastMasterImeProcessKeyTick, Environment.TickCount64);
             if (_chromeUiMode && _omniboxFocused)
                 _omniboxUsedIme = true;
@@ -2315,6 +2735,34 @@ public class GlobalInputSyncService : IDisposable
         bool shift = shiftOverride ?? ((Win32.GetAsyncKeyState(Win32.VK_SHIFT) & 0x8000) != 0);
         bool caps = capsOverride ?? ((Win32.GetKeyState(Win32.VK_CAPITAL) & 0x0001) != 0);
         bool isPasteChord = (ctrl && !alt && vk == 0x56) || (!ctrl && !alt && shift && vk == 0x2D);
+        bool diagInjected = (kb.flags & 0x10) != 0;
+        bool diagLowerIlInjected = (kb.flags & 0x02) != 0;
+        DiagLog("master", "master-key", $"vk=0x{vk:X2} scan=0x{kb.scanCode:X2} flags=0x{kb.flags:X2} inj={diagInjected} lowInj={diagLowerIlInjected} extra=0x{kb.dwExtraInfo.ToInt64():X} c={(ctrl ? 1 : 0)} a={(alt ? 1 : 0)} s={(shift ? 1 : 0)} caps={(caps ? 1 : 0)} ui={(_chromeUiMode ? 1 : 0)} omni={(_omniboxFocused ? 1 : 0)} pop={(IsExtensionPopupActive ? 1 : 0)} sp={(_sidePanelFocused ? 1 : 0)} paste={(isPasteChord ? 1 : 0)}");
+
+        // Root-cause fix for phantom ";=" / "=;" in slave Omnibox:
+        // Concurrent UIA ValuePattern.SetValue calls on Chromium trigger synthetic LLKHF_INJECTED
+        // key events (vk=0xB9/0xBA/0xBB, scanCode=0, dwExtraInfo=0) that Master never types,
+        // while WH_KEYBOARD_LL previously forwarded 0xBA (';') and 0xBB ('=') to slaves.
+        // Real keyboards, remote-desktop tools (e.g. scan>0 / extra!=0), VK_PACKET (scan>0),
+        // and AuditTestRunner (MapVirtualKey -> scan>0) are unaffected.
+        if (vk is 0xB8 or 0xB9)
+        {
+            DiagLog("master", "master-key-suppressed", $"reason=unassigned-vk vk=0x{vk:X2} scan=0x{kb.scanCode:X2} flags=0x{kb.flags:X2}");
+            return;
+        }
+        if (diagInjected && kb.scanCode == 0 && kb.dwExtraInfo == IntPtr.Zero && vk != Win32.VK_PACKET)
+        {
+            if (OmniboxAutomationHelper.IsSetValueActiveOrRecent(200))
+            {
+                DiagLog("master", "master-key-suppressed", $"reason=uia-setvalue-ghost vk=0x{vk:X2} scan=0x00 flags=0x{kb.flags:X2}");
+                return;
+            }
+            if (!ctrl && !alt && !shift && vk is 0xBA or 0xBB)
+            {
+                DiagLog("master", "master-key-suppressed", $"reason=zero-scan-injected-oem vk=0x{vk:X2} scan=0x00 flags=0x{kb.flags:X2}");
+                return;
+            }
+        }
 
         if (_config.MatchesAnyGlobalHotkey(ctrl, alt, shift, (uint)vk)) return;
 
@@ -2559,8 +3007,9 @@ public class GlobalInputSyncService : IDisposable
         {
             string unicodeStr = ((char)kb.scanCode).ToString();
             Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
+            DiagLog("master", "master-dispatch", $"branch=vk-packet ch={ReadableKeyChar((char)kb.scanCode)} ui={(_chromeUiMode ? 1 : 0)}");
             if (_chromeUiMode)
-                DispatchToSlaves(false, slave => SendOmniboxStringAsync(slave.Hwnd, unicodeStr, sampler));
+                DispatchToSlaves(false, slave => SendOmniboxStringAsync(slave.Hwnd, unicodeStr, sampler, caller: "vk-packet"));
             else
                 DispatchToSlaves(false, slave => _cdp.InsertTextAsync(slave.DebugPort, unicodeStr, sampler, false, slave.Hwnd));
             return;
@@ -2610,11 +3059,18 @@ public class GlobalInputSyncService : IDisposable
                     0xBD or 0x6D => 0xBD, // VK_OEM_MINUS
                     _ => 0x30,            // '0' reset zoom to 100%
                 };
-                DispatchToSlaves(false, slave =>
+                DispatchToSlaves(false, async slave =>
                 {
-                    if (slave.Hwnd != IntPtr.Zero && Win32.IsWindow(slave.Hwnd))
-                        Win32.SendWindowModifiedKey(slave.Hwnd, zoomVk, ctrl: true);
-                    return Task.CompletedTask;
+                    if (slave.Hwnd == IntPtr.Zero || !Win32.IsWindow(slave.Hwnd)) return;
+                    // O11: same stray-key guard as the Ctrl+wheel zoom path above.
+                    OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out string beforeZoom);
+                    bool zoomAttached = Win32.SendWindowModifiedKey(slave.Hwnd, zoomVk, ctrl: true);
+                    DiagLog(SlaveTag(slave.Hwnd), "zoom-key", $"vk=0x{zoomVk:X2} attach-ok={zoomAttached} omni-before={QuoteOmni(beforeZoom)}");
+                    if (_chromeUiMode && !string.IsNullOrEmpty(beforeZoom))
+                    {
+                        await Task.Delay(50);
+                        await VerifyAndRestoreSlaveOmniboxTextAsync(slave.Hwnd, beforeZoom, "zoom-key");
+                    }
                 });
                 SchedulePostZoomMetricsRefresh(master);
                 return;
@@ -2682,6 +3138,11 @@ public class GlobalInputSyncService : IDisposable
                 bool usedNavKeySincePaste = _omniboxUsedNavKeySincePaste;
                 string? pastedOmniText = _lastOmniboxPastedText;
                 Task pendingPaste = _pendingOmniboxPasteTask;
+                // O10 fix: capture the pre-Enter Master URL NOW, at key-down time. The
+                // physical Enter already navigates the Master, so fetching it after the
+                // pending-paste wait (inside ExecuteOmniboxEnterAsync) returns the NEW url
+                // and the reconcile safety net sees "no change" and never fires.
+                Task<string?> masterBeforeEnterTask = _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
                 _chromeUiMode = false;
                 _omniboxFocused = false;
                 _omniboxUsedIme = false;
@@ -2697,7 +3158,8 @@ public class GlobalInputSyncService : IDisposable
                     needsUrlReconcile,
                     usedNavKeySincePaste,
                     pastedOmniText,
-                    pendingPaste);
+                    pendingPaste,
+                    masterBeforeEnterTask);
                 return;
             }
 
@@ -2716,7 +3178,8 @@ public class GlobalInputSyncService : IDisposable
                 {
                     string chCopy = ch;
                     Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
-                    DispatchToSlaves(false, slave => SendOmniboxStringAsync(slave.Hwnd, chCopy, sampler));
+                    DiagLog("master", "master-dispatch", $"branch=modeA-char vk=0x{vk:X2} scan=0x{kb.scanCode:X2} ch={QuoteOmni(chCopy)}");
+                    DispatchToSlaves(false, slave => SendOmniboxStringAsync(slave.Hwnd, chCopy, sampler, caller: "modeA-char"));
                 }
             }
             return;
@@ -2882,7 +3345,8 @@ public class GlobalInputSyncService : IDisposable
                             {
                                 FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
                                 await Task.Delay(15);
-                                await SendOmniboxStringAsync(slave.Hwnd, chCopy, sampler);
+                                DiagLog(SlaveTag(slave.Hwnd), "master-dispatch", $"branch=modeB-char vk=0x{vk:X2} scan=0x{kb.scanCode:X2} ch={QuoteOmni(chCopy)}");
+                                await SendOmniboxStringAsync(slave.Hwnd, chCopy, sampler, caller: "modeB-char");
                             });
                         }
                         else
@@ -2975,10 +3439,57 @@ public class GlobalInputSyncService : IDisposable
             if (slaveSnapshotTasks.Count > 0)
                 await Task.WhenAny(Task.WhenAll(slaveSnapshotTasks), Task.Delay(120));
 
+            // O11: snapshot the Master Omnibox text once, before any slave work, so the
+            // per-slave decisions below all compare against the same target.
+            OmniboxAutomationHelper.TryGetOmniboxText(master.Hwnd, out string masterOmniText);
+            if (string.IsNullOrEmpty(masterOmniText)) masterOmniText = pastedOmniText ?? string.Empty;
+            DiagLog("master", "enter-master-text", $"omnibox={QuoteOmni(masterOmniText)} pasted={QuoteOmni(pastedOmniText)}");
             DispatchToSlaves(false, async slave =>
             {
-                SendOmniboxKey(slave.Hwnd, 0x0D, enterScan);
-                await Task.Delay(300);
+                // O11: align the slave Omnibox to the Master (text + selection) BEFORE
+                // sending Enter, then verify the text is still intact. A native Enter is
+                // only sent when the text matches the Master exactly; otherwise the
+                // reconcile pass below navigates via CDP instead of risking a stray key.
+                bool aligned = AlignSlaveOmnibox(master, slave, "enter");
+                bool ready = aligned && await EnsureSlaveOmniboxReadyAsync(slave.Hwnd, masterOmniText, "enter");
+                DiagLog(SlaveTag(slave.Hwnd), "enter-decision", $"aligned={aligned} ready={ready} send-native-enter={ready}");
+                if (ready)
+                {
+                    // DIAG BUILD: snapshot Omnibox text at the exact moment before native Enter.
+                    OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out string preEnterText);
+                    DiagLog(SlaveTag(slave.Hwnd), "diag-enter-pre", $"expected={QuoteOmni(masterOmniText)} pre-enter={QuoteOmni(preEnterText)}");
+                    SendOmniboxKey(slave.Hwnd, 0x0D, enterScan);
+                    await Task.Delay(300);
+                    // O12: 回车提交导航后，地址栏本就该是完整 URL，拿回车前的旧文本
+                    // (masterOmniText) 去比对必然失败，并会整段写回旧文本，盖掉已
+                    // 经导航成功的地址栏。所以先比对 CDP URL：被控与主控当前 URL
+                    // 都非空且相等，说明被控已导航到与主控相同的页面，跳过旧文本
+                    // 校验；只有尚未导航（URL 不等或读不到）时，才按原逻辑校验恢复。
+                    string? slaveAfterUrl = null;
+                    string? masterAfterUrl = null;
+                    try { slaveAfterUrl = await _cdp.GetActiveTabUrlAsync(slave.DebugPort, slave.Hwnd); } catch { }
+                    try { masterAfterUrl = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd); } catch { }
+                    if (!string.IsNullOrEmpty(slaveAfterUrl) && !string.IsNullOrEmpty(masterAfterUrl) &&
+                        string.Equals(slaveAfterUrl, masterAfterUrl, StringComparison.Ordinal))
+                    {
+                        DiagLog(SlaveTag(slave.Hwnd), "enter-navigated", $"slave-url={QuoteOmni(slaveAfterUrl)} master-url={QuoteOmni(masterAfterUrl)}; navigated to the same URL, skipping stale pre-Enter text check");
+                    }
+                    else
+                    {
+                        await VerifyAndRestoreSlaveOmniboxTextAsync(slave.Hwnd, masterOmniText, "enter-after-key");
+                    }
+                    // DIAG BUILD: navigation completes only later; log the Omnibox text at +1s/+3s
+                    // so the log shows whether a dirty suffix appears after navigation.
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(1000);
+                        OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out string t1s);
+                        DiagLog(SlaveTag(slave.Hwnd), "diag-enter-plus1s", $"expected={QuoteOmni(masterOmniText)} text={QuoteOmni(t1s)}");
+                        await Task.Delay(2000);
+                        OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out string t3s);
+                        DiagLog(SlaveTag(slave.Hwnd), "diag-enter-plus3s", $"expected={QuoteOmni(masterOmniText)} text={QuoteOmni(t3s)}");
+                    });
+                }
                 await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
             });
 
@@ -3023,15 +3534,29 @@ public class GlobalInputSyncService : IDisposable
                 }
             }
 
-            // Never reconcile against a stale pre-Enter Master URL if Master is still resolving slow DNS/TLS!
-            if (string.IsNullOrWhiteSpace(masterAfterUrl) ||
-                string.Equals(masterAfterUrl, masterBeforeEnterUrl, StringComparison.Ordinal) ||
-                masterAfterUrl.StartsWith("chrome://newtab", StringComparison.OrdinalIgnoreCase))
+            // O10 fix: the pasted text is a usable fallback target when the Master URL
+            // cannot be used (Master still on newtab / navigation slower than the poll
+            // window / pre-Enter snapshot already equal to the new URL). "baidu.com"
+            // normalizes to https://www.baidu.com/; search queries return null.
+            string? fallbackUrl = NormalizePastedUrlTarget(pastedText);
+            string? targetUrl = masterAfterUrl;
+            bool masterMoved = !string.IsNullOrWhiteSpace(masterAfterUrl) &&
+                               !string.Equals(masterAfterUrl, masterBeforeEnterUrl, StringComparison.Ordinal) &&
+                               !masterAfterUrl.StartsWith("chrome://newtab", StringComparison.OrdinalIgnoreCase);
+            if (!masterMoved)
             {
-                return;
+                if (string.IsNullOrWhiteSpace(fallbackUrl) ||
+                    (!string.IsNullOrEmpty(masterBeforeEnterUrl) &&
+                     string.Equals(CdpController.NormalizeUrl(fallbackUrl), CdpController.NormalizeUrl(masterBeforeEnterUrl), StringComparison.OrdinalIgnoreCase)))
+                {
+                    // Never reconcile against a stale pre-Enter Master URL if Master is still resolving slow DNS/TLS!
+                    return;
+                }
+                targetUrl = fallbackUrl;
             }
+            if (string.IsNullOrWhiteSpace(targetUrl)) return;
 
-            bool masterIsSearch = IsSearchEngineResultsUrl(masterAfterUrl);
+            bool masterIsSearch = IsSearchEngineResultsUrl(targetUrl);
 
             DispatchToSlaves(false, async slave =>
             {
@@ -3047,16 +3572,23 @@ public class GlobalInputSyncService : IDisposable
                       (!string.IsNullOrEmpty(masterBeforeEnterUrl) && string.Equals(slaveAfterUrl, masterBeforeEnterUrl, StringComparison.Ordinal))));
 
                 bool slaveStuck = slaveStillOnBlankOrBefore &&
-                                  !string.Equals(masterAfterUrl, slaveAfterUrl, StringComparison.Ordinal);
+                                  !string.Equals(targetUrl, slaveAfterUrl, StringComparison.Ordinal);
                 bool searchMismatch = !string.IsNullOrEmpty(slaveAfterUrl) &&
                                       IsSearchEngineResultsUrl(slaveAfterUrl) != masterIsSearch;
 
                 if (slaveStuck || searchMismatch)
                 {
-                    // Always navigate to Master's actual final URL (preserving any post-paste edits such as Backspace/suffix changes!)
-                    await _cdp.OpenUrlAsync(slave.DebugPort, masterAfterUrl, inNewTab: false, slave.Hwnd);
+                    // Always navigate to Master's actual final URL (preserving any post-paste edits such as Backspace/suffix changes!),
+                    // or to the normalized pasted URL when the Master URL itself was unusable.
+                    await _cdp.OpenUrlAsync(slave.DebugPort, targetUrl, inNewTab: false, slave.Hwnd);
                     await Task.Delay(220);
                     await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
+                    OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out string afterNavText);
+                    DiagLog(SlaveTag(slave.Hwnd), "reconcile-navigated", $"target={QuoteOmni(targetUrl)} omni-after={QuoteOmni(afterNavText)}");
+                }
+                else
+                {
+                    DiagLog(SlaveTag(slave.Hwnd), "reconcile-noop", $"slave-url={QuoteOmni(slaveAfterUrl)} target={QuoteOmni(targetUrl)}");
                 }
             });
         }
