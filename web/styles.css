@@ -757,6 +757,56 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 .toolbar.active .vsep { background: var(--accent-line); }
 .toolbar .movewrap { display: inline-flex; align-items: center; gap: 6px; }
 .toolbar .movewrap .select, .toolbar .movewrap .input { width: 152px; height: 30px; }
+.toolbar .move-group-trigger {
+  min-width: 120px;
+  max-width: 176px;
+  justify-content: space-between;
+  gap: 8px;
+}
+.toolbar .move-group-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.toolbar .move-group-chevron {
+  color: var(--muted);
+  transition: transform .18s cubic-bezier(0.16, 1, 0.3, 1), color .15s var(--ease);
+}
+.toolbar .move-group-trigger.active .move-group-chevron {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+.move-group-menu {
+  min-width: 176px;
+  max-width: 240px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 5px;
+  transform-origin: top left;
+  animation: move-menu-pop .18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes move-menu-pop {
+  from { opacity: 0; transform: translateY(-6px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.move-group-menu .pop-item {
+  justify-content: space-between;
+  font-weight: 500;
+}
+.move-group-menu .pop-item.is-selected {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.move-group-menu .pop-item.is-selected .icon {
+  color: var(--accent);
+}
+.move-group-menu .pop-item.move-group-new {
+  justify-content: flex-start;
+  color: var(--accent);
+}
+.move-group-menu .pop-item.move-group-new .icon {
+  color: var(--accent);
+}
 .toolbar .btn, .toolbar .iconbtn { height: 30px; }
 .toolbar .iconbtn { width: 30px; }
 .menuwrap { position: relative; display: inline-flex; }

@@ -12,6 +12,7 @@ import { autofillExtensionDir } from "./autofill-extension.ts";
 import {
   BrowserLaunchError,
   Launcher as ProductionLauncher,
+  buildToolbarNoSwitches,
   buildWindowLabel,
   profileDisplayNo,
   collectLinuxProcessTree,
@@ -6200,6 +6201,62 @@ test("downloadSettings askBeforeDownload writes download.prompt_for_download int
   const prefsDisabled = JSON.parse(readFileSync(prefsPath, "utf8"));
   expect(prefsDisabled.download?.prompt_for_download).toBe(false);
   await launcher.stop(profile.id);
+  store.close();
+});
+
+test("buildToolbarNoSwitches handles 1-digit (0), 3-digit (108), and 5-digit (10644) numbers cleanly", () => {
+  expect(buildToolbarNoSwitches({ id: "kw4idnh", name: "MainShop" }, "0")).toEqual([
+    "--mlionix-toolbar-no=0",
+    "--mlionix-toolbar-tooltip=MainShop (#0 · kw4idnh)",
+  ]);
+  expect(buildToolbarNoSwitches({ id: "p108", name: "" }, 108)).toEqual([
+    "--mlionix-toolbar-no=108",
+    "--mlionix-toolbar-tooltip=#108 (p108)",
+  ]);
+  expect(buildToolbarNoSwitches({ id: "kw4idnh", name: "Ads Account" }, "10644")).toEqual([
+    "--mlionix-toolbar-no=10644",
+    "--mlionix-toolbar-tooltip=Ads Account (#10644 · kw4idnh)",
+  ]);
+  expect(buildToolbarNoSwitches({ id: "empty", name: "NoNum" }, null)).toEqual([]);
+  expect(buildToolbarNoSwitches({ id: "empty", name: "NoNum" }, "   ")).toEqual([]);
+});
+
+test("concurrent multi-profile launches pass isolated toolbar numbers and skip headless", async () => {
+  const store = seeded();
+  const base = store.getProfile("k1d0cd11")!;
+  const pZero = {
+    ...buildNewProfile({ name: "ZeroProfile", chromiumRuntime: "aliasmode", platformOs: "linux", customNo: "0" }, () => false),
+    proxy: base.proxy,
+  };
+  const pBig = {
+    ...buildNewProfile({ name: "BigProfile", chromiumRuntime: "aliasmode", platformOs: "linux", customNo: "10644" }, () => false),
+    proxy: base.proxy,
+  };
+  store.upsertProfile(pZero);
+  store.upsertProfile(pBig);
+
+  const f = fleet();
+  const spawnedArgs: string[][] = [];
+  const launcher = newLauncher(store, f, spawnedArgs, undefined, undefined, {
+    hostPlatform: "linux",
+    hostArch: "x64",
+    ensureAliasmodeChromium: async () => "/fake/chrome155",
+  });
+
+  await launcher.start(pZero.id);
+  await launcher.start(pBig.id);
+
+  expect(spawnedArgs[0]).toContain("--mlionix-toolbar-no=0");
+  expect(spawnedArgs[0]).toContain(`--mlionix-toolbar-tooltip=ZeroProfile (#0 · ${pZero.id})`);
+  expect(spawnedArgs[1]).toContain("--mlionix-toolbar-no=10644");
+  expect(spawnedArgs[1]).toContain(`--mlionix-toolbar-tooltip=BigProfile (#10644 · ${pBig.id})`);
+
+  await launcher.stop(pZero.id);
+  await launcher.stop(pBig.id);
+
+  await launcher.start(pZero.id, undefined, { headless: true });
+  expect(spawnedArgs[2]?.some((a) => a.startsWith("--mlionix-toolbar-no="))).toBe(false);
+  await launcher.stop(pZero.id);
   store.close();
 });
 

@@ -1833,6 +1833,7 @@ export async function handleUiRequest(
   // --- Saved Proxy Library (F5) + Batch Proxy Modify (F4) ---
   if (pathname === "/ui/api/ui-preferences" && req.method === "GET") {
     const launchIntervalRaw = store.getUiPreference("launchInterval");
+    const pageSizeRaw = store.getUiPreference("pageSize");
     const columnWidthsRaw = store.getUiPreference("columnWidths");
     const hiddenColumnsRaw = store.getUiPreference("hiddenColumns");
     const profileLabelModeRaw = store.getUiPreference("profileLabelMode");
@@ -1862,10 +1863,14 @@ export async function handleUiRequest(
     }
     const profileLabelMode = profileLabelModeRaw === "number" ? "number" : "name";
     const parsedInterval = launchIntervalRaw !== null ? Number(launchIntervalRaw) : undefined;
+    const parsedPageSize = pageSizeRaw !== null ? Math.trunc(Number(pageSizeRaw)) : undefined;
     return noStoreJson({
       ok: true,
       ...(parsedInterval !== undefined && Number.isFinite(parsedInterval) && parsedInterval >= 0 && parsedInterval <= 600
         ? { launchInterval: parsedInterval }
+        : {}),
+      ...(parsedPageSize !== undefined && Number.isFinite(parsedPageSize) && parsedPageSize >= 1 && parsedPageSize <= 5000
+        ? { pageSize: parsedPageSize }
         : {}),
       ...(columnWidths ? { columnWidths } : {}),
       ...(hiddenColumns !== undefined ? { hiddenColumns } : {}),
@@ -1887,6 +1892,7 @@ export async function handleUiRequest(
     try {
       const body = (await req.json()) as {
         launchInterval?: unknown;
+        pageSize?: unknown;
         columnWidths?: unknown;
         hiddenColumns?: unknown;
         profileLabelMode?: unknown;
@@ -1903,6 +1909,12 @@ export async function handleUiRequest(
         const val = Number(body.launchInterval);
         if (Number.isFinite(val) && val >= 0 && val <= 600) {
           store.setUiPreference("launchInterval", String(val));
+        }
+      }
+      if (body.pageSize !== undefined) {
+        const val = Math.trunc(Number(body.pageSize));
+        if (Number.isFinite(val) && val >= 1 && val <= 5000) {
+          store.setUiPreference("pageSize", String(val));
         }
       }
       if (body.columnWidths && typeof body.columnWidths === "object" && !Array.isArray(body.columnWidths)) {

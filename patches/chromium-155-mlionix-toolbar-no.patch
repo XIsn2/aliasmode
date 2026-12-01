@@ -1,0 +1,111 @@
+Subject: [PATCH] toolbar: render MlioNix profile number between reload and omnibox
+
+--mlionix-toolbar-no=<number> renders the profile's dynamic number (e.g. 0,
+12, 10644) as a minimalist native views::Label directly between the Reload
+button and the LocationBarView in Chromium's ToolbarView.
+
+--mlionix-toolbar-tooltip=<text> sets the optional hover tooltip text (e.g.
+full profile name and profile ID).
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+index bfc981b7ee..4c99d7fdb3 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -18,6 +18,7 @@
+ #include "base/metrics/user_metrics.h"
+ #include "base/metrics/user_metrics_action.h"
+ #include "base/notimplemented.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+@@ -157,8 +158,10 @@
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/actions/action_view_controller.h"
+ #include "ui/views/background.h"
++#include "ui/views/border.h"
+ #include "ui/views/cascading_property.h"
+ #include "ui/views/controls/button/label_button.h"
++#include "ui/views/controls/label.h"
+ #include "ui/views/controls/separator.h"
+ #include "ui/views/layout/fill_layout.h"
+ #include "ui/views/layout/flex_layout.h"
+@@ -185,6 +188,9 @@ DEFINE_UI_CLASS_PROPERTY_KEY(bool, kActionItemUnderlineIndicatorKey, false)
+ 
+ namespace {
+ 
++constexpr char kMlioNixToolbarNoSwitch[] = "mlionix-toolbar-no";
++constexpr char kMlioNixToolbarTooltipSwitch[] = "mlionix-toolbar-tooltip";
++
+ // Gets the display mode for a given browser.
+ ToolbarView::DisplayMode GetDisplayMode(BrowserWindowInterface* browser) {
+   // Checked in this order because even tabbed PWAs use the CUSTOM_TAB
+@@ -453,6 +459,47 @@ void ToolbarView::Init() {
+         InitialWebUIWindowMetricsManager::From(browser_)));
+   }
+ 
++  // MlioNix: render minimalist native profile number directly between the
++  // Reload button and the LocationBarView (Omnibox).
++  if (display_mode_ == DisplayMode::kNormal) {
++    const base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
++    if (cmd && cmd->HasSwitch(kMlioNixToolbarNoSwitch)) {
++      std::string raw_no = cmd->GetSwitchValueUTF8(kMlioNixToolbarNoSwitch);
++      base::TrimWhitespaceASCII(raw_no, base::TRIM_ALL, &raw_no);
++      if (!raw_no.empty()) {
++        const std::u16string no_text = base::UTF8ToUTF16(raw_no);
++        auto no_label = std::make_unique<views::Label>(
++            no_text, views::style::CONTEXT_LABEL, views::style::STYLE_PRIMARY);
++        const gfx::FontList& base_font = no_label->font_list();
++        const int size_delta = 13 - base_font.GetFontSize();
++        no_label->SetFontList(base_font.Derive(
++            size_delta, gfx::Font::NORMAL, gfx::Font::Weight::MEDIUM));
++        no_label->SetEnabledColor(kColorToolbarButtonIcon);
++        no_label->SetAutoColorReadabilityEnabled(false);
++        no_label->SetBackgroundColor(SK_ColorTRANSPARENT);
++        no_label->SetHorizontalAlignment(gfx::ALIGN_CENTER);
++        no_label->SetVerticalAlignment(gfx::ALIGN_MIDDLE);
++        no_label->SetMultiLine(false);
++        no_label->SetElideBehavior(gfx::NO_ELIDE);
++        no_label->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(0, 6)));
++        no_label->SetProperty(views::kMarginsKey, gfx::Insets::VH(0, 1));
++        no_label->SetProperty(
++            views::kFlexBehaviorKey,
++            views::FlexSpecification(views::LayoutOrientation::kHorizontal,
++                                     views::MinimumFlexSizeRule::kPreferred,
++                                     views::MaximumFlexSizeRule::kPreferred));
++        std::string raw_tip =
++            cmd->GetSwitchValueUTF8(kMlioNixToolbarTooltipSwitch);
++        base::TrimWhitespaceASCII(raw_tip, base::TRIM_ALL, &raw_tip);
++        const std::u16string tip_text =
++            raw_tip.empty() ? no_text : base::UTF8ToUTF16(raw_tip);
++        no_label->SetTooltipText(tip_text);
++        no_label->GetViewAccessibility().SetName(tip_text);
++        mlionix_toolbar_no_label_ = AddChildView(std::move(no_label));
++      }
++    }
++  }
++
+   if (!features::IsWebUIHomeButtonEnabled()) {
+     home_ = AddChildView(std::make_unique<HomeButton>(
+         browser_, base::BindRepeating(callback, browser_, IDC_HOME)));
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/views/toolbar/toolbar_view.h
+index 0520c29012..c828d7f957 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.h
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
+@@ -58,6 +58,9 @@ class HomeButton;
+ class ExtensionsToolbarCoordinator;
+ class MediaToolbarButton;
+ class ReloadButton;
++namespace views {
++class Label;
++}
+ class WebUIToolbarWebView;
+ class PinnedToolbarActionsContainer;
+ class ToolbarButton;
+@@ -410,6 +413,7 @@ class ToolbarView : public views::AccessiblePaneView,
+   raw_ptr<ToolbarButton> back_ = nullptr;
+   raw_ptr<ToolbarButton> forward_ = nullptr;
+   raw_ptr<ReloadButton> reload_ = nullptr;
++  raw_ptr<views::Label> mlionix_toolbar_no_label_ = nullptr;
+   raw_ptr<WebUIToolbarWebView> toolbar_webview_ = nullptr;
+   std::unique_ptr<WebUIToolbarWebView> detached_toolbar_webview_;
+   raw_ptr<HomeButton> home_ = nullptr;

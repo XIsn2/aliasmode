@@ -11,6 +11,7 @@ import {
   CLOAKBROWSER_MACOS_EXECUTABLE_SHA256,
   CLOAKBROWSER_MACOS_X64_EXECUTABLE_SHA256,
   cloakBrowserExecutableSha256,
+  customChromiumOverride,
   defaultChromiumRuntime,
   ensureAliasmodeChromium,
   ensureCloakBrowser,
@@ -572,4 +573,27 @@ test("Chromium components are shared only beside the Windows and Linux 155 build
     .toBe(join("/data", "runtimes", "chromium-155.0.8059.85-aliasmode.5"));
   expect(chromiumComponentsDir(join("/data", ".cloakbrowser", "chromium-146.0.7680.177.5", "chrome.exe"), "win32")).toBeNull();
   expect(chromiumComponentsDir(aliasmodeChromiumExecutable("/data/runtimes", "darwin"), "darwin")).toBeNull();
+});
+
+test("customChromiumOverride lets ensureAliasmodeChromium launch a SHA-256 verified local custom build without downloading", async () => {
+  const customDir = mkdtempSync(join(tmpdir(), "mlionix-custom-chr-"));
+  const customExe = join(customDir, "chrome.exe");
+  writeFileSync(customExe, "patched-chromium-binary");
+  const validSha = "a".repeat(64);
+
+  expect(customChromiumOverride({})).toBeNull();
+  expect(customChromiumOverride({ MLIONIX_CUSTOM_CHROMIUM_BIN: customExe, MLIONIX_CUSTOM_CHROMIUM_SHA256: "bad" })).toBeNull();
+  expect(customChromiumOverride({ MLIONIX_CUSTOM_CHROMIUM_BIN: customExe, MLIONIX_CUSTOM_CHROMIUM_SHA256: validSha })).toEqual({
+    path: customExe,
+    sha256: validSha,
+  });
+
+  const release = fakeRelease();
+  const root = mkdtempSync(join(tmpdir(), "aliasmode-runtimes-"));
+  const resolved = await ensureAliasmodeChromium(root, release.deps, "win32", {
+    MLIONIX_CUSTOM_CHROMIUM_BIN: customExe,
+    MLIONIX_CUSTOM_CHROMIUM_SHA256: validSha,
+  });
+  expect(resolved).toBe(customExe);
+  expect(release.downloads).toHaveLength(0);
 });

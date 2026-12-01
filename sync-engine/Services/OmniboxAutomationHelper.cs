@@ -20,6 +20,30 @@ public static class OmniboxAutomationHelper
             _cache.TryRemove(hwnd, out _);
     }
 
+    public static bool IsOmniboxFocused(IntPtr mainHwnd)
+    {
+        if (mainHwnd == IntPtr.Zero || !Win32.IsWindow(mainHwnd)) return false;
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var edit = GetOrFindOmniboxElement(mainHwnd, forceRefresh: attempt > 0);
+            if (edit == null) return false;
+            try
+            {
+                return edit.Current.HasKeyboardFocus;
+            }
+            catch (ElementNotAvailableException)
+            {
+                _cache.TryRemove(mainHwnd, out _);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        return false;
+    }
+
     public static bool TryGetOmniboxText(IntPtr mainHwnd, out string text)
     {
         text = string.Empty;

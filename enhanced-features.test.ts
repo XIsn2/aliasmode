@@ -182,6 +182,12 @@ describe("F4 & F5: MoreLogin proxy parser, Batch Proxy Modify, and Proxy Library
         proxy: { type: "socks5", host: "99.99.99.99", port: "7208", user: "u", pass: "p" },
       }));
       expect(store.getProxyCheckStatus("p1")).toBeNull();
+
+      // Restarting the software (clearAllProxyCheckStatuses) resets remaining statuses to unchecked
+      store.setProxyCheckStatus("p1", { status: "working", ip: "1.2.3.4", checkedAt: Date.now() });
+      expect(listUiProfiles(store)[0]?.proxyCheck?.status).toBe("working");
+      store.clearAllProxyCheckStatuses();
+      expect(listUiProfiles(store)[0]?.proxyCheck).toBeUndefined();
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
@@ -270,12 +276,16 @@ describe("F6: Numbered Windows Taskbar Icon Generator", () => {
     const ico = buildNumberedIcoBuffer("26", "chromium");
     expect(ico.readUInt16LE(0)).toBe(0); // Reserved
     expect(ico.readUInt16LE(2)).toBe(1); // Type = ICON
-    expect(ico.readUInt16LE(4)).toBe(5); // 5 sizes: 16, 24, 32, 48, 64
+    expect(ico.readUInt16LE(4)).toBe(9); // 9 sizes: 16, 20, 24, 32, 40, 48, 64, 96, 128
     expect(ico.readUInt8(6)).toBe(16);
-    expect(ico.readUInt8(6 + 16)).toBe(24);
-    expect(ico.readUInt8(6 + 32)).toBe(32);
-    expect(ico.readUInt8(6 + 48)).toBe(48);
-    expect(ico.readUInt8(6 + 64)).toBe(64);
+    expect(ico.readUInt8(6 + 16)).toBe(20);
+    expect(ico.readUInt8(6 + 32)).toBe(24);
+    expect(ico.readUInt8(6 + 48)).toBe(32);
+    expect(ico.readUInt8(6 + 64)).toBe(40);
+    expect(ico.readUInt8(6 + 80)).toBe(48);
+    expect(ico.readUInt8(6 + 96)).toBe(64);
+    expect(ico.readUInt8(6 + 112)).toBe(96);
+    expect(ico.readUInt8(6 + 128)).toBe(128);
 
     const dir = mkdtempSync(join(tmpdir(), "alias-f6-"));
     try {

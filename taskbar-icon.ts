@@ -23,141 +23,120 @@ export function formatBadgeNumber(displayNo: string | number | null | undefined)
 }
 
 /**
- * Crisp 7x11 bitmap glyphs for digits '0'-'9' (1 = ink, ' ' = transparent).
- * High-legibility bold proportions tuned specifically for 16px-64px taskbar icons.
+ * Analytical Signed Distance Field (SDF) geometric sans-serif numerals ('0'-'9').
+ * Coordinates live in normalized glyph space: x in [0, 0.66], y in [0, 1.0].
+ * Smooth circular/elliptical arcs and straight segments eliminate all 7x11 bitmap
+ * stair-stepping and stay razor-sharp across 16px-128px at any Windows DPI scale.
  */
-const GLYPHS_7X11: Record<string, string[]> = {
-  "0": [
-    " 11111 ",
-    "1111111",
-    "11   11",
-    "11   11",
-    "11   11",
-    "11   11",
-    "11   11",
-    "11   11",
-    "11   11",
-    "1111111",
-    " 11111 ",
-  ],
-  "1": [
-    "   11  ",
-    " 1111  ",
-    "11111  ",
-    "   11  ",
-    "   11  ",
-    "   11  ",
-    "   11  ",
-    "   11  ",
-    "   11  ",
-    "1111111",
-    "1111111",
-  ],
-  "2": [
-    " 11111 ",
-    "1111111",
-    "11   11",
-    "     11",
-    "    11 ",
-    "  111  ",
-    " 111   ",
-    "11     ",
-    "11     ",
-    "1111111",
-    "1111111",
-  ],
-  "3": [
-    " 11111 ",
-    "1111111",
-    "11   11",
-    "     11",
-    "  1111 ",
-    "  1111 ",
-    "     11",
-    "     11",
-    "11   11",
-    "1111111",
-    " 11111 ",
-  ],
-  "4": [
-    "   111 ",
-    "  1111 ",
-    " 11 11 ",
-    " 11 11 ",
-    "11  11 ",
-    "11  11 ",
-    "1111111",
-    "1111111",
-    "    11 ",
-    "    11 ",
-    "    11 ",
-  ],
-  "5": [
-    "1111111",
-    "1111111",
-    "11     ",
-    "11     ",
-    "111111 ",
-    "1111111",
-    "     11",
-    "     11",
-    "11   11",
-    "1111111",
-    " 11111 ",
-  ],
-  "6": [
-    " 11111 ",
-    "1111111",
-    "11     ",
-    "11     ",
-    "111111 ",
-    "1111111",
-    "11   11",
-    "11   11",
-    "11   11",
-    "1111111",
-    " 11111 ",
-  ],
-  "7": [
-    "1111111",
-    "1111111",
-    "     11",
-    "    11 ",
-    "    11 ",
-    "   11  ",
-    "   11  ",
-    "  11   ",
-    "  11   ",
-    "  11   ",
-    "  11   ",
-  ],
-  "8": [
-    " 11111 ",
-    "1111111",
-    "11   11",
-    "11   11",
-    " 11111 ",
-    " 11111 ",
-    "11   11",
-    "11   11",
-    "11   11",
-    "1111111",
-    " 11111 ",
-  ],
-  "9": [
-    " 11111 ",
-    "1111111",
-    "11   11",
-    "11   11",
-    "11   11",
-    "1111111",
-    " 111111",
-    "     11",
-    "     11",
-    "1111111",
-    " 11111 ",
-  ],
-};
+const GLYPH_WIDTH = 0.66;
+
+function sdSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const pax = px - ax;
+  const pay = py - ay;
+  const bax = bx - ax;
+  const bay = by - ay;
+  const h = clamp01((pax * bax + pay * bay) / (bax * bax + bay * bay || 1));
+  return Math.hypot(pax - bax * h, pay - bay * h);
+}
+
+/**
+ * Distance to an elliptical arc centered at (cx, cy) with radii (rx, ry),
+ * sweeping clockwise from startDeg to endDeg (screen coords: 0 = right, 90 = down, -90 = up).
+ * Sampled analytically via polyline/exact angular projection (fast and exact to <0.002).
+ */
+function sdEllipticalArc(
+  px: number,
+  py: number,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  startDeg: number,
+  endDeg: number,
+): number {
+  const toRad = Math.PI / 180;
+  const a0 = startDeg * toRad;
+  const a1 = endDeg * toRad;
+  const steps = Math.max(8, Math.ceil(Math.abs(endDeg - startDeg) / 15));
+  let minD = 1e9;
+  let prevX = cx + Math.cos(a0) * rx;
+  let prevY = cy + Math.sin(a0) * ry;
+  for (let i = 1; i <= steps; i++) {
+    const t = a0 + ((a1 - a0) * i) / steps;
+    const nx = cx + Math.cos(t) * rx;
+    const ny = cy + Math.sin(t) * ry;
+    const d = sdSegment(px, py, prevX, prevY, nx, ny);
+    if (d < minD) minD = d;
+    prevX = nx;
+    prevY = ny;
+  }
+  return minD;
+}
+
+/** Return unsigned distance to the skeleton centerline of a modern geometric sans-serif digit. */
+function digitSkeletonDist(ch: string, x: number, y: number): number {
+  switch (ch) {
+    case "0": {
+      // Smooth rounded stadium/oval (Inter / SF Pro style tabular 0)
+      const d = roundedRectSdf(x, y, 0.33, 0.50, 0.235, 0.405, 0.23);
+      return Math.abs(d);
+    }
+    case "1": {
+      // Clean vertical stem with sleek modern angled top beak (no clunky wide serif)
+      const stem = sdSegment(x, y, 0.37, 0.11, 0.37, 0.90);
+      const beak = sdSegment(x, y, 0.37, 0.11, 0.18, 0.25);
+      return Math.min(stem, beak);
+    }
+    case "2": {
+      const topArc = sdEllipticalArc(x, y, 0.33, 0.30, 0.23, 0.205, -165, 32);
+      const diag = sdSegment(x, y, 0.525, 0.41, 0.11, 0.895);
+      const base = sdSegment(x, y, 0.11, 0.895, 0.56, 0.895);
+      return Math.min(topArc, diag, base);
+    }
+    case "3": {
+      const topArc = sdEllipticalArc(x, y, 0.32, 0.295, 0.215, 0.20, -155, 88);
+      const mid = sdSegment(x, y, 0.27, 0.495, 0.33, 0.495);
+      const botArc = sdEllipticalArc(x, y, 0.32, 0.70, 0.235, 0.205, -88, 160);
+      return Math.min(topArc, mid, botArc);
+    }
+    case "4": {
+      const diag = sdSegment(x, y, 0.43, 0.105, 0.095, 0.65);
+      const bar = sdSegment(x, y, 0.095, 0.65, 0.575, 0.65);
+      const stem = sdSegment(x, y, 0.445, 0.105, 0.445, 0.90);
+      return Math.min(diag, bar, stem);
+    }
+    case "5": {
+      const top = sdSegment(x, y, 0.535, 0.105, 0.15, 0.105);
+      const left = sdSegment(x, y, 0.15, 0.105, 0.135, 0.455);
+      const bowl = sdEllipticalArc(x, y, 0.33, 0.665, 0.235, 0.24, -142, 158);
+      return Math.min(top, left, bowl);
+    }
+    case "6": {
+      const bowl = sdEllipticalArc(x, y, 0.335, 0.67, 0.235, 0.235, 0, 360);
+      const stem = sdEllipticalArc(x, y, 0.42, 0.56, 0.32, 0.465, -108, -195);
+      return Math.min(bowl, stem);
+    }
+    case "7": {
+      const top = sdSegment(x, y, 0.105, 0.105, 0.56, 0.105);
+      const diag = sdSegment(x, y, 0.56, 0.105, 0.255, 0.90);
+      return Math.min(top, diag);
+    }
+    case "8": {
+      const topBowl = sdEllipticalArc(x, y, 0.33, 0.295, 0.205, 0.195, 0, 360);
+      const botBowl = sdEllipticalArc(x, y, 0.33, 0.695, 0.235, 0.21, 0, 360);
+      return Math.min(topBowl, botBowl);
+    }
+    case "9": {
+      const bowl = sdEllipticalArc(x, y, 0.325, 0.33, 0.235, 0.235, 0, 360);
+      const tail = sdEllipticalArc(x, y, 0.24, 0.44, 0.32, 0.465, 72, -15);
+      return Math.min(bowl, tail);
+    }
+    default:
+      return 1e9;
+  }
+}
+
+const SUPPORTED_DIGITS = new Set(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -267,47 +246,55 @@ export function renderBadgeFrameBgra(size: number, text: string, engine: "chromi
     }
   }
 
-  // Bold dark digits ("01", "26", "150") across the top half
-  const chars = [...text].filter((ch) => GLYPHS_7X11[ch]);
+  // Crisp geometric sans-serif vector SDF digits ("01", "26", "150") across the top half
+  const chars = [...text].filter((ch) => SUPPORTED_DIGITS.has(ch));
   if (chars.length > 0) {
-    const glyphW = 7;
-    const glyphH = 11;
-    const gap = chars.length >= 4 ? 1 : 1.5;
-    const totalLogicalW = chars.length * glyphW + (chars.length - 1) * gap;
-    const maxDrawW = size * 0.82;
-    const maxDrawH = size * 0.37;
-    const scale = Math.min(maxDrawW / totalLogicalW, maxDrawH / glyphH);
+    const gap = chars.length >= 4 ? 0.08 : chars.length === 3 ? 0.10 : 0.12;
+    const totalLogicalW = chars.length * GLYPH_WIDTH + (chars.length - 1) * gap;
+    // Slightly compact, well-proportioned height (32.5% of icon) for crisp legibility
+    const maxDrawW = size * 0.76;
+    const maxDrawH = size * 0.325;
+    const scale = Math.min(maxDrawW / totalLogicalW, maxDrawH / 1.0);
     const drawW = totalLogicalW * scale;
-    const drawH = glyphH * scale;
+    const drawH = 1.0 * scale;
     const startX = (size - drawW) / 2;
-    const startY = size * 0.09;
+    const startY = size * 0.115;
 
-    const minPx = Math.max(0, Math.floor(startX - 1));
-    const maxPx = Math.min(size - 1, Math.ceil(startX + drawW + 1));
-    const minPy = Math.max(0, Math.floor(startY - 1));
-    const maxPy = Math.min(size - 1, Math.ceil(startY + drawH + 1));
+    // Optical stroke thickness: slightly bolder at tiny 16-24px sizes, sleek Semibold at 32px+
+    const strokeRadius = size <= 24 ? 0.095 : 0.084;
+    const aaWidth = Math.max(0.55 / scale, 0.012);
+    const slotW = GLYPH_WIDTH + gap;
+
+    const minPx = Math.max(0, Math.floor(startX - 2));
+    const maxPx = Math.min(size - 1, Math.ceil(startX + drawW + 2));
+    const minPy = Math.max(0, Math.floor(startY - 2));
+    const maxPy = Math.min(size - 1, Math.ceil(startY + drawH + 2));
 
     for (let py = minPy; py <= maxPy; py++) {
       for (let px = minPx; px <= maxPx; px++) {
-        let hits = 0;
+        // 2x2 analytical SDF supersampling for ultra-clean curves and sharp stems
+        let covSum = 0;
         for (const oy of [0.25, 0.75]) {
           for (const ox of [0.25, 0.75]) {
             const lx = (px + ox - startX) / scale;
             const ly = (py + oy - startY) / scale;
-            if (lx < 0 || ly < 0 || ly >= glyphH) continue;
-            const slotW = glyphW + gap;
-            const charIdx = Math.floor(lx / slotW);
-            const inCharX = lx - charIdx * slotW;
-            if (charIdx >= 0 && charIdx < chars.length && inCharX >= 0 && inCharX < glyphW) {
-              const glyph = GLYPHS_7X11[chars[charIdx]!]!;
-              const row = glyph[Math.floor(ly)];
-              if (row?.[Math.floor(inCharX)] === "1") hits++;
+            if (ly < -0.15 || ly > 1.15) continue;
+            const approxIdx = Math.floor(lx / slotW);
+            let minSignedDist = 1e9;
+            for (let ci = Math.max(0, approxIdx - 1); ci <= Math.min(chars.length - 1, approxIdx + 1); ci++) {
+              const cx = lx - ci * slotW;
+              if (cx < -0.25 || cx > GLYPH_WIDTH + 0.25) continue;
+              const d = digitSkeletonDist(chars[ci]!, cx, ly) - strokeRadius;
+              if (d < minSignedDist) minSignedDist = d;
+            }
+            if (minSignedDist < aaWidth) {
+              covSum += clamp01(0.5 - minSignedDist / aaWidth);
             }
           }
         }
-        if (hits > 0) {
+        if (covSum > 0) {
           const idx = (py * size + px) * 4;
-          blendPixel(pixels, idx, 15, 23, 42, hits / 4); // #0F172A ultra-crisp dark slate
+          blendPixel(pixels, idx, 15, 23, 42, covSum / 4); // #0F172A deep crisp ink
         }
       }
     }
@@ -350,13 +337,13 @@ function encodeBmpDibForIco(size: number, topDownBgra: Uint8Array): Buffer {
   return dib;
 }
 
-/** Build a complete multi-resolution Windows .ico file (16, 20, 24, 32, 40, 48, 64) for all DPI scales. */
+/** Build a complete multi-resolution Windows .ico file (16, 20, 24, 32, 40, 48, 64, 96, 128) for all DPI scales. */
 export function buildNumberedIcoBuffer(
   displayNo: string | number | null | undefined,
   engine: "chromium" | "firefox" = "chromium",
 ): Buffer {
   const badgeText = formatBadgeNumber(displayNo);
-  const sizes = [16, 20, 24, 32, 40, 48, 64];
+  const sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128];
   const dibs = sizes.map((sz) => encodeBmpDibForIco(sz, renderBadgeFrameBgra(sz, badgeText, engine)));
 
   const dirHeaderSize = 6;
@@ -397,7 +384,7 @@ export function ensureNumberedIconFile(
   const badgeText = formatBadgeNumber(displayNo);
   const safeTag = badgeText.replace(/[^A-Za-z0-9_-]/g, "_");
   mkdirSync(cacheDir, { recursive: true });
-  const icoPath = join(cacheDir, `aliasmode-taskbar-${engine}-${safeTag}-v4.ico`);
+  const icoPath = join(cacheDir, `aliasmode-taskbar-${engine}-${safeTag}-v5.ico`);
   if (!existsSync(icoPath)) {
     writeFileSync(icoPath, buildNumberedIcoBuffer(badgeText, engine));
   }
@@ -436,6 +423,8 @@ internal static class Program {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int nIndex);
+  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadImage(IntPtr hInst, string lpszName, uint uType, int cx, int cy, uint fuLoad);
@@ -744,6 +733,15 @@ internal static class Program {
 
   [STAThread]
   public static int Main(string[] args) {
+    // Enable Per-Monitor V2 DPI awareness so GetSystemMetrics(SM_CXICON / SM_CXSMICON)
+    // loads native 40/48/64px HiDPI frames instead of blurry upscaled 32px icons.
+    try {
+      if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) {
+        SetProcessDPIAware();
+      }
+    } catch {
+      try { SetProcessDPIAware(); } catch {}
+    }
     if (args.Length < 3) return 2;
     uint targetPid = 0;
     uint.TryParse(args[0], out targetPid);
@@ -753,8 +751,8 @@ internal static class Program {
     if (!File.Exists(icoPath)) return 3;
 
     int sessionId = Process.GetCurrentProcess().SessionId;
-    string mutexName = "Local\\\\MlioNixTaskbarIconDaemonV4_" + sessionId;
-    string pipeName = "MlioNixTaskbarIconDaemonV4_" + sessionId;
+    string mutexName = "Local\\\\MlioNixTaskbarIconDaemonV5_" + sessionId;
+    string pipeName = "MlioNixTaskbarIconDaemonV5_" + sessionId;
     string payload = targetPid.ToString() + "\\t" + CleanField(icoPath) + "\\t" + CleanField(appId) + "\\t" + CleanField(titleNeedle);
 
     bool createdNew = false;
@@ -847,11 +845,11 @@ internal static class Program {
 
 let helperCompilePromise: Promise<string | null> | null = null;
 
-/** Compile `aliasmode-taskbar-helper-v4.exe` once into `cacheDir` using Windows' built-in Framework64 csc.exe. */
+/** Compile `aliasmode-taskbar-helper-v5.exe` once into `cacheDir` using Windows' built-in Framework64 csc.exe. */
 export async function ensureTaskbarHelperExe(cacheDir: string): Promise<string | null> {
   if (process.platform !== "win32") return null;
   mkdirSync(cacheDir, { recursive: true });
-  const exePath = join(cacheDir, "aliasmode-taskbar-helper-v4.exe");
+  const exePath = join(cacheDir, "aliasmode-taskbar-helper-v5.exe");
   if (existsSync(exePath)) return exePath;
 
   if (helperCompilePromise) return helperCompilePromise;
@@ -865,7 +863,7 @@ export async function ensureTaskbarHelperExe(cacheDir: string): Promise<string |
       const csc = candidates.find((p) => existsSync(p));
       if (!csc) return null;
 
-      const csPath = join(cacheDir, "aliasmode-taskbar-helper-v4.cs");
+      const csPath = join(cacheDir, "aliasmode-taskbar-helper-v5.cs");
       writeFileSync(csPath, HELPER_CS_SOURCE, "utf8");
       const proc = Bun.spawn(
         [csc, "/nologo", "/target:winexe", "/optimize+", "/r:System.Core.dll", `/out:${exePath}`, csPath],
@@ -927,7 +925,7 @@ export const applyWindowsTaskbarIcon: TaskbarIconApplier = async ({
       return;
     }
     const badge = formatBadgeNumber(displayNo);
-    const appId = `AliasMode.Profile.${profileId}.${badge}.v4`;
+    const appId = `AliasMode.Profile.${profileId}.${badge}.v5`;
     const args = [
       helperExe,
       String(pid > 0 ? pid : 0),

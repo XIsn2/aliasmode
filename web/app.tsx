@@ -217,7 +217,7 @@ function downloadText(name: string, text: string, type: string): void {
 }
 
 const REFRESH_MS = 3000;
-const PROFILE_PAGE_SIZE = 50;
+const PROFILE_PAGE_SIZE = 100;
 const PAGE_SIZES = [25, 50, 100, 200, 500];
 const MIN_PAGE_SIZE = 1;
 const MAX_PAGE_SIZE = 5000;
@@ -342,6 +342,7 @@ function readRailForced(): boolean {
 const HIDDEN_COLUMNS_KEY = "aliasmode.roster.hiddenColumns";
 const HIDDEN_COLUMNS_COOKIE = "aliasmode_hidden_cols";
 const PAGE_SIZE_KEY = "aliasmode.roster.pageSize";
+const PAGE_SIZE_COOKIE = "aliasmode_page_size";
 
 /** Tags are off until an operator asks for them — most rosters do not use them. */
 const DEFAULT_HIDDEN_COLUMNS: ColumnKey[] = ["tags"];
@@ -366,7 +367,9 @@ function readSidebarCollapsed(): boolean {
 
 function readPageSize(): number {
   try {
-    const stored = Number(localStorage.getItem(PAGE_SIZE_KEY));
+    const raw = localStorage.getItem(PAGE_SIZE_KEY) ?? readCookieValue(PAGE_SIZE_COOKIE);
+    if (raw === null) return PROFILE_PAGE_SIZE;
+    const stored = Number(raw);
     return Number.isInteger(stored) && stored >= MIN_PAGE_SIZE && stored <= MAX_PAGE_SIZE ? stored : PROFILE_PAGE_SIZE;
   } catch { return PROFILE_PAGE_SIZE; }
 }
@@ -1600,6 +1603,7 @@ function App() {
   const [group, setGroup] = useState("all");
   const [profilePage, setProfilePage] = useState(0);
   const [pageSize, setPageSize] = useState(readPageSize);
+  const pageSizeTouchedRef = useRef(false);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "no", dir: 1 });
   const [hiddenCols, setHiddenCols] = useState<Set<ColumnKey>>(readHiddenColumns);
   const hiddenColsTouchedRef = useRef(false);
@@ -1686,8 +1690,13 @@ function App() {
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingNoteVal, setEditingNoteVal] = useState("");
   const [moveTarget, setMoveTarget] = useState("");
+  const [moveMenuOpen, setMoveMenuOpen] = useState(false);
   const [newMode, setNewMode] = useState(false);
   const [newGroup, setNewGroup] = useState("");
+  const bulkToolbarRef = useRef<HTMLDivElement>(null);
+  const runScriptBtnRef = useRef<HTMLButtonElement>(null);
+  const trashBtnRef = useRef<HTMLButtonElement>(null);
+  const [trashAlignMargin, setTrashAlignMargin] = useState<number | "auto">(0);
   const [dragging, setDragging] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createErr, setCreateErr] = useState<string | null>(null);
@@ -2498,6 +2507,11 @@ function App() {
         writeSetting(LAUNCH_INTERVAL_KEY, String(prefs.launchInterval));
         writeCookieValue(LAUNCH_INTERVAL_COOKIE, String(prefs.launchInterval));
       }
+      if (typeof prefs.pageSize === "number" && Number.isInteger(prefs.pageSize) && prefs.pageSize >= MIN_PAGE_SIZE && prefs.pageSize <= MAX_PAGE_SIZE && !pageSizeTouchedRef.current) {
+        setPageSize(prefs.pageSize);
+        writeSetting(PAGE_SIZE_KEY, String(prefs.pageSize));
+        writeCookieValue(PAGE_SIZE_COOKIE, String(prefs.pageSize));
+      }
       if (prefs.columnWidths && Object.keys(prefs.columnWidths).length > 0) {
         setColumnWidths((prev) => (Object.keys(prev).length > 0 ? prev : prefs.columnWidths!));
       }
@@ -2813,6 +2827,45 @@ function App() {
   const themeMenuRef = useDismiss<HTMLDivElement>(themeMenuOpen, () => setThemeMenuOpen(false));
   const nodesRef = useDismiss<HTMLDivElement>(nodesOpen, () => setNodesOpen(false));
   const exportRef = useDismiss<HTMLDivElement>(exportOpen, () => setExportOpen(false));
+  const moveMenuRef = useDismiss<HTMLDivElement>(moveMenuOpen, () => setMoveMenuOpen(false));
+
+  useLayoutEffect(() => {
+    if (selected.size === 0) {
+      setTrashAlignMargin(0);
+      return;
+    }
+    const syncTrashAlignment = () => {
+      const toolbar = bulkToolbarRef.current;
+      const runBtn = runScriptBtnRef.current;
+      const trashBtn = trashBtnRef.current;
+      if (!toolbar || !runBtn || !trashBtn) {
+        setTrashAlignMargin(0);
+        return;
+      }
+      const firstRowTop = (toolbar.firstElementChild as HTMLElement | null)?.offsetTop ?? runBtn.offsetTop;
+      if (trashBtn.offsetTop <= firstRowTop + 4) {
+        setTrashAlignMargin((cur) => (cur === "auto" ? cur : "auto"));
+        return;
+      }
+      const row1Rights = Array.from(toolbar.children)
+        .filter((el): el is HTMLElement => el instanceof HTMLElement && el !== trashBtn && !el.classList.contains("vsep"))
+        .filter((el) => el.offsetTop <= firstRowTop + 4)
+        .map((el) => el.offsetLeft + el.offsetWidth);
+      const targetRight = row1Rights.length > 0
+        ? Math.max(...row1Rights)
+        : runBtn.offsetLeft + runBtn.offsetWidth;
+      const prevMargin = parseFloat(trashBtn.style.marginLeft || "0") || 0;
+      const naturalTrashRight = trashBtn.offsetLeft - prevMargin + trashBtn.offsetWidth;
+      const next = Math.max(0, Math.round(targetRight - naturalTrashRight));
+      setTrashAlignMargin((cur) => (cur === next ? cur : next));
+    };
+    syncTrashAlignment();
+    const toolbar = bulkToolbarRef.current;
+    if (!toolbar || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncTrashAlignment);
+    ro.observe(toolbar);
+    return () => ro.disconnect();
+  }, [selected.size, newMode, moveTarget, deleting, batchLaunchInterval, extensions.length, profiles.length]);
 
   const columnVisible = (key: ColumnKey) => !hiddenCols.has(key);
   const toggleColumn = (key: ColumnKey) => {
@@ -2831,8 +2884,11 @@ function App() {
   };
   const applyPageSize = (size: number) => {
     const safe = Math.min(MAX_PAGE_SIZE, Math.max(MIN_PAGE_SIZE, Math.trunc(size) || PROFILE_PAGE_SIZE));
+    pageSizeTouchedRef.current = true;
     setPageSize(safe);
     writeSetting(PAGE_SIZE_KEY, String(safe));
+    writeCookieValue(PAGE_SIZE_COOKIE, String(safe));
+    void saveUiPreferences({ pageSize: safe });
   };
   const chooseTheme = (choice: ThemeChoice) => {
     setTheme(choice);
@@ -5368,7 +5424,7 @@ function App() {
         {/* Bulk actions only exist once there is a selection to act on — an
             always-present strip of disabled buttons read as clutter. */}
         {selected.size > 0 && (
-        <div className="toolbar active">
+        <div className="toolbar active" ref={bulkToolbarRef}>
           <span className="selcount">
             <Icon name="check" className="sm" />
             {t("{count} selected", { count: selected.size })}
@@ -5498,6 +5554,7 @@ function App() {
           </button>
           {(!isCloudMode || selectedEditable) && <>
           <button
+            ref={runScriptBtnRef}
             className="btn"
             type="button"
             onClick={() => {
@@ -5538,20 +5595,55 @@ function App() {
             {newMode ? (
               <input className="input" autoFocus placeholder={t("new group name")} value={newGroup} onChange={(e) => setNewGroup(e.target.value)} />
             ) : (
-              <select
-                className="select move-group"
-                aria-label={t("Move to group")}
-                title={moveTarget || "Choose group"}
-                disabled={!selected.size || !selectedMovable}
-                value={moveTarget}
-                onChange={(e) => (e.target.value === "__new__" ? setNewMode(true) : setMoveTarget(e.target.value))}
-              >
-                <option value="">{t("Move to…")}</option>
-                {editableGroups.map((g) => (
-                  <option key={g} value={g}>{g}</option>
-                ))}
-                <option value="__new__">{t("+ new group…")}</option>
-              </select>
+              <div className="menuwrap" ref={moveMenuRef}>
+                <button
+                  type="button"
+                  className={`btn move-group-trigger${moveMenuOpen ? " active" : ""}`}
+                  aria-label={t("Move to group")}
+                  aria-haspopup="listbox"
+                  aria-expanded={moveMenuOpen}
+                  title={moveTarget || t("Move to…")}
+                  disabled={!selected.size || !selectedMovable}
+                  onClick={() => setMoveMenuOpen((o) => !o)}
+                >
+                  <span className="move-group-label">{moveTarget || t("Move to…")}</span>
+                  <Icon name="chevronDown" className="sm move-group-chevron" />
+                </button>
+                {moveMenuOpen && selected.size > 0 && selectedMovable && (
+                  <div className="popover below-left move-group-menu" role="listbox" aria-label={t("Move to group")}>
+                    {editableGroups.map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        role="option"
+                        aria-selected={moveTarget === g}
+                        className={`pop-item${moveTarget === g ? " is-selected" : ""}`}
+                        onClick={() => {
+                          setMoveTarget(g);
+                          setMoveMenuOpen(false);
+                        }}
+                      >
+                        <span className="move-group-label">{g}</span>
+                        {moveTarget === g && <Icon name="check" className="sm" />}
+                      </button>
+                    ))}
+                    {editableGroups.length > 0 && <div className="pop-sep" />}
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={false}
+                      className="pop-item move-group-new"
+                      onClick={() => {
+                        setMoveMenuOpen(false);
+                        setNewMode(true);
+                      }}
+                    >
+                      <Icon name="plus" className="sm" />
+                      <span>{t("+ new group…").replace(/^\+\s*/, "")}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
             {newMode && (
               <button className="btn ghost" onClick={() => { setNewMode(false); setNewGroup(""); }}>{t("cancel")}</button>
@@ -5574,11 +5666,20 @@ function App() {
               </div>
             </>
           )}
-          <span className="spacer" />
           {(!isCloudMode || selectedEditable) && (
-            <button className="btn danger tip" data-tip={appMode?.legacyRemote ? t("Delete selected profiles") : t("Move selected profiles to Trash")} disabled={!selected.size || deleting} onClick={deleteSelected}>
-              <Icon name="trash" className="sm" />{deleting ? t("Processing…") : appMode?.legacyRemote ? t("Delete") : t("Move {count} to Trash", { count: selected.size.toLocaleString() })}
-            </button>
+            <>
+              {(trashAlignMargin === 0) && <span className="vsep" />}
+              <button
+                ref={trashBtnRef}
+                style={trashAlignMargin === "auto" ? { marginLeft: "auto" } : trashAlignMargin > 0 ? { marginLeft: trashAlignMargin } : undefined}
+                className="btn danger tip"
+                data-tip={appMode?.legacyRemote ? t("Delete selected profiles") : t("Move selected profiles to Trash")}
+                disabled={!selected.size || deleting}
+                onClick={deleteSelected}
+              >
+                <Icon name="trash" className="sm" />{deleting ? t("Processing…") : appMode?.legacyRemote ? t("Delete") : t("Move {count} to Trash", { count: selected.size.toLocaleString() })}
+              </button>
+            </>
           )}
           </>}
         </div>

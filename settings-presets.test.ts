@@ -349,6 +349,7 @@ test("IP channel, download prompt, and cache management presets & APIs persist a
 
     const nextCacheDir = join(dataRoot, "custom-cache");
     const saveRes = await call("/ui/api/ui-preferences", "POST", {
+      pageSize: 200,
       ipChannelSettings: { channel: "db-ip" },
       downloadSettings: { askBeforeDownload: true },
       cacheSettings: { cacheDir: nextCacheDir, autoCleanEnabled: true, autoCleanDays: 14 },
@@ -358,6 +359,7 @@ test("IP channel, download prompt, and cache management presets & APIs persist a
 
     const savedPrefsRes = await call("/ui/api/ui-preferences", "GET");
     const savedPrefs = await savedPrefsRes?.json() as any;
+    expect(savedPrefs.pageSize).toBe(200);
     expect(savedPrefs.ipChannelSettings).toEqual({ channel: "db-ip" });
     expect(savedPrefs.downloadSettings).toEqual({ askBeforeDownload: true });
     expect(savedPrefs.cacheSettings).toEqual({

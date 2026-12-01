@@ -468,8 +468,36 @@ function ensure(spec: PinnedRuntime, root: string, deps: AliasmodeChromiumDeps, 
   return pending;
 }
 
+export interface CustomChromiumOverride {
+  path: string;
+  sha256: string;
+}
+
+/**
+ * Operator override for testing a locally compiled custom Chromium 155 binary
+ * (e.g. with the toolbar profile-number patch) without disabling SHA-256
+ * verification. Requires BOTH `MLIONIX_CUSTOM_CHROMIUM_BIN` and a 64-hex
+ * `MLIONIX_CUSTOM_CHROMIUM_SHA256`.
+ */
+export function customChromiumOverride(env: NodeJS.ProcessEnv = process.env): CustomChromiumOverride | null {
+  const path = (env.MLIONIX_CUSTOM_CHROMIUM_BIN ?? "").trim();
+  const sha256 = (env.MLIONIX_CUSTOM_CHROMIUM_SHA256 ?? "").trim().toLowerCase();
+  if (!path || !/^[a-f0-9]{64}$/.test(sha256)) return null;
+  return { path, sha256 };
+}
+
 /** Install the pinned Chromium 155 runtime and return its executable. */
-export function ensureAliasmodeChromium(root: string, deps: AliasmodeChromiumDeps = {}, platform = process.platform): Promise<string> {
+export async function ensureAliasmodeChromium(
+  root: string,
+  deps: AliasmodeChromiumDeps = {},
+  platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string> {
+  const override = customChromiumOverride(env);
+  if (override && existsSync(override.path)) {
+    await prepareWindowsAccess(dirname(override.path), deps, platform);
+    return override.path;
+  }
   return ensure(chromium155(platform), root, deps, platform);
 }
 

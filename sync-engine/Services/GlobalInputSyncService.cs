@@ -65,6 +65,8 @@ public class GlobalInputSyncService : IDisposable
     private bool _nativeContextMenuFromOmnibox;
     private IntPtr _activeMasterMenuHwnd = IntPtr.Zero;
     private bool _omniboxNeedsUrlReconcile;
+    private bool _omniboxUsedNavKeySincePaste;
+    private Task _pendingOmniboxPasteTask = Task.CompletedTask;
     private bool _masterWasDeactivated;
     private bool _surfaceFocusKnownSinceStart;
     private bool _pendingOmniboxFreshSelectAll;
@@ -182,6 +184,8 @@ public class GlobalInputSyncService : IDisposable
         _nativeContextMenuFromOmnibox = false;
         _activeMasterMenuHwnd = IntPtr.Zero;
         _omniboxNeedsUrlReconcile = false;
+        _omniboxUsedNavKeySincePaste = false;
+        _pendingOmniboxPasteTask = Task.CompletedTask;
         _masterWasDeactivated = false;
         _surfaceFocusKnownSinceStart = false;
         _omniboxClickStreak = 0;
@@ -1671,7 +1675,7 @@ public class GlobalInputSyncService : IDisposable
                     string? preUrlSnapshot = _omniboxPreContextMenuMasterUrl;
                     string? preTextSnapshot = _omniboxPreContextMenuMasterText;
                     double menuNy = Math.Clamp((hs.pt.Y - menuWinRc.Top) / (double)menuWinRc.Height, 0.0, 1.0);
-                    _ = HandleOmniboxContextMenuSelectionAsync(master, preUrlSnapshot, preTextSnapshot, clipSnapshot, menuNy);
+                    _pendingOmniboxPasteTask = HandleOmniboxContextMenuSelectionAsync(master, preUrlSnapshot, preTextSnapshot, clipSnapshot, menuNy);
                 }
 
                 // Check shortly after click: if Master's menu closed (not a submenu toggle), close any lingering Slave menu cleanly
@@ -1906,6 +1910,7 @@ public class GlobalInputSyncService : IDisposable
                 _chromeUiMode = true;
                 _omniboxFocused = true;
                 _omniboxNeedsUrlReconcile = !string.IsNullOrWhiteSpace(targetText);
+                _omniboxUsedNavKeySincePaste = false;
                 _lastOmniboxPastedText = targetText;
                 DispatchToSlaves(isClickAction: false, async slave =>
                 {
@@ -1930,6 +1935,7 @@ public class GlobalInputSyncService : IDisposable
                     _chromeUiMode = true;
                     _omniboxFocused = true;
                     _omniboxNeedsUrlReconcile = true;
+                    _omniboxUsedNavKeySincePaste = false;
                     _lastOmniboxPastedText = sanitized;
                     DispatchToSlaves(isClickAction: false, async slave =>
                     {
@@ -2113,7 +2119,7 @@ public class GlobalInputSyncService : IDisposable
         string text = sanitizedText.Length > 2048 ? sanitizedText[..2048] : sanitizedText;
 
         // Primary path: Windows UI Automation ValuePattern.SetValue on OmniboxViewViews.
-        // Guaranteed visible update + keyboard focus even when Slave is unfocused, WebContents had focus, Ctrl is physically held,
+        // Guaranteed visible update even when Slave is unfocused, WebContents had focus, Ctrl is physically held,
         // or 20+ Chromium windows run simultaneously (zero OpenClipboard contention, zero autocomplete pollution!).
         if (OmniboxAutomationHelper.TrySetOmniboxText(slaveHwnd, text))
             return;
@@ -2632,9 +2638,10 @@ public class GlobalInputSyncService : IDisposable
                 {
                     _omniboxFocused = true;
                     _omniboxNeedsUrlReconcile = true;
+                    _omniboxUsedNavKeySincePaste = false;
                     _lastOmniboxPastedText = sanitized;
                     IntPtr masterHwndSnap = master.Hwnd;
-                    _ = Task.Run(async () =>
+                    _pendingOmniboxPasteTask = Task.Run(async () =>
                     {
                         // Let Master's Omnibox finish processing Ctrl+V (~25ms), then mirror Master's exact visible Omnibox text
                         // (handles both full-replace paste AND mid-URL splice paste!) via UIA ValuePattern.SetValue.
@@ -2672,73 +2679,32 @@ public class GlobalInputSyncService : IDisposable
             {
                 bool usedImeInOmnibox = _omniboxUsedIme;
                 bool needsUrlReconcile = _omniboxNeedsUrlReconcile;
+                bool usedNavKeySincePaste = _omniboxUsedNavKeySincePaste;
                 string? pastedOmniText = _lastOmniboxPastedText;
+                Task pendingPaste = _pendingOmniboxPasteTask;
                 _chromeUiMode = false;
                 _omniboxFocused = false;
                 _omniboxUsedIme = false;
                 _omniboxContextMenuOpen = false;
                 _omniboxNeedsUrlReconcile = false;
+                _omniboxUsedNavKeySincePaste = false;
                 _lastOmniboxPastedText = null;
 
-                if (usedImeInOmnibox)
-                {
-                    _ = Task.Run(async () =>
-                    {
-                        await Task.Delay(320);
-                        string? masterUrl = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
-                        if (!string.IsNullOrWhiteSpace(masterUrl) && !masterUrl.StartsWith("chrome://newtab", StringComparison.OrdinalIgnoreCase))
-                        {
-                            string navUrl = masterUrl;
-                            DispatchToSlaves(false, async slave =>
-                            {
-                                await _cdp.OpenUrlAsync(slave.DebugPort, navUrl, inNewTab: false, slave.Hwnd);
-                                await Task.Delay(250);
-                                await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
-                            });
-                        }
-                    });
-                }
-                else
-                {
-                    uint enterScan = kb.scanCode;
-                    var preEnterUrls = new ConcurrentDictionary<int, string>();
-                    Task<string?> masterBeforeEnterTask = _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
-                    foreach (var s in _getOrderedSlaves())
-                    {
-                        if (s.IsRunning && s.DebugPort > 0)
-                            _ = Task.Run(async () => preEnterUrls[s.DebugPort] = await _cdp.GetActiveTabUrlAsync(s.DebugPort, s.Hwnd) ?? "");
-                    }
-
-                    DispatchToSlaves(false, async slave =>
-                    {
-                        SendOmniboxKey(slave.Hwnd, 0x0D, enterScan);
-                        await Task.Delay(300);
-                        await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
-                    });
-
-                    // Also refresh Master's active tab binding & viewport metrics after Omnibox Enter navigation
-                    _ = Task.Run(async () =>
-                    {
-                        await Task.Delay(320);
-                        if (_isSyncing && !_isPaused)
-                            await _cdp.RefreshActiveTabBindingAsync(master.DebugPort, master.Hwnd);
-                    });
-
-                    if (needsUrlReconcile)
-                    {
-                        _ = Task.Run(async () =>
-                        {
-                            string? masterBeforeEnterUrl = await masterBeforeEnterTask;
-                            await Task.Delay(60);
-                            await ReconcileOmniboxNavigationAfterPasteAsync(master, masterBeforeEnterUrl, pastedOmniText, preEnterUrls);
-                        });
-                    }
-                }
+                _ = ExecuteOmniboxEnterAsync(
+                    master,
+                    kb.scanCode,
+                    usedImeInOmnibox,
+                    needsUrlReconcile,
+                    usedNavKeySincePaste,
+                    pastedOmniText,
+                    pendingPaste);
                 return;
             }
 
             if (vk is 0x08 or 0x2E or 0x1B or 0x25 or 0x26 or 0x27 or 0x28 or 0x23 or 0x24 or 0x09)
             {
+                if (vk is 0x26 or 0x28)
+                    _omniboxUsedNavKeySincePaste = true;
                 DispatchToSlaves(false, slave => { SendOmniboxKey(slave.Hwnd, vk, kb.scanCode); return Task.CompletedTask; });
                 return;
             }
@@ -2763,46 +2729,49 @@ public class GlobalInputSyncService : IDisposable
         {
             // Snapshot OS clipboard text ONCE on the synchronizer process (zero OpenClipboard contention across slaves!)
             string? clipText = Win32.TryGetClipboardUnicodeText();
+            string sanitizedPre = SanitizeOmniboxPasteText(clipText);
+            IntPtr masterHwndPre = master.Hwnd;
+            bool focusWasUnknown = !_surfaceFocusKnownSinceStart;
 
-            // If no surface click has occurred yet since StartSync/Resume and Master's Omnibox was already focused,
-            // route the paste cleanly to Slaves' Omniboxes instead of dropping it on an unfocused web body!
-            if (!_surfaceFocusKnownSinceStart)
+            // Off the WH_KEYBOARD_LL thread, verify via UIA HasKeyboardFocus (and CDP when focus is unknown)
+            // whether Master's Omnibox actually has focus so Ctrl+V is never misrouted to the web body.
+            _pendingOmniboxPasteTask = Task.Run(async () =>
             {
-                string sanitizedPre = SanitizeOmniboxPasteText(clipText);
-                IntPtr masterHwndPre = master.Hwnd;
-                _ = Task.Run(async () =>
+                bool omniHasFocus = OmniboxAutomationHelper.IsOmniboxFocused(masterHwndPre);
+                if (!omniHasFocus && focusWasUnknown)
                 {
                     bool mainHasFocus = await _cdp.ProbeMainPageHasFocusAsync(master.DebugPort, master.Hwnd);
-                    if (!mainHasFocus && !_surfaceFocusKnownSinceStart)
-                    {
-                        _chromeUiMode = true;
-                        _omniboxFocused = true;
-                        _surfaceFocusKnownSinceStart = true;
-                        if (!string.IsNullOrEmpty(sanitizedPre))
-                        {
-                            await Task.Delay(25);
-                            string targetText = OmniboxAutomationHelper.TryGetOmniboxText(masterHwndPre, out string masterOmni) &&
-                                                !string.IsNullOrEmpty(masterOmni)
-                                ? masterOmni
-                                : sanitizedPre;
-                            _omniboxNeedsUrlReconcile = true;
-                            _lastOmniboxPastedText = targetText;
-                            DispatchToSlaves(false, async slave =>
-                            {
-                                await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, targetText);
-                            });
-                        }
-                    }
-                    else
-                    {
-                        _surfaceFocusKnownSinceStart = true;
-                        DispatchToSlaves(false, slave => _cdp.DispatchPasteAsync(slave.DebugPort, slave.Hwnd, clipText));
-                    }
-                });
-                return;
-            }
+                    omniHasFocus = !mainHasFocus && !_surfaceFocusKnownSinceStart;
+                }
 
-            DispatchToSlaves(false, slave => _cdp.DispatchPasteAsync(slave.DebugPort, slave.Hwnd, clipText));
+                if (omniHasFocus)
+                {
+                    _chromeUiMode = true;
+                    _omniboxFocused = true;
+                    _surfaceFocusKnownSinceStart = true;
+                    if (!string.IsNullOrEmpty(sanitizedPre))
+                    {
+                        await Task.Delay(25);
+                        if (!_isSyncing || _isPaused) return;
+                        string targetText = OmniboxAutomationHelper.TryGetOmniboxText(masterHwndPre, out string masterOmni) &&
+                                            !string.IsNullOrEmpty(masterOmni)
+                            ? masterOmni
+                            : sanitizedPre;
+                        _omniboxNeedsUrlReconcile = true;
+                        _omniboxUsedNavKeySincePaste = false;
+                        _lastOmniboxPastedText = targetText;
+                        DispatchToSlaves(false, async slave =>
+                        {
+                            await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, targetText);
+                        });
+                    }
+                }
+                else
+                {
+                    _surfaceFocusKnownSinceStart = true;
+                    DispatchToSlaves(false, slave => _cdp.DispatchPasteAsync(slave.DebugPort, slave.Hwnd, clipText));
+                }
+            });
             return;
         }
 
@@ -2835,24 +2804,49 @@ public class GlobalInputSyncService : IDisposable
                 DispatchToSlaves(false, slave => _cdp.ReloadAsync(slave.DebugPort, slave.Hwnd));
                 return;
             }
-            if (vk == 0x0D && !_surfaceFocusKnownSinceStart)
+            if (vk == 0x0D)
             {
                 uint entScan = kb.scanCode;
+                Task pendingPaste = _pendingOmniboxPasteTask;
+                bool focusWasUnknown = !_surfaceFocusKnownSinceStart;
+                Task<string?> masterBeforeEnterTask = _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
                 _ = Task.Run(async () =>
                 {
-                    bool mainHasFocus = await _cdp.ProbeMainPageHasFocusAsync(master.DebugPort, master.Hwnd);
-                    if (!mainHasFocus)
+                    if (pendingPaste != null && !pendingPaste.IsCompleted)
                     {
+                        await Task.WhenAny(pendingPaste, Task.Delay(500));
+                        if (!_isSyncing || _isPaused) return;
+                    }
+
+                    bool omniFocusedNow = _chromeUiMode || _omniboxNeedsUrlReconcile || OmniboxAutomationHelper.IsOmniboxFocused(master.Hwnd);
+                    if (!omniFocusedNow && focusWasUnknown)
+                    {
+                        bool mainHasFocus = await _cdp.ProbeMainPageHasFocusAsync(master.DebugPort, master.Hwnd);
+                        omniFocusedNow = !mainHasFocus;
+                    }
+
+                    if (omniFocusedNow)
+                    {
+                        bool usedIme = _omniboxUsedIme;
+                        bool usedNav = _omniboxUsedNavKeySincePaste;
+                        string? pastedTxt = _lastOmniboxPastedText;
                         _chromeUiMode = false;
                         _omniboxFocused = false;
+                        _omniboxUsedIme = false;
+                        _omniboxContextMenuOpen = false;
+                        _omniboxNeedsUrlReconcile = false;
+                        _omniboxUsedNavKeySincePaste = false;
+                        _lastOmniboxPastedText = null;
                         _surfaceFocusKnownSinceStart = true;
-                        DispatchToSlaves(false, async slave =>
-                        {
-                            await Task.Delay(35);
-                            SendOmniboxKey(slave.Hwnd, 0x0D, entScan);
-                            await Task.Delay(300);
-                            await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
-                        });
+                        await ExecuteOmniboxEnterAsync(
+                            master,
+                            entScan,
+                            usedIme,
+                            needsUrlReconcile: true,
+                            usedNav,
+                            pastedTxt,
+                            Task.CompletedTask,
+                            masterBeforeEnterTask);
                     }
                     else
                     {
@@ -2921,6 +2915,93 @@ public class GlobalInputSyncService : IDisposable
         }
     }
 
+    private async Task ExecuteOmniboxEnterAsync(
+        ProfileItem master,
+        uint enterScan,
+        bool usedImeInOmnibox,
+        bool needsUrlReconcile,
+        bool usedNavKeySincePaste,
+        string? pastedOmniText,
+        Task pendingPasteTask,
+        Task<string?>? preCapturedMasterBeforeEnterTask = null)
+    {
+        try
+        {
+            Task<string?> masterBeforeEnterTask = preCapturedMasterBeforeEnterTask
+                ?? _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
+
+            if (pendingPasteTask != null && !pendingPasteTask.IsCompleted)
+            {
+                await Task.WhenAny(pendingPasteTask, Task.Delay(500));
+                if (!_isSyncing || _isPaused) return;
+                if (_omniboxNeedsUrlReconcile) needsUrlReconcile = true;
+                if (!string.IsNullOrEmpty(_lastOmniboxPastedText)) pastedOmniText = _lastOmniboxPastedText;
+                _omniboxNeedsUrlReconcile = false;
+                _lastOmniboxPastedText = null;
+            }
+
+            if (usedImeInOmnibox)
+            {
+                await Task.Delay(320);
+                if (!_isSyncing || _isPaused) return;
+                string? masterUrl = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
+                if (!string.IsNullOrWhiteSpace(masterUrl) && !masterUrl.StartsWith("chrome://newtab", StringComparison.OrdinalIgnoreCase))
+                {
+                    string navUrl = masterUrl;
+                    DispatchToSlaves(false, async slave =>
+                    {
+                        await _cdp.OpenUrlAsync(slave.DebugPort, navUrl, inNewTab: false, slave.Hwnd);
+                        await Task.Delay(250);
+                        await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
+                    });
+                }
+                return;
+            }
+
+            var preEnterUrls = new ConcurrentDictionary<int, string>();
+            var slaveSnapshotTasks = new List<Task>();
+            foreach (var s in _getOrderedSlaves())
+            {
+                if (s.IsRunning && s.DebugPort > 0)
+                {
+                    var slaveSnap = s;
+                    slaveSnapshotTasks.Add(Task.Run(async () =>
+                    {
+                        try { preEnterUrls[slaveSnap.DebugPort] = await _cdp.GetActiveTabUrlAsync(slaveSnap.DebugPort, slaveSnap.Hwnd) ?? ""; }
+                        catch { }
+                    }));
+                }
+            }
+            if (slaveSnapshotTasks.Count > 0)
+                await Task.WhenAny(Task.WhenAll(slaveSnapshotTasks), Task.Delay(120));
+
+            DispatchToSlaves(false, async slave =>
+            {
+                SendOmniboxKey(slave.Hwnd, 0x0D, enterScan);
+                await Task.Delay(300);
+                await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
+            });
+
+            // Also refresh Master's active tab binding & viewport metrics after Omnibox Enter navigation
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(320);
+                if (_isSyncing && !_isPaused)
+                    await _cdp.RefreshActiveTabBindingAsync(master.DebugPort, master.Hwnd);
+            });
+
+            // Always run post-Enter URL reconciliation as a safety net (no-op if Slave already navigated natively)
+            _ = Task.Run(async () =>
+            {
+                string? masterBeforeEnterUrl = null;
+                try { masterBeforeEnterUrl = await masterBeforeEnterTask; } catch { }
+                await Task.Delay(60);
+                await ReconcileOmniboxNavigationAfterPasteAsync(master, masterBeforeEnterUrl, pastedOmniText, preEnterUrls);
+            });
+        }
+        catch { }
+    }
+
     private async Task ReconcileOmniboxNavigationAfterPasteAsync(
         ProfileItem master,
         string? masterBeforeEnterUrl,
@@ -2930,9 +3011,9 @@ public class GlobalInputSyncService : IDisposable
         try
         {
             string? masterAfterUrl = null;
-            for (int attempt = 0; attempt < 4; attempt++)
+            for (int attempt = 0; attempt < 12; attempt++)
             {
-                await Task.Delay(320);
+                await Task.Delay(350);
                 if (!_isSyncing || _isPaused) return;
                 masterAfterUrl = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
                 if (!string.IsNullOrWhiteSpace(masterAfterUrl) &&
@@ -2957,8 +3038,15 @@ public class GlobalInputSyncService : IDisposable
                 string? slaveAfterUrl = await _cdp.GetActiveTabUrlAsync(slave.DebugPort, slave.Hwnd);
                 preEnterSlaveUrls.TryGetValue(slave.DebugPort, out string? slaveBeforeUrl);
 
-                bool slaveStuck = !string.IsNullOrEmpty(slaveBeforeUrl) &&
-                                  string.Equals(slaveAfterUrl, slaveBeforeUrl, StringComparison.Ordinal) &&
+                bool slaveStillOnBlankOrBefore =
+                    (!string.IsNullOrEmpty(slaveBeforeUrl) && string.Equals(slaveAfterUrl, slaveBeforeUrl, StringComparison.Ordinal)) ||
+                    (string.IsNullOrEmpty(slaveBeforeUrl) &&
+                     (string.IsNullOrEmpty(slaveAfterUrl) ||
+                      slaveAfterUrl.StartsWith("chrome://newtab", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(slaveAfterUrl, "about:blank", StringComparison.OrdinalIgnoreCase) ||
+                      (!string.IsNullOrEmpty(masterBeforeEnterUrl) && string.Equals(slaveAfterUrl, masterBeforeEnterUrl, StringComparison.Ordinal))));
+
+                bool slaveStuck = slaveStillOnBlankOrBefore &&
                                   !string.Equals(masterAfterUrl, slaveAfterUrl, StringComparison.Ordinal);
                 bool searchMismatch = !string.IsNullOrEmpty(slaveAfterUrl) &&
                                       IsSearchEngineResultsUrl(slaveAfterUrl) != masterIsSearch;

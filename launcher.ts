@@ -102,6 +102,7 @@ import {
   chromiumComponentsDir,
   chromiumDeviceScale,
   cloakBrowserExecutableSha256,
+  customChromiumOverride,
   ensureAliasmodeChromium,
   ensureCloakBrowser,
   hostDisplayAvail,
@@ -1317,7 +1318,10 @@ export class Launcher {
 
   /** Validate the deployment pin without reading the configured binary. */
   private approvedBinarySha256(engine: BinaryKind = "chromium"): string {
-    if (engine === "aliasmode") return ALIASMODE_CHROMIUM_EXECUTABLE_SHA256;
+    if (engine === "aliasmode") {
+      const override = customChromiumOverride();
+      return override ? override.sha256 : ALIASMODE_CHROMIUM_EXECUTABLE_SHA256;
+    }
     if (engine === "chromium" && this.downloadsCloakBrowser()) {
       return cloakBrowserExecutableSha256(this.hostPlatform, this.hostArch)!;
     }
@@ -1617,8 +1621,8 @@ export class Launcher {
     // still draws at the profile's 100%, so it gets 1.
     if (this.hostPlatform === "win32" && profile.chromiumRuntime) args.push(`--force-device-scale-factor=${this.deviceScale(profile)}`);
     // The engine shows the label in the native window title and leaves page titles alone.
+    const displayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profile.id));
     if (this.nativeWindowLabel(profile)) {
-      const displayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profile.id));
       // Windows drops trailing spaces from switch values, so the engine adds the space itself.
       args.push(`--aliasmode-window-label=${buildWindowLabel(profile.name, displayNo).trimEnd()}`);
       if (!headless) {
@@ -1626,6 +1630,9 @@ export class Launcher {
         const omniboxLabel = resolveProfileDisplayLabel(profile.name, displayNo, labelMode);
         if (omniboxLabel) args.push(`--mlionix-omnibox-label=${omniboxLabel}`);
       }
+    }
+    if (!headless && displayNo !== null) {
+      args.push(...buildToolbarNoSwitches(profile, displayNo));
     }
     args.push(`--force-webrtc-ip-handling-policy=${webRtcPolicy(profile)}`);
     // The engine sends no WebRTC packet behind the proxy, and shows a page the proxy's exit IP as
@@ -6302,6 +6309,25 @@ export function profileDisplayNo(customNo: string | undefined, serial: number | 
 export function buildWindowLabel(name: string, serial: number | string | null): string {
   const n = (name || "").trim() || "profile";
   return serial != null && serial !== "" ? `${n} · #${serial} — ` : `${n} — `;
+}
+
+/**
+ * Launch switches for the custom Chromium toolbar profile-number patch
+ * (`patches/chromium-155-mlionix-toolbar-no.patch`). Unpatched Chromium builds
+ * safely ignore unknown `--mlionix-*` flags.
+ */
+export function buildToolbarNoSwitches(
+  profile: Pick<Profile, "id" | "name">,
+  displayNo: string | number | null | undefined,
+): string[] {
+  const cleanNo = displayNo != null ? String(displayNo).trim() : "";
+  if (!cleanNo) return [];
+  const cleanName = (profile.name ?? "").trim();
+  const tooltip = cleanName ? `${cleanName} (#${cleanNo} · ${profile.id})` : `#${cleanNo} (${profile.id})`;
+  return [
+    `--mlionix-toolbar-no=${cleanNo}`,
+    `--mlionix-toolbar-tooltip=${tooltip}`,
+  ];
 }
 
 /**

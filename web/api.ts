@@ -1480,6 +1480,7 @@ export async function checkProfileProxy(
 
 export async function fetchUiPreferences(): Promise<{
   launchInterval?: number;
+  pageSize?: number;
   columnWidths?: Record<string, number>;
   hiddenColumns?: string[];
   profileLabelMode?: "name" | "number";
@@ -1497,6 +1498,7 @@ export async function fetchUiPreferences(): Promise<{
   if (body?.ok !== true) return {};
   return {
     ...(typeof body.launchInterval === "number" ? { launchInterval: body.launchInterval } : {}),
+    ...(typeof body.pageSize === "number" ? { pageSize: body.pageSize } : {}),
     ...(body.columnWidths && typeof body.columnWidths === "object" ? { columnWidths: body.columnWidths } : {}),
     ...(Array.isArray(body.hiddenColumns) ? { hiddenColumns: body.hiddenColumns } : {}),
     ...(body.profileLabelMode === "name" || body.profileLabelMode === "number" ? { profileLabelMode: body.profileLabelMode } : {}),
@@ -1513,6 +1515,7 @@ export async function fetchUiPreferences(): Promise<{
 
 export async function saveUiPreferences(prefs: {
   launchInterval?: number;
+  pageSize?: number;
   columnWidths?: Record<string, number>;
   hiddenColumns?: string[];
   profileLabelMode?: "name" | "number";

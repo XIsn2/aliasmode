@@ -1201,6 +1201,12 @@ export class ProfileStore {
       .run(check ? JSON.stringify(check) : "", profileId);
   }
 
+  clearAllProxyCheckStatuses(): void {
+    this.db
+      .query(`UPDATE profiles SET proxy_check_json = '' WHERE proxy_check_json <> ''`)
+      .run();
+  }
+
   listProxyCheckStatuses(): Map<string, StoredProxyCheckStatus> {
     const out = new Map<string, StoredProxyCheckStatus>();
     const rows = this.db

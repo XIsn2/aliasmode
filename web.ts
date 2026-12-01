@@ -277,6 +277,7 @@ export function serveDesktopAutomationApi(opts: Omit<DashboardServerOptions, "ho
 
 export function serveDashboard(opts: DashboardServerOptions) {
   const { launcher, store, port = 50400, hostname = "127.0.0.1" } = opts;
+  store.clearAllProxyCheckStatuses();
   const runtimeMode = opts.appConfig?.read().mode;
   const log = opts.log ?? ((m) => console.log(`[aliasmode] ${m}`));
   const sync = opts.sync ?? new WindowSyncController({ store, log, apiBaseUrl: `http://127.0.0.1:${port}` });
