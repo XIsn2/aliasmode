@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import { closeSync, fstatSync, mkdirSync, openSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync, rmSync, statSync, truncateSync } from "node:fs";
 import { join, isAbsolute, resolve } from "node:path";
+import { Database } from "bun:sqlite";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { ProfileStore } from "./store.ts";
@@ -38,6 +39,7 @@ import {
   quoteWindowsCommandArg,
   readSnapshotChildBounded,
   remapLegacyDefaultCacheDir,
+  scrubFingerprintProbeHistory,
   shouldLaunchViaWindowsSession,
   splitLaunchUrls,
   type SpawnFn,
@@ -224,6 +226,7 @@ function legacyProxyPersonaDigest(store: ProfileStore, profileId: string, binary
 test("autofill alone does not disable extensions installed directly in the browser", async () => {
   const store = seeded();
   makeDirect(store);
+  store.upsertProfile({ ...store.getProfile("k1d0cd11")!, username: "test-user" });
   const autofill = new AutofillBridge(store);
   autofill.listen();
   const args: string[][] = [];
@@ -281,6 +284,7 @@ for (const headless of [false, true]) {
 test("autofill refreshes a surviving browser binding without spawning or changing its persona", async () => {
   const store = seeded();
   makeDirect(store);
+  store.upsertProfile({ ...store.getProfile("k1d0cd11")!, username: "test-user" });
   const f = fleet();
   const firstBridge = new AutofillBridge(store);
   firstBridge.listen();
@@ -317,6 +321,7 @@ test("autofill refreshes a surviving browser binding without spawning or changin
 test("autofill setup failure rolls back the reservation without spawning a browser", async () => {
   const store = seeded();
   makeDirect(store);
+  store.upsertProfile({ ...store.getProfile("k1d0cd11")!, username: "test-user" });
   const autofill = new AutofillBridge(store);
   autofill.listen();
   const args: string[][] = [];
@@ -339,7 +344,7 @@ test("autofill is retired after a post-spawn session restore failure", async () 
   const store = seeded();
   makeDirect(store);
   const id = "k1d0cd11";
-  store.upsertProfiles([store.getProfile(id)!], new Map([[id, JSON.stringify({ cookies: [], origins: [] })]]));
+  store.upsertProfiles([{ ...store.getProfile(id)!, username: "test-user" }], new Map([[id, JSON.stringify({ cookies: [], origins: [] })]]));
   const autofill = new AutofillBridge(store);
   autofill.listen();
   const launcher = newLauncher(store, fleet(), [], undefined, undefined, {
@@ -360,6 +365,7 @@ for (const proxied of [false, true]) {
   test(`Cloud login preserves a pre-autofill survivor without restarting it (proxied=${proxied})`, async () => {
     const store = seeded();
     if (!proxied) makeDirect(store);
+    store.upsertProfile({ ...store.getProfile("k1d0cd11")!, username: "test-user" });
     const f = fleet();
     const prior = newLauncher(store, f, []);
     const autofill = new AutofillBridge(store);
@@ -6345,5 +6351,96 @@ test("remapLegacyDefaultCacheDir remaps com.aliasmode.plus/profiles to com.mlion
   expect(launcher.getDataRoot()).toBe(nextDefault);
   expect(JSON.parse(store.getUiPreference("cacheSettings")!).cacheDir).toBe(nextDefault);
   store.close();
+});
+
+test("scrubFingerprintProbeHistory removes fingerprint.aliasmode.invalid entries from Default/History while keeping normal URLs", () => {
+  const userDataDir = join(tmpdir(), `mlionix-history-scrub-${crypto.randomUUID()}`);
+  const defaultDir = join(userDataDir, "Default");
+  mkdirSync(defaultDir, { recursive: true });
+  const historyPath = join(defaultDir, "History");
+
+  const db = new Database(historyPath);
+  db.exec(`
+    CREATE TABLE urls (id INTEGER PRIMARY KEY AUTOINCREMENT, url LONGVARCHAR, title LONGVARCHAR, visit_count INTEGER DEFAULT 0);
+    CREATE TABLE visits (id INTEGER PRIMARY KEY AUTOINCREMENT, url INTEGER NOT NULL, visit_time INTEGER NOT NULL);
+  `);
+  db.query("INSERT INTO urls (id, url, title, visit_count) VALUES (1, ?, 'Fingerprint', 5)").run(
+    "https://fingerprint.aliasmode.invalid/?__aliasmode_fingerprint__=1",
+  );
+  db.query("INSERT INTO urls (id, url, title, visit_count) VALUES (2, ?, 'Baidu', 1)").run(
+    "https://baidu.com/",
+  );
+  db.query("INSERT INTO visits (id, url, visit_time) VALUES (10, 1, 1000)").run();
+  db.query("INSERT INTO visits (id, url, visit_time) VALUES (11, 2, 2000)").run();
+  db.close();
+
+  scrubFingerprintProbeHistory(userDataDir);
+
+  const verifyDb = new Database(historyPath, { readonly: true });
+  const urls = verifyDb.query("SELECT id, url FROM urls ORDER BY id").all() as Array<{ id: number; url: string }>;
+  const visits = verifyDb.query("SELECT id, url FROM visits ORDER BY id").all() as Array<{ id: number; url: number }>;
+  verifyDb.close();
+
+  expect(urls).toEqual([{ id: 2, url: "https://baidu.com/" }]);
+  expect(visits).toEqual([{ id: 11, url: 2 }]);
+  rmSync(userDataDir, { recursive: true, force: true });
+});
+
+test("autofill loads only when profile has username/email/password/twofa and uses MlioNix manifest name", async () => {
+  const store = seeded();
+  makeDirect(store);
+  const autofill = new AutofillBridge(store);
+  autofill.listen();
+  const args: string[][] = [];
+  const launcher = newLauncher(store, fleet(), args, undefined, undefined, { autofill });
+  const id = "k1d0cd11";
+  const dir = autofillExtensionDir(launcher.userDataDir(id));
+  try {
+    // 1. Clean profile without credentials -> no autofill extension loaded or installed.
+    await launcher.start(id);
+    expect(args[0]!.some((a) => a.startsWith("--load-extension="))).toBe(false);
+    expect(existsSync(join(dir, "manifest.json"))).toBe(false);
+    await launcher.stop(id);
+
+    // 2. Adding 2FA seed enables on-demand MlioNix autofill extension.
+    store.upsertProfile({ ...store.getProfile(id)!, twofa: "JBSWY3DPEHPK3PXP" });
+    await launcher.start(id);
+    expect(args[1]!.some((a) => a.startsWith("--load-extension=") && a.includes(dir))).toBe(true);
+    const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+    expect(manifest.name).toBe("MlioNix");
+    await launcher.stop(id);
+  } finally {
+    await launcher.stop(id);
+    autofill.close();
+    store.close();
+    rmSync(testDataRoot(store), { recursive: true, force: true });
+  }
+});
+
+test("MlioNix Access Control loads only on demand when media limits or simulated paste are enabled", async () => {
+  const store = seeded();
+  makeDirect(store);
+  const args: string[][] = [];
+  const launcher = newLauncher(store, fleet(), args);
+  const id = "k1d0cd11";
+  const acDir = join(launcher.userDataDir(id), "mlionix-access-control");
+  try {
+    // 1. No media rules and simulated paste off -> not loaded.
+    await launcher.start(id);
+    expect(args[0]!.some((a) => a.startsWith("--load-extension="))).toBe(false);
+    expect(existsSync(join(acDir, "manifest.json"))).toBe(false);
+    await launcher.stop(id);
+
+    // 2. Enabling blockVideo triggers on-demand loading.
+    store.upsertProfile({ ...store.getProfile(id)!, accessControl: { blockVideo: true } });
+    await launcher.start(id);
+    expect(args[1]!.some((a) => a.startsWith("--load-extension=") && a.includes(acDir))).toBe(true);
+    expect(existsSync(join(acDir, "manifest.json"))).toBe(true);
+    await launcher.stop(id);
+  } finally {
+    await launcher.stop(id);
+    store.close();
+    rmSync(testDataRoot(store), { recursive: true, force: true });
+  }
 });
 

@@ -31,14 +31,15 @@ import {
 } from "node:fs";
 import { lstat, readdir, rm } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
+import { Database } from "bun:sqlite";
 import { dlopen, ptr } from "bun:ffi";
 import type { CookieRecord, LaunchInfo, LaunchPersona, Profile, ProfileAccessControl, ProxySpec, StoredWindowBounds } from "./types.ts";
 import { cookiesForEngine } from "./parse.ts";
 import type { ProfileStore } from "./store.ts";
 import { lookupProxyExitLocation, type ExitLocation } from "./geoip.ts";
 import type { AutofillBridge } from "./autofill-bridge.ts";
-import { AUTOFILL_EXTENSION_REVISION, autofillExtensionDir } from "./autofill-extension.ts";
-import { normalizeMediaControlConfig, syncAccessControlExtension, type MediaControlRuntimeConfig } from "./access-control-extension.ts";
+import { AUTOFILL_EXTENSION_REVISION, autofillExtensionDir, profileHasAutofillCredentials } from "./autofill-extension.ts";
+import { accessControlExtensionDir, normalizeMediaControlConfig, syncAccessControlExtension, type MediaControlRuntimeConfig } from "./access-control-extension.ts";
 import { connectImageFetchMonitor, type ImageFetchMonitor } from "./media-fetch-guard.ts";
 import { parseProfileLabelMode, resolveProfileDisplayLabel } from "./profile-card-extension.ts";
 import { localeForCountry, localeForTimezone } from "./profile-locale.ts";
@@ -154,6 +155,42 @@ export function buildProxyHostResolverRules(localAccessEnabled: boolean, localAc
  * folder stored in `cacheSettings` to the new `<AppData>/com.mlionix/profiles` default,
  * while preserving any operator-chosen custom directory elsewhere on disk.
  */
+const FINGERPRINT_PROBE_URL_LIKE = "https://fingerprint.aliasmode.invalid/%";
+
+/**
+ * Remove legacy fingerprint-probe history rows from a Chromium profile's Default/History DB
+ * so Omnibox inline autocomplete never suggests `https://fingerprint.aliasmode.invalid/`.
+ */
+export function scrubFingerprintProbeHistory(userDataDir: string): void {
+  const historyPath = join(userDataDir, "Default", "History");
+  if (!existsSync(historyPath)) return;
+  let db: Database | undefined;
+  try {
+    db = new Database(historyPath);
+    const rows = db
+      .query("SELECT id FROM urls WHERE url LIKE ?")
+      .all(FINGERPRINT_PROBE_URL_LIKE) as Array<{ id: number }>;
+    if (rows.length === 0) return;
+    try {
+      db.query("DELETE FROM visits WHERE url IN (SELECT id FROM urls WHERE url LIKE ?)").run(
+        FINGERPRINT_PROBE_URL_LIKE,
+      );
+    } catch {}
+    try {
+      db.query("DELETE FROM segments WHERE url_id IN (SELECT id FROM urls WHERE url LIKE ?)").run(
+        FINGERPRINT_PROBE_URL_LIKE,
+      );
+    } catch {}
+    db.query("DELETE FROM urls WHERE url LIKE ?").run(FINGERPRINT_PROBE_URL_LIKE);
+  } catch {
+    // Non-fatal: history DB may be locked or incomplete; never block launch.
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
+}
+
 export function remapLegacyDefaultCacheDir(savedCacheDir: string, defaultDataRoot: string): string {
   const trimmed = savedCacheDir.trim();
   if (!trimmed) return "";
@@ -1489,7 +1526,11 @@ export class Launcher {
    * Durable, secret-safe revision of every input that determines the browser
    * persona. Proxy credentials are covered by the hash but never persisted.
    */
-  private launchPersonaDigest(profile: Profile, binarySha256: string, headless: boolean, autofill = !!this.autofill): string {
+  private shouldEnableAutofill(profile: Profile): boolean {
+    return Boolean(this.autofill && profileHasAutofillCredentials(profile));
+  }
+
+  private launchPersonaDigest(profile: Profile, binarySha256: string, headless: boolean, autofill = this.shouldEnableAutofill(profile)): string {
     const extensions = (profile.extensions ?? []).map((id) => ({
       id,
       loadDir: this.store.getExtension(id)?.loadDir ?? null,
@@ -1725,10 +1766,9 @@ export class Launcher {
     // headless ON. So headful = omit the flag entirely; headless = pass it.
     // Headful matches AdsPower (real windows) and avoids the headless signal.
     if (headless) args.push("--headless=new");
-    const keepAccessControlLoaded = !this.unsafeDisableIdentityGates && !headless;
     const simulatedPaste = this.resolveSimulatedPasteSettings();
     const accessControlDir = syncAccessControlExtension(userDataDir, profile.accessControl, {
-      keepLoaded: keepAccessControlLoaded,
+      keepLoaded: false,
       simulatedPaste,
     });
     if (profile.accessControl?.muteAudio && !accessControlDir) args.push("--mute-audio");
@@ -1773,7 +1813,12 @@ export class Launcher {
     const hasAssignedExtensions = extDirs.length > 0;
     if (accessControlDir) extDirs.unshift(accessControlDir);
     try { rmSync(join(userDataDir, "mlionix-profile-card"), { recursive: true, force: true }); } catch {}
-    if (this.autofill) extDirs.unshift(autofillExtensionDir(userDataDir));
+    const enableAutofill = this.shouldEnableAutofill(profile);
+    if (enableAutofill) {
+      extDirs.unshift(autofillExtensionDir(userDataDir));
+    } else {
+      try { rmSync(autofillExtensionDir(userDataDir), { recursive: true, force: true }); } catch {}
+    }
     if (extDirs.length) {
       args.push(`--load-extension=${extDirs.join(",")}`);
       if (hasAssignedExtensions) args.push(`--disable-extensions-except=${extDirs.join(",")}`);
@@ -2448,6 +2493,7 @@ export class Launcher {
     await this.cacheClears.get(profileId);
     await this.repairCorruptPrefs(profileId);
     await this.clearStaleProfileState(profileId, opts.resetStorage ?? true);
+    scrubFingerprintProbeHistory(userDataDir);
 
     const nativeSessionAvailable = nativeRestoreRequested && this.hasNativeSessionArtifacts(userDataDir);
     const restoreLastSession = nativeSessionAvailable;
@@ -2568,7 +2614,9 @@ export class Launcher {
         writeChromiumPrefsWindowBounds(userDataDir, initialSavedBounds);
       }
       this.store.recordLaunch(provisionalLaunch);
-      this.autofill?.install(provisionalLaunch);
+      if (this.shouldEnableAutofill(profile)) {
+        this.autofill?.install(provisionalLaunch);
+      }
       spawnAttempted = true;
       try {
         proc = this.spawnFn(
@@ -4797,8 +4845,9 @@ export class Launcher {
       if (launch.engine === "firefox") continue;
       if (launch.userDataDir && existsSync(launch.userDataDir)) {
         try {
+          const alreadyLoaded = existsSync(join(accessControlExtensionDir(launch.userDataDir), "manifest.json"));
           syncAccessControlExtension(launch.userDataDir, accessControl, {
-            keepLoaded: true,
+            keepLoaded: alreadyLoaded,
             simulatedPaste: effectivePaste,
           });
         } catch {}
@@ -4913,7 +4962,7 @@ export class Launcher {
         touched = true;
         if (profile.engine !== "firefox") {
           syncAccessControlExtension(base, profile.accessControl, {
-            keepLoaded: !this.unsafeDisableIdentityGates,
+            keepLoaded: false,
             simulatedPaste,
           });
           if (downloadPrompt !== undefined || profile.proxy) {

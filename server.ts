@@ -10,7 +10,10 @@
  *   status -> data.code === 0 (health)
  */
 
-import type { Launcher } from "./launcher.ts";
+import { defaultSetCookies, type Launcher } from "./launcher.ts";
+import { buildNewProfile } from "./create.ts";
+import { mergeCookies, normalizeCookies, parseCookieText } from "./parse.ts";
+import type { CookieRecord } from "./types.ts";
 import { callFirefoxOwner, type FirefoxOwner } from "./firefox-runtime.ts";
 import type { CloudBrowserLifecycle } from "./cloud-browser.ts";
 import type { ProfileStore } from "./store.ts";
@@ -205,6 +208,30 @@ export async function handleAutomationHealthSnapshot(
   }
 }
 
+function serializeNetscapeCookies(cookies: readonly CookieRecord[]): string {
+  const lines = ["# Netscape HTTP Cookie File", "# Exported by MlioNix Local API"];
+  for (const c of cookies) {
+    const includeSubdomains = c.domain.startsWith(".") ? "TRUE" : "FALSE";
+    const secure = c.secure ? "TRUE" : "FALSE";
+    const expires = typeof c.expires === "number" && Number.isFinite(c.expires) && c.expires > 0
+      ? Math.trunc(c.expires)
+      : 0;
+    const prefix = c.httpOnly ? "#HttpOnly_" : "";
+    lines.push(`${prefix}${c.domain}\t${includeSubdomains}\t${c.path || "/"}\t${secure}\t${expires}\t${c.name}\t${c.value}`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+async function readJsonBody(req: Request): Promise<Record<string, unknown>> {
+  const raw = await req.text();
+  if (!raw.trim()) return {};
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("JSON object body is required");
+  }
+  return parsed as Record<string, unknown>;
+}
+
 /** Handle one request. Exposed so the dashboard server (web.ts) and tests can call it directly. */
 export async function handleRequest(
   req: Request,
@@ -303,6 +330,171 @@ export async function handleRequest(
     }
     for (const id of ids) await launcher.clearCache(id);
     return ok();
+  }
+
+  // ---- MlioNix Local Automation API (/api/env/* and /api/v1/env/*) ---------
+  const envPath = pathname.startsWith("/api/v1/env/")
+    ? `/api/env/${pathname.slice("/api/v1/env/".length)}`
+    : pathname;
+
+  if (envPath === "/api/env/list") {
+    if (req.method !== "GET") return fail("GET is required");
+    const launches = new Map(store.listLaunches().map((l) => [l.profileId, l]));
+    const list = store.listProfiles().map((p) => {
+      const launch = launches.get(p.id);
+      return {
+        profileId: p.id,
+        name: p.name,
+        group: p.group,
+        platform: p.platform ?? "",
+        engine: p.engine ?? "chromium",
+        running: !!launch,
+        ...(launch?.debugPort ? { debugPort: launch.debugPort } : {}),
+        ...(launch?.ws ? { wsEndpoint: launch.ws } : {}),
+        proxy: p.proxy ? `${p.proxy.type}://${p.proxy.host}:${p.proxy.port}` : null,
+        screen: `${p.screenWidth}x${p.screenHeight}`,
+        cookieCount: p.cookies?.length ?? 0,
+      };
+    });
+    return ok({ list });
+  }
+
+  if (envPath === "/api/env/create") {
+    if (req.method !== "POST") return fail("POST is required");
+    let body: Record<string, unknown>;
+    try { body = await readJsonBody(req); } catch (err) { return fail(err instanceof Error ? err.message : "Invalid JSON"); }
+    try {
+      const created = buildNewProfile(
+        {
+          ...(typeof body.name === "string" ? { name: body.name } : {}),
+          ...(typeof body.group === "string" ? { group: body.group } : {}),
+          ...(typeof body.platform === "string" ? { platform: body.platform } : {}),
+          ...(body.engine === "chromium" || body.engine === "firefox" ? { engine: body.engine } : {}),
+          ...(typeof body.screen === "string" ? { screen: body.screen } : {}),
+          ...(typeof body.platformOs === "string" ? { platformOs: body.platformOs } : {}),
+          ...(typeof body.notes === "string" ? { notes: body.notes } : {}),
+          ...(body.proxy && typeof body.proxy === "object" && !Array.isArray(body.proxy)
+            ? { proxy: body.proxy as any }
+            : {}),
+        },
+        (candidate) => !!store.getProfile(candidate),
+      );
+      store.upsertProfile(created);
+      return ok({ profileId: created.id, name: created.name, group: created.group });
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  if (envPath === "/api/env/start") {
+    if (req.method !== "POST") return fail("POST is required");
+    let body: Record<string, unknown>;
+    try { body = await readJsonBody(req); } catch (err) { return fail(err instanceof Error ? err.message : "Invalid JSON"); }
+    const targetId = String(body.profileId ?? body.user_id ?? userId ?? "").trim();
+    if (!targetId) return fail("missing profileId");
+    if (!store.getProfile(targetId)) return fail(`no such profile: ${targetId}`);
+    try {
+      const launchArgs = Array.isArray(body.launchArgs)
+        ? body.launchArgs.map(String)
+        : parseLaunchArgs(searchParams.get("launch_args"));
+      const headless = typeof body.headless === "boolean" ? body.headless : undefined;
+      const { ws, port } = await launcher.start(
+        targetId,
+        launchArgs,
+        headless !== undefined ? { headless } : undefined,
+      );
+      if (isFirefoxEngine(store.getLaunch(targetId)) || ws.startsWith("firefox://")) {
+        return ok({ profileId: targetId, ...(await firefoxConnectFields(store.getLaunch(targetId))) });
+      }
+      return ok({
+        profileId: targetId,
+        debug_port: String(port),
+        ws_endpoint: ws,
+        ws: { puppeteer: ws, cdp: ws, selenium: "" },
+      });
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  if (envPath === "/api/env/stop") {
+    if (req.method !== "POST") return fail("POST is required");
+    let body: Record<string, unknown>;
+    try { body = await readJsonBody(req); } catch (err) { return fail(err instanceof Error ? err.message : "Invalid JSON"); }
+    const targetId = String(body.profileId ?? body.user_id ?? userId ?? "").trim();
+    if (!targetId) return fail("missing profileId");
+    const launch = store.getLaunch(targetId);
+    if (isFirefoxEngine(launch)) {
+      if (isFirefoxLaunch(launch)) await captureFirefoxSession(store, targetId, launch.firefoxOwner);
+    } else {
+      await launcher.captureLocalSession(targetId);
+    }
+    return (await launcher.stop(targetId, launch ?? undefined))
+      ? ok({ profileId: targetId })
+      : fail(`browser teardown unconfirmed: ${targetId}`);
+  }
+
+  if (envPath === "/api/env/delete") {
+    if (req.method !== "POST") return fail("POST is required");
+    let body: Record<string, unknown>;
+    try { body = await readJsonBody(req); } catch (err) { return fail(err instanceof Error ? err.message : "Invalid JSON"); }
+    const targetId = String(body.profileId ?? body.user_id ?? userId ?? "").trim();
+    if (!targetId) return fail("missing profileId");
+    if (body.confirm !== true) return fail("delete requires confirm: true");
+    if (!store.getProfile(targetId)) return fail(`no such profile: ${targetId}`);
+    if (store.getLaunch(targetId)) return fail(`profile is running; stop it before deleting: ${targetId}`);
+    store.deleteProfile(targetId);
+    return ok({ profileId: targetId, deleted: true });
+  }
+
+  if (envPath === "/api/env/cookies/import") {
+    if (req.method !== "POST") return fail("POST is required");
+    let body: Record<string, unknown>;
+    try { body = await readJsonBody(req); } catch (err) { return fail(err instanceof Error ? err.message : "Invalid JSON"); }
+    const targetId = String(body.profileId ?? body.user_id ?? userId ?? "").trim();
+    if (!targetId) return fail("missing profileId");
+    const profile = store.getProfile(targetId);
+    if (!profile) return fail(`no such profile: ${targetId}`);
+    try {
+      const added = typeof body.cookies === "string"
+        ? parseCookieText(body.cookies)
+        : normalizeCookies(body.cookies).cookies;
+      if (added.length === 0) return fail("no valid cookies provided");
+      const merged = mergeCookies(profile.cookies ?? [], added);
+      store.upsertProfile({ ...profile, cookies: merged });
+      const launch = store.getLaunch(targetId);
+      let pushedLive = false;
+      if (launch?.ws && !isFirefoxEngine(launch)) {
+        await defaultSetCookies(launch.ws, added);
+        pushedLive = true;
+      }
+      return ok({ profileId: targetId, imported: added.length, total: merged.length, pushedLive });
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  if (envPath === "/api/env/cookies/export") {
+    if (req.method !== "GET") return fail("GET is required");
+    const targetId = (searchParams.get("profileId") ?? userId ?? "").trim();
+    if (!targetId) return fail("missing profileId");
+    const profile = store.getProfile(targetId);
+    if (!profile) return fail(`no such profile: ${targetId}`);
+    const format = (searchParams.get("format") ?? "json").trim().toLowerCase();
+    const urlsParam = searchParams.get("urls");
+    const urls = urlsParam ? urlsParam.split(",").map((u) => u.trim()).filter(Boolean) : [];
+    const launch = store.getLaunch(targetId);
+    let cookies: CookieRecord[] = profile.cookies ?? [];
+    if (launch?.ws && !isFirefoxEngine(launch) && urls.length > 0) {
+      cookies = await harvestCookies(launch.ws, urls).catch(() => cookies);
+    }
+    if (format === "netscape") {
+      return new Response(serializeNetscapeCookies(cookies), {
+        status: 200,
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
+    return ok({ profileId: targetId, cookies });
   }
 
   return fail(`unknown route: ${pathname}`);

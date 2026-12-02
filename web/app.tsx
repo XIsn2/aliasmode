@@ -5,12 +5,14 @@ import "./styles.css";
 import "./proxies.css";
 import "./services.css";
 import "./agent.css";
+import "./rpa.css";
 import mlioMEmblem from "./mlio-m-emblem.png";
 import mlioLogoIcon from "./mlio-logo.png";
 import { AgentHost } from "./agent.tsx";
 import { ProxiesPage } from "./proxies.tsx";
 import { ServicesPage } from "./services.tsx";
 import { ClearCacheModal, type ClearCacheProfile } from "./clear-cache-modal.tsx";
+import { CookieBotModal, type CookieBotTargetProfile } from "./cookie-bot-modal.tsx";
 import { BatchEditModals, type BatchEditModalKind } from "./batch-edit-modals.tsx";
 import { KernelManagerCard } from "./kernel-manager-card.tsx";
 import { DirectBypassCard, type DirectBypassDraftHandle } from "./direct-bypass-card.tsx";
@@ -21,6 +23,7 @@ import { TrashPage } from "./trash.tsx";
 import { parsePastedProxy, type ParsedProxyInput } from "./proxy-input.ts";
 import { parseMoreLoginProxy, type ProxyProtocolChoice } from "../morelogin-proxy.ts";
 import { ScriptRunPanel, ScriptsPage } from "./scripts.tsx";
+import { RpaPage } from "./rpa.tsx";
 import { I18nProvider, availableLanguages, languageNativeName, useTranslation } from "./i18n.tsx";
 import { localeTimezoneMismatch } from "../profile-locale.ts";
 import { folderTree, folderScope, folderGrantPermission, type FolderInfo } from "../folders.ts";
@@ -159,6 +162,8 @@ import {
   openCacheFolder,
   pickCacheFolderFallback,
   openSyncPopupWindow,
+  fetchCookieBotState,
+  type CookieBotRun,
   type SavedProxyView,
 } from "./api.ts";
 
@@ -235,9 +240,10 @@ const PAGE_SIZES = [25, 50, 100, 200, 500];
 const MIN_PAGE_SIZE = 1;
 const MAX_PAGE_SIZE = 5000;
 
-const PAGE_TITLES: Record<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent", string> = {
+const PAGE_TITLES: Record<"profiles" | "scripts" | "rpa" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent", string> = {
   profiles: "Profiles",
   scripts: "Scripts",
+  rpa: "RPA Automation",
   settings: "Settings",
   extensions: "Extensions",
   proxies: "Proxies",
@@ -592,6 +598,8 @@ const ICONS = {
   services: <><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></>,
   synchronizer: <><rect x="3" y="4" width="8" height="7" rx="1.5" /><rect x="13" y="4" width="8" height="7" rx="1.5" /><rect x="3" y="13" width="8" height="7" rx="1.5" /><path d="M14 16.5h6M18 14.5l2 2-2 2" /></>,
   clearCache: <><path d="M3 21h10" /><path d="M14 4l6 6" /><path d="M8 20l12-12-4-4L4 16z" /></>,
+  robot: <><path d="M12 3v3" /><circle cx="12" cy="3" r="1" /><rect x="4" y="7" width="16" height="12" rx="3" /><circle cx="9.5" cy="12" r="1.2" /><circle cx="14.5" cy="12" r="1.2" /><path d="M9 15.5h6M2 12h2M20 12h2" /></>,
+  rpa: <><rect x="3" y="4" width="6" height="6" rx="1.5" /><rect x="15" y="4" width="6" height="6" rx="1.5" /><rect x="9" y="14" width="6" height="6" rx="1.5" /><path d="M9 7h6M12 10v4" /></>,
   help: <><circle cx="12" cy="12" r="9" /><path d="M9.4 9.1a2.7 2.7 0 015.3.7c0 1.8-2.7 2.2-2.7 3.7" /><path d="M12 16.8v.3" /></>,
   palette: <><circle cx="13.5" cy="6.5" r=".9" fill="currentColor" stroke="none" /><circle cx="17.5" cy="10.5" r=".9" fill="currentColor" stroke="none" /><circle cx="8.5" cy="7.5" r=".9" fill="currentColor" stroke="none" /><circle cx="6.5" cy="12.5" r=".9" fill="currentColor" stroke="none" /><path d="M12 3a9 9 0 100 18 1.8 1.8 0 001.8-1.8c0-.5-.2-.9-.5-1.2-.3-.3-.4-.7-.4-1.2a1.8 1.8 0 011.8-1.8H17a4 4 0 004-4c0-4.4-4-8-9-8z" /></>,
 } as const;
@@ -1543,9 +1551,35 @@ function App() {
   // "profiles" is the roster; "settings" replaces it in the same content area
   // rather than opening a dialog — Settings outgrew a modal. New profile and
   // Edit stay dialogs: short forms, and a page felt like too much ceremony.
-  const [view, setView] = useState<"profiles" | "scripts" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent">("profiles");
+  const [view, setView] = useState<"profiles" | "scripts" | "rpa" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent">("profiles");
   const [clearCacheOpen, setClearCacheOpen] = useState(false);
   const [clearCacheProfiles, setClearCacheProfiles] = useState<ClearCacheProfile[]>([]);
+  const [cookieBotOpen, setCookieBotOpen] = useState(false);
+  const [cookieBotInitialTab, setCookieBotInitialTab] = useState<"config" | "progress">("config");
+  const [cookieBotProfiles, setCookieBotProfiles] = useState<CookieBotTargetProfile[]>([]);
+  const [activeCookieBotRun, setActiveCookieBotRun] = useState<CookieBotRun | null>(null);
+  const cookieBotWasRunningRef = useRef(false);
+
+  useEffect(() => {
+    const runningNow = Boolean(
+      activeCookieBotRun && (activeCookieBotRun.status === "running" || activeCookieBotRun.status === "stopping"),
+    );
+    if (cookieBotWasRunningRef.current && !runningNow) {
+      void load();
+    }
+    cookieBotWasRunningRef.current = runningNow;
+  }, [activeCookieBotRun]);
+
+  useEffect(() => {
+    if (cookieBotOpen) return;
+    if (!activeCookieBotRun || (activeCookieBotRun.status !== "running" && activeCookieBotRun.status !== "stopping")) return;
+    const timer = window.setInterval(() => {
+      void fetchCookieBotState()
+        .then((snap) => setActiveCookieBotRun(snap.activeRun))
+        .catch(() => {});
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [cookieBotOpen, activeCookieBotRun]);
   const openWindowSync = async (ids: string[]) => {
     try {
       await openSyncPopupWindow(ids);
@@ -2789,6 +2823,19 @@ function App() {
       proxy: row.proxy || "—",
     })));
     setClearCacheOpen(true);
+  };
+
+  const openCookieBot = (rows: UiProfile[], initialTab: "config" | "progress" = "config") => {
+    setCookieBotProfiles(rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      no: numbering.get(row.id)?.value ?? displayNo(row, 0).value,
+      engine: row.engine ?? "chromium",
+      running: Boolean(row.running),
+      proxy: row.proxy ?? null,
+    })));
+    setCookieBotInitialTab(initialTab);
+    setCookieBotOpen(true);
   };
 
   const sortField = (p: UiProfile, key: SortKey): string | number => {
@@ -5050,6 +5097,15 @@ function App() {
           >
             <Icon name="synchronizer" /><span className="navlabel">{t("Window Synchronizer")}</span>
           </button>
+          <button
+            type="button"
+            className={`navitem${view === "rpa" ? " active" : ""}`}
+            data-tip={t("RPA Automation")}
+            title={t("RPA Automation")}
+            onClick={() => guardedSettingsNavigate(() => setView("rpa"))}
+          >
+            <Icon name="rpa" /><span className="navlabel">{t("RPA Automation")}</span>
+          </button>
           <button type="button" className={`navitem${view === "agent" ? " active" : ""}`} data-tip={t("Agent")} title={t("Agent")} onClick={() => guardedSettingsNavigate(() => setView("agent"))}>
             <Icon name="agent" /><span className="navlabel">{t("Agent")}</span>
           </button>
@@ -5399,6 +5455,14 @@ function App() {
           onDone={(message) => { setClearCacheOpen(false); setNotice(message); }}
         />
       )}
+      {cookieBotOpen && (
+        <CookieBotModal
+          profiles={cookieBotProfiles}
+          initialTab={cookieBotInitialTab}
+          onClose={() => setCookieBotOpen(false)}
+          onRunStateChange={(run) => setActiveCookieBotRun(run)}
+        />
+      )}
       {view === "profiles" ? (
       <div className="workspace">
         {(breadcrumb || sharedOnly) && <nav className="folder-breadcrumb" aria-label={t("Folder path")}>
@@ -5427,6 +5491,21 @@ function App() {
             {q && <button type="button" className="clear" aria-label={t("Clear search")} onClick={() => setQ("")}><Icon name="close" className="sm" /></button>}
           </div>
           {runtimeDownloads.length > 0 && <RuntimeDownloadProgressView downloads={runtimeDownloads} />}
+          {activeCookieBotRun && (activeCookieBotRun.status === "running" || activeCookieBotRun.status === "stopping") && (
+            <button
+              type="button"
+              className="cb-running-chip"
+              onClick={() => openCookieBot(cookieBotProfiles.length ? cookieBotProfiles.map((cp) => profiles.find((p) => p.id === cp.id)).filter((p): p is UiProfile => Boolean(p)) : selectedProfilesInOrder, "progress")}
+            >
+              <span className="cb-live-dot" />
+              <span>
+                {t("Cookie Robot running {done}/{total}", {
+                  done: activeCookieBotRun.completedProfiles,
+                  total: activeCookieBotRun.totalProfiles,
+                })}
+              </span>
+            </button>
+          )}
         </div>
 
         {showImportOffer && profilesWithoutProxy > 0 && (
@@ -5545,6 +5624,15 @@ function App() {
             onClick={() => void openWindowSync(selectedProfilesInOrder.map((profile) => profile.id))}
           >
             <Icon name="synchronizer" className="sm" />{t("Window Sync")}
+          </button>
+          <button
+            className="btn tip"
+            type="button"
+            data-tip={t("Warm selected profiles with Cookie Robot")}
+            disabled={!selected.size}
+            onClick={() => openCookieBot(selectedProfilesInOrder)}
+          >
+            <Icon name="robot" className="sm" />{t("Cookie Robot")}
           </button>
           <button
             className="btn tip"
@@ -5879,6 +5967,14 @@ function App() {
                         {canEditRow && (
                           <button
                             className="iconbtn tip"
+                            data-tip={t("Cookie Robot")}
+                            aria-label={t("Open Cookie Robot for {profile}", { profile: p.name })}
+                            onClick={() => openCookieBot([p])}
+                          ><Icon name="robot" className="sm" /></button>
+                        )}
+                        {canEditRow && (
+                          <button
+                            className="iconbtn tip"
                             data-tip={t("Clear cache")}
                             aria-label={t("Clear cache for {profile}", { profile: p.name })}
                             onClick={() => openClearCache([p])}
@@ -6083,6 +6179,8 @@ function App() {
           </span>
         </footer>
       </div>
+      ) : view === "rpa" ? (
+      <RpaPage profiles={profiles} onProfilesChanged={() => void load()} />
       ) : view === "scripts" ? (
       <ScriptsPage onViewRun={() => setScriptRunOpen(true)} />
       ) : view === "extensions" ? (

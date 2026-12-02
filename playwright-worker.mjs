@@ -1395,7 +1395,7 @@ export async function chromiumFingerprint(endpoint, script, timeout) {
       if (request.url !== FINGERPRINT_URL) return void page("Fetch.failRequest", { requestId, errorReason: "Aborted" }).catch(() => {});
       intercepted = true;
       const body = Buffer.from("<!doctype html><title>Fingerprint</title>").toString("base64");
-      void page("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: "text/html" }], body }).catch(() => {});
+      void page("Fetch.fulfillRequest", { requestId, responseCode: 404, responseHeaders: [{ name: "Content-Type", value: "text/html" }], body }).catch(() => {});
     });
     await page("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
     await page("Page.enable");

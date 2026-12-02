@@ -14,11 +14,14 @@ namespace AliasModeSync;
 /// </summary>
 public partial class MasterBadgeWindow : Window
 {
+    private const int GWL_STYLE = -16;
     private const int GWL_EXSTYLE = -20;
+    private const long WS_THICKFRAME = 0x00040000L;
     private const long WS_EX_TRANSPARENT = 0x00000020L;
     private const long WS_EX_TOOLWINDOW = 0x00000080L;
     private const long WS_EX_NOACTIVATE = 0x08000000L;
     private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    private const double BadgeWidthDip = 54.0;
 
     private readonly Func<ProfileItem?> _getMaster;
     private readonly DispatcherTimer _trackTimer;
@@ -39,6 +42,8 @@ public partial class MasterBadgeWindow : Window
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != IntPtr.Zero)
         {
+            long style = Win32.GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64();
+            Win32.SetWindowLongPtr(hwnd, GWL_STYLE, new IntPtr(style & ~WS_THICKFRAME));
             long ex = Win32.GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
             Win32.SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr((ex & ~Win32.WS_EX_TOPMOST) | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW));
         }
@@ -95,14 +100,14 @@ public partial class MasterBadgeWindow : Window
             if (src.CompositionTarget.TransformToDevice.M22 > 0) myScaleY = src.CompositionTarget.TransformToDevice.M22;
         }
 
-        double badgeW = ActualWidth > 8 ? ActualWidth : 36;
-        // Anchor neatly on the top-right title strip just left of Chrome's minimize/maximize/close buttons (~146 DIPs)
+        double badgeW = ActualWidth > 8 ? ActualWidth : BadgeWidthDip;
+        // Anchor neatly on the top-right title strip, shifted to the left half of the prior wide badge zone and slightly higher
         double rightEdgeDip = frame.Right / myScaleX;
         double leftEdgeDip = frame.Left / myScaleX;
         double topEdgeDip = frame.Top / myScaleY;
 
-        double targetLeft = Math.Max(leftEdgeDip + 8, rightEdgeDip - 146 - badgeW);
-        double targetTop = topEdgeDip + 7;
+        double targetLeft = Math.Max(leftEdgeDip + 8, rightEdgeDip - 146 - (badgeW * 2));
+        double targetTop = topEdgeDip + 4;
 
         if (Math.Abs(Left - targetLeft) > 0.5) Left = targetLeft;
         if (Math.Abs(Top - targetTop) > 0.5) Top = targetTop;

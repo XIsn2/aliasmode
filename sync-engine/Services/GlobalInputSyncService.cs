@@ -2578,7 +2578,7 @@ public class GlobalInputSyncService : IDisposable
         }
         if (!stolenBySlave) return;
 
-        Win32.SetForegroundWindow(master.Hwnd);
+        LayoutEngine.ForceForegroundWindow(master.Hwnd);
         DiagLog("master", "master-focus-restored", $"stolen-by-hwnd=0x{fg.ToInt64():X} pid={fgPid}");
     }
 
@@ -2589,6 +2589,25 @@ public class GlobalInputSyncService : IDisposable
         return ok;
     }
 
+    private static async Task<string> ResolveMasterPastedOmniboxTextAsync(IntPtr masterHwnd, string sanitizedClip)
+    {
+        string lastRead = string.Empty;
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            await Task.Delay(20);
+            if (OmniboxAutomationHelper.TryGetOmniboxText(masterHwnd, out string omni) && !string.IsNullOrEmpty(omni))
+            {
+                lastRead = omni;
+                if (string.IsNullOrEmpty(sanitizedClip) ||
+                    omni.Contains(sanitizedClip, StringComparison.Ordinal))
+                {
+                    return omni;
+                }
+            }
+        }
+        return !string.IsNullOrEmpty(sanitizedClip) ? sanitizedClip : lastRead;
+    }
+
     private async Task PasteTextIntoSlaveOmniboxAsync(IntPtr slaveHwnd, string sanitizedText)
     {
         if (slaveHwnd == IntPtr.Zero || !Win32.IsWindow(slaveHwnd) || string.IsNullOrEmpty(sanitizedText)) return;
@@ -2596,38 +2615,42 @@ public class GlobalInputSyncService : IDisposable
         string tag = SlaveTag(slaveHwnd);
         DiagLog(tag, "paste-begin", $"text={QuoteOmni(text)}");
 
-        // Primary path: pure Win32 focus + select-all + WM_CHAR (with Ctrl cleared & inline autocomplete stripped) + End.
-        // Unlike UIA ValuePattern.SetValue (which internally focuses/activates the slave Chromium window and steals
-        // keyboard focus away from Master's Omnibox so an immediate Enter is dropped), pure Win32 messages keep
-        // Master focused throughout and still have zero OS clipboard contention.
+        // Primary path: serialized UIA ValuePattern.SetValue (instant atomic full-text replacement, no OS clipboard
+        // contention, no per-character WM_CHAR inline-autocomplete flash) + VK_END + immediate Master foreground guard.
+        bool uiaOk = TrySetSlaveOmniboxTextSafe(slaveHwnd, text);
+        if (uiaOk)
+        {
+            SendOmniboxKey(slaveHwnd, 0x23); // VK_END: collapse selection to match Master's post-paste caret state
+            if (OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string afterUia) &&
+                string.Equals(afterUia, text, StringComparison.Ordinal))
+            {
+                DiagLog(tag, "paste-uia-ok", $"text={QuoteOmni(afterUia)}");
+                RestoreMasterFocusIfStolen();
+                return;
+            }
+            DiagLog(tag, "paste-uia-mismatch", $"expected={QuoteOmni(text)}; fallback to WM_CHAR");
+        }
+        else
+        {
+            DiagLog(tag, "paste-uia-unavailable", "SetValue failed; fallback to WM_CHAR");
+        }
+
+        // Fallback path: pure Win32 focus + select-all + WM_CHAR + End.
         bool focusDelivered = FocusAndSelectAllSlaveOmnibox(slaveHwnd);
         await Task.Delay(15);
-        await SendOmniboxStringAsync(slaveHwnd, text, perCharDelaySampler: null, stripInlineAutocomplete: true, clearCtrlState: true, caller: "paste-wmchar");
-        SendOmniboxKey(slaveHwnd, 0x23); // VK_END: collapse selection to match Master's post-paste caret state
+        await SendOmniboxStringAsync(slaveHwnd, text, perCharDelaySampler: null, stripInlineAutocomplete: true, clearCtrlState: true, caller: "paste-wmchar-fallback");
+        SendOmniboxKey(slaveHwnd, 0x23); // VK_END
         await Task.Delay(25);
 
-        // Read-only UIA verification (does not steal focus) to guarantee 100% exact character-for-character match.
         if (OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string afterWmChar) &&
             string.Equals(afterWmChar, text, StringComparison.Ordinal))
         {
-            DiagLog(tag, "paste-wmchar-ok", $"focus-delivered={focusDelivered} text={QuoteOmni(afterWmChar)}");
-            RestoreMasterFocusIfStolen();
-            return;
+            DiagLog(tag, "paste-wmchar-fallback-ok", $"focus-delivered={focusDelivered} text={QuoteOmni(afterWmChar)}");
         }
-
-        DiagLog(tag, "paste-wmchar-mismatch", $"focus-delivered={focusDelivered} expected={QuoteOmni(text)} actual={QuoteOmni(afterWmChar)}; fallback to UIA SetValue");
-
-        // Fallback path: UIA ValuePattern.SetValue + immediate Master foreground guard.
-        if (TrySetSlaveOmniboxTextSafe(slaveHwnd, text))
+        else
         {
-            DiagLog(tag, "paste-uia-setvalue", "ok");
-            await EnsureSlaveOmniboxReadyAsync(slaveHwnd, text, "paste-fallback-uia");
-            await VerifyAndRestoreSlaveOmniboxTextAsync(slaveHwnd, text, "paste-fallback-uia-after-ensure");
-            RestoreMasterFocusIfStolen();
-            return;
+            DiagLog(tag, "paste-wmchar-fallback-mismatch", $"focus-delivered={focusDelivered} expected={QuoteOmni(text)} actual={QuoteOmni(afterWmChar)}");
         }
-
-        DiagLog(tag, "paste-uia-unavailable", "both WM_CHAR verify and UIA SetValue failed");
         RestoreMasterFocusIfStolen();
     }
 
@@ -2839,12 +2862,12 @@ public class GlobalInputSyncService : IDisposable
         }
         if (diagInjected && kb.scanCode == 0 && kb.dwExtraInfo == IntPtr.Zero && vk != Win32.VK_PACKET)
         {
-            if (OmniboxAutomationHelper.IsSetValueActiveOrRecent(200))
+            if (OmniboxAutomationHelper.IsSetValueActiveOrRecent(350))
             {
                 DiagLog("master", "master-key-suppressed", $"reason=uia-setvalue-ghost vk=0x{vk:X2} scan=0x00 flags=0x{kb.flags:X2}");
                 return;
             }
-            if (!ctrl && !alt && !shift && vk is 0xBA or 0xBB)
+            if (!ctrl && !alt && !shift && vk is 0xBA or 0xBB or 0xBC or 0xBD)
             {
                 DiagLog("master", "master-key-suppressed", $"reason=zero-scan-injected-oem vk=0x{vk:X2} scan=0x00 flags=0x{kb.flags:X2}");
                 return;
@@ -3186,14 +3209,11 @@ public class GlobalInputSyncService : IDisposable
                     IntPtr masterHwndSnap = master.Hwnd;
                     _pendingOmniboxPasteTask = Task.Run(async () =>
                     {
-                        // Let Master's Omnibox finish processing Ctrl+V (~25ms), then mirror Master's exact visible Omnibox text
-                        // (handles both full-replace paste AND mid-URL splice paste!) via UIA ValuePattern.SetValue.
-                        await Task.Delay(25);
+                        // Poll Master's Omnibox until the pasted text appears (up to 4x20ms) so Ctrl+V mirrors
+                        // both full-replace paste AND mid-URL splice paste accurately via UIA ValuePattern.SetValue.
                         if (!_isSyncing || _isPaused) return;
-                        string targetText = OmniboxAutomationHelper.TryGetOmniboxText(masterHwndSnap, out string masterOmni) &&
-                                            !string.IsNullOrEmpty(masterOmni)
-                            ? masterOmni
-                            : sanitized;
+                        string targetText = await ResolveMasterPastedOmniboxTextAsync(masterHwndSnap, sanitized);
+                        if (!_isSyncing || _isPaused || string.IsNullOrEmpty(targetText)) return;
                         _lastOmniboxPastedText = targetText;
                         DispatchToSlaves(false, async slave =>
                         {
@@ -3301,12 +3321,9 @@ public class GlobalInputSyncService : IDisposable
                     _surfaceFocusKnownSinceStart = true;
                     if (!string.IsNullOrEmpty(sanitizedPre))
                     {
-                        await Task.Delay(25);
                         if (!_isSyncing || _isPaused) return;
-                        string targetText = OmniboxAutomationHelper.TryGetOmniboxText(masterHwndPre, out string masterOmni) &&
-                                            !string.IsNullOrEmpty(masterOmni)
-                            ? masterOmni
-                            : sanitizedPre;
+                        string targetText = await ResolveMasterPastedOmniboxTextAsync(masterHwndPre, sanitizedPre);
+                        if (!_isSyncing || _isPaused || string.IsNullOrEmpty(targetText)) return;
                         _omniboxNeedsUrlReconcile = true;
                         _omniboxUsedNavKeySincePaste = false;
                         _lastOmniboxPastedText = targetText;

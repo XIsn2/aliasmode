@@ -10,6 +10,9 @@
  */
 
 import { BrowserLaunchError, defaultSetCookies, launchIdentityChanged, type Launcher } from "./launcher.ts";
+import { CookieBotController, CookieBotError, type CookieBotConfigInput, type CookieBotStartInput } from "./cookie-bot.ts";
+import { RpaController, RpaError } from "./rpa-engine.ts";
+import type { RpaStartRunInput } from "./rpa-types.ts";
 import type { ProfileStore } from "./store.ts";
 import type { AutomationHealthStatus } from "./remote-types.ts";
 import type { RemoteCoordinator } from "./remote.ts";
@@ -788,9 +791,15 @@ export interface UiRuntimeOptions {
   runtimeMode?: "unconfigured" | "local" | "cloud";
   /** Multi-window synchronizer controller managing the Windows sync sidecar. */
   sync?: WindowSyncController;
+  /** Automated Cookie Robot task & template controller. */
+  cookieBot?: CookieBotController;
+  /** Automated visual RPA workflow engine & controller. */
+  rpa?: RpaController;
 }
 
 const defaultSyncControllers = new WeakMap<ProfileStore, WindowSyncController>();
+const defaultCookieBotControllers = new WeakMap<ProfileStore, CookieBotController>();
+const defaultRpaControllers = new WeakMap<ProfileStore, RpaController>();
 
 function getOrCreateSyncController(
   store: ProfileStore,
@@ -801,6 +810,34 @@ function getOrCreateSyncController(
   if (!controller) {
     controller = new WindowSyncController({ store });
     defaultSyncControllers.set(store, controller);
+  }
+  return controller;
+}
+
+function getOrCreateCookieBotController(
+  store: ProfileStore,
+  launcher: Launcher,
+  explicit?: CookieBotController,
+): CookieBotController {
+  if (explicit) return explicit;
+  let controller = defaultCookieBotControllers.get(store);
+  if (!controller) {
+    controller = new CookieBotController({ store, launcher });
+    defaultCookieBotControllers.set(store, controller);
+  }
+  return controller;
+}
+
+function getOrCreateRpaController(
+  store: ProfileStore,
+  launcher: Launcher,
+  explicit?: RpaController,
+): RpaController {
+  if (explicit) return explicit;
+  let controller = defaultRpaControllers.get(store);
+  if (!controller) {
+    controller = new RpaController({ store, launcher });
+    defaultRpaControllers.set(store, controller);
   }
   return controller;
 }
@@ -1058,6 +1095,198 @@ export async function handleUiRequest(
     } catch (error) {
       const status = error instanceof WindowSyncError ? error.status : 500;
       return noStoreJson({ ok: false, error: msg(error) }, status);
+    }
+  }
+
+  if (pathname === "/ui/api/cookie-bot" || pathname.startsWith("/ui/api/cookie-bot/")) {
+    const origin = req.headers.get("origin");
+    if (origin && origin !== new URL(req.url).origin) {
+      return noStoreJson({ ok: false, error: "cross-origin requests are forbidden" }, 403);
+    }
+    const cookieBot = getOrCreateCookieBotController(store, launcher, options.cookieBot);
+    if (pathname === "/ui/api/cookie-bot/state") {
+      if (req.method !== "GET") {
+        return noStoreJson({ ok: false, error: "GET is required" }, 405);
+      }
+      return noStoreJson({ ok: true, ...cookieBot.getSnapshot() });
+    }
+
+    if (req.method !== "POST") {
+      return noStoreJson({ ok: false, error: "POST is required" }, 405);
+    }
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) {
+      rejected.headers.set("Cache-Control", "no-store");
+      return rejected;
+    }
+
+    let body: Record<string, unknown>;
+    try {
+      const raw = await req.text();
+      const parsed = raw.trim() ? JSON.parse(raw) : {};
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return noStoreJson({ ok: false, error: "JSON object body is required" }, 400);
+      }
+      body = parsed as Record<string, unknown>;
+    } catch {
+      return noStoreJson({ ok: false, error: "Invalid JSON request" }, 400);
+    }
+
+    try {
+      if (pathname === "/ui/api/cookie-bot/start") {
+        const run = cookieBot.start(body as unknown as CookieBotStartInput);
+        return noStoreJson({ ok: true, run, ...cookieBot.getSnapshot() });
+      }
+      if (pathname === "/ui/api/cookie-bot/stop") {
+        const run = cookieBot.stop();
+        return noStoreJson({ ok: true, run, ...cookieBot.getSnapshot() });
+      }
+      if (pathname === "/ui/api/cookie-bot/templates") {
+        const template = cookieBot.createTemplate({
+          name: String(body.name ?? ""),
+          config: (body.config ?? {}) as CookieBotConfigInput,
+        });
+        return noStoreJson({ ok: true, template, ...cookieBot.getSnapshot() });
+      }
+      if (pathname === "/ui/api/cookie-bot/templates/update") {
+        const template = cookieBot.updateTemplate({
+          id: String(body.id ?? ""),
+          ...(typeof body.name === "string" ? { name: body.name } : {}),
+          config: (body.config ?? {}) as CookieBotConfigInput,
+        });
+        return noStoreJson({ ok: true, template, ...cookieBot.getSnapshot() });
+      }
+      if (pathname === "/ui/api/cookie-bot/templates/rename") {
+        const template = cookieBot.renameTemplate(String(body.id ?? ""), String(body.name ?? ""));
+        return noStoreJson({ ok: true, template, ...cookieBot.getSnapshot() });
+      }
+      if (pathname === "/ui/api/cookie-bot/templates/delete") {
+        cookieBot.deleteTemplate(String(body.id ?? ""));
+        return noStoreJson({ ok: true, ...cookieBot.getSnapshot() });
+      }
+      if (pathname === "/ui/api/cookie-bot/history/clear") {
+        cookieBot.clearHistory();
+        return noStoreJson({ ok: true, ...cookieBot.getSnapshot() });
+      }
+      return noStoreJson({ ok: false, error: `unknown cookie-bot route: ${pathname}` }, 404);
+    } catch (error) {
+      if (error instanceof CookieBotError) {
+        return noStoreJson(
+          { ok: false, code: error.code, error: error.message, ...(error.details ?? {}) },
+          error.status,
+        );
+      }
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
+  if (pathname === "/ui/api/rpa" || pathname.startsWith("/ui/api/rpa/")) {
+    const origin = req.headers.get("origin");
+    if (origin && origin !== new URL(req.url).origin) {
+      return noStoreJson({ ok: false, error: "cross-origin requests are forbidden" }, 403);
+    }
+    const rpa = getOrCreateRpaController(store, launcher, options.rpa);
+
+    if (pathname === "/ui/api/rpa/state") {
+      if (req.method !== "GET") return noStoreJson({ ok: false, error: "GET is required" }, 405);
+      return noStoreJson({ ok: true, ...rpa.getSnapshot() });
+    }
+
+    if (pathname.startsWith("/ui/api/rpa/artifacts/")) {
+      if (req.method !== "GET") return noStoreJson({ ok: false, error: "GET is required" }, 405);
+      const rest = pathname.slice("/ui/api/rpa/artifacts/".length).split("/");
+      if (rest.length !== 2) return noStoreJson({ ok: false, error: "Invalid artifact URL" }, 400);
+      try {
+        const bytes = rpa.readArtifact(rest[0]!, rest[1]!);
+        return new Response(Buffer.from(bytes), {
+          status: 200,
+          headers: { "Content-Type": "image/png", "Cache-Control": "no-store" },
+        });
+      } catch (error) {
+        if (error instanceof RpaError) {
+          return noStoreJson({ ok: false, code: error.code, error: error.message }, error.status);
+        }
+        return noStoreJson({ ok: false, error: msg(error) }, 500);
+      }
+    }
+
+    if (req.method !== "POST") return noStoreJson({ ok: false, error: "POST is required" }, 405);
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) {
+      rejected.headers.set("Cache-Control", "no-store");
+      return rejected;
+    }
+
+    let body: Record<string, unknown>;
+    try {
+      const raw = await req.text();
+      const parsed = raw.trim() ? JSON.parse(raw) : {};
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return noStoreJson({ ok: false, error: "JSON object body is required" }, 400);
+      }
+      body = parsed as Record<string, unknown>;
+    } catch {
+      return noStoreJson({ ok: false, error: "Invalid JSON request" }, 400);
+    }
+
+    try {
+      if (pathname === "/ui/api/rpa/workflows") {
+        const workflow = rpa.createWorkflow(body);
+        return noStoreJson({ ok: true, workflow, ...rpa.getSnapshot() });
+      }
+      if (pathname === "/ui/api/rpa/workflows/update") {
+        const workflow = rpa.updateWorkflow(String(body.id ?? ""), body);
+        return noStoreJson({ ok: true, workflow, ...rpa.getSnapshot() });
+      }
+      if (pathname === "/ui/api/rpa/workflows/publish") {
+        const workflow = rpa.publishWorkflow(String(body.id ?? ""), typeof body.note === "string" ? body.note : undefined);
+        return noStoreJson({ ok: true, workflow, ...rpa.getSnapshot() });
+      }
+      if (pathname === "/ui/api/rpa/workflows/rollback") {
+        const workflow = rpa.rollbackWorkflow(String(body.id ?? ""), Number(body.version));
+        return noStoreJson({ ok: true, workflow, ...rpa.getSnapshot() });
+      }
+      if (pathname === "/ui/api/rpa/workflows/duplicate") {
+        const workflow = rpa.duplicateWorkflow(String(body.id ?? ""));
+        return noStoreJson({ ok: true, workflow, ...rpa.getSnapshot() });
+      }
+      if (pathname === "/ui/api/rpa/workflows/delete") {
+        rpa.deleteWorkflow(String(body.id ?? ""));
+        return noStoreJson({ ok: true, ...rpa.getSnapshot() });
+      }
+      if (pathname === "/ui/api/rpa/workflows/from-template") {
+        const workflow = rpa.createFromTemplate(String(body.templateId ?? ""));
+        return noStoreJson({ ok: true, workflow, ...rpa.getSnapshot() });
+      }
+      if (pathname === "/ui/api/rpa/workflows/import") {
+        const workflow = rpa.importWorkflow(body.workflow ?? body);
+        return noStoreJson({ ok: true, workflow, ...rpa.getSnapshot() });
+      }
+      if (pathname === "/ui/api/rpa/runs/start") {
+        const run = rpa.startRun(body as unknown as RpaStartRunInput);
+        return noStoreJson({ ok: true, run, ...rpa.getSnapshot() });
+      }
+      if (pathname === "/ui/api/rpa/runs/stop") {
+        const run = rpa.stopRun();
+        return noStoreJson({ ok: true, run, ...rpa.getSnapshot() });
+      }
+      if (pathname === "/ui/api/rpa/runs/rerun-failed") {
+        const run = rpa.rerunFailed(String(body.runId ?? ""), body.allowNoProxy !== false);
+        return noStoreJson({ ok: true, run, ...rpa.getSnapshot() });
+      }
+      if (pathname === "/ui/api/rpa/history/clear") {
+        rpa.clearHistory();
+        return noStoreJson({ ok: true, ...rpa.getSnapshot() });
+      }
+      return noStoreJson({ ok: false, error: `unknown rpa route: ${pathname}` }, 404);
+    } catch (error) {
+      if (error instanceof RpaError) {
+        return noStoreJson(
+          { ok: false, code: error.code, error: error.message, ...(error.details ?? {}) },
+          error.status,
+        );
+      }
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
     }
   }
 

@@ -1,15 +1,26 @@
 import { join } from "node:path";
 
-export const AUTOFILL_EXTENSION_REVISION = 1;
+export const AUTOFILL_EXTENSION_REVISION = 2;
 export const autofillExtensionDir = (userDataDir: string) => join(userDataDir, "mlionix-autofill");
 
+export function profileHasAutofillCredentials(
+  profile: { username?: string; email?: string; password?: string; twofa?: string },
+): boolean {
+  return Boolean(
+    profile.username?.trim()
+    || profile.email?.trim()
+    || profile.password?.trim()
+    || profile.twofa?.trim(),
+  );
+}
+
 // No content script and no page UI: the menu is the browser's own context menu,
-// and AliasMode types the value as real key events, so pages see only typing.
+// and MlioNix types the value as real key events, so pages see only typing.
 export const AUTOFILL_MANIFEST = {
   manifest_version: 3,
-  name: "AliasMode Autofill",
+  name: "MlioNix",
   version: "1.0.0",
-  description: "Fill saved credentials from this AliasMode profile.",
+  description: "Fill saved credentials from this MlioNix profile.",
   permissions: ["contextMenus", "debugger"],
   host_permissions: ["http://127.0.0.1/*"],
   background: { service_worker: "background.js" },
@@ -46,7 +57,7 @@ async function rebuild() {
   await chrome.contextMenus.removeAll();
   if (!menu.fields.length || !menu.sites.length) return;
   const scope = { contexts: ["editable"], documentUrlPatterns: menu.sites };
-  await create({ id: "aliasmode", title: "AliasMode · " + menu.name, ...scope });
+  await create({ id: "aliasmode", title: "MlioNix · " + menu.name, ...scope });
   if (failure) await create({ id: "failure", parentId: "aliasmode", title: failure, enabled: false, ...scope });
   for (const field of menu.fields) if (titles[field]) await create({ id: field, parentId: "aliasmode", title: titles[field], ...scope });
 }
@@ -64,9 +75,9 @@ async function fill(info, tab) {
       ? await call("type", { field: info.menuItemId, url: info.frameUrl || info.pageUrl, page: info.pageUrl, target: target.id })
       : { ok: false, error: "Reload the page and try again." };
   } catch {
-    result = { ok: false, error: "Open AliasMode to use autofill." };
+    result = { ok: false, error: "Open MlioNix to use autofill." };
   }
-  failure = result?.ok ? "" : "Last fill failed: " + (result?.error || "Autofill is unavailable. Check AliasMode.");
+  failure = result?.ok ? "" : "Last fill failed: " + (result?.error || "Autofill is unavailable. Check MlioNix.");
   await refresh();
   return result;
 }

@@ -13,6 +13,7 @@ namespace AliasModeSync.Services;
 public static class OmniboxAutomationHelper
 {
     private static readonly ConcurrentDictionary<IntPtr, AutomationElement> _cache = new();
+    private static readonly object _setValueLock = new();
     private static int _setValueInFlight;
     private static long _lastSetValueTick;
 
@@ -157,18 +158,21 @@ public static class OmniboxAutomationHelper
             {
                 if (edit.TryGetCurrentPattern(ValuePattern.Pattern, out object? patObj) && patObj is ValuePattern vp)
                 {
-                    if (vp.Current.IsReadOnly) return false;
-                    Win32.SendMessageTimeout(mainHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 120, out _);
-                    Interlocked.Increment(ref _setValueInFlight);
-                    Volatile.Write(ref _lastSetValueTick, Environment.TickCount64);
-                    try
+                    lock (_setValueLock)
                     {
-                        vp.SetValue(safeText);
-                    }
-                    finally
-                    {
+                        if (vp.Current.IsReadOnly) return false;
+                        Win32.SendMessageTimeout(mainHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 120, out _);
+                        Interlocked.Increment(ref _setValueInFlight);
                         Volatile.Write(ref _lastSetValueTick, Environment.TickCount64);
-                        Interlocked.Decrement(ref _setValueInFlight);
+                        try
+                        {
+                            vp.SetValue(safeText);
+                        }
+                        finally
+                        {
+                            Volatile.Write(ref _lastSetValueTick, Environment.TickCount64);
+                            Interlocked.Decrement(ref _setValueInFlight);
+                        }
                     }
                     return true;
                 }
