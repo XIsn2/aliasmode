@@ -161,6 +161,20 @@ export interface Profile {
   startupMode?: "last" | "urls";
   /** Explicit URLs to open on browser launch when startupMode === "urls". */
   startupUrls?: string[];
+  /**
+   * Browser window appearance managed by MlioNix: "system" follows the OS,
+   * "light" / "dark" force the Chromium color scheme. Absent means unmanaged
+   * (whatever the browser profile already uses). Applied at launch via
+   * browser.theme.color_scheme2 / browser.theme.color_scheme; Firefox profiles ignore it.
+   */
+  windowAppearance?: "system" | "light" | "dark";
+  /**
+   * Per-profile WebRTC strategy override for proxied Chromium launches:
+   * - "proxy_ip": spoof WebRTC public candidate to launch-time proxy exit IP (best for static proxies).
+   * - "disable_non_proxied_udp_only": disable non-proxied UDP without pinning a launch-time exit IP (best for rotating proxies).
+   * Absent means inherit global `webRtcSettings`.
+   */
+  webRtcMode?: "proxy_ip" | "disable_non_proxied_udp_only";
   /** Media/image access controls applied at browser launch. */
   accessControl?: ProfileAccessControl;
   screenWidth: number;

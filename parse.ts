@@ -255,6 +255,13 @@ export function parseStrictPlatformOs(value: unknown): string {
   return platform;
 }
 
+export function parseStrictWindowAppearance(value: unknown): "system" | "light" | "dark" {
+  if (value !== "system" && value !== "light" && value !== "dark") {
+    throw new Error("invalid window appearance: expected system, light, or dark");
+  }
+  return value;
+}
+
 export function parseStrictTimezone(value: unknown): string {
   if (typeof value !== "string") throw new Error("invalid timezone");
   if (!value.trim()) return "";

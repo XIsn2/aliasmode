@@ -266,6 +266,8 @@ public partial class MainWindow : Window, ISyncBarHost
         {
             var runningMap = await Task.Run(() => _tracker.ScanRunningWindows());
             _cdp.PruneClosedPorts(runningMap.Values.Select(w => w.DebugPort));
+            _syncService.PruneSlaveChannels(runningMap.Keys);
+            OmniboxAutomationHelper.PruneDeadWindows(runningMap.Values.Select(w => w.MainHwnd).Where(h => h != IntPtr.Zero));
             int runningCount = 0;
 
             var knownIds = new HashSet<string>(_profiles.Select(x => x.ProfileId), StringComparer.Ordinal);

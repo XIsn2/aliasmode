@@ -135,6 +135,7 @@ function stalledUpstream(): Promise<{
   const accepted = new Promise<net.Socket>((resolve) => { accept = resolve; });
   const server = net.createServer((socket) => {
     socket.on("error", () => socket.destroy());
+    socket.resume();
     accept(socket);
   });
   return new Promise((resolve) => {
@@ -325,5 +326,69 @@ test("relay.close destroys accepted clients and upstream sockets, not only the l
   relay.close();
 
   await Promise.all([clientClosed, upstreamClosed]);
+  up.close();
+});
+
+test("stalled CONNECT upstream closes both client and upstream on handshake timeout", async () => {
+  const up = await stalledUpstream();
+  const relay = await startProxyRelay(
+    { host: "127.0.0.1", port: up.port, user: "puser", pass: "ppass" },
+    { handshakeTimeoutMs: 120, tunnelIdleTimeoutMs: 5_000 },
+  );
+  const client = net.connect({ host: "127.0.0.1", port: relay.port });
+  await new Promise<void>((resolve, reject) => {
+    client.once("connect", resolve);
+    client.once("error", reject);
+  });
+  const clientClosed = closesWithin(client, 1500);
+  client.write("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n");
+  const upstreamSocket = await up.accepted;
+  const upstreamClosed = closesWithin(upstreamSocket, 1500);
+
+  await Promise.all([clientClosed, upstreamClosed]);
+  relay.close();
+  up.close();
+});
+
+test("established CONNECT tunnel closes both sides on idle timeout", async () => {
+  const up = await fakeUpstream();
+  const relay = await startProxyRelay(
+    { host: "127.0.0.1", port: up.port, user: "puser", pass: "ppass" },
+    { handshakeTimeoutMs: 1_000, tunnelIdleTimeoutMs: 140 },
+  );
+  const client = net.connect({ host: "127.0.0.1", port: relay.port });
+  await new Promise<void>((resolve, reject) => {
+    client.once("connect", resolve);
+    client.once("error", reject);
+  });
+  client.write("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n");
+  await new Promise<void>((resolve) => {
+    client.once("data", () => resolve());
+  });
+  const clientClosed = closesWithin(client, 1500);
+
+  await clientClosed;
+  relay.close();
+  up.close();
+});
+
+test("stalled plain HTTP upstream closes both client and upstream on idle timeout", async () => {
+  const up = await stalledUpstream();
+  const relay = await startProxyRelay(
+    { host: "127.0.0.1", port: up.port, user: "puser", pass: "ppass" },
+    { handshakeTimeoutMs: 120, plainHttpIdleTimeoutMs: 120 },
+  );
+  const client = net.connect({ host: "127.0.0.1", port: relay.port });
+  await new Promise<void>((resolve, reject) => {
+    client.once("connect", resolve);
+    client.once("error", reject);
+  });
+  const clientClosed = closesWithin(client, 1500);
+  client.write("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n");
+  const upstreamSocket = await up.accepted;
+  const upstreamClosed = closesWithin(upstreamSocket, 1500);
+
+  await Promise.all([clientClosed, upstreamClosed]);
+  relay.close();
   up.close();
 });

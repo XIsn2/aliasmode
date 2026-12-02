@@ -40,9 +40,83 @@ export interface RelayOptions {
   log?: (msg: string) => void;
   /** Optional dynamic bypass predicate: returns true to connect directly via OS/TUN routing instead of upstream proxy. */
   shouldBypass?: (host: string) => boolean;
+  /** Handshake/connect timeout before tunnel or HTTP upstream is established (default 15s). */
+  handshakeTimeoutMs?: number;
+  /** Idle timeout for established CONNECT tunnels, paired with TCP keepalive (default 300s). */
+  tunnelIdleTimeoutMs?: number;
+  /** Idle timeout for plain HTTP requests once connected (default 60s). */
+  plainHttpIdleTimeoutMs?: number;
 }
 
 const MAX_HEAD = 64 * 1024; // cap a request/response head so a never-terminating head can't grow unbounded
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
+const DEFAULT_TUNNEL_IDLE_TIMEOUT_MS = 300_000;
+const DEFAULT_PLAIN_HTTP_IDLE_TIMEOUT_MS = 60_000;
+const TUNNEL_KEEPALIVE_MS = 30_000;
+
+interface RelayTimeouts {
+  handshakeTimeoutMs: number;
+  tunnelIdleTimeoutMs: number;
+  plainHttpIdleTimeoutMs: number;
+}
+
+function resolveRelayTimeouts(opts: RelayOptions): RelayTimeouts {
+  const pos = (v: number | undefined, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
+  return {
+    handshakeTimeoutMs: pos(opts.handshakeTimeoutMs, DEFAULT_HANDSHAKE_TIMEOUT_MS),
+    tunnelIdleTimeoutMs: pos(opts.tunnelIdleTimeoutMs, DEFAULT_TUNNEL_IDLE_TIMEOUT_MS),
+    plainHttpIdleTimeoutMs: pos(opts.plainHttpIdleTimeoutMs, DEFAULT_PLAIN_HTTP_IDLE_TIMEOUT_MS),
+  };
+}
+
+function destroyPair(client: net.Socket, peer?: net.Socket): void {
+  if (!client.destroyed) client.destroy();
+  if (peer && !peer.destroyed) peer.destroy();
+}
+
+function armHandshakeTimeout(
+  client: net.Socket,
+  peer: net.Socket,
+  timeoutMs: number,
+  label: string,
+  log: (m: string) => void,
+): () => void {
+  let active = true;
+  const onTimeout = () => {
+    if (!active) return;
+    active = false;
+    log(`${label} handshake timed out after ${timeoutMs}ms`);
+    destroyPair(client, peer);
+  };
+  peer.setTimeout(timeoutMs);
+  peer.once("timeout", onTimeout);
+  return () => {
+    if (!active) return;
+    active = false;
+    peer.removeListener("timeout", onTimeout);
+    if (!peer.destroyed) peer.setTimeout(0);
+  };
+}
+
+function armIdleTimeout(
+  client: net.Socket,
+  peer: net.Socket,
+  timeoutMs: number,
+  enableKeepAlive: boolean,
+): void {
+  if (enableKeepAlive) {
+    if (!client.destroyed) client.setKeepAlive(true, TUNNEL_KEEPALIVE_MS);
+    if (!peer.destroyed) peer.setKeepAlive(true, TUNNEL_KEEPALIVE_MS);
+  }
+  const attach = (sock: net.Socket) => {
+    if (sock.destroyed) return;
+    sock.setTimeout(timeoutMs);
+    sock.once("timeout", () => destroyPair(client, peer));
+  };
+  attach(client);
+  attach(peer);
+}
 
 type TrackSocket = (socket: net.Socket) => net.Socket;
 
@@ -50,6 +124,7 @@ type TrackSocket = (socket: net.Socket) => net.Socket;
 export function startProxyRelay(up: UpstreamProxy, opts: RelayOptions = {}): Promise<ProxyRelay> {
   const auth = up.user ? "Basic " + Buffer.from(`${up.user}:${up.pass}`).toString("base64") : null;
   const log = opts.log ?? (() => {});
+  const timeouts = resolveRelayTimeouts(opts);
   // server.close() only stops accepting new clients; it deliberately waits for
   // existing sockets and does not destroy them. Track both sides of every relay
   // connection so closing a profile cannot leave a stalled CONNECT/upstream
@@ -61,7 +136,7 @@ export function startProxyRelay(up: UpstreamProxy, opts: RelayOptions = {}): Pro
     return socket;
   };
   const shouldBypass = opts.shouldBypass;
-  const server = net.createServer((client) => handleClient(track(client), up, auth, log, track, shouldBypass));
+  const server = net.createServer((client) => handleClient(track(client), up, auth, log, track, timeouts, shouldBypass));
   server.on("error", (e) => log(`proxy relay server error: ${e.message}`));
   return new Promise((resolve, reject) => {
     const onErr = (e: Error) => reject(e);
@@ -91,9 +166,18 @@ function handleClient(
   auth: string | null,
   log: (m: string) => void,
   track: TrackSocket,
+  timeouts: RelayTimeouts,
   shouldBypass?: (host: string) => boolean,
 ): void {
   client.on("error", () => client.destroy());
+  let headParsed = false;
+  const onHeadTimeout = () => {
+    if (headParsed) return;
+    log(`client request head timed out after ${timeouts.handshakeTimeoutMs}ms`);
+    client.destroy();
+  };
+  client.setTimeout(timeouts.handshakeTimeoutMs);
+  client.once("timeout", onHeadTimeout);
   let buf = Buffer.alloc(0);
   const onData = (chunk: Buffer) => {
     buf = Buffer.concat([buf, chunk]);
@@ -102,12 +186,15 @@ function handleClient(
       if (buf.length > MAX_HEAD) client.destroy();
       return;
     }
+    headParsed = true;
+    client.removeListener("timeout", onHeadTimeout);
+    client.setTimeout(0);
     client.removeListener("data", onData);
     const head = buf.subarray(0, headEnd + 4).toString("latin1");
     const rest = buf.subarray(headEnd + 4); // bytes already past the head (a plain-HTTP body, usually empty)
     const firstLine = head.split("\r\n")[0] ?? "";
-    if (/^CONNECT\s/i.test(firstLine)) connectTunnel(client, up, auth, firstLine, rest, log, track, shouldBypass);
-    else plainHttp(client, up, auth, head, rest, log, track, shouldBypass);
+    if (/^CONNECT\s/i.test(firstLine)) connectTunnel(client, up, auth, firstLine, rest, log, track, timeouts, shouldBypass);
+    else plainHttp(client, up, auth, head, rest, log, track, timeouts, shouldBypass);
   };
   client.on("data", onData);
 }
@@ -121,6 +208,7 @@ function connectTunnel(
   rest: Buffer,
   log: (m: string) => void,
   track: TrackSocket,
+  timeouts: RelayTimeouts,
   shouldBypass?: (host: string) => boolean,
 ): void {
   const target = firstLine.split(/\s+/)[1] ?? ""; // "host:port"
@@ -131,31 +219,35 @@ function connectTunnel(
     } catch {}
     if (destination && shouldBypass(destination.host)) {
       const directSock = track(net.connect({ host: destination.host, port: destination.port }));
-      directSock.on("error", (e) => { log(`direct CONNECT error for ${target}: ${e.message}`); client.destroy(); });
-      client.on("error", () => directSock.destroy());
-      client.once("close", () => directSock.destroy());
+      const disarmHandshake = armHandshakeTimeout(client, directSock, timeouts.handshakeTimeoutMs, `direct CONNECT ${target}`, log);
+      directSock.on("error", (e) => { disarmHandshake(); log(`direct CONNECT error for ${target}: ${e.message}`); client.destroy(); });
+      client.on("error", () => { disarmHandshake(); directSock.destroy(); });
+      client.once("close", () => { disarmHandshake(); directSock.destroy(); });
       directSock.on("connect", () => {
+        disarmHandshake();
         if (client.destroyed) { directSock.destroy(); return; }
         client.write("HTTP/1.1 200 Connection established\r\n\r\n");
         if (rest.length) directSock.write(rest);
+        armIdleTimeout(client, directSock, timeouts.tunnelIdleTimeoutMs, true);
         directSock.pipe(client);
         client.pipe(directSock);
       });
-      directSock.on("close", () => client.destroy());
+      directSock.on("close", () => { disarmHandshake(); client.destroy(); });
       return;
     }
   }
   if (up.type === "socks5") {
-    void connectSocksTunnel(client, up, target, rest, log, track);
+    void connectSocksTunnel(client, up, target, rest, log, track, timeouts);
     return;
   }
   const upSock = track(net.connect({ host: up.host, port: up.port }));
-  upSock.on("error", (e) => { log(`upstream CONNECT error for ${target}: ${e.message}`); client.destroy(); });
-  client.on("error", () => upSock.destroy());
+  const disarmHandshake = armHandshakeTimeout(client, upSock, timeouts.handshakeTimeoutMs, `upstream CONNECT ${target}`, log);
+  upSock.on("error", (e) => { disarmHandshake(); log(`upstream CONNECT error for ${target}: ${e.message}`); client.destroy(); });
+  client.on("error", () => { disarmHandshake(); upSock.destroy(); });
   // In particular, cover a browser abandoning CONNECT before the upstream has
   // replied: the streams are not piped yet, so normal pipe end-propagation does
   // not exist and the upstream socket otherwise survives the client.
-  client.once("close", () => upSock.destroy());
+  client.once("close", () => { disarmHandshake(); upSock.destroy(); });
   upSock.on("connect", () => {
     const headers = [
       `CONNECT ${target} HTTP/1.1`,
@@ -171,9 +263,10 @@ function connectTunnel(
     rbuf = Buffer.concat([rbuf, chunk]);
     const end = rbuf.indexOf("\r\n\r\n");
     if (end === -1) {
-      if (rbuf.length > MAX_HEAD) { client.destroy(); upSock.destroy(); }
+      if (rbuf.length > MAX_HEAD) { disarmHandshake(); client.destroy(); upSock.destroy(); }
       return;
     }
+    disarmHandshake();
     upSock.removeListener("data", onUpData);
     const status = (rbuf.subarray(0, end).toString("latin1").split("\r\n")[0] ?? "");
     if (!/\s2\d\d\s/.test(status)) { // not 2xx (e.g. 407) → auth/connect failed
@@ -186,11 +279,12 @@ function connectTunnel(
     const extra = rbuf.subarray(end + 4); // any tunnel bytes that arrived with the response
     if (extra.length) client.write(extra);
     if (rest.length) upSock.write(rest);
+    armIdleTimeout(client, upSock, timeouts.tunnelIdleTimeoutMs, true);
     upSock.pipe(client);
     client.pipe(upSock);
   };
   upSock.on("data", onUpData);
-  upSock.on("close", () => client.destroy());
+  upSock.on("close", () => { disarmHandshake(); client.destroy(); });
 }
 
 function parseAuthority(raw: string, defaultPort: number): { host: string; port: number } {
@@ -225,6 +319,7 @@ async function connectSocksTunnel(
   rest: Buffer,
   log: (m: string) => void,
   track: TrackSocket,
+  timeouts: RelayTimeouts,
 ): Promise<void> {
   let upSock: net.Socket | undefined;
   try {
@@ -235,7 +330,7 @@ async function connectSocksTunnel(
       socksSpec(up),
       destination.host,
       destination.port,
-      10_000,
+      timeouts.handshakeTimeoutMs,
       (socket) => { upSock = track(socket); },
     );
     if (client.destroyed) {
@@ -249,6 +344,7 @@ async function connectSocksTunnel(
     upSock.on("close", () => client.destroy());
     client.write("HTTP/1.1 200 Connection established\r\n\r\n");
     if (rest.length) upSock.write(rest);
+    armIdleTimeout(client, upSock, timeouts.tunnelIdleTimeoutMs, true);
     upSock.pipe(client);
     client.pipe(upSock);
   } catch (error) {
@@ -267,6 +363,7 @@ function plainHttp(
   rest: Buffer,
   log: (m: string) => void,
   track: TrackSocket,
+  timeouts: RelayTimeouts,
   shouldBypass?: (host: string) => boolean,
 ): void {
   if (shouldBypass) {
@@ -297,24 +394,27 @@ function plainHttp(
             "",
           ].join("\r\n");
           const directSock = track(net.connect({ host: destination.host, port: destination.port }));
-          directSock.on("error", (e) => { log(`direct HTTP error for ${destination.host}: ${e.message}`); client.destroy(); });
-          client.on("error", () => directSock.destroy());
-          client.once("close", () => directSock.destroy());
+          const disarmHandshake = armHandshakeTimeout(client, directSock, timeouts.handshakeTimeoutMs, `direct HTTP ${destination.host}`, log);
+          directSock.on("error", (e) => { disarmHandshake(); log(`direct HTTP error for ${destination.host}: ${e.message}`); client.destroy(); });
+          client.on("error", () => { disarmHandshake(); directSock.destroy(); });
+          client.once("close", () => { disarmHandshake(); directSock.destroy(); });
           directSock.on("connect", () => {
+            disarmHandshake();
             if (client.destroyed) { directSock.destroy(); return; }
             directSock.write(rebuiltDirect);
             if (rest.length) directSock.write(rest);
+            armIdleTimeout(client, directSock, timeouts.plainHttpIdleTimeoutMs, false);
             directSock.pipe(client);
             client.pipe(directSock);
           });
-          directSock.on("close", () => client.destroy());
+          directSock.on("close", () => { disarmHandshake(); client.destroy(); });
           return;
         }
       }
     } catch {}
   }
   if (up.type === "socks5") {
-    void plainHttpViaSocks(client, up, head, rest, log, track);
+    void plainHttpViaSocks(client, up, head, rest, log, track, timeouts);
     return;
   }
   const lines = head.split("\r\n");
@@ -333,16 +433,19 @@ function plainHttp(
   ].join("\r\n");
 
   const upSock = track(net.connect({ host: up.host, port: up.port }));
-  upSock.on("error", (e) => { log(`upstream HTTP error: ${e.message}`); client.destroy(); });
-  client.on("error", () => upSock.destroy());
-  client.once("close", () => upSock.destroy());
+  const disarmHandshake = armHandshakeTimeout(client, upSock, timeouts.handshakeTimeoutMs, "upstream HTTP", log);
+  upSock.on("error", (e) => { disarmHandshake(); log(`upstream HTTP error: ${e.message}`); client.destroy(); });
+  client.on("error", () => { disarmHandshake(); upSock.destroy(); });
+  client.once("close", () => { disarmHandshake(); upSock.destroy(); });
   upSock.on("connect", () => {
+    disarmHandshake();
     upSock.write(rebuilt);
     if (rest.length) upSock.write(rest);
+    armIdleTimeout(client, upSock, timeouts.plainHttpIdleTimeoutMs, false);
     upSock.pipe(client);
     client.pipe(upSock);
   });
-  upSock.on("close", () => client.destroy());
+  upSock.on("close", () => { disarmHandshake(); client.destroy(); });
 }
 
 async function plainHttpViaSocks(
@@ -352,6 +455,7 @@ async function plainHttpViaSocks(
   rest: Buffer,
   log: (m: string) => void,
   track: TrackSocket,
+  timeouts: RelayTimeouts,
 ): Promise<void> {
   let upSock: net.Socket | undefined;
   try {
@@ -385,7 +489,7 @@ async function plainHttpViaSocks(
       socksSpec(up),
       destination.host,
       destination.port,
-      10_000,
+      timeouts.handshakeTimeoutMs,
       (socket) => { upSock = track(socket); },
     );
     if (client.destroyed) {
@@ -399,6 +503,7 @@ async function plainHttpViaSocks(
     upSock.on("close", () => client.destroy());
     upSock.write(rebuilt);
     if (rest.length) upSock.write(rest);
+    armIdleTimeout(client, upSock, timeouts.plainHttpIdleTimeoutMs, false);
     upSock.pipe(client);
     client.pipe(upSock);
   } catch (error) {

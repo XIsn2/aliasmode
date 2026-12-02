@@ -62,6 +62,8 @@ export function encodePortableProfile(profile: Profile, sessionBundle?: string):
     screenHeight: profile.screenHeight,
     fingerprintSeed: profile.fingerprintSeed,
     ...(profile.platformOs ? { platformOs: profile.platformOs } : {}),
+    ...(profile.windowAppearance ? { windowAppearance: profile.windowAppearance } : {}),
+    ...(profile.webRtcMode ? { webRtcMode: profile.webRtcMode } : {}),
   };
 
   const hardware = normalizeProfileHardware(profile.hardware);
@@ -155,6 +157,8 @@ export function decodePortableProfile(payload: PortableProfile): {
     // A measurement (fpObserved/fpExpected/fpVerdict) is local to the machine
     // that made it and deliberately does NOT travel in the portable payload.
     platformOs: portableProfile.platformOs ?? "",
+    ...(portableProfile.windowAppearance ? { windowAppearance: portableProfile.windowAppearance } : {}),
+    ...(portableProfile.webRtcMode ? { webRtcMode: portableProfile.webRtcMode } : {}),
     cookies: session.cookies.map((cookie) => ({ ...cookie })),
     seeded: false,
   };

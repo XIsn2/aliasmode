@@ -34,6 +34,21 @@ public static class OmniboxAutomationHelper
             _cache.TryRemove(hwnd, out _);
     }
 
+    public static void PruneDeadWindows(IEnumerable<IntPtr> activeHwnds)
+    {
+        var live = new HashSet<IntPtr>(activeHwnds);
+        foreach (var hwnd in _cache.Keys.ToList())
+        {
+            if (!live.Contains(hwnd))
+                _cache.TryRemove(hwnd, out _);
+        }
+        if (_cache.Count > 128)
+        {
+            foreach (var hwnd in _cache.Keys.Take(_cache.Count - 128).ToList())
+                _cache.TryRemove(hwnd, out _);
+        }
+    }
+
     public static bool IsOmniboxFocused(IntPtr mainHwnd)
     {
         if (mainHwnd == IntPtr.Zero || !Win32.IsWindow(mainHwnd)) return false;

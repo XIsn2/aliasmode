@@ -39,6 +39,8 @@ export class ProfileStore {
   constructor(path = "profiles.sqlite") {
     this.db = new Database(path, { create: true });
     this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec("PRAGMA wal_autocheckpoint = 1000;");
+    this.db.exec("PRAGMA busy_timeout = 5000;");
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS profiles (
         id TEXT PRIMARY KEY,
@@ -65,6 +67,8 @@ export class ProfileStore {
         screen_height INTEGER NOT NULL DEFAULT 1080,
         fingerprint_seed INTEGER NOT NULL,
         platform_os TEXT NOT NULL DEFAULT '',
+        window_appearance TEXT NOT NULL DEFAULT '',
+        webrtc_mode TEXT NOT NULL DEFAULT '',
         fp_observed_json TEXT NOT NULL DEFAULT '',
         fp_expected_json TEXT NOT NULL DEFAULT '',
         fp_verdict_json TEXT NOT NULL DEFAULT '',
@@ -246,6 +250,8 @@ export class ProfileStore {
     // the comparison between them.
     for (const col of [
       "platform_os TEXT NOT NULL DEFAULT ''",
+      "window_appearance TEXT NOT NULL DEFAULT ''",
+      "webrtc_mode TEXT NOT NULL DEFAULT ''",
       "locale TEXT NOT NULL DEFAULT ''",
       "fp_observed_json TEXT NOT NULL DEFAULT ''",
       "fp_expected_json TEXT NOT NULL DEFAULT ''",
@@ -340,7 +346,16 @@ export class ProfileStore {
     })();
   }
 
+  checkpointWal(mode: "PASSIVE" | "TRUNCATE" = "PASSIVE"): void {
+    try {
+      this.db.exec(`PRAGMA wal_checkpoint(${mode});`);
+    } catch {
+      // Best-effort WAL compaction; ignore transient busy/readonly states.
+    }
+  }
+
   close(): void {
+    this.checkpointWal("TRUNCATE");
     this.db.close();
   }
 
@@ -401,12 +416,12 @@ export class ProfileStore {
       .query(
         `INSERT INTO profiles
            (id, engine, chromium_runtime, hardware_json, firefox_config_json, acc_id, name, "group", platform, username, password, email, email_password, twofa, proxy_json, proxy_error, extensions_json, tags_json, notes, custom_no, ua, timezone, timezone_manual, locale, locale_manual, startup_mode, startup_urls_json, access_control_json,
-            screen_width, screen_height, fingerprint_seed, platform_os, fp_observed_json, fp_expected_json, fp_verdict_json, cookies_json, seeded, created_at)
+            screen_width, screen_height, fingerprint_seed, platform_os, window_appearance, webrtc_mode, fp_observed_json, fp_expected_json, fp_verdict_json, cookies_json, seeded, created_at)
          -- fp_verdict_json is literal '': a verdict is a COMPUTED fact, written
          -- only by saveObservedFingerprint from a real measurement. If a caller
          -- could supply one, an import could hand itself a "verified" badge and
          -- the badge would mean nothing.
-         VALUES ($id,$engine,$chromiumRuntime,$hardware,$firefox,$acc,$name,$group,$platform,$user,$pass,$email,$emailPass,$twofa,$proxy,$proxyError,$ext,$tags,$notes,$customNo,$ua,$tz,$tzManual,$locale,$localeManual,$startupMode,$startupUrls,$accessControl,$w,$h,$seed,$platformOs,$fpObserved,$fpExpected,'',$cookies,$seeded,$created)
+         VALUES ($id,$engine,$chromiumRuntime,$hardware,$firefox,$acc,$name,$group,$platform,$user,$pass,$email,$emailPass,$twofa,$proxy,$proxyError,$ext,$tags,$notes,$customNo,$ua,$tz,$tzManual,$locale,$localeManual,$startupMode,$startupUrls,$accessControl,$w,$h,$seed,$platformOs,$windowAppearance,$webRtcMode,$fpObserved,$fpExpected,'',$cookies,$seeded,$created)
          ON CONFLICT(id) DO UPDATE SET
            engine=$engine, firefox_config_json=$firefox, hardware_json=$hardware, timezone_manual=$tzManual,
            locale_manual=$localeManual, startup_mode=$startupMode, startup_urls_json=$startupUrls, access_control_json=$accessControl,
@@ -439,7 +454,7 @@ export class ProfileStore {
              ELSE ''
            END,
            screen_width=$w, screen_height=$h, locale=$locale,
-           fingerprint_seed=$seed, platform_os=$platformOs,
+           fingerprint_seed=$seed, platform_os=$platformOs, window_appearance=$windowAppearance, webrtc_mode=$webRtcMode,
            -- An ordinary profile edit carries no capture. Preserving the stored
            -- one keeps a rename from erasing a measurement that is still true.
            fp_observed_json = CASE WHEN $fpObserved <> '' THEN $fpObserved ELSE fp_observed_json END,
@@ -488,6 +503,8 @@ export class ProfileStore {
         $h: p.screenHeight,
         $seed: p.fingerprintSeed,
         $platformOs: p.platformOs ?? "",
+        $windowAppearance: p.windowAppearance ?? "",
+        $webRtcMode: p.webRtcMode ?? "",
         $fpObserved: p.fpObserved ? JSON.stringify(p.fpObserved) : "",
         $fpExpected: p.fpExpected ? JSON.stringify(p.fpExpected) : "",
         $cookies: JSON.stringify(p.cookies),
@@ -1451,6 +1468,12 @@ function rowToProfile(row: any): Profile {
     screenHeight: row.screen_height ?? 1080,
     fingerprintSeed: row.fingerprint_seed,
     platformOs: row.platform_os ?? "",
+    ...(row.window_appearance === "system" || row.window_appearance === "light" || row.window_appearance === "dark"
+      ? { windowAppearance: row.window_appearance }
+      : {}),
+    ...(row.webrtc_mode === "proxy_ip" || row.webrtc_mode === "disable_non_proxied_udp_only"
+      ? { webRtcMode: row.webrtc_mode }
+      : {}),
     ...optionalJson<ObservedFingerprint>("fpObserved", row.fp_observed_json),
     ...optionalJson<ObservedFingerprint>("fpExpected", row.fp_expected_json),
     ...optionalJson<FingerprintVerdict>("fpVerdict", row.fp_verdict_json),

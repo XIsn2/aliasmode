@@ -112,7 +112,7 @@ Copy-Item -Force resources\sync\mlio-sync-engine.exe src-tauri\resources\sync\ml
 ```powershell
 bunx tauri build --bundles nsis --no-sign
 $src = Get-ChildItem "src-tauri\target\release\bundle\nsis\*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-Copy-Item -Force $src.FullName "C:\Users\ZhiHao\Desktop\MlioNix_0.1.0-beta.75_x64-offline-setup.exe"
+Copy-Item -Force $src.FullName "C:\Users\ZhiHao\Desktop\MlioNix_0.1.0-beta.75_x64-setup.exe"
 ```
 
 ---
@@ -120,5 +120,5 @@ Copy-Item -Force $src.FullName "C:\Users\ZhiHao\Desktop\MlioNix_0.1.0-beta.75_x6
 ## 五、协作与交付规范
 
 1. **先查再改**：修改前先用检索/读取确认真实代码与运行路径，不靠猜测下结论。
-2. **闭环交付**：任何代码改动完成后，必须按需重编对应产物（`mlio-sync-engine.exe` / `aliasmode-sidecar`）、跑通 `typecheck` 与相关 `bun test`，并重新生成桌面安装包 `C:\Users\ZhiHao\Desktop\MlioNix_0.1.0-beta.75_x64-offline-setup.exe`。
+2. **闭环交付**：任何代码改动完成后，必须按需重编对应产物（`mlio-sync-engine.exe` / `aliasmode-sidecar`）、跑通 `typecheck` 与相关 `bun test`，并重新生成桌面安装包 `C:\Users\ZhiHao\Desktop\MlioNix_0.1.0-beta.75_x64-setup.exe`。
 3. **如实汇报**：明确告知改了哪些文件、跑了哪些验证、安装包体积与时间戳；若仍有未解决的边界现象（如特定输入法/剪贴板工具场景），直接说明原因并给出下一步诊断手段。

@@ -286,6 +286,10 @@ export interface PortableProfileV1 {
     fingerprintSeed: number;
     /** Explicit desktop platform; omitted when the profile predates the field. */
     platformOs?: string;
+    /** Browser window appearance; omitted when the profile predates the field. */
+    windowAppearance?: "system" | "light" | "dark";
+    /** Per-profile WebRTC policy override; omitted when inheriting the global default. */
+    webRtcMode?: "proxy_ip" | "disable_non_proxied_udp_only";
   };
   session: PortableSessionV1;
 }

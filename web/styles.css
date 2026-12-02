@@ -1,4 +1,4 @@
-/* ============================================================================
+﻿/* ============================================================================
    Typeface
 
    Inter is bundled, not fetched: mlio is a local-first desktop app that has
@@ -173,6 +173,49 @@
   --t-base: 13.5px;  /* body, table cells */
   --t-md: 15px;      /* dialog titles */
   --t-lg: 21px;      /* page title */
+
+  /* Semantic design tokens (fingerprint-browser-design-tokens.md). These are
+     aliases over the tokens above, so every theme — old and new — exposes the
+     doc's names (--bg-app, --text-primary, --status-online, …). Components
+     keep using the existing tokens; the four Linear/Soft/Midnight blocks
+     below define the doc values first and map the existing tokens onto them,
+     so the doc palette is the source of truth there. Radius tokens use the
+     doc's 4/6/8px scale and deliberately do NOT remap --r-*, so existing
+     control rounding (and layout) stays exactly as it is. */
+  --bg-app: var(--bg);
+  --bg-sidebar: var(--surface-sunken);
+  --bg-panel: var(--surface);
+  --bg-elevated: var(--raised);
+  --bg-hover: var(--surface-hover);
+  --bg-active: var(--surface-active);
+  --bg-input: var(--surface);
+  --border-subtle: var(--line-soft);
+  --border-default: var(--line);
+  --border-strong: var(--line-strong);
+  --text-primary: var(--ink);
+  --text-secondary: var(--ink-soft);
+  --text-tertiary: var(--muted);
+  --text-disabled: var(--faint);
+  --text-inverse: var(--on-accent);
+  --accent-muted: var(--accent-soft);
+  --status-online: var(--success);
+  --status-offline: var(--muted);
+  --status-warning: var(--warn);
+  --status-error: var(--danger);
+  --status-pending: var(--accent);
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --space-scale: 4px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --font-family: var(--font);
+  --font-mono: var(--mono);
 }
 
 * { box-sizing: border-box; }
@@ -756,6 +799,10 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 .toolbar .vsep { width: 1px; height: 20px; flex: 0 0 auto; margin: 0 3px; background: var(--line); }
 .toolbar.active .vsep { background: var(--accent-line); }
 .toolbar .movewrap { display: inline-flex; align-items: center; gap: 6px; }
+/* Tail group (Add cookies … Trash) wraps as one unit inside the toolbar, so
+   the Trash button always stays on the same row as the Cookie / Export /
+   Edit / Move buttons, however many profiles are selected. */
+.toolbar .toolbar-tail { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; flex-wrap: nowrap; }
 .toolbar .movewrap .select, .toolbar .movewrap .input { width: 152px; height: 30px; }
 .toolbar .move-group-trigger {
   min-width: 120px;
@@ -1255,9 +1302,6 @@ td.col-name, td.col-platform, td.col-proxy, td.col-notes, td.col-group {
 }
 .launch-interval-input:focus { border-color: var(--accent); background: var(--surface); }
 .launch-interval-unit { color: var(--muted); font-size: 12px; }
-.launch-interval-gear {
-  height: 22px !important; padding: 0 6px !important; font-size: 11.5px !important;
-}
 .batch-launch-float {
   position: fixed; bottom: 52px; left: 50%; transform: translateX(-50%);
   z-index: 999; background: var(--surface); border: 1px solid var(--accent-line);
@@ -1404,6 +1448,26 @@ th.col-action, td.col-action { text-align: left; }
   stroke: currentColor;
   stroke-linejoin: round;
 }
+
+/* Dark themes: the idle fill is mixed from --surface, so on a dark row the
+   launch button reads as dark-on-dark. Lift it to a deep accent tint with
+   white text and the theme glow, so it reads as a button at rest. Hover
+   keeps the solid blue anniu2 fill below. Light themes keep the frosted
+   anniu1 look. Placed before the hover rule so hover still wins on hover. */
+:root[data-color-scheme="dark"] .rowactions .lifecycle-btn.is-idle {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--accent) 38%, var(--surface)) 0%,
+    color-mix(in srgb, var(--accent) 54%, var(--surface)) 100%);
+  color: #ffffff;
+  border-color: color-mix(in srgb, var(--accent) 62%, #ffffff);
+  box-shadow:
+    var(--glow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 color-mix(in srgb, var(--accent) 35%, transparent);
+}
+:root[data-color-scheme="dark"] .rowactions .lifecycle-btn.is-idle .icon {
+  color: #ffffff;
+}
 /* Hover — matches anniu2.png (luminous Liquid Glass solid blue fill, crisp pure white triangle & text) */
 .rowactions .lifecycle-btn.is-idle:hover:not(:disabled) {
   background: linear-gradient(180deg, rgba(108, 139, 255, 0.95) 0%, rgba(76, 109, 250, 0.98) 100%);
@@ -1545,8 +1609,9 @@ th.col-action, td.col-action { text-align: left; }
 }
 
 td.col-tags .chip + .chip { margin-left: 4px; }
-.proxy-cell { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-soft); font-family: inherit; font-size: 13px; font-variant-numeric: tabular-nums; -webkit-font-smoothing: auto; text-rendering: auto; }
-.proxy-cell.bad { color: var(--danger-ink); font-family: inherit; font-weight: 550; }
+/* Proxy addresses read as code, not prose (design-token doc §9). */
+.proxy-cell { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-soft); font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; -webkit-font-smoothing: auto; text-rendering: auto; }
+.proxy-cell.bad { color: var(--danger-ink); font-family: var(--mono); font-weight: 550; }
 
 .empty { height: 280px; text-align: center; vertical-align: middle; }
 /* Empty roster: the cell spans every column (wider than the window when the
@@ -2008,6 +2073,8 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   font-size: 10.5px; font-weight: 650;
 }
 .fingerprint-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 14px 13px; border-top: 1px solid var(--line); }
+/* Fingerprint params (seed, UA, locale…) read as code, not prose (design-token doc §9). */
+.fingerprint-grid input, .fingerprint-grid select, .fingerprint-grid code { font-family: var(--mono); }
 .fingerprint-grid .hint { grid-column: 1 / -1; }
 .proxy-settings { display: flex; flex-direction: column; gap: 14px; padding: 14px 13px; border-top: 1px solid var(--line); }
 
@@ -2857,6 +2924,377 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   --glow: 0 4px 16px rgba(51, 102, 230, .34);
   --glow-strong: 0 6px 20px rgba(71, 118, 236, .46);
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238e8e98' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* ============================================================================
+   Design-token themes (fingerprint-browser-design-tokens.md)
+   Linear Dark (default) · Linear Light · Soft Dark · Midnight
+
+   Each block states the doc's semantic tokens first, with the doc's exact
+   values, then maps the existing component tokens onto them — so every
+   component above renders the doc palette without a single component change.
+   Buttons, layout and radii are untouched: --r-* keeps the product's own
+   scale, and the doc's --radius-sm/md/lg (4/6/8px) live alongside it.
+
+   Status colours flow through the same mapping: --success/--danger/--warn
+   are set from --status-online/--status-error/--status-warning, so the
+   roster dot (.dot.on), the running-row bar and the status chips all follow
+   the doc palette. The selected row already carries its left accent bar
+   (tr.selected td:first-child, inset accent); it is left as-is.
+   Dark themes get --ring: 0 0 0 0 transparent — per the doc, a focused input
+   in dark mode shows the accent border and no outer glow. Light keeps the
+   accent ring. The sidebar takes --bg-sidebar verbatim on these four
+   themes (it otherwise derives from accent-soft + surface), and inputs take
+   --bg-input. --on-accent follows the existing convention (text on an
+   --ink background), so it tracks --text-inverse here.
+   ========================================================================== */
+
+/* 10. Linear Dark — recommended default. */
+:root[data-theme="linear-dark"] {
+  color-scheme: dark;
+  --bg-app: #0a0a0b;
+  --bg-sidebar: #0f0f10;
+  --bg-panel: #121214;
+  --bg-elevated: #18181b;
+  --bg-hover: #1c1c20;
+  --bg-active: #222226;
+  --bg-input: #161618;
+  --border-subtle: #222226;
+  --border-default: #2a2a2e;
+  --border-strong: #3f3f46;
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-tertiary: #71717a;
+  --text-disabled: #52525b;
+  --text-inverse: #0a0a0b;
+  --accent: #5e6ad2;
+  --accent-hover: #6e7ae0;
+  --accent-muted: rgba(94, 106, 210, 0.15);
+  --status-online: #22c55e;
+  --status-offline: #71717a;
+  --status-warning: #f59e0b;
+  --status-error: #ef4444;
+  --status-pending: #3b82f6;
+  --bg: var(--bg-app);
+  --surface: var(--bg-panel);
+  --surface-sunken: var(--bg-sidebar);
+  --surface-hover: var(--bg-hover);
+  --surface-active: var(--bg-active);
+  --ink: var(--text-primary);
+  --ink-soft: var(--text-secondary);
+  --muted: var(--text-tertiary);
+  --faint: var(--text-disabled);
+  --line: var(--border-default);
+  --line-soft: var(--border-subtle);
+  --line-strong: var(--border-strong);
+  --accent-press: #4f5cc8;
+  --accent-soft: var(--accent-muted);
+  --accent-soft-hover: rgba(94, 106, 210, 0.22);
+  --accent-line: rgba(94, 106, 210, 0.38);
+  --accent-ink: #a5b4fc;
+  --accent-fill: var(--accent);
+  --accent-fill-hover: var(--accent-hover);
+  --accent-fill-press: #4f5cc8;
+  --accent-2: #ff9e7a;
+  --accent-2-hover: #ffb497;
+  --accent-2-soft: #2b1c15;
+  --accent-2-line: #4d3226;
+  --accent-2-ink: #ffb69b;
+  --success: var(--status-online);
+  --success-soft: rgba(34, 197, 94, 0.13);
+  --success-line: rgba(34, 197, 94, 0.35);
+  --success-ink: #4ade80;
+  --danger: var(--status-error);
+  --danger-hover: #dc2626;
+  --danger-lift: #f87171;
+  --danger-soft: rgba(239, 68, 68, 0.13);
+  --danger-line: rgba(239, 68, 68, 0.35);
+  --danger-ink: #fca5a5;
+  --warn: var(--status-warning);
+  --warn-soft: rgba(245, 158, 11, 0.13);
+  --warn-line: rgba(245, 158, 11, 0.35);
+  --warn-ink: #fbbf24;
+  --ctl: linear-gradient(180deg, #1e1e22, #18181b);
+  --ctl-hover: linear-gradient(180deg, #232328, #1c1c20);
+  --ctl-border: var(--border-default);
+  --on-accent: var(--text-inverse);
+  --raised: var(--bg-elevated);
+  --shadow-rgb: 0, 0, 0;
+  --shadow-a1: 0.22;
+  --shadow-a2: 0.34;
+  --shadow-a3: 0.52;
+  --shadow-a4: 0.66;
+  --sh-field: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+  --scroll-thumb: var(--border-strong);
+  --scroll-thumb-hover: #52525b;
+  --backdrop: rgba(5, 5, 7, 0.66);
+  --ring: 0 0 0 0 transparent;
+  --glow: 0 4px 16px rgba(94, 106, 210, 0.28);
+  --glow-strong: 0 6px 20px rgba(94, 106, 210, 0.40);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* 11. Linear Light. */
+:root[data-theme="linear-light"] {
+  color-scheme: light;
+  --bg-app: #fafafa;
+  --bg-sidebar: #f4f4f5;
+  --bg-panel: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-hover: #f4f4f5;
+  --bg-active: #e4e4e7;
+  --bg-input: #ffffff;
+  --border-subtle: #e4e4e7;
+  --border-default: #d4d4d8;
+  --border-strong: #a1a1aa;
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-tertiary: #71717a;
+  --text-disabled: #a1a1aa;
+  --text-inverse: #ffffff;
+  --accent: #5e6ad2;
+  --accent-hover: #4f5bc4;
+  --accent-muted: rgba(94, 106, 210, 0.1);
+  --status-online: #16a34a;
+  --status-offline: #71717a;
+  --status-warning: #d97706;
+  --status-error: #dc2626;
+  --status-pending: #2563eb;
+  --bg: var(--bg-app);
+  --surface: var(--bg-panel);
+  --surface-sunken: var(--bg-sidebar);
+  --surface-hover: var(--bg-hover);
+  --surface-active: var(--bg-active);
+  --ink: var(--text-primary);
+  --ink-soft: var(--text-secondary);
+  --muted: var(--text-tertiary);
+  --faint: var(--text-disabled);
+  --line: var(--border-default);
+  --line-soft: var(--border-subtle);
+  --line-strong: var(--border-strong);
+  --accent-press: #3f4aa8;
+  --accent-soft: var(--accent-muted);
+  --accent-soft-hover: rgba(94, 106, 210, 0.16);
+  --accent-line: rgba(94, 106, 210, 0.32);
+  --accent-ink: #4f5bc4;
+  --accent-fill: var(--accent);
+  --accent-fill-hover: var(--accent-hover);
+  --accent-fill-press: #3f4aa8;
+  --success: var(--status-online);
+  --success-soft: rgba(22, 163, 74, 0.10);
+  --success-line: rgba(22, 163, 74, 0.30);
+  --success-ink: #15803d;
+  --danger: var(--status-error);
+  --danger-hover: #b91c1c;
+  --danger-lift: #ef4444;
+  --danger-soft: rgba(220, 38, 38, 0.08);
+  --danger-line: rgba(220, 38, 38, 0.28);
+  --danger-ink: #b91c1c;
+  --warn: var(--status-warning);
+  --warn-soft: rgba(217, 119, 6, 0.10);
+  --warn-line: rgba(217, 119, 6, 0.30);
+  --warn-ink: #b45309;
+  --ctl: linear-gradient(180deg, #fefefe, #fafafa);
+  --ctl-hover: linear-gradient(180deg, #fafafa, #f4f4f5);
+  --ctl-border: var(--border-default);
+  --on-accent: var(--text-inverse);
+  --raised: var(--bg-elevated);
+  --scroll-thumb: #d4d4d8;
+  --scroll-thumb-hover: #a1a1aa;
+  --backdrop: rgba(24, 24, 27, 0.40);
+  --ring: 0 0 0 3px rgba(94, 106, 210, 0.18);
+  --glow: 0 4px 14px rgba(94, 106, 210, 0.20);
+  --glow-strong: 0 6px 18px rgba(94, 106, 210, 0.30);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* 12. Soft Dark. */
+:root[data-theme="soft-dark"] {
+  color-scheme: dark;
+  --bg-app: #12141a;
+  --bg-sidebar: #161922;
+  --bg-panel: #1c1f28;
+  --bg-elevated: #222632;
+  --bg-hover: #262b38;
+  --bg-active: #2d3344;
+  --bg-input: #1a1d26;
+  --border-subtle: #2a2f3d;
+  --border-default: #363c4e;
+  --border-strong: #4b5563;
+  --text-primary: #e5e7eb;
+  --text-secondary: #9ca3af;
+  --text-tertiary: #6b7280;
+  --text-disabled: #4b5563;
+  --text-inverse: #111827;
+  --accent: #818cf8;
+  --accent-hover: #a5b4fc;
+  --accent-muted: rgba(129, 140, 248, 0.15);
+  --status-online: #34d399;
+  --status-offline: #6b7280;
+  --status-warning: #fbbf24;
+  --status-error: #f87171;
+  --status-pending: #60a5fa;
+  --bg: var(--bg-app);
+  --surface: var(--bg-panel);
+  --surface-sunken: var(--bg-sidebar);
+  --surface-hover: var(--bg-hover);
+  --surface-active: var(--bg-active);
+  --ink: var(--text-primary);
+  --ink-soft: var(--text-secondary);
+  --muted: var(--text-tertiary);
+  --faint: var(--text-disabled);
+  --line: var(--border-default);
+  --line-soft: var(--border-subtle);
+  --line-strong: var(--border-strong);
+  --accent-press: #6366f1;
+  --accent-soft: var(--accent-muted);
+  --accent-soft-hover: rgba(129, 140, 248, 0.22);
+  --accent-line: rgba(129, 140, 248, 0.38);
+  --accent-ink: #c7d2fe;
+  --accent-fill: var(--accent);
+  --accent-fill-hover: var(--accent-hover);
+  --accent-fill-press: #6366f1;
+  --accent-2: #ff9e7a;
+  --accent-2-hover: #ffb497;
+  --accent-2-soft: #2b1c15;
+  --accent-2-line: #4d3226;
+  --accent-2-ink: #ffb69b;
+  --success: var(--status-online);
+  --success-soft: rgba(52, 211, 153, 0.13);
+  --success-line: rgba(52, 211, 153, 0.35);
+  --success-ink: #6ee7b7;
+  --danger: var(--status-error);
+  --danger-hover: #ef4444;
+  --danger-lift: #fca5a5;
+  --danger-soft: rgba(248, 113, 113, 0.13);
+  --danger-line: rgba(248, 113, 113, 0.35);
+  --danger-ink: #fca5a5;
+  --warn: var(--status-warning);
+  --warn-soft: rgba(251, 191, 36, 0.13);
+  --warn-line: rgba(251, 191, 36, 0.35);
+  --warn-ink: #fde68a;
+  --ctl: linear-gradient(180deg, #262b38, #222632);
+  --ctl-hover: linear-gradient(180deg, #2d3344, #262b38);
+  --ctl-border: var(--border-default);
+  --on-accent: var(--text-inverse);
+  --raised: var(--bg-elevated);
+  --shadow-rgb: 0, 0, 0;
+  --shadow-a1: 0.22;
+  --shadow-a2: 0.34;
+  --shadow-a3: 0.52;
+  --shadow-a4: 0.66;
+  --sh-field: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+  --scroll-thumb: var(--border-strong);
+  --scroll-thumb-hover: #4b5563;
+  --backdrop: rgba(9, 10, 14, 0.66);
+  --ring: 0 0 0 0 transparent;
+  --glow: 0 4px 16px rgba(129, 140, 248, 0.28);
+  --glow-strong: 0 6px 20px rgba(129, 140, 248, 0.40);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* 13. Midnight. */
+:root[data-theme="midnight"] {
+  color-scheme: dark;
+  --bg-app: #050507;
+  --bg-sidebar: #0a0a0c;
+  --bg-panel: #0f0f12;
+  --bg-elevated: #16161a;
+  --bg-hover: #1a1a1f;
+  --bg-active: #202026;
+  --bg-input: #0c0c0e;
+  --border-subtle: #1c1c22;
+  --border-default: #26262e;
+  --border-strong: #3f3f4a;
+  --text-primary: #f8f8f8;
+  --text-secondary: #b4b4bc;
+  --text-tertiary: #7c7c86;
+  --text-disabled: #4a4a54;
+  --text-inverse: #050507;
+  --accent: #7c3aed;
+  --accent-hover: #8b5cf6;
+  --accent-muted: rgba(124, 58, 237, 0.18);
+  --status-online: #10b981;
+  --status-offline: #6b7280;
+  --status-warning: #f59e0b;
+  --status-error: #ef4444;
+  --status-pending: #6366f1;
+  --bg: var(--bg-app);
+  --surface: var(--bg-panel);
+  --surface-sunken: var(--bg-sidebar);
+  --surface-hover: var(--bg-hover);
+  --surface-active: var(--bg-active);
+  --ink: var(--text-primary);
+  --ink-soft: var(--text-secondary);
+  --muted: var(--text-tertiary);
+  --faint: var(--text-disabled);
+  --line: var(--border-default);
+  --line-soft: var(--border-subtle);
+  --line-strong: var(--border-strong);
+  --accent-press: #6d28d9;
+  --accent-soft: var(--accent-muted);
+  --accent-soft-hover: rgba(124, 58, 237, 0.26);
+  --accent-line: rgba(124, 58, 237, 0.40);
+  --accent-ink: #c4b5fd;
+  --accent-fill: var(--accent);
+  --accent-fill-hover: var(--accent-hover);
+  --accent-fill-press: #6d28d9;
+  --accent-2: #ff9e7a;
+  --accent-2-hover: #ffb497;
+  --accent-2-soft: #2b1c15;
+  --accent-2-line: #4d3226;
+  --accent-2-ink: #ffb69b;
+  --success: var(--status-online);
+  --success-soft: rgba(16, 185, 129, 0.13);
+  --success-line: rgba(16, 185, 129, 0.35);
+  --success-ink: #6ee7b7;
+  --danger: var(--status-error);
+  --danger-hover: #dc2626;
+  --danger-lift: #f87171;
+  --danger-soft: rgba(239, 68, 68, 0.13);
+  --danger-line: rgba(239, 68, 68, 0.35);
+  --danger-ink: #fca5a5;
+  --warn: var(--status-warning);
+  --warn-soft: rgba(245, 158, 11, 0.13);
+  --warn-line: rgba(245, 158, 11, 0.35);
+  --warn-ink: #fbbf24;
+  --ctl: linear-gradient(180deg, #1a1a1f, #16161a);
+  --ctl-hover: linear-gradient(180deg, #202026, #1a1a1f);
+  --ctl-border: var(--border-default);
+  --on-accent: var(--text-inverse);
+  --raised: var(--bg-elevated);
+  --shadow-rgb: 0, 0, 0;
+  --shadow-a1: 0.22;
+  --shadow-a2: 0.34;
+  --shadow-a3: 0.52;
+  --shadow-a4: 0.66;
+  --sh-field: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+  --scroll-thumb: var(--border-strong);
+  --scroll-thumb-hover: #4a4a54;
+  --backdrop: rgba(3, 3, 5, 0.70);
+  --ring: 0 0 0 0 transparent;
+  --glow: 0 4px 16px rgba(124, 58, 237, 0.30);
+  --glow-strong: 0 6px 20px rgba(124, 58, 237, 0.42);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%237c7c86' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* Token themes: sidebar and inputs take their doc tokens verbatim. */
+:root[data-theme="linear-dark"] .sidebar,
+:root[data-theme="linear-light"] .sidebar,
+:root[data-theme="soft-dark"] .sidebar,
+:root[data-theme="midnight"] .sidebar {
+  background: var(--bg-sidebar);
+  border-right-color: var(--border-subtle);
+}
+:root[data-theme="linear-dark"] .input,
+:root[data-theme="linear-dark"] .select,
+:root[data-theme="linear-light"] .input,
+:root[data-theme="linear-light"] .select,
+:root[data-theme="soft-dark"] .input,
+:root[data-theme="soft-dark"] .select,
+:root[data-theme="midnight"] .input,
+:root[data-theme="midnight"] .select {
+  background: var(--bg-input);
 }
 
 /* Header Quick Theme Popover & Settings Visual Theme Cards ----------------- */

@@ -28,11 +28,11 @@
     },
     "windows": {
       "webviewInstallMode": {
-        "type": "offlineInstaller",
+        "type": "downloadBootstrapper",
         "silent": true
       },
       "nsis": {
-        "compression": "zlib",
+        "compression": "lzma",
         "languages": ["SimpChinese", "English"],
         "template": "windows/installer.nsi",
         "installMode": "currentUser",

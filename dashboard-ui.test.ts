@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+﻿import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { localeTimezoneMismatch } from "./profile-locale.ts";
@@ -950,8 +950,25 @@ test("the dark theme is a token swap, and native controls follow it", () => {
   expect(rules).not.toMatch(/background: #fff/);
   // Two near-black brand tiles would vanish on a dark row.
   expect(styles).toContain(':root[data-theme="dark"] .platform-pill .glyph.pm-x');
-  // Light is the out-of-the-box default; Dark and follow-the-OS System are
-  // opt-in from Settings. A host-only cookie survives the desktop app's changing port.
+  // Design-token themes: the doc's four palettes ship as data-theme blocks
+  // with the doc's exact semantic values, and Linear Dark is the default.
+  for (const key of ["linear-dark", "linear-light", "soft-dark", "midnight"]) {
+    expect(styles).toContain(`:root[data-theme="${key}"] {`);
+  }
+  expect(styles).toContain("--bg-app: #0a0a0b;");
+  expect(styles).toContain("--bg-app: #fafafa;");
+  expect(styles).toContain("--status-online: #22c55e;");
+  // Dark themes: the idle launch button must not read as dark-on-dark —
+  // its frosted fill is mixed from --surface, so dark mode lifts it to a
+  // deep accent tint with white text.
+  expect(styles).toContain(':root[data-color-scheme="dark"] .rowactions .lifecycle-btn.is-idle {');
+  expect(styles).toContain("color-mix(in srgb, var(--accent) 38%, var(--surface))");
+  expect(styles).toContain(':root[data-color-scheme="dark"] .rowactions .lifecycle-btn.is-idle .icon {');
+  expect(app).toContain('{ key: "linear-dark", label: "Linear Dark"');
+  expect(app).toContain('{ key: "midnight", label: "Midnight"');
+  // Linear Dark is the out-of-the-box default; the older Light and the
+  // follow-the-OS System choice are opt-in from Settings. A host-only cookie
+  // survives the desktop app's changing port.
   expect(app).toContain('import { THEME_KEY, readThemeChoice, themeCookie, type ThemeChoice } from "./theme.ts";');
   expect(app).toContain("return readThemeChoice(cookies, stored);");
   expect(app).toContain("document.cookie = themeCookie(choice);");

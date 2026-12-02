@@ -24,6 +24,7 @@ import { I18nProvider, availableLanguages, languageNativeName, useTranslation } 
 import { localeTimezoneMismatch } from "../profile-locale.ts";
 import { folderTree, folderScope, folderGrantPermission, type FolderInfo } from "../folders.ts";
 import { THEME_KEY, readThemeChoice, themeCookie, type ThemeChoice } from "./theme.ts";
+import { BATCH_PROXY_CHECK_CONCURRENCY, runConcurrencyPool } from "./concurrency.ts";
 import {
   DEFAULT_ACCESS_CONTROL_PRESET,
   DEFAULT_CACHE_MANAGEMENT_SETTINGS,
@@ -32,6 +33,7 @@ import {
   DEFAULT_SIMULATED_PASTE_SETTINGS,
   DEFAULT_STARTUP_PRESET,
   DEFAULT_TRANSLATE_SETTINGS,
+  DEFAULT_WEBRTC_SETTINGS,
   normalizeIpLookupChannel,
   parseAccessControlPreset,
   parseCacheManagementSettings,
@@ -40,6 +42,7 @@ import {
   parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
+  parseWebRtcSettings,
   type AccessControlPresetSettings,
   type CacheManagementSettings,
   type DownloadSettings,
@@ -48,6 +51,8 @@ import {
   type SimulatedPasteSettings,
   type StartupPresetSettings,
   type TranslateSettings,
+  type WebRtcProxyMode,
+  type WebRtcSettings,
 } from "../settings-presets.ts";
 import {
   describeDesktopUpdateResult,
@@ -161,6 +166,11 @@ const IP_CHANNEL_OPTIONS: ReadonlyArray<{ value: IpLookupChannel; label: string 
   { value: "ip-api", label: "IP-API" },
 ];
 
+const WEBRTC_MODE_OPTIONS: ReadonlyArray<{ value: WebRtcProxyMode; label: string }> = [
+  { value: "proxy_ip", label: "Proxy IP (Mask local/public IP with proxy exit IP)" },
+  { value: "disable_non_proxied_udp_only", label: "Disable non-proxied UDP only (Better compatibility for slow or blocked sites)" },
+];
+
 function formatFreedBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
@@ -262,6 +272,7 @@ interface SettingsDraftState {
   accessControlPreset: AccessControlPresetSettings;
   simulatedPasteSettings: SimulatedPasteSettings;
   ipChannelSettings: IpChannelSettings;
+  webRtcSettings: WebRtcSettings;
   downloadSettings: DownloadSettings;
   cacheSettings: CacheManagementSettings;
 }
@@ -304,6 +315,15 @@ const THEMES: ReadonlyArray<{
   ink: string;
 }> = [
   { key: "system", label: "System", icon: "laptop", group: "system", bg: "#ecebe7", surface: "#1a1a21", accent: "#3366e6", ink: "#1b1a18" },
+  // Design-token themes (fingerprint-browser-design-tokens.md): Linear Dark is
+  // the recommended default. They sit first so the header popover and the
+  // Settings theme cards offer them before the older palettes; the popover
+  // groups and the Settings grid both render from this list, so no other
+  // markup changes when a theme is added here.
+  { key: "linear-dark", label: "Linear Dark", icon: "moon", group: "dark", bg: "#0a0a0b", surface: "#121214", accent: "#5e6ad2", ink: "#f4f4f5" },
+  { key: "linear-light", label: "Linear Light", icon: "sun", group: "light", bg: "#fafafa", surface: "#ffffff", accent: "#5e6ad2", ink: "#18181b" },
+  { key: "soft-dark", label: "Soft Dark", icon: "moon", group: "dark", bg: "#12141a", surface: "#1c1f28", accent: "#818cf8", ink: "#e5e7eb" },
+  { key: "midnight", label: "Midnight", icon: "moon", group: "dark", bg: "#050507", surface: "#0f0f12", accent: "#7c3aed", ink: "#f8f8f8" },
   { key: "light", label: "Default Stone", icon: "sun", group: "light", bg: "#ecebe7", surface: "#ffffff", accent: "#3366e6", ink: "#1b1a18" },
   { key: "pure-snow", label: "Pure Snow", icon: "sun", group: "light", bg: "#f3f5f8", surface: "#ffffff", accent: "#2563eb", ink: "#0f172a" },
   { key: "nordic-mist", label: "Nordic Mist", icon: "sun", group: "light", bg: "#e7eef5", surface: "#fafcff", accent: "#2b6cb0", ink: "#1a2636" },
@@ -1638,8 +1658,6 @@ function App() {
   // collection has progressed ({completed: total} = file being built).
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   // F2: Batch launch interval dialog & live progress state
-  const [batchLaunchOpen, setBatchLaunchOpen] = useState(false);
-  const [batchLaunchIds, setBatchLaunchIds] = useState<string[]>([]);
   const [batchLaunchInterval, setBatchLaunchInterval] = useState<number>(readLaunchInterval);
   const [batchLaunchProgress, setBatchLaunchProgress] = useState<{ current: number; total: number; phase: "opening" | "waiting"; waitSec?: number } | null>(null);
   const batchLaunchAbort = useRef<AbortController | null>(null);
@@ -1693,10 +1711,6 @@ function App() {
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
   const [newMode, setNewMode] = useState(false);
   const [newGroup, setNewGroup] = useState("");
-  const bulkToolbarRef = useRef<HTMLDivElement>(null);
-  const runScriptBtnRef = useRef<HTMLButtonElement>(null);
-  const trashBtnRef = useRef<HTMLButtonElement>(null);
-  const [trashAlignMargin, setTrashAlignMargin] = useState<number | "auto">(0);
   const [dragging, setDragging] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createErr, setCreateErr] = useState<string | null>(null);
@@ -2542,6 +2556,7 @@ function App() {
       }
       if (prefs.simulatedPasteSettings) setSimulatedPasteSettings(prefs.simulatedPasteSettings);
       if (prefs.ipChannelSettings) setIpChannelSettings(parseIpChannelSettings(prefs.ipChannelSettings));
+      if (prefs.webRtcSettings) setWebRtcSettings(parseWebRtcSettings(prefs.webRtcSettings));
       if (prefs.downloadSettings) setDownloadSettings(parseDownloadSettings(prefs.downloadSettings));
       if (prefs.cacheSettings) setCacheSettings(parseCacheManagementSettings(prefs.cacheSettings));
     }).catch(() => {});
@@ -2829,43 +2844,6 @@ function App() {
   const exportRef = useDismiss<HTMLDivElement>(exportOpen, () => setExportOpen(false));
   const moveMenuRef = useDismiss<HTMLDivElement>(moveMenuOpen, () => setMoveMenuOpen(false));
 
-  useLayoutEffect(() => {
-    if (selected.size === 0) {
-      setTrashAlignMargin(0);
-      return;
-    }
-    const syncTrashAlignment = () => {
-      const toolbar = bulkToolbarRef.current;
-      const runBtn = runScriptBtnRef.current;
-      const trashBtn = trashBtnRef.current;
-      if (!toolbar || !runBtn || !trashBtn) {
-        setTrashAlignMargin(0);
-        return;
-      }
-      const firstRowTop = (toolbar.firstElementChild as HTMLElement | null)?.offsetTop ?? runBtn.offsetTop;
-      if (trashBtn.offsetTop <= firstRowTop + 4) {
-        setTrashAlignMargin((cur) => (cur === "auto" ? cur : "auto"));
-        return;
-      }
-      const row1Rights = Array.from(toolbar.children)
-        .filter((el): el is HTMLElement => el instanceof HTMLElement && el !== trashBtn && !el.classList.contains("vsep"))
-        .filter((el) => el.offsetTop <= firstRowTop + 4)
-        .map((el) => el.offsetLeft + el.offsetWidth);
-      const targetRight = row1Rights.length > 0
-        ? Math.max(...row1Rights)
-        : runBtn.offsetLeft + runBtn.offsetWidth;
-      const prevMargin = parseFloat(trashBtn.style.marginLeft || "0") || 0;
-      const naturalTrashRight = trashBtn.offsetLeft - prevMargin + trashBtn.offsetWidth;
-      const next = Math.max(0, Math.round(targetRight - naturalTrashRight));
-      setTrashAlignMargin((cur) => (cur === next ? cur : next));
-    };
-    syncTrashAlignment();
-    const toolbar = bulkToolbarRef.current;
-    if (!toolbar || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(syncTrashAlignment);
-    ro.observe(toolbar);
-    return () => ro.disconnect();
-  }, [selected.size, newMode, moveTarget, deleting, batchLaunchInterval, extensions.length, profiles.length]);
 
   const columnVisible = (key: ColumnKey) => !hiddenCols.has(key);
   const toggleColumn = (key: ColumnKey) => {
@@ -2920,6 +2898,7 @@ function App() {
   const [accessControlPreset, setAccessControlPreset] = useState<AccessControlPresetSettings>(DEFAULT_ACCESS_CONTROL_PRESET);
   const [simulatedPasteSettings, setSimulatedPasteSettings] = useState<SimulatedPasteSettings>(DEFAULT_SIMULATED_PASTE_SETTINGS);
   const [ipChannelSettings, setIpChannelSettings] = useState<IpChannelSettings>(DEFAULT_IP_CHANNEL_SETTINGS);
+  const [webRtcSettings, setWebRtcSettings] = useState<WebRtcSettings>(DEFAULT_WEBRTC_SETTINGS);
   const [downloadSettings, setDownloadSettings] = useState<DownloadSettings>(DEFAULT_DOWNLOAD_SETTINGS);
   const [cacheSettings, setCacheSettings] = useState<CacheManagementSettings>(DEFAULT_CACHE_MANAGEMENT_SETTINGS);
   const [cacheActionBusy, setCacheActionBusy] = useState<"clean" | "repair" | "pick" | "open" | null>(null);
@@ -2936,10 +2915,11 @@ function App() {
       accessControlPreset,
       simulatedPasteSettings,
       ipChannelSettings,
+      webRtcSettings,
       downloadSettings,
       cacheSettings,
     }),
-    [theme, language, appMode?.servicesHidden, profileLabelMode, startupPreset, translateSettings, accessControlPreset, simulatedPasteSettings, ipChannelSettings, downloadSettings, cacheSettings],
+    [theme, language, appMode?.servicesHidden, profileLabelMode, startupPreset, translateSettings, accessControlPreset, simulatedPasteSettings, ipChannelSettings, webRtcSettings, downloadSettings, cacheSettings],
   );
   const [settingsDraft, setSettingsDraft] = useState<SettingsDraftState>(committedSettings);
   const prevCommittedRef = useRef<SettingsDraftState>(committedSettings);
@@ -2966,6 +2946,9 @@ function App() {
       ipChannelSettings: JSON.stringify(draft.ipChannelSettings) === JSON.stringify(prev.ipChannelSettings)
         ? committedSettings.ipChannelSettings
         : draft.ipChannelSettings,
+      webRtcSettings: JSON.stringify(draft.webRtcSettings) === JSON.stringify(prev.webRtcSettings)
+        ? committedSettings.webRtcSettings
+        : draft.webRtcSettings,
       downloadSettings: JSON.stringify(draft.downloadSettings) === JSON.stringify(prev.downloadSettings)
         ? committedSettings.downloadSettings
         : draft.downloadSettings,
@@ -2990,7 +2973,9 @@ function App() {
       translate: JSON.stringify(settingsDraft.translateSettings) !== JSON.stringify(committedSettings.translateSettings),
       accessControl: JSON.stringify(settingsDraft.accessControlPreset) !== JSON.stringify(committedSettings.accessControlPreset),
       simulatedPaste: JSON.stringify(settingsDraft.simulatedPasteSettings) !== JSON.stringify(committedSettings.simulatedPasteSettings),
-      ipChannel: JSON.stringify(settingsDraft.ipChannelSettings) !== JSON.stringify(committedSettings.ipChannelSettings),
+      ipChannel:
+        JSON.stringify(settingsDraft.ipChannelSettings) !== JSON.stringify(committedSettings.ipChannelSettings) ||
+        JSON.stringify(settingsDraft.webRtcSettings) !== JSON.stringify(committedSettings.webRtcSettings),
       downloadBehavior: JSON.stringify(settingsDraft.downloadSettings) !== JSON.stringify(committedSettings.downloadSettings),
       cacheManagement: JSON.stringify(settingsDraft.cacheSettings) !== JSON.stringify(committedSettings.cacheSettings),
       directBypass: directBypassDirty,
@@ -3044,6 +3029,7 @@ function App() {
         };
         const nextSimulatedPaste = parseSimulatedPasteSettings(settingsDraft.simulatedPasteSettings);
         const nextIpChannel = parseIpChannelSettings(settingsDraft.ipChannelSettings);
+        const nextWebRtc = parseWebRtcSettings(settingsDraft.webRtcSettings);
         const nextDownload = parseDownloadSettings(settingsDraft.downloadSettings);
         const nextCache = parseCacheManagementSettings(settingsDraft.cacheSettings, cacheSettings.cacheDir);
         const savedOk = await saveUiPreferences({
@@ -3052,6 +3038,7 @@ function App() {
           accessControlPreset: nextAccessControl,
           simulatedPasteSettings: nextSimulatedPaste,
           ipChannelSettings: nextIpChannel,
+          webRtcSettings: nextWebRtc,
           downloadSettings: nextDownload,
           cacheSettings: nextCache,
         });
@@ -3061,6 +3048,7 @@ function App() {
         setAccessControlPreset(nextAccessControl);
         setSimulatedPasteSettings(nextSimulatedPaste);
         setIpChannelSettings(nextIpChannel);
+        setWebRtcSettings(nextWebRtc);
         setDownloadSettings(nextDownload);
         setCacheSettings(nextCache);
         setSettingsDraft((draft) => ({
@@ -3070,6 +3058,7 @@ function App() {
           accessControlPreset: nextAccessControl,
           simulatedPasteSettings: nextSimulatedPaste,
           ipChannelSettings: nextIpChannel,
+          webRtcSettings: nextWebRtc,
           downloadSettings: nextDownload,
           cacheSettings: nextCache,
         }));
@@ -3402,11 +3391,6 @@ function App() {
     }
   };
   const allVisibleSelected = visibleProfiles.length > 0 && visibleProfiles.every((p) => selected.has(p.id));
-  const selectedFilteredCount = filtered.filter((p) => selected.has(p.id)).length;
-  const selectedOutsideFilter = selected.size - selectedFilteredCount;
-  const allFilteredSelected = filtered.length > 0 && selectedFilteredCount === filtered.length && selectedOutsideFilter === 0;
-  const selectionScope = `${filtered.length.toLocaleString()} ${q ? t("matching profiles") : t("profiles")}${group === "all" ? "" : ` in “${group}”`}`;
-  const selectAllFiltered = () => setSelected(new Set(filtered.map((p) => p.id)));
   const toggleAll = () =>
     setSelected((s) => {
       const n = new Set(s);
@@ -3886,6 +3870,7 @@ function App() {
           cores: p.cores ?? "",
           fingerprintSeed: p.fingerprintSeed ?? "",
           ipChannel: p.ipChannel ?? "",
+          webRtcMode: p.webRtcMode ?? "",
         });
         setEditInitialProxy({ proxy: p.proxy, proxyType: p.proxyType || "http" });
         setEditInitialFingerprint({
@@ -3992,6 +3977,7 @@ function App() {
         email: editForm.email ?? "", emailPassword: editForm.emailPassword ?? "", twofa: editForm.twofa ?? "",
         tags: editForm.tags ?? "", notes: editForm.notes ?? "", ...fingerprintEdits,
         ipChannel: editForm.ipChannel ?? "",
+        webRtcMode: editForm.webRtcMode ?? "",
         ...(!isCloudMode ? { customNo: editForm.customNo ?? "" } : {}),
         ...(!sameExtensionSelection(editExts, editInitialExts) ? { extensions: editExts } : {}),
       }, isCloudMode && !editLive ? editExpectedVersion ?? undefined : undefined);
@@ -4190,7 +4176,6 @@ function App() {
    * Marks only the actively opening profile busy one at a time, shows live countdown state, and supports abort.
    */
   const executeBatchLaunch = async (ids: string[], intervalSec: number) => {
-    setBatchLaunchOpen(false);
     saveLaunchInterval(intervalSec);
     if (!ids.length) return;
     setActionErr(null);
@@ -4277,8 +4262,9 @@ function App() {
   };
 
   /**
-   * F4A: Sequential top-to-bottom proxy check for all selected profiles (MoreLogin-style).
-   * Checks row 1 -> updates inline Proxy column -> checks row 2 -> ... and persists results.
+   * F4A: 5-worker sliding-window concurrent proxy check for all selected profiles.
+   * Keeps up to 5 checks in flight simultaneously (starting the next immediately as each finishes)
+   * while updating each inline Proxy column and persisting results.
    */
   const batchCheckProxies = async () => {
     if (batchProxyChecking) {
@@ -4296,69 +4282,93 @@ function App() {
     let working = 0;
     let failed = 0;
     let missing = 0;
+    let completed = 0;
+    const markCompleted = () => {
+      completed++;
+      if (!controller.signal.aborted) {
+        setBatchProxyCheckProgress({ current: completed, total: orderedTargets.length });
+      }
+    };
     try {
-      for (let idx = 0; idx < orderedTargets.length; idx++) {
-        if (controller.signal.aborted) break;
-        const target = orderedTargets[idx]!;
-        setBatchProxyCheckProgress({ current: idx + 1, total: orderedTargets.length });
-        if (!target.proxy && !target.proxyError) {
-          missing++;
-          setRowProxyChecks((prev) => {
-            if (!prev[target.id]) return prev;
-            const next = { ...prev };
-            delete next[target.id];
-            return next;
-          });
-          continue;
-        }
-        setRowProxyChecks((prev) => ({ ...prev, [target.id]: { status: "checking" } }));
-        try {
-          const res = await checkProfileProxy(target.id, controller.signal);
-          if (controller.signal.aborted) break;
-          if (res.missing) {
+      await runConcurrencyPool(
+        orderedTargets,
+        BATCH_PROXY_CHECK_CONCURRENCY,
+        async (target) => {
+          if (controller.signal.aborted) return;
+          if (!target.proxy && !target.proxyError) {
             missing++;
-            setRowProxyChecks((prev) => { const n = { ...prev }; delete n[target.id]; return n; });
-            continue;
-          }
-          const check = res.result;
-          if (!check) {
-            failed++;
-            setRowProxyChecks((prev) => ({ ...prev, [target.id]: { status: "failed", detail: res.error || "failed" } }));
-            continue;
-          }
-          if (check.status === "working") {
-            working++;
-          } else {
-            failed++;
-          }
-          setRowProxyChecks((prev) => ({
-            ...prev,
-            [target.id]: {
-              status: check.status,
-              ip: check.ip,
-              country: check.country,
-              region: check.region,
-              city: check.city,
-              detail: check.reason,
-            },
-          }));
-          setProfiles((prev) => prev.map((item) => (item.id === target.id ? { ...item, proxyCheck: check } : item)));
-        } catch (itemErr) {
-          if (controller.signal.aborted || (itemErr instanceof DOMException && itemErr.name === "AbortError")) {
             setRowProxyChecks((prev) => {
+              if (!prev[target.id]) return prev;
               const next = { ...prev };
-              if (next[target.id]?.status === "checking") delete next[target.id];
+              delete next[target.id];
               return next;
             });
-            break;
+            markCompleted();
+            return;
           }
-          failed++;
-          setRowProxyChecks((prev) => ({
-            ...prev,
-            [target.id]: { status: "failed", detail: itemErr instanceof Error ? itemErr.message : String(itemErr) },
-          }));
-        }
-      }
+          setRowProxyChecks((prev) => ({ ...prev, [target.id]: { status: "checking" } }));
+          try {
+            const res = await checkProfileProxy(target.id, controller.signal);
+            if (controller.signal.aborted) {
+              setRowProxyChecks((prev) => {
+                if (prev[target.id]?.status !== "checking") return prev;
+                const next = { ...prev };
+                delete next[target.id];
+                return next;
+              });
+              return;
+            }
+            if (res.missing) {
+              missing++;
+              setRowProxyChecks((prev) => { const n = { ...prev }; delete n[target.id]; return n; });
+              markCompleted();
+              return;
+            }
+            const check = res.result;
+            if (!check) {
+              failed++;
+              setRowProxyChecks((prev) => ({ ...prev, [target.id]: { status: "failed", detail: res.error || "failed" } }));
+              markCompleted();
+              return;
+            }
+            if (check.status === "working") {
+              working++;
+            } else {
+              failed++;
+            }
+            setRowProxyChecks((prev) => ({
+              ...prev,
+              [target.id]: {
+                status: check.status,
+                ip: check.ip,
+                country: check.country,
+                region: check.region,
+                city: check.city,
+                detail: check.reason,
+              },
+            }));
+            setProfiles((prev) => prev.map((item) => (item.id === target.id ? { ...item, proxyCheck: check } : item)));
+            markCompleted();
+          } catch (itemErr) {
+            if (controller.signal.aborted || (itemErr instanceof DOMException && itemErr.name === "AbortError")) {
+              setRowProxyChecks((prev) => {
+                if (prev[target.id]?.status !== "checking") return prev;
+                const next = { ...prev };
+                delete next[target.id];
+                return next;
+              });
+              return;
+            }
+            failed++;
+            setRowProxyChecks((prev) => ({
+              ...prev,
+              [target.id]: { status: "failed", detail: itemErr instanceof Error ? itemErr.message : String(itemErr) },
+            }));
+            markCompleted();
+          }
+        },
+        controller.signal,
+      );
       if (!controller.signal.aborted) {
         flash(t("Proxy check complete: {working} alive, {failed} dead, {missing} without proxy", { working, failed, missing }));
       }
@@ -5411,25 +5421,14 @@ function App() {
           </div>
         )}
 
-        {filtered.length > 0 && (
-          <div className="toolbar" role="status">
-            <button type="button" className="btn" disabled={deleting || allFilteredSelected} onClick={selectAllFiltered}>
-              {allFilteredSelected ? t("All {scope} selected", { scope: selectionScope }) : t("Select all {scope}", { scope: selectionScope })}
-            </button>
-            <span className="muted">{deleting ? t("Moving selected profiles…") : t("Across all pages")}</span>
-            {!allFilteredSelected && selectedOutsideFilter > 0 && <span className="muted">{t("This replaces your selection, excluding {count} outside this view.", { count: selectedOutsideFilter })}</span>}
-          </div>
-        )}
-
         {/* Bulk actions only exist once there is a selection to act on — an
             always-present strip of disabled buttons read as clutter. */}
         {selected.size > 0 && (
-        <div className="toolbar active" ref={bulkToolbarRef}>
+        <div className="toolbar active">
           <span className="selcount">
             <Icon name="check" className="sm" />
             {t("{count} selected", { count: selected.size })}
           </span>
-          <button type="button" className="btn ghost" aria-label={t("Clear selection")} onClick={() => setSelected(new Set())}>{t("Clear selection")}</button>
           <button
             className={`btn ${batchLaunchProgress ? "warn" : "primary"} tip`}
             data-tip={t("Open selected browsers")}
@@ -5461,23 +5460,12 @@ function App() {
                 }}
               />
               <span className="launch-interval-unit">{t("s / profile")}</span>
-              <button
-                type="button"
-                className="btn xs ghost launch-interval-gear"
-                onClick={() => {
-                  const ids = selectedProfilesInOrder.filter((p) => !p.running && !p.mobilePersona).map((p) => p.id);
-                  setBatchLaunchIds(ids);
-                  setBatchLaunchOpen(true);
-                }}
-              >
-                {t("Quick presets")}
-              </button>
             </div>
           )}
           <button className="btn solid-danger tip" data-tip={t("Close selected browsers")} disabled={!selected.size} onClick={closeSelected}>
             <Icon name="power" className="sm" />{t("Close")}
           </button>
-          {/* F4: Batch proxy check button (checks sequentially top-to-bottom; click again to stop) */}
+          {/* F4: Batch proxy check button (checks up to 5 concurrently with sliding window; click again to stop) */}
           <button
             className={`btn tip${batchProxyChecking ? " warn" : ""}`}
             type="button"
@@ -5528,6 +5516,9 @@ function App() {
                   <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("os"); }}>
                     {t("Operating system")}
                   </button>
+                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("window_appearance"); }}>
+                    {t("Window appearance")}
+                  </button>
                 </div>
               )}
             </div>
@@ -5554,7 +5545,6 @@ function App() {
           </button>
           {(!isCloudMode || selectedEditable) && <>
           <button
-            ref={runScriptBtnRef}
             className="btn"
             type="button"
             onClick={() => {
@@ -5562,6 +5552,10 @@ function App() {
               setScriptRunOpen(true);
             }}
           ><Icon name="play" className="sm" />{t("Run script")}</button>
+          {/* Tail group: Cookie / Export / Edit / Move / Trash stay on one row
+              together, so the Trash button never wraps below them when the
+              selection grows. */}
+          <div className="toolbar-tail">
           <button
             className="btn tip"
             type="button"
@@ -5668,10 +5662,8 @@ function App() {
           )}
           {(!isCloudMode || selectedEditable) && (
             <>
-              {(trashAlignMargin === 0) && <span className="vsep" />}
+              <span className="vsep" />
               <button
-                ref={trashBtnRef}
-                style={trashAlignMargin === "auto" ? { marginLeft: "auto" } : trashAlignMargin > 0 ? { marginLeft: trashAlignMargin } : undefined}
                 className="btn danger tip"
                 data-tip={appMode?.legacyRemote ? t("Delete selected profiles") : t("Move selected profiles to Trash")}
                 disabled={!selected.size || deleting}
@@ -5681,6 +5673,7 @@ function App() {
               </button>
             </>
           )}
+          </div>
           </>}
         </div>
         )}
@@ -6875,6 +6868,27 @@ function App() {
                       ))}
                     </div>
                   </div>
+                  <div className="settings-group-block">
+                    <div className="settings-group-title">{t("Default WebRTC policy (Proxied profiles)")}</div>
+                    <div className="settings-hint">
+                      {t("Applies when a profile uses a proxy and does not override WebRTC individually. QUIC/UDP bypass is disabled for proxied profiles.")}
+                    </div>
+                    <div className="be-radio-stack settings-ip-radio-stack" role="radiogroup" aria-label={t("Default WebRTC policy (Proxied profiles)")}>
+                      {WEBRTC_MODE_OPTIONS.map((opt) => (
+                        <label className="be-radio-row" key={opt.value}>
+                          <input
+                            type="radio"
+                            name="settings-webrtc-mode"
+                            checked={settingsDraft.webRtcSettings.mode === opt.value}
+                            onChange={() => updateSettingsDraft({
+                              webRtcSettings: { mode: opt.value },
+                            })}
+                          />
+                          <span>{t(opt.label)}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               </section>
 
@@ -7793,6 +7807,19 @@ function App() {
                         ))}
                       </select>
                     </label>
+                    <label className="fld grow">
+                      <span>{t("WebRTC policy override")}</span>
+                      <select value={editForm.webRtcMode ?? ""} onChange={(e) => setEF("webRtcMode", e.target.value)}>
+                        <option value="">
+                          {t("Follow global setting ({mode})", {
+                            mode: t(WEBRTC_MODE_OPTIONS.find((opt) => opt.value === webRtcSettings.mode)?.label ?? WEBRTC_MODE_OPTIONS[0]!.label),
+                          })}
+                        </option>
+                        {WEBRTC_MODE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{t(opt.label)}</option>
+                        ))}
+                      </select>
+                    </label>
                   </div>
                   <div className="proxy-check-actions">
                     <button
@@ -8084,70 +8111,6 @@ function App() {
         selectedProfiles={scriptRunProfiles}
         onClose={() => setScriptRunOpen(false)}
       />
-
-      {/* F2: Batch launch interval dialog */}
-      {batchLaunchOpen && (
-        <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <Icon name="play" />{t("Batch launch settings")}
-              <span className="mono muted">{batchLaunchIds.length} {t("profiles")}</span>
-              <button type="button" className="modal-close" aria-label={t("Close")} onClick={() => setBatchLaunchOpen(false)}><Icon name="close" className="sm" /></button>
-            </div>
-            <div className="modal-body">
-              <p className="hint">{t("Set the delay after each profile opens before launching the next one. 0 launches concurrently.")}</p>
-              <label className="fld">
-                <span>{t("Launch interval (seconds)")}</span>
-                <input
-                  className="input"
-                  type="number"
-                  min={0}
-                  max={600}
-                  step={0.5}
-                  value={batchLaunchInterval}
-                  onChange={(e) => {
-                    const next = Math.min(600, Math.max(0, Number(e.target.value) || 0));
-                    setBatchLaunchInterval(next);
-                    saveLaunchInterval(next);
-                  }}
-                />
-              </label>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {[0, 1, 2, 3, 5, 10].map((sec) => (
-                  <button
-                    key={sec}
-                    type="button"
-                    className={`btn xs${batchLaunchInterval === sec ? " accent" : ""}`}
-                    onClick={() => {
-                      setBatchLaunchInterval(sec);
-                      saveLaunchInterval(sec);
-                    }}
-                  >
-                    {sec === 0 ? t("0s (simultaneous)") : `${sec}s`}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="modal-foot">
-              <button className="btn ghost" type="button" onClick={() => setBatchLaunchOpen(false)}>{t("Cancel")}</button>
-              <button className="btn primary" type="button" onClick={() => {
-                saveLaunchInterval(batchLaunchInterval);
-                const targetIds = batchLaunchIds.length > 0
-                  ? batchLaunchIds
-                  : selectedProfilesInOrder.filter((p) => !p.running && !p.mobilePersona).map((p) => p.id);
-                if (batchLaunchInterval <= 0) {
-                  setBatchLaunchOpen(false);
-                  bulkRun(openCountedProfile, (p) => !p.running && !p.mobilePersona);
-                } else {
-                  void executeBatchLaunch(targetIds, batchLaunchInterval);
-                }
-              }}>
-                <Icon name="play" className="sm" />{t("Start launch")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* F2: Batch launch progress indicator */}
       {batchLaunchProgress && (

@@ -12,6 +12,7 @@ import { autofillExtensionDir } from "./autofill-extension.ts";
 import {
   BrowserLaunchError,
   Launcher as ProductionLauncher,
+  buildProxyHostResolverRules,
   buildToolbarNoSwitches,
   buildWindowLabel,
   profileDisplayNo,
@@ -4866,21 +4867,27 @@ test("windowWidthScale / windowHeightScale control the launched window size", as
   store.close();
 });
 
-test("buildArgs keeps a minimized window's renderer priority but Chrome's page timers and visibility", () => {
+test("buildArgs omits --disable-renderer-backgrounding on manual launches and --max-old-space-size everywhere", () => {
   const store = seeded();
   const f = fleet();
   const profile = store.getProfile("k1d0cd11")!;
   const launcher = new Launcher({ store, binaryPath: "/fake", spawn: f.spawn, fetch: f.fetchFn, ensureCookies: async () => ({ injected: true }) });
   const args = launcher.buildArgs(profile, 9333, "/data", []);
-  // The session launcher opens the window MINIMIZED (/MIN) so it doesn't steal focus.
-  // Process priority is invisible to pages, and Chromium still exits when the user
-  // closes the final visible window instead of retaining a background process.
+  // Normal manual multi-profile windows let Chromium reclaim memory and throttle occluded renderers.
   expect(args).toContain("--disable-background-mode");
-  expect(args).toContain("--disable-renderer-backgrounding");
+  expect(args).not.toContain("--disable-renderer-backgrounding");
+  expect(args.some((arg) => arg.startsWith("--max-old-space-size"))).toBe(false);
+  expect(args.some((arg) => arg.startsWith("--js-flags="))).toBe(false);
   // Pages can measure these: hidden-tab timer rate and a covered window's visibility.
   expect(args).not.toContain("--disable-background-timer-throttling");
   expect(args).not.toContain("--disable-backgrounding-occluded-windows");
   expect(args).toContain("--disk-cache-size=20971520");
+
+  // Automated / headless / keep-alive / forwarded automation launches retain renderer priority.
+  expect(launcher.buildArgs(profile, 9333, "/data", [], undefined, true)).toContain("--disable-renderer-backgrounding");
+  expect(launcher.buildArgs(profile, 9333, "/data", [], undefined, false, false, undefined, true)).toContain("--disable-renderer-backgrounding");
+  expect(launcher.buildArgs(profile, 9333, "/data", [], undefined, false, false, undefined, false, true)).toContain("--disable-renderer-backgrounding");
+  expect(launcher.buildArgs(profile, 9333, "/data", ["--disable-webauthn"])).toContain("--disable-renderer-backgrounding");
   store.close();
 });
 
@@ -6257,6 +6264,67 @@ test("concurrent multi-profile launches pass isolated toolbar numbers and skip h
   await launcher.start(pZero.id, undefined, { headless: true });
   expect(spawnedArgs[2]?.some((a) => a.startsWith("--mlionix-toolbar-no="))).toBe(false);
   await launcher.stop(pZero.id);
+  store.close();
+});
+
+test("buildProxyHostResolverRules prevents direct DNS leaks and skips conservative CIDR exclusions", () => {
+  expect(buildProxyHostResolverRules(false, [])).toBe("MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost");
+  expect(buildProxyHostResolverRules(true, ["intranet.local", "*.internal.corp", "127.0.0.1"]))
+    .toBe("MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE intranet.local , EXCLUDE *.internal.corp");
+  expect(buildProxyHostResolverRules(true, ["192.168.0.0/16", "intranet.local"])).toBeNull();
+});
+
+test("proxied Chromium applies --disable-quic, --host-resolver-rules, and two-layer WebRTC inheritance", async () => {
+  const proxy = { type: "http" as const, host: "proxy.example", port: "8080", user: "", pass: "" };
+  const store = new ProfileStore(":memory:");
+  const pDirect = { ...buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false), proxy: null };
+  const pInherit = { ...buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false), proxy };
+  const pOverride = {
+    ...buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false),
+    proxy,
+    webRtcMode: "proxy_ip" as const,
+  };
+  store.upsertProfile(pDirect);
+  store.upsertProfile(pInherit);
+  store.upsertProfile(pOverride);
+
+  const f = fleet();
+  const spawnedArgs: string[][] = [];
+  const launcher = newLauncher(store, f, spawnedArgs, undefined, undefined, {
+    hostPlatform: "win32",
+    hostArch: "x64",
+    chromiumRuntimeRoot: "/fake/runtimes",
+    ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+    chromiumSandboxBlocked: () => false,
+    captureFingerprint: async () => null,
+    lookupExitLocation: async () => ({ timezone: pInherit.timezone, ip: "203.0.113.7" }),
+  });
+
+  await launcher.start(pDirect.id);
+  expect(spawnedArgs[0]).not.toContain("--disable-quic");
+  expect(spawnedArgs[0]?.some((a) => a.startsWith("--host-resolver-rules="))).toBe(false);
+  await launcher.stop(pDirect.id);
+
+  // Global default: proxy_ip
+  await launcher.start(pInherit.id);
+  expect(spawnedArgs[1]).toContain("--disable-quic");
+  expect(spawnedArgs[1]).toContain("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost");
+  expect(spawnedArgs[1]).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+  expect(spawnedArgs[1]).toContain("--fingerprint-webrtc-ip=203.0.113.7");
+  await launcher.stop(pInherit.id);
+
+  // Switch global policy to disable_non_proxied_udp_only: inherited profile drops spoofed IP, override keeps it.
+  store.setUiPreference("webRtcSettings", JSON.stringify({ mode: "disable_non_proxied_udp_only" }));
+  await launcher.start(pInherit.id);
+  expect(spawnedArgs[2]).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+  expect(spawnedArgs[2]?.some((a) => a.startsWith("--fingerprint-webrtc-ip="))).toBe(false);
+  await launcher.stop(pInherit.id);
+
+  await launcher.start(pOverride.id);
+  expect(spawnedArgs[3]).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+  expect(spawnedArgs[3]).toContain("--fingerprint-webrtc-ip=203.0.113.7");
+  await launcher.stop(pOverride.id);
+
   store.close();
 });
 

@@ -8,7 +8,8 @@ export type BatchEditModalKind =
   | "fingerprint"
   | "custom_name"
   | "access_control"
-  | "os";
+  | "os"
+  | "window_appearance";
 
 interface BatchEditModalsProps {
   kind: BatchEditModalKind;
@@ -109,6 +110,9 @@ export function BatchEditModals({
   // 6. 操作系统
   const [targetOs, setTargetOs] = useState<"windows" | "macos" | "linux">("windows");
 
+  // 7. 窗口外观
+  const [windowAppearance, setWindowAppearance] = useState<"system" | "light" | "dark">("system");
+
   const namePreview = useMemo(() => {
     const startNum = Number.isInteger(Number(nameStart)) ? Number(nameStart) : 1;
     if (nameMode === "fixed") {
@@ -195,6 +199,9 @@ export function BatchEditModals({
         blockImagesOverKb: kb,
       };
       successText = "已批量修改访问控制，重启对应环境后生效";
+    } else if (kind === "window_appearance") {
+      action = { kind: "window_appearance", windowAppearance };
+      successText = "已批量修改窗口外观，重启对应环境后生效";
     } else {
       action = { kind: "os", platformOs: targetOs };
       successText = "已批量修改操作系统指纹，重启对应环境后生效";
@@ -223,6 +230,7 @@ export function BatchEditModals({
     custom_name: "修改自定义名称",
     access_control: "修改访问控制",
     os: "修改操作系统",
+    window_appearance: "修改窗口外观",
   };
 
   const labelForLang = (code: string) =>
@@ -697,6 +705,43 @@ export function BatchEditModals({
                   </svg>
                   <span>Linux</span>
                 </button>
+              </div>
+            </>
+          )}
+
+          {/* ==================== 7. 修改窗口外观 ==================== */}
+          {kind === "window_appearance" && (
+            <>
+              <div className="be-selected-line">
+                已选环境：<span className="be-count">{selectedIds.length}</span>
+              </div>
+              <div className="be-warn-banner">
+                <span>⚠</span>
+                <span>窗口外观将在下次启动环境后生效；仅 Chromium 内核环境生效，Firefox 环境不受影响。</span>
+              </div>
+              <div className="be-field-label">窗口外观</div>
+              <div className="be-radio-cards">
+                <label className={`be-radio-card${windowAppearance === "system" ? " active" : ""}`}>
+                  <input type="radio" name="be-window-appearance" checked={windowAppearance === "system"} onChange={() => setWindowAppearance("system")} />
+                  <div>
+                    <div className="be-card-title">跟随系统</div>
+                    <div className="be-card-sub">跟随 Windows 系统的深色 / 浅色设置</div>
+                  </div>
+                </label>
+                <label className={`be-radio-card${windowAppearance === "light" ? " active" : ""}`}>
+                  <input type="radio" name="be-window-appearance" checked={windowAppearance === "light"} onChange={() => setWindowAppearance("light")} />
+                  <div>
+                    <div className="be-card-title">浅色</div>
+                    <div className="be-card-sub">浏览器窗口始终使用浅色外观</div>
+                  </div>
+                </label>
+                <label className={`be-radio-card${windowAppearance === "dark" ? " active" : ""}`}>
+                  <input type="radio" name="be-window-appearance" checked={windowAppearance === "dark"} onChange={() => setWindowAppearance("dark")} />
+                  <div>
+                    <div className="be-card-title">深色</div>
+                    <div className="be-card-sub">浏览器窗口始终使用深色外观</div>
+                  </div>
+                </label>
               </div>
             </>
           )}

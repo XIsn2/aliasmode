@@ -80,6 +80,68 @@ enum ChildStatus {
     Exited(Option<i32>),
 }
 
+#[cfg(windows)]
+struct SidecarJob(isize);
+
+#[cfg(windows)]
+impl Drop for SidecarJob {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(
+                windows::Win32::Foundation::HANDLE(self.0 as *mut std::ffi::c_void),
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct SidecarJob;
+
+#[cfg(windows)]
+fn attach_sidecar_job(pid: u32) -> Option<SidecarJob> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    };
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+
+    unsafe {
+        let job = CreateJobObjectW(None, None).ok()?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        if SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+        .is_err()
+        {
+            let _ = CloseHandle(job);
+            return None;
+        }
+        let Ok(proc_handle) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid) else {
+            let _ = CloseHandle(job);
+            return None;
+        };
+        let assigned = AssignProcessToJobObject(job, proc_handle).is_ok();
+        let _ = CloseHandle(proc_handle);
+        if !assigned {
+            let _ = CloseHandle(job);
+            return None;
+        }
+        Some(SidecarJob(job.0 as isize))
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_sidecar_job(_pid: u32) -> Option<SidecarJob> {
+    None
+}
+
 struct SidecarInner {
     child: Mutex<Option<CommandChild>>,
     pid: u32,
@@ -87,6 +149,7 @@ struct SidecarInner {
     status: watch::Sender<ChildStatus>,
     shutting_down: Arc<AtomicBool>,
     cleanup_confirmed: Arc<AtomicBool>,
+    _job: Option<SidecarJob>,
 }
 
 #[derive(Clone)]
@@ -428,6 +491,7 @@ pub async fn launch_and_verify(
 
     let (mut events, child) = command.spawn().map_err(|error| error.to_string())?;
     let pid = child.pid();
+    let sidecar_job = attach_sidecar_job(pid);
     let ready = match timeout(STARTUP_TIMEOUT, async {
         loop {
             match events.recv().await {
@@ -484,6 +548,7 @@ pub async fn launch_and_verify(
         status: status.clone(),
         shutting_down: shutting_down.clone(),
         cleanup_confirmed: cleanup_confirmed.clone(),
+        _job: sidecar_job,
     }));
     let app = app.clone();
     let expected_nonce = nonce.to_owned();
@@ -687,5 +752,31 @@ mod tests {
             ]
             .map(OsString::from),
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_sidecar_job_object_configures_kill_and_breakaway() {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+        };
+
+        unsafe {
+            let job = CreateJobObjectW(None, None).expect("CreateJobObjectW succeeds");
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+            let res = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            let _ = CloseHandle(job);
+            assert!(res.is_ok());
+        }
     }
 }

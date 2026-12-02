@@ -60,8 +60,10 @@ import {
   parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
+  parseWebRtcSettings,
   type SimulatedPasteSettings,
   type StartupPresetSettings,
+  type WebRtcProxyMode,
 } from "./settings-presets.ts";
 import type { SearchProviderBootstrapOptions, SearchProviderSetupResult } from "./search-provider.ts";
 import { assertSafeProfileId } from "./profile-id.ts";
@@ -120,6 +122,30 @@ import {
 /** Proxied profiles keep WebRTC on the proxy; direct ones stay on the default route (a system VPN). */
 function webRtcPolicy(profile: Profile): string {
   return profile.proxy ? "disable_non_proxied_udp" : "default_public_interface_only";
+}
+
+/**
+ * Prevent local OS DNS leaks by failing non-excluded Chromium host resolution locally
+ * (the upstream HTTP/SOCKS proxy resolves domains remotely). Always excludes loopback and
+ * any safely representable hosts from Local Access bypass rules.
+ */
+export function buildProxyHostResolverRules(localAccessEnabled: boolean, localAccessUrls: readonly string[]): string | null {
+  const excludes = new Set<string>(["127.0.0.1", "localhost"]);
+  if (localAccessEnabled && localAccessUrls.length > 0) {
+    for (const raw of localAccessUrls) {
+      let host = raw.trim().toLowerCase();
+      if (!host) continue;
+      if (host.includes("/") || host.includes(",")) return null;
+      const portIdx = host.lastIndexOf(":");
+      if (portIdx > 0 && !host.includes("]") && /^\d+$/.test(host.slice(portIdx + 1))) {
+        host = host.slice(0, portIdx);
+      }
+      host = host.replace(/^\[|\]$/g, "").trim();
+      if (!host || !/^[a-z0-9.*_:-]+$/.test(host)) return null;
+      excludes.add(host);
+    }
+  }
+  return ["MAP * ~NOTFOUND", ...[...excludes].map((h) => `EXCLUDE ${h}`)].join(" , ");
 }
 
 function needsProxyRelay(profile: Profile): boolean {
@@ -1560,6 +1586,7 @@ export class Launcher {
     restoreLastSession = false,
     webRtcIp?: string,
     keepAlive = false,
+    preserveBackgroundPriority = false,
   ): string[] {
     const { chromeArgs } = splitLaunchUrls(launchArgs);
     const forwardedArgs = validateForwardedLaunchArgs(chromeArgs);
@@ -1594,13 +1621,17 @@ export class Launcher {
       // CDP commands, network loads and the fingerprint probe do not wait on page timers.
       // --disable-background-mode lets Chromium exit when its last window closes.
       `--disable-background-mode`,
-      `--disable-renderer-backgrounding`,
       // Cap the per-profile HTTP disk cache. Chromium otherwise sizes it from free disk,
       // and across thousands of Cloud profiles that reached 166 GB on one operator's
       // machine. Cookies/site data are separate stores; this only trims asset caching.
       `--disk-cache-size=${20 * 1024 * 1024}`,
       ...deriveFingerprintFlags(screen),
     ];
+    // Preserve renderer priority only when backgrounding would stall unattended automation,
+    // headless sessions, keep-alive windows, or minimized auto-login session launches.
+    if (headless || keepAlive || preserveBackgroundPriority || forwardedArgs.length > 0) {
+      args.push("--disable-renderer-backgrounding");
+    }
     // Chromium builds with different signatures share one "Chromium Safe Storage" Keychain item,
     // and macOS stops the second build with a password prompt. The runtimes that the app
     // downloads on macOS keep their cookie key out of the Keychain instead.
@@ -1664,10 +1695,13 @@ export class Launcher {
       if (proxy) args.push(proxy);
     }
     if (profile.proxy) {
+      args.push("--disable-quic");
       const accessPreset = this.resolveAccessControlPreset();
       if (accessPreset.localAccessEnabled && accessPreset.localAccessUrls.length > 0) {
         args.push(`--proxy-bypass-list=${accessPreset.localAccessUrls.join(";")}`);
       }
+      const resolverRules = buildProxyHostResolverRules(accessPreset.localAccessEnabled, accessPreset.localAccessUrls);
+      if (resolverRules) args.push(`--host-resolver-rules=${resolverRules}`);
     }
     // Load any assigned (unpacked) extensions. Resolve ids → install dirs and
     // skip any that are not installed on this device. --disable-extensions-except
@@ -1773,11 +1807,19 @@ export class Launcher {
     return { ...profile, screenWidth: Math.round(profile.screenWidth / scale), screenHeight: Math.round(profile.screenHeight / scale) };
   }
 
+  resolveEffectiveWebRtcMode(profile: Profile): WebRtcProxyMode {
+    return profile.webRtcMode ?? parseWebRtcSettings(this.store.getUiPreference("webRtcSettings")).mode;
+  }
+
   /**
-   * AliasMode's own Chromium 155 builds show --fingerprint-webrtc-ip behind the HTTP proxy they always get.
+   * AliasMode's own Chromium 155 builds show --fingerprint-webrtc-ip behind the HTTP proxy they always get,
+   * unless dynamic-proxy mode disables launch-time IP pinning.
    */
   private chromiumWebRtcIp(profile: Profile): boolean {
-    return !!profile.proxy && !!profile.chromiumRuntime && ALIASMODE_CHROMIUM_WEBRTC_IP;
+    return !!profile.proxy &&
+      !!profile.chromiumRuntime &&
+      ALIASMODE_CHROMIUM_WEBRTC_IP &&
+      this.resolveEffectiveWebRtcMode(profile) !== "disable_non_proxied_udp_only";
   }
 
   /** AliasMode's own Chromium 155 builds take the window label as a launch switch instead of a page script. */
@@ -2364,12 +2406,16 @@ export class Launcher {
     const hasStartupPref = this.store.getUiPreference("startupPreset") !== null || profile.startupMode !== undefined;
     const hasTranslatePref = this.store.getUiPreference("translateSettings") !== null;
     const hasDownloadPref = this.store.getUiPreference("downloadSettings") !== null;
-    if (profile.proxy || hasStartupPref || hasTranslatePref || hasDownloadPref) {
+    // Firefox returns via startFreshFirefox above, so this point is Chromium-only.
+    const windowAppearancePref = profile.windowAppearance;
+    const hasAppearancePref = windowAppearancePref !== undefined;
+    if (profile.proxy || hasStartupPref || hasTranslatePref || hasDownloadPref || hasAppearancePref) {
       await this.persistLaunchPreferences(profileId, {
         webRtcProxy: !!profile.proxy,
         ...(hasStartupPref ? { startupMode: effectiveStartupMode, startupUrls: configuredStartupUrls } : {}),
         ...(hasTranslatePref ? { translateEnabled: this.resolveTranslateSettings().googleTranslatePrompt } : {}),
         ...(hasDownloadPref ? { downloadPromptForDownload: parseDownloadSettings(this.store.getUiPreference("downloadSettings")).askBeforeDownload } : {}),
+        ...(hasAppearancePref ? { windowAppearance: windowAppearancePref } : {}),
       });
     }
 
@@ -2424,6 +2470,7 @@ export class Launcher {
       }
       const args = this.buildArgs(
         profile, port, userDataDir, chromeArgs, relayPort, headless, restoreLastSession, webRtcIp, opts.keepAliveWithoutWindows,
+        SESSION_LAUNCH || !!pendingSession,
       );
       this.log(`launching ${profileId} on port ${port} (seed ${profile.fingerprintSeed})`);
       launchStartedAt = Date.now();
@@ -4843,6 +4890,7 @@ export class Launcher {
       startupUrls?: string[];
       translateEnabled?: boolean;
       downloadPromptForDownload?: boolean;
+      windowAppearance?: "system" | "light" | "dark";
     },
   ): Promise<void> {
     const base = this.containedUserDataDir(profileId, "persistLaunchPreferences");
@@ -4902,6 +4950,29 @@ export class Launcher {
       prefs.download = {
         ...priorDownload,
         prompt_for_download: opts.downloadPromptForDownload,
+      };
+    }
+    if (opts.windowAppearance !== undefined) {
+      // Chromium ThemeService: 0 = follow system, 1 = light, 2 = dark.
+      // Chromium 134+/155 migrates syncing theme prefs once and sets
+      // syncing_theme_prefs_migrated_to_non_syncing=true, after which it reads
+      // browser.theme.color_scheme2 and ignores legacy browser.theme.color_scheme.
+      // Write both so unmigrated fresh profiles and migrated existing profiles
+      // both apply the chosen appearance to browser UI and prefers-color-scheme.
+      const colorScheme = opts.windowAppearance === "dark" ? 2 : opts.windowAppearance === "light" ? 1 : 0;
+      const priorBrowser = prefs.browser && typeof prefs.browser === "object" && !Array.isArray(prefs.browser)
+        ? prefs.browser
+        : {};
+      const priorTheme = priorBrowser.theme && typeof priorBrowser.theme === "object" && !Array.isArray(priorBrowser.theme)
+        ? priorBrowser.theme
+        : {};
+      prefs.browser = {
+        ...priorBrowser,
+        theme: {
+          ...priorTheme,
+          color_scheme: colorScheme,
+          color_scheme2: colorScheme,
+        },
       };
     }
     try {

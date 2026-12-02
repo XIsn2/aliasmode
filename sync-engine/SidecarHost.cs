@@ -1203,6 +1203,8 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
             {
                 var synced = GetOrderedSyncedProfiles();
                 _cdp.PruneClosedPorts(synced.Select(p => p.DebugPort).Where(port => port > 0));
+                _syncService.PruneSlaveChannels(synced.Select(p => p.ProfileId));
+                OmniboxAutomationHelper.PruneDeadWindows(synced.Select(p => p.Hwnd).Where(h => h != IntPtr.Zero));
                 _floatingBar?.RefreshStatus(synced.Count, _syncService.IsPaused);
                 _batchInputDialog?.ReloadTargetRows();
                 WriteEvent("stateChanged", "slaveWindowClosed");
@@ -1295,6 +1297,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
         _windowMonitorTimer.Stop();
         _syncService.StopSync();
         _cdp.CloseAllPools();
+        OmniboxAutomationHelper.PruneDeadWindows(Array.Empty<IntPtr>());
         _master = null;
         _slaves.Clear();
         _batchInputDialog?.Hide();

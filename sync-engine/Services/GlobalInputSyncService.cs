@@ -298,9 +298,20 @@ public class GlobalInputSyncService : IDisposable
         _leftButtonDownInMaster = false;
         _draggedDuringLeftDown = false;
         ResetTransientSurfaceStates();
+        PruneSlaveChannels(Array.Empty<string>());
         _isSyncing = false;
         _isPaused = false;
         StateChanged?.Invoke();
+    }
+
+    public void PruneSlaveChannels(IEnumerable<string> activeProfileIds)
+    {
+        var live = new HashSet<string>(activeProfileIds, StringComparer.Ordinal);
+        foreach (var key in _parallelSlaveChannels.Keys.ToList())
+        {
+            if (!live.Contains(key) && _parallelSlaveChannels.TryRemove(key, out var ch))
+                ch.Writer.TryComplete();
+        }
     }
 
     public void AttachMasterImeIfPossible()
@@ -2238,10 +2249,34 @@ public class GlobalInputSyncService : IDisposable
     // midnight because it is computed per batch. A failed append (locked file,
     // full disk) drops that batch rather than taking down the sync service.
     private static readonly ConcurrentQueue<string> _diagFileQueue = new();
+    private static readonly bool _diagFileEnabled =
+        string.Equals(Environment.GetEnvironmentVariable("MLIONIX_SYNC_DIAG"), "1", StringComparison.Ordinal);
+    private const int MaxDiagQueueLines = 2000;
+    private const long MaxDiagFileBytesPerDay = 20L * 1024 * 1024;
     private static int _diagFileWriterStarted;
+
+    private static void CleanupOldDiagLogs()
+    {
+        try
+        {
+            var cutoff = DateTime.UtcNow.AddDays(-3);
+            foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory, "sync-diag-*.log"))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < cutoff)
+                        File.Delete(file);
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
 
     private static void EnqueueDiagFileLine(string line)
     {
+        if (!_diagFileEnabled) return;
+        if (_diagFileQueue.Count >= MaxDiagQueueLines) return;
         try
         {
             _diagFileQueue.Enqueue(line);
@@ -2253,6 +2288,7 @@ public class GlobalInputSyncService : IDisposable
 
     private static async Task DiagFileWriterLoopAsync()
     {
+        CleanupOldDiagLogs();
         var batch = new List<string>(200);
         while (true)
         {
@@ -2264,7 +2300,9 @@ public class GlobalInputSyncService : IDisposable
                 if (batch.Count > 0)
                 {
                     string path = Path.Combine(AppContext.BaseDirectory, "sync-diag-" + DateTime.Now.ToString("yyyyMMdd") + ".log");
-                    File.AppendAllLines(path, batch);
+                    var info = new FileInfo(path);
+                    if (!info.Exists || info.Length < MaxDiagFileBytesPerDay)
+                        File.AppendAllLines(path, batch);
                 }
                 await Task.Delay(batch.Count > 0 ? 50 : 200).ConfigureAwait(false);
             }
@@ -2412,7 +2450,7 @@ public class GlobalInputSyncService : IDisposable
         {
             // A stray key landed while focusing (this is how ";=" appeared): restore the exact text once.
             DiagLog(tag, "ensure-text-restore", $"ctx={context} restoring expected text; before-restore={QuoteOmni(afterText)}");
-            OmniboxAutomationHelper.TrySetOmniboxText(slaveHwnd, expectedText);
+            TrySetSlaveOmniboxTextSafe(slaveHwnd, expectedText);
             SendOmniboxKey(slaveHwnd, 0x23); // VK_END: collapse selection after restore SetValue
             await Task.Delay(30);
             OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string restored);
@@ -2433,7 +2471,7 @@ public class GlobalInputSyncService : IDisposable
         OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string cur);
         if (string.Equals(cur, expectedText, StringComparison.Ordinal)) return true;
         DiagLog(tag, "text-mismatch", $"ctx={context} expected={QuoteOmni(expectedText)} actual={QuoteOmni(cur)}; restoring");
-        if (!OmniboxAutomationHelper.TrySetOmniboxText(slaveHwnd, expectedText))
+        if (!TrySetSlaveOmniboxTextSafe(slaveHwnd, expectedText))
         {
             DiagLog(tag, "text-restore-failed", $"ctx={context} TrySetOmniboxText returned false");
             return false;
@@ -2464,7 +2502,7 @@ public class GlobalInputSyncService : IDisposable
         DiagLog(tag, "align-text", $"ctx={context} master={QuoteOmni(masterText)} slave={QuoteOmni(slaveText)} equal={textOk}");
         if (!textOk)
         {
-            if (!OmniboxAutomationHelper.TrySetOmniboxText(slave.Hwnd, masterText))
+            if (!TrySetSlaveOmniboxTextSafe(slave.Hwnd, masterText))
             {
                 DiagLog(tag, "align-text-failed", $"ctx={context} TrySetOmniboxText returned false");
                 return false;
@@ -2489,7 +2527,7 @@ public class GlobalInputSyncService : IDisposable
             if (!string.Equals(afterSel, masterText, StringComparison.Ordinal))
             {
                 DiagLog(tag, "align-selection-corrupted-text", $"ctx={context} expected={QuoteOmni(masterText)} actual={QuoteOmni(afterSel)}; restoring");
-                if (!OmniboxAutomationHelper.TrySetOmniboxText(slave.Hwnd, masterText)) return false;
+                if (!TrySetSlaveOmniboxTextSafe(slave.Hwnd, masterText)) return false;
                 SendOmniboxKey(slave.Hwnd, 0x23); // VK_END: collapse selection after restore
             }
         }
@@ -2513,6 +2551,44 @@ public class GlobalInputSyncService : IDisposable
         return CdpController.NormalizeUrl(s);
     }
 
+    /// <summary>
+    /// Restores foreground focus to Master ONLY if one of our own slave windows stole it
+    /// (e.g. during a UIA ValuePattern.SetValue fallback). Never steals focus from unrelated apps.
+    /// </summary>
+    private void RestoreMasterFocusIfStolen()
+    {
+        var master = _getMaster();
+        if (master == null || !master.IsRunning || master.Hwnd == IntPtr.Zero || !Win32.IsWindow(master.Hwnd))
+            return;
+
+        IntPtr fg = Win32.GetForegroundWindow();
+        if (fg == IntPtr.Zero || fg == master.Hwnd) return;
+
+        Win32.GetWindowThreadProcessId(fg, out uint fgPid);
+        if (fgPid == 0 || fgPid == master.Pid) return;
+
+        bool stolenBySlave = false;
+        foreach (var s in _getOrderedSlaves())
+        {
+            if (s.IsRunning && s.Pid == fgPid)
+            {
+                stolenBySlave = true;
+                break;
+            }
+        }
+        if (!stolenBySlave) return;
+
+        Win32.SetForegroundWindow(master.Hwnd);
+        DiagLog("master", "master-focus-restored", $"stolen-by-hwnd=0x{fg.ToInt64():X} pid={fgPid}");
+    }
+
+    private bool TrySetSlaveOmniboxTextSafe(IntPtr slaveHwnd, string text)
+    {
+        bool ok = OmniboxAutomationHelper.TrySetOmniboxText(slaveHwnd, text);
+        RestoreMasterFocusIfStolen();
+        return ok;
+    }
+
     private async Task PasteTextIntoSlaveOmniboxAsync(IntPtr slaveHwnd, string sanitizedText)
     {
         if (slaveHwnd == IntPtr.Zero || !Win32.IsWindow(slaveHwnd) || string.IsNullOrEmpty(sanitizedText)) return;
@@ -2520,28 +2596,39 @@ public class GlobalInputSyncService : IDisposable
         string tag = SlaveTag(slaveHwnd);
         DiagLog(tag, "paste-begin", $"text={QuoteOmni(text)}");
 
-        // Primary path: Windows UI Automation ValuePattern.SetValue on OmniboxViewViews.
-        // Guaranteed visible update even when Slave is unfocused, WebContents had focus, Ctrl is physically held,
-        // or 20+ Chromium windows run simultaneously (zero OpenClipboard contention, zero autocomplete pollution!).
-        if (OmniboxAutomationHelper.TrySetOmniboxText(slaveHwnd, text))
+        // Primary path: pure Win32 focus + select-all + WM_CHAR (with Ctrl cleared & inline autocomplete stripped) + End.
+        // Unlike UIA ValuePattern.SetValue (which internally focuses/activates the slave Chromium window and steals
+        // keyboard focus away from Master's Omnibox so an immediate Enter is dropped), pure Win32 messages keep
+        // Master focused throughout and still have zero OS clipboard contention.
+        bool focusDelivered = FocusAndSelectAllSlaveOmnibox(slaveHwnd);
+        await Task.Delay(15);
+        await SendOmniboxStringAsync(slaveHwnd, text, perCharDelaySampler: null, stripInlineAutocomplete: true, clearCtrlState: true, caller: "paste-wmchar");
+        SendOmniboxKey(slaveHwnd, 0x23); // VK_END: collapse selection to match Master's post-paste caret state
+        await Task.Delay(25);
+
+        // Read-only UIA verification (does not steal focus) to guarantee 100% exact character-for-character match.
+        if (OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string afterWmChar) &&
+            string.Equals(afterWmChar, text, StringComparison.Ordinal))
         {
-            DiagLog(tag, "paste-uia-setvalue", "ok");
-            // O11: SetValue leaves the text visible but the Omnibox unfocused, so a
-            // following native Enter would land on the web page. Focus + verify here,
-            // on this background dispatch task (never on a hook thread), then re-verify
-            // the text: a stray key during focusing must not survive unnoticed.
-            await EnsureSlaveOmniboxReadyAsync(slaveHwnd, text, "paste");
-            await VerifyAndRestoreSlaveOmniboxTextAsync(slaveHwnd, text, "paste-after-ensure");
+            DiagLog(tag, "paste-wmchar-ok", $"focus-delivered={focusDelivered} text={QuoteOmni(afterWmChar)}");
+            RestoreMasterFocusIfStolen();
             return;
         }
 
-        DiagLog(tag, "paste-uia-unavailable", "fallback to focus + WM_CHAR");
-        // Fallback path if UIA tree is unavailable: focus via exact center + Ctrl+L + Ctrl+A, then inject WM_CHAR with Ctrl cleared
-        FocusAndSelectAllSlaveOmnibox(slaveHwnd);
-        await Task.Delay(15);
-        await SendOmniboxStringAsync(slaveHwnd, text, perCharDelaySampler: null, stripInlineAutocomplete: true, clearCtrlState: true, caller: "paste-fallback");
-        await EnsureSlaveOmniboxReadyAsync(slaveHwnd, text, "paste-fallback");
-        await VerifyAndRestoreSlaveOmniboxTextAsync(slaveHwnd, text, "paste-fallback-after-ensure");
+        DiagLog(tag, "paste-wmchar-mismatch", $"focus-delivered={focusDelivered} expected={QuoteOmni(text)} actual={QuoteOmni(afterWmChar)}; fallback to UIA SetValue");
+
+        // Fallback path: UIA ValuePattern.SetValue + immediate Master foreground guard.
+        if (TrySetSlaveOmniboxTextSafe(slaveHwnd, text))
+        {
+            DiagLog(tag, "paste-uia-setvalue", "ok");
+            await EnsureSlaveOmniboxReadyAsync(slaveHwnd, text, "paste-fallback-uia");
+            await VerifyAndRestoreSlaveOmniboxTextAsync(slaveHwnd, text, "paste-fallback-uia-after-ensure");
+            RestoreMasterFocusIfStolen();
+            return;
+        }
+
+        DiagLog(tag, "paste-uia-unavailable", "both WM_CHAR verify and UIA SetValue failed");
+        RestoreMasterFocusIfStolen();
     }
 
     private async Task SendOmniboxStringAsync(

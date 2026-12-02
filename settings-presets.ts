@@ -33,6 +33,12 @@ export interface IpChannelSettings {
   channel: IpLookupChannel;
 }
 
+export type WebRtcProxyMode = "proxy_ip" | "disable_non_proxied_udp_only";
+
+export interface WebRtcSettings {
+  mode: WebRtcProxyMode;
+}
+
 export interface DownloadSettings {
   askBeforeDownload: boolean;
 }
@@ -72,6 +78,10 @@ export const DEFAULT_SIMULATED_PASTE_SETTINGS: SimulatedPasteSettings = {
 
 export const DEFAULT_IP_CHANNEL_SETTINGS: IpChannelSettings = {
   channel: "ip2location",
+};
+
+export const DEFAULT_WEBRTC_SETTINGS: WebRtcSettings = {
+  mode: "proxy_ip",
 };
 
 export const DEFAULT_DOWNLOAD_SETTINGS: DownloadSettings = {
@@ -326,6 +336,29 @@ function parseIpv4(ip: string): number | null {
     value = (value << 8) | n;
   }
   return value >>> 0;
+}
+
+export function normalizeWebRtcProxyMode(raw: unknown): WebRtcProxyMode | undefined {
+  if (raw === "proxy_ip" || raw === "disable_non_proxied_udp_only") return raw;
+  return undefined;
+}
+
+export function parseWebRtcSettings(raw: unknown): WebRtcSettings {
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      obj = null;
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { ...DEFAULT_WEBRTC_SETTINGS };
+  }
+  const r = obj as Record<string, unknown>;
+  return {
+    mode: normalizeWebRtcProxyMode(r.mode) ?? DEFAULT_WEBRTC_SETTINGS.mode,
+  };
 }
 
 /** Check whether a hostname or IPv4 address matches any configured Local Access rule (host, wildcard, or IPv4 CIDR). */

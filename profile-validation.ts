@@ -69,6 +69,12 @@ export function assertValidProfile(value: unknown): asserts value is Profile {
   if (profile.startupMode !== undefined && profile.startupMode !== "last" && profile.startupMode !== "urls") {
     throw new Error("profile startupMode must be 'last' or 'urls'");
   }
+  if (profile.windowAppearance !== undefined && profile.windowAppearance !== "system" && profile.windowAppearance !== "light" && profile.windowAppearance !== "dark") {
+    throw new Error("profile windowAppearance must be 'system', 'light' or 'dark'");
+  }
+  if (profile.webRtcMode !== undefined && profile.webRtcMode !== "proxy_ip" && profile.webRtcMode !== "disable_non_proxied_udp_only") {
+    throw new Error("profile webRtcMode must be 'proxy_ip' or 'disable_non_proxied_udp_only'");
+  }
   if (profile.startupUrls !== undefined && (!Array.isArray(profile.startupUrls) || profile.startupUrls.some((item) => typeof item !== "string"))) {
     throw new Error("profile startupUrls must be an array of strings");
   }

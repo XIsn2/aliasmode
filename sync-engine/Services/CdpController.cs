@@ -610,6 +610,58 @@ public class CdpController : IDisposable
             if (!live.Contains(port))
                 _portHoverProbeBusy.TryRemove(port, out _);
         }
+        foreach (var port in _bgMetricsRefreshBusy.Keys.ToList())
+        {
+            if (!live.Contains(port))
+                _bgMetricsRefreshBusy.TryRemove(port, out _);
+        }
+        PruneSemaphoreLocks(_connectLocks, live);
+        PruneSemaphoreLocks(_popupConnectLocks, live);
+        PruneSemaphoreLocks(_sidePanelConnectLocks, live);
+        if (live.Count == 0)
+        {
+            _slavePopupOpenCooldown.Clear();
+            _slaveSidePanelOpenCooldown.Clear();
+            _announcedMasterExtTargetIds.Clear();
+        }
+        else
+        {
+            long cutoff = Environment.TickCount64 - 60_000;
+            foreach (var kv in _slavePopupOpenCooldown.ToArray())
+            {
+                if (kv.Value < cutoff)
+                    _slavePopupOpenCooldown.TryRemove(kv.Key, out _);
+            }
+            foreach (var kv in _slaveSidePanelOpenCooldown.ToArray())
+            {
+                if (kv.Value < cutoff)
+                    _slaveSidePanelOpenCooldown.TryRemove(kv.Key, out _);
+            }
+            if (_announcedMasterExtTargetIds.Count > 512)
+                _announcedMasterExtTargetIds.Clear();
+        }
+    }
+
+    private static void PruneSemaphoreLocks(ConcurrentDictionary<int, SemaphoreSlim> map, HashSet<int> live)
+    {
+        foreach (var port in map.Keys.ToList())
+        {
+            if (live.Contains(port)) continue;
+            if (map.TryGetValue(port, out var sem) && sem.Wait(0))
+            {
+                if (map.TryRemove(port, out var removed))
+                {
+                    if (ReferenceEquals(removed, sem))
+                        sem.Dispose();
+                    else
+                        sem.Release();
+                }
+                else
+                {
+                    sem.Release();
+                }
+            }
+        }
     }
 
     public (double CssWidth, double CssHeight) GetCachedViewportCssSize(int debugPort, IntPtr hwnd = default)

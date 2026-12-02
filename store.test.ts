@@ -554,6 +554,17 @@ test("a profile round-trips platformOs and both fingerprint records", () => {
   store.close();
 });
 
+test("a profile round-trips windowAppearance", () => {
+  const store = memStore();
+  store.upsertProfile(fpProfile("wa0001", { windowAppearance: "dark" }));
+  expect(store.getProfile("wa0001")!.windowAppearance).toBe("dark");
+  store.upsertProfile(fpProfile("wa0001", { windowAppearance: "light" }));
+  expect(store.getProfile("wa0001")!.windowAppearance).toBe("light");
+  store.upsertProfile(fpProfile("wa0001", { windowAppearance: undefined }));
+  expect(store.getProfile("wa0001")!.windowAppearance).toBeUndefined();
+  store.close();
+});
+
 test("an upsert cannot assert its own verdict — only a real comparison writes one", () => {
   // Otherwise an import could hand itself a "verified" badge by putting one in
   // the payload, which would make the badge worthless. The verdict is written
@@ -655,4 +666,31 @@ test("a launch row keeps the identity the browser was launched with", () => {
   expect(store.getLaunch("k1d0cd11")!.persona).toEqual(persona);
   store.recordLaunch({ profileId: "k1d0cd11", pid: 1, debugPort: 9412, ws: "ws://x", startedAt: 1 });
   expect(store.getLaunch("k1d0cd11")!.persona).toBeUndefined();
+});
+
+test("store configures WAL autocheckpoint and checkpointWal runs safely", () => {
+  const store = memStore();
+  store.upsertProfile(parseExport(SAMPLE).profiles[0]!);
+  store.checkpointWal("PASSIVE");
+  store.checkpointWal("TRUNCATE");
+  store.close();
+});
+
+test("a profile round-trips webRtcMode", () => {
+  const store = memStore();
+  const base = parseExport(SAMPLE).profiles[0]!;
+  store.upsertProfile(base);
+  expect(store.getProfile(base.id)!.webRtcMode).toBeUndefined();
+
+  store.upsertProfile({ ...base, webRtcMode: "disable_non_proxied_udp_only" });
+  expect(store.getProfile(base.id)!.webRtcMode).toBe("disable_non_proxied_udp_only");
+
+  store.upsertProfile({ ...base, webRtcMode: "proxy_ip" });
+  expect(store.getProfile(base.id)!.webRtcMode).toBe("proxy_ip");
+
+  const cleared = { ...base };
+  delete cleared.webRtcMode;
+  store.upsertProfile(cleared);
+  expect(store.getProfile(base.id)!.webRtcMode).toBeUndefined();
+  store.close();
 });

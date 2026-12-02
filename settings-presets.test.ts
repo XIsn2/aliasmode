@@ -10,10 +10,12 @@ import {
   DEFAULT_SIMULATED_PASTE_SETTINGS,
   DEFAULT_STARTUP_PRESET,
   DEFAULT_TRANSLATE_SETTINGS,
+  DEFAULT_WEBRTC_SETTINGS,
   accessControlFromPreset,
   matchesLocalAccessRule,
   normalizeLocalAccessEntries,
   normalizeStartupUrl,
+  normalizeWebRtcProxyMode,
   parseAccessControlPreset,
   parseCacheManagementSettings,
   parseDownloadSettings,
@@ -21,6 +23,7 @@ import {
   parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
+  parseWebRtcSettings,
 } from "./settings-presets.ts";
 import { handleUiRequest } from "./ui.ts";
 import { Launcher } from "./launcher.ts";
@@ -351,6 +354,7 @@ test("IP channel, download prompt, and cache management presets & APIs persist a
     const saveRes = await call("/ui/api/ui-preferences", "POST", {
       pageSize: 200,
       ipChannelSettings: { channel: "db-ip" },
+      webRtcSettings: { mode: "disable_non_proxied_udp_only" },
       downloadSettings: { askBeforeDownload: true },
       cacheSettings: { cacheDir: nextCacheDir, autoCleanEnabled: true, autoCleanDays: 14 },
     });
@@ -361,6 +365,7 @@ test("IP channel, download prompt, and cache management presets & APIs persist a
     const savedPrefs = await savedPrefsRes?.json() as any;
     expect(savedPrefs.pageSize).toBe(200);
     expect(savedPrefs.ipChannelSettings).toEqual({ channel: "db-ip" });
+    expect(savedPrefs.webRtcSettings).toEqual({ mode: "disable_non_proxied_udp_only" });
     expect(savedPrefs.downloadSettings).toEqual({ askBeforeDownload: true });
     expect(savedPrefs.cacheSettings).toEqual({
       cacheDir: nextCacheDir,
@@ -371,12 +376,20 @@ test("IP channel, download prompt, and cache management presets & APIs persist a
     const createdRes = await call("/ui/api/profiles", "POST", { name: "proxy-override-test" });
     const created = await createdRes?.json() as any;
     const updRes = await call(`/ui/api/profiles/${created.id}/update`, "POST", {
-      set: { ipChannel: "ip-api" },
+      set: { ipChannel: "ip-api", webRtcMode: "proxy_ip" },
     });
     expect(updRes?.status).toBe(200);
     const editRes = await call(`/ui/api/profiles/${created.id}`, "GET");
     const editJson = await editRes?.json() as any;
     expect(editJson.profile.ipChannel).toBe("ip-api");
+    expect(editJson.profile.webRtcMode).toBe("proxy_ip");
+
+    const clearRes = await call(`/ui/api/profiles/${created.id}/update`, "POST", {
+      set: { webRtcMode: "" },
+    });
+    expect(clearRes?.status).toBe(200);
+    const clearedEditRes = await call(`/ui/api/profiles/${created.id}`, "GET");
+    expect(((await clearedEditRes?.json()) as any).profile.webRtcMode).toBe("");
 
     const legacyDir = join(nextCacheDir, created.id);
     mkdirSync(legacyDir, { recursive: true });
@@ -399,4 +412,17 @@ test("IP channel, download prompt, and cache management presets & APIs persist a
     store.close();
     rmSync(dataRoot, { recursive: true, force: true });
   }
+});
+
+test("parseWebRtcSettings normalizes global default and per-profile overrides", () => {
+  expect(DEFAULT_WEBRTC_SETTINGS).toEqual({ mode: "proxy_ip" });
+  expect(parseWebRtcSettings(null)).toEqual({ mode: "proxy_ip" });
+  expect(parseWebRtcSettings("{bad json")).toEqual({ mode: "proxy_ip" });
+  expect(parseWebRtcSettings({ mode: "unknown" })).toEqual({ mode: "proxy_ip" });
+  expect(parseWebRtcSettings(JSON.stringify({ mode: "disable_non_proxied_udp_only" }))).toEqual({
+    mode: "disable_non_proxied_udp_only",
+  });
+  expect(normalizeWebRtcProxyMode("proxy_ip")).toBe("proxy_ip");
+  expect(normalizeWebRtcProxyMode("disable_non_proxied_udp_only")).toBe("disable_non_proxied_udp_only");
+  expect(normalizeWebRtcProxyMode("")).toBeUndefined();
 });

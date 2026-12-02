@@ -32,6 +32,7 @@ import {
   parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
+  parseWebRtcSettings,
   type AccessControlPresetSettings,
   type CacheManagementSettings,
   type DownloadSettings,
@@ -40,6 +41,8 @@ import {
   type SimulatedPasteSettings,
   type StartupPresetSettings,
   type TranslateSettings,
+  type WebRtcProxyMode,
+  type WebRtcSettings,
 } from "../settings-presets.ts";
 
 export type { CloudDiagnosticEvent } from "../cloud-diagnostics.ts";
@@ -996,6 +999,7 @@ export interface EditProfile {
   /** Processor count the profile reports, or "" when the engine chooses. */
   cores?: string;
   ipChannel?: IpLookupChannel | "";
+  webRtcMode?: WebRtcProxyMode | "";
   fingerprintSeed?: string;
 
   cookieCount: number;
@@ -1490,6 +1494,7 @@ export async function fetchUiPreferences(): Promise<{
   accessControlPreset?: AccessControlPresetSettings;
   simulatedPasteSettings?: SimulatedPasteSettings;
   ipChannelSettings?: IpChannelSettings;
+  webRtcSettings?: WebRtcSettings;
   downloadSettings?: DownloadSettings;
   cacheSettings?: CacheManagementSettings;
 }> {
@@ -1508,6 +1513,7 @@ export async function fetchUiPreferences(): Promise<{
     ...(body.accessControlPreset ? { accessControlPreset: parseAccessControlPreset(body.accessControlPreset) } : {}),
     ...(body.simulatedPasteSettings ? { simulatedPasteSettings: parseSimulatedPasteSettings(body.simulatedPasteSettings) } : {}),
     ...(body.ipChannelSettings ? { ipChannelSettings: parseIpChannelSettings(body.ipChannelSettings) } : {}),
+    ...(body.webRtcSettings ? { webRtcSettings: parseWebRtcSettings(body.webRtcSettings) } : {}),
     ...(body.downloadSettings ? { downloadSettings: parseDownloadSettings(body.downloadSettings) } : {}),
     ...(body.cacheSettings ? { cacheSettings: parseCacheManagementSettings(body.cacheSettings) } : {}),
   };
@@ -1525,6 +1531,7 @@ export async function saveUiPreferences(prefs: {
   accessControlPreset?: AccessControlPresetSettings;
   simulatedPasteSettings?: SimulatedPasteSettings;
   ipChannelSettings?: IpChannelSettings;
+  webRtcSettings?: WebRtcSettings;
   downloadSettings?: DownloadSettings;
   cacheSettings?: CacheManagementSettings;
 }): Promise<boolean> {
@@ -1912,7 +1919,8 @@ export type BatchUpdateAction =
       blockVideo: boolean;
       blockImagesOverKb: number;
     }
-  | { kind: "os"; platformOs: "windows" | "macos" | "linux" };
+  | { kind: "os"; platformOs: "windows" | "macos" | "linux" }
+  | { kind: "window_appearance"; windowAppearance: "system" | "light" | "dark" };
 
 export async function batchUpdateProfiles(
   ids: string[],

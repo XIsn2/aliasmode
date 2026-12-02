@@ -3,6 +3,10 @@ export const THEME_KEY = "aliasmode.shell.theme";
 export type ThemeChoice =
   | "system"
   | "light"
+  | "linear-dark"
+  | "linear-light"
+  | "soft-dark"
+  | "midnight"
   | "pure-snow"
   | "nordic-mist"
   | "sage-zen"
@@ -17,6 +21,10 @@ export type ThemeChoice =
 const VALID_THEMES: ReadonlySet<string> = new Set<ThemeChoice>([
   "system",
   "light",
+  "linear-dark",
+  "linear-light",
+  "soft-dark",
+  "midnight",
   "pure-snow",
   "nordic-mist",
   "sage-zen",
@@ -41,7 +49,10 @@ export function readThemeChoice(cookieHeader: string, stored: string | null): Th
     const value = cookie.slice(prefix.length);
     if (validTheme(value)) return value;
   }
-  return validTheme(stored) ? stored : "light";
+  // No stored choice (fresh install / invalid value): the design-token doc
+  // names Linear Dark the recommended default. A stored choice always wins,
+  // so existing users keep the theme they already picked.
+  return validTheme(stored) ? stored : "linear-dark";
 }
 
 export function themeCookie(choice: ThemeChoice): string {

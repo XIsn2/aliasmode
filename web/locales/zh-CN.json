@@ -1209,6 +1209,10 @@
   "Opened {current} / {total} · Waiting {sec}s before next…": "已启动 {current} / {total} · 间隔 {sec} 秒后启动下一个…",
   "Switch theme": "切换主题",
   "Minimalist style": "极简风格",
+  "Linear Dark": "线性暗黑",
+  "Linear Light": "线性浅色",
+  "Soft Dark": "柔和暗色",
+  "Midnight": "午夜深黑",
   "Default Stone": "默认暖石",
   "Pure Snow": "极简纯白",
   "Nordic Mist": "北欧雾蓝",
@@ -1317,6 +1321,7 @@
   "Custom name": "自定义名称",
   "Access control": "访问控制",
   "Operating system": "操作系统",
+  "Window appearance": "窗口外观",
   "Profile window label": "环境页标识显示",
   "Choose whether a launched browser window's first identity tab and address bar badge display the profile name or number. Takes effect the next time a profile starts.": "设置打开浏览器环境窗口时，第一个环境标签页与地址栏前置标识优先显示环境名还是编号（下次启动环境生效）。",
   "Show profile name": "显示环境名",
@@ -1396,5 +1401,11 @@
   "Data repair": "数据修复",
   "Repairing…": "修复中…",
   "Data repair complete: inspected {inspected} directory(s), repaired {repaired}.": "数据修复完成：共检查 {inspected} 个目录，已修复 {repaired} 个。",
-  "Opened cache folder": "已打开缓存目录"
+  "Opened cache folder": "已打开缓存目录",
+  "Default WebRTC policy (Proxied profiles)": "默认 WebRTC 策略（代理环境）",
+  "Applies when a profile uses a proxy and does not override WebRTC individually. QUIC/UDP bypass is disabled for proxied profiles.": "当环境配置了代理且未单独覆盖时生效；所有代理环境都会自动禁用 QUIC 并隔离直连 DNS。",
+  "Proxy IP (Mask local/public IP with proxy exit IP)": "代理出口 IP（将本地/公网 WebRTC IP 替换为代理 IP）",
+  "Disable non-proxied UDP only (Better compatibility for slow or blocked sites)": "仅禁用非代理 UDP（兼容性更好，适合部分慢或拦截站点）",
+  "WebRTC policy override": "WebRTC 策略覆盖",
+  "Follow global setting ({mode})": "跟随全局设置（{mode}）"
 }

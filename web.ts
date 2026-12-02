@@ -438,10 +438,17 @@ export function serveDashboard(opts: DashboardServerOptions) {
   }
   void agentHub?.cleanupTemporaryProfiles();
   log(`dashboard + API on http://${hostname}:${server.port}  (UI at /, MlioNix Local API under /api; AdsPower-compatible)`);
+  const walMaintenanceTimer = setInterval(() => {
+    store.checkpointWal("PASSIVE");
+  }, 10 * 60_000);
+  walMaintenanceTimer.unref?.();
   const originalStop = server.stop.bind(server);
   return Object.assign(server, {
-    stop: (closeActiveConnections?: boolean): Promise<void> =>
-      Promise.all([Promise.resolve(originalStop(closeActiveConnections)), sync.dispose()]).then(() => {}),
+    stop: (closeActiveConnections?: boolean): Promise<void> => {
+      clearInterval(walMaintenanceTimer);
+      store.checkpointWal("TRUNCATE");
+      return Promise.all([Promise.resolve(originalStop(closeActiveConnections)), sync.dispose()]).then(() => {});
+    },
     stopScripts: () => Promise.all([scripts?.runner.shutdown(), agent?.shutdown(), sync.dispose()]).then(() => {}),
   });
 }

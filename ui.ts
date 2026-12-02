@@ -46,6 +46,7 @@ import { localeForCountry, localeForTimezone, normalizeProfileLocale } from "./p
 import {
   accessControlFromPreset,
   normalizeIpLookupChannel,
+  normalizeWebRtcProxyMode,
   parseAccessControlPreset,
   parseCacheManagementSettings,
   parseDownloadSettings,
@@ -53,9 +54,10 @@ import {
   parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
+  parseWebRtcSettings,
   type IpLookupChannel,
 } from "./settings-presets.ts";
-import { parseUpdateFile, rowsToUpdates, serializeCsv, serializeAdsTxt, serializeXlsxRows, parseStrictProxy, parseStrictResolution, parseStrictPlatformOs, parseStrictTimezone, parseStrictCustomNo, parseStrictCores, parseStrictSeed, decodeText, parseCookieText, cookiesForEngine } from "./parse.ts";
+import { parseUpdateFile, rowsToUpdates, serializeCsv, serializeAdsTxt, serializeXlsxRows, parseStrictProxy, parseStrictResolution, parseStrictPlatformOs, parseStrictWindowAppearance, parseStrictTimezone, parseStrictCustomNo, parseStrictCores, parseStrictSeed, decodeText, parseCookieText, cookiesForEngine } from "./parse.ts";
 import type { ProfileExport } from "./parse.ts";
 import { writeXlsx, readXlsx } from "./xlsx.ts";
 import { generateTotp } from "./totp.ts";
@@ -235,14 +237,24 @@ async function readLatestDiagnose(reportsRoot = "reports"): Promise<unknown | nu
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 let cachedDirectEgress: { value: EgressInfo | null; expiresAt: number } | null = null;
+let inFlightDirectEgress: Promise<EgressInfo | null> | null = null;
 async function getSharedDirectEgress(): Promise<EgressInfo | null> {
   const now = Date.now();
   if (cachedDirectEgress && cachedDirectEgress.expiresAt > now) {
     return cachedDirectEgress.value;
   }
-  const value = await fetchDirectEgress({ timeoutMs: 6_000 }).catch(() => null);
-  cachedDirectEgress = { value, expiresAt: now + 60_000 };
-  return value;
+  if (!inFlightDirectEgress) {
+    inFlightDirectEgress = fetchDirectEgress({ timeoutMs: 6_000 })
+      .catch(() => null)
+      .then((value) => {
+        cachedDirectEgress = { value, expiresAt: Date.now() + 60_000 };
+        return value;
+      })
+      .finally(() => {
+        inFlightDirectEgress = null;
+      });
+  }
+  return inFlightDirectEgress;
 }
 
 function formatHttpsProxyUrl(spec: ProxySpec): string {
@@ -640,6 +652,7 @@ function profileEditView(p: Profile) {
     timezone: p.timezone,
     ...(p.timezoneManual ? { timezoneManual: true } : {}),
     locale: p.locale ?? "",
+    webRtcMode: p.webRtcMode ?? "",
     cores: p.hardware ? String(p.hardware.cores) : "",
     fingerprintSeed: String(p.fingerprintSeed),
     cookieCount: p.cookies.length, seeded: p.seeded,
@@ -726,6 +739,11 @@ function applyEdits(p: Profile, set: Record<string, unknown>): boolean {
       : String(set.tags ?? "").split(",").map((t) => t.trim()).filter(Boolean);
   }
   if ("customNo" in set) p.customNo = parseStrictCustomNo(set.customNo);
+  if ("webRtcMode" in set) {
+    const mode = normalizeWebRtcProxyMode(set.webRtcMode);
+    if (mode) p.webRtcMode = mode;
+    else delete p.webRtcMode;
+  }
   if ("notes" in set) {
     const notes = String(set.notes ?? "").trim();
     if (notes) p.notes = notes;
@@ -1843,6 +1861,7 @@ export async function handleUiRequest(
     const accessControlPreset = parseAccessControlPreset(store.getUiPreference("accessControlPreset"));
     const simulatedPasteSettings = parseSimulatedPasteSettings(store.getUiPreference("simulatedPasteSettings"));
     const ipChannelSettings = parseIpChannelSettings(store.getUiPreference("ipChannelSettings"));
+    const webRtcSettings = parseWebRtcSettings(store.getUiPreference("webRtcSettings"));
     const downloadSettings = parseDownloadSettings(store.getUiPreference("downloadSettings"));
     const cacheSettings = parseCacheManagementSettings(store.getUiPreference("cacheSettings"), launcher.getDataRoot());
     let columnWidths: Record<string, number> | undefined;
@@ -1881,6 +1900,7 @@ export async function handleUiRequest(
       accessControlPreset,
       simulatedPasteSettings,
       ipChannelSettings,
+      webRtcSettings,
       downloadSettings,
       cacheSettings,
     });
@@ -1902,6 +1922,7 @@ export async function handleUiRequest(
         accessControlPreset?: unknown;
         simulatedPasteSettings?: unknown;
         ipChannelSettings?: unknown;
+        webRtcSettings?: unknown;
         downloadSettings?: unknown;
         cacheSettings?: unknown;
       };
@@ -1965,6 +1986,9 @@ export async function handleUiRequest(
       }
       if (body.ipChannelSettings !== undefined && typeof body.ipChannelSettings === "object" && body.ipChannelSettings !== null) {
         store.setUiPreference("ipChannelSettings", JSON.stringify(parseIpChannelSettings(body.ipChannelSettings)));
+      }
+      if (body.webRtcSettings !== undefined && typeof body.webRtcSettings === "object" && body.webRtcSettings !== null) {
+        store.setUiPreference("webRtcSettings", JSON.stringify(parseWebRtcSettings(body.webRtcSettings)));
       }
       if (body.downloadSettings !== undefined && typeof body.downloadSettings === "object" && body.downloadSettings !== null) {
         store.setUiPreference("downloadSettings", JSON.stringify(parseDownloadSettings(body.downloadSettings)));
@@ -2564,6 +2588,17 @@ export async function handleUiRequest(
         }
         store.upsertProfiles(targets);
         for (const p of targets) store.clearObservedFingerprint(p.id);
+        return noStoreJson({ ok: true, updated: targets.length, errors: [] });
+      }
+
+      if (kind === "window_appearance") {
+        const targets = resolveTargets(false);
+        if (!targets.length) return noStoreJson({ ok: false, error: "no profiles selected" }, 400);
+        const windowAppearance = parseStrictWindowAppearance(action.windowAppearance);
+        for (const p of targets) {
+          p.windowAppearance = windowAppearance;
+        }
+        store.upsertProfiles(targets);
         return noStoreJson({ ok: true, updated: targets.length, errors: [] });
       }
 
