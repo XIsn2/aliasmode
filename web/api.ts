@@ -256,6 +256,91 @@ export async function fetchCloudEvents(): Promise<CloudDiagnosticEvent[]> {
 }
 
 /** Browser runtimes downloading now, with the bytes received so far. */
+export interface ChromiumKernelEntry {
+  id: string;
+  major: number;
+  version: string;
+  label: string;
+  dir: string;
+  url: string;
+  size: number;
+  releasedAt: string;
+  notes: string;
+  source: "builtin" | "manifest" | "local";
+  installed: boolean;
+  isLatest: boolean;
+}
+
+export interface ChromiumKernelRegistrySnapshot {
+  manifestUrl: string;
+  runtimeRoot: string;
+  lastCheckedAt: number;
+  lastError?: string;
+  kernels: ChromiumKernelEntry[];
+}
+
+export async function fetchChromiumKernels(): Promise<ChromiumKernelRegistrySnapshot> {
+  const res = await fetch("/ui/api/chromium-kernels", { cache: "no-store" });
+  const body = await res.json();
+  if (!res.ok || body.ok === false) throw new Error(body.error || "获取内核列表失败");
+  return {
+    manifestUrl: typeof body.manifestUrl === "string" ? body.manifestUrl : "",
+    runtimeRoot: typeof body.runtimeRoot === "string" ? body.runtimeRoot : "",
+    lastCheckedAt: typeof body.lastCheckedAt === "number" ? body.lastCheckedAt : 0,
+    ...(typeof body.lastError === "string" && body.lastError ? { lastError: body.lastError } : {}),
+    kernels: Array.isArray(body.kernels) ? body.kernels : [],
+  };
+}
+
+export async function refreshChromiumKernels(manifestUrl?: string): Promise<ChromiumKernelRegistrySnapshot> {
+  const res = await fetch("/ui/api/chromium-kernels/refresh", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(manifestUrl !== undefined ? { manifestUrl } : {}),
+  });
+  const body = await res.json();
+  if (!res.ok || body.ok === false) throw new Error(body.error || "刷新内核清单失败");
+  return {
+    manifestUrl: typeof body.manifestUrl === "string" ? body.manifestUrl : "",
+    runtimeRoot: typeof body.runtimeRoot === "string" ? body.runtimeRoot : "",
+    lastCheckedAt: typeof body.lastCheckedAt === "number" ? body.lastCheckedAt : 0,
+    ...(typeof body.lastError === "string" && body.lastError ? { lastError: body.lastError } : {}),
+    kernels: Array.isArray(body.kernels) ? body.kernels : [],
+  };
+}
+
+export async function installChromiumKernelById(id: string): Promise<ChromiumKernelRegistrySnapshot> {
+  const res = await fetch("/ui/api/chromium-kernels/install", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  const body = await res.json();
+  if (!res.ok || body.ok === false) throw new Error(body.error || "下载内核失败");
+  return {
+    manifestUrl: typeof body.manifestUrl === "string" ? body.manifestUrl : "",
+    runtimeRoot: typeof body.runtimeRoot === "string" ? body.runtimeRoot : "",
+    lastCheckedAt: typeof body.lastCheckedAt === "number" ? body.lastCheckedAt : 0,
+    kernels: Array.isArray(body.kernels) ? body.kernels : [],
+  };
+}
+
+export async function deleteChromiumKernelById(id: string): Promise<ChromiumKernelRegistrySnapshot> {
+  const res = await fetch("/ui/api/chromium-kernels/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  const body = await res.json();
+  if (!res.ok || body.ok === false) throw new Error(body.error || "删除内核失败");
+  return {
+    manifestUrl: typeof body.manifestUrl === "string" ? body.manifestUrl : "",
+    runtimeRoot: typeof body.runtimeRoot === "string" ? body.runtimeRoot : "",
+    lastCheckedAt: typeof body.lastCheckedAt === "number" ? body.lastCheckedAt : 0,
+    kernels: Array.isArray(body.kernels) ? body.kernels : [],
+  };
+}
+
 export async function fetchRuntimeDownloads(): Promise<RuntimeDownload[]> {
   const path = "/ui/api/runtime-downloads";
   const response = await fetch(path);
@@ -1896,7 +1981,7 @@ export async function openSyncPopupWindow(ids?: string[]): Promise<void> {
 }
 
 export type BatchUpdateAction =
-  | { kind: "kernel"; engine: "chromium" | "firefox"; chromiumRuntime?: "aliasmode" | "" }
+  | { kind: "kernel"; engine: "chromium" | "firefox"; chromiumRuntime?: "aliasmode" | ""; chromiumVersion?: string }
   | { kind: "startup"; startupMode: "last" | "urls"; startupUrls?: string[] }
   | { kind: "fingerprint_random" }
   | {

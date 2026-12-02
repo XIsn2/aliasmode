@@ -39,6 +39,7 @@ import { handleProxyToolsRequest } from "./proxy-tools.ts";
 import { handleTrashRequest } from "./trash.ts";
 import { importInbox, importBuffers, prepareImportBuffers, ProfileImportError, type ImportOverrides } from "./inbox.ts";
 import { hostChromiumRuntime, supportsChromium155Host } from "./aliasmode-chromium.ts";
+import { deleteInstalledChromiumKernel, installChromiumKernel, listChromiumKernels, refreshKernelManifest, resolveChromiumKernel, setKernelManifestUrl, syncUaChromiumMajor } from "./chromium-kernels.ts";
 import { buildNewProfile, defaultProfileEngine, defaultScreen, expandBatchProfiles, hostScreenFloor, type BatchProfileRequest, type NewProfileInput } from "./create.ts";
 import { createFirefoxProfileConfig, firefoxGraphicsRenderer, normalizeChromiumRuntime } from "./firefox-config.ts";
 import { attachTimezones, lookupExitLocation, type FetchLike } from "./geoip.ts";
@@ -112,6 +113,7 @@ export interface UiProfile {
   engine: "chromium" | "firefox";
   /** Present only for the opt-in Chromium 155 beta. */
   chromiumRuntime?: ChromiumRuntime;
+  chromiumVersion?: string;
   group: string;
   /** Account platform: "x.com", "telegram.org", or "" (none). */
   platform: string;
@@ -195,6 +197,7 @@ export function listUiProfiles(store: ProfileStore): UiProfile[] {
       name: p.name,
       engine: profileEngine(p),
       ...(p.chromiumRuntime ? { chromiumRuntime: p.chromiumRuntime } : {}),
+      ...(p.chromiumVersion ? { chromiumVersion: p.chromiumVersion } : {}),
       group: p.group,
       platform: p.platform ?? "",
       tags: p.tags ?? [],
@@ -636,7 +639,7 @@ function profileEditView(p: Profile) {
   const proxy = px ? proxyLegacyString(px) : "";
   const conversion = isMobileUserAgent(p.ua) ? convertMobilePersonaToDesktop(p) : null;
   return {
-    id: p.id, name: p.name, engine: profileEngine(p), ...(p.chromiumRuntime ? { chromiumRuntime: p.chromiumRuntime } : {}),
+    id: p.id, name: p.name, engine: profileEngine(p), ...(p.chromiumRuntime ? { chromiumRuntime: p.chromiumRuntime } : {}), ...(p.chromiumVersion ? { chromiumVersion: p.chromiumVersion } : {}),
     ...(storedHardware(p) ? { hardware: storedHardware(p) } : {}),
     group: p.group, platform: p.platform ?? "",
     proxyType: px?.type ?? "http", proxy,
@@ -1187,6 +1190,56 @@ export async function handleUiRequest(
   // Browser runtimes downloading now, so the dashboard can show their progress.
   if (pathname === "/ui/api/runtime-downloads" && req.method === "GET") {
     return noStoreJson({ downloads: runtimeDownloads() });
+  }
+
+  // Multi-version Chromium kernel registry (newest-first, MoreLogin-style selector & manifest manager).
+  if (pathname === "/ui/api/chromium-kernels" && req.method === "GET") {
+    return noStoreJson({ ok: true, ...listChromiumKernels(store, launcher.getChromiumRuntimeRoot()) });
+  }
+
+  if (pathname === "/ui/api/chromium-kernels/refresh" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = await req.json().catch(() => ({})) as { manifestUrl?: string };
+      if (typeof body.manifestUrl === "string") {
+        setKernelManifestUrl(store, body.manifestUrl);
+      }
+      const snapshot = await refreshKernelManifest(store, launcher.getChromiumRuntimeRoot());
+      return noStoreJson({ ok: true, ...snapshot });
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error), ...listChromiumKernels(store, launcher.getChromiumRuntimeRoot()) }, 400);
+    }
+  }
+
+  if (pathname === "/ui/api/chromium-kernels/install" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = await req.json().catch(() => ({})) as { id?: string };
+      const id = typeof body.id === "string" ? body.id.trim() : "";
+      if (!id) return noStoreJson({ ok: false, error: "缺少内核版本 ID" }, 400);
+      const entry = resolveChromiumKernel(store, launcher.getChromiumRuntimeRoot(), id);
+      await installChromiumKernel(launcher.getChromiumRuntimeRoot(), entry);
+      return noStoreJson({ ok: true, ...listChromiumKernels(store, launcher.getChromiumRuntimeRoot()) });
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
+  if (pathname === "/ui/api/chromium-kernels/delete" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = await req.json().catch(() => ({})) as { id?: string };
+      const id = typeof body.id === "string" ? body.id.trim() : "";
+      if (!id) return noStoreJson({ ok: false, error: "缺少内核版本 ID" }, 400);
+      const inUse = store.listLaunches().flatMap((launch) => launch.binaryPath ? [launch.binaryPath] : []);
+      deleteInstalledChromiumKernel(store, launcher.getChromiumRuntimeRoot(), id, inUse);
+      return noStoreJson({ ok: true, ...listChromiumKernels(store, launcher.getChromiumRuntimeRoot()) });
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 400);
+    }
   }
 
   if (pathname === "/ui/api/cache/clean-now" && req.method === "POST") {
@@ -2342,6 +2395,10 @@ export async function handleUiRequest(
         const engine = action.engine === "firefox" ? "firefox" : "chromium";
         const runtimeRaw = typeof action.chromiumRuntime === "string" ? action.chromiumRuntime.trim() : "";
         const chromiumRuntime = engine === "chromium" && runtimeRaw === "aliasmode" ? ("aliasmode" as const) : undefined;
+        const versionRaw = typeof action.chromiumVersion === "string" ? action.chromiumVersion.trim() : "";
+        const resolvedKernel = chromiumRuntime === "aliasmode"
+          ? resolveChromiumKernel(store, launcher.getChromiumRuntimeRoot(), versionRaw)
+          : null;
         let updated = 0;
         const errors: Array<{ id: string; error: string }> = [];
         for (const p of targets) {
@@ -2354,7 +2411,13 @@ export async function handleUiRequest(
               syncFirefoxTimezone(temp);
               store.setProfileKernel(p.id, { engine: "firefox", firefox: temp.firefox, ua: temp.ua });
             } else if (chromiumRuntime === "aliasmode") {
-              store.setProfileKernel(p.id, { engine: "chromium", chromiumRuntime: "aliasmode", ua: "" });
+              const syncedUa = resolvedKernel ? syncUaChromiumMajor(p.ua, resolvedKernel.major, resolvedKernel.version) : "";
+              store.setProfileKernel(p.id, {
+                engine: "chromium",
+                chromiumRuntime: "aliasmode",
+                chromiumVersion: resolvedKernel?.id ?? versionRaw,
+                ua: syncedUa,
+              });
             } else {
               store.setProfileKernel(p.id, {
                 engine: "chromium",

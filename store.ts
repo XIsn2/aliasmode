@@ -46,6 +46,7 @@ export class ProfileStore {
         id TEXT PRIMARY KEY,
         engine TEXT NOT NULL DEFAULT 'chromium',
         chromium_runtime TEXT NOT NULL DEFAULT '',
+        chromium_version TEXT NOT NULL DEFAULT '',
         hardware_json TEXT NOT NULL DEFAULT '',
         firefox_config_json TEXT NOT NULL DEFAULT '',
         acc_id TEXT NOT NULL DEFAULT '',
@@ -186,6 +187,7 @@ export class ProfileStore {
       "engine TEXT NOT NULL DEFAULT 'chromium'",
       "firefox_config_json TEXT NOT NULL DEFAULT ''",
       "chromium_runtime TEXT NOT NULL DEFAULT ''",
+      "chromium_version TEXT NOT NULL DEFAULT ''",
       "hardware_json TEXT NOT NULL DEFAULT ''",
       "timezone_manual INTEGER NOT NULL DEFAULT 0",
       "display_scale REAL NOT NULL DEFAULT 0",
@@ -387,12 +389,13 @@ export class ProfileStore {
     // parser. Invalid full-profile JSON must never reach persistent identity.
     assertValidProfile(p);
     const existing = this.db
-      .query<{ seeded: number; trashed_at: number; engine: unknown; chromium_runtime: unknown; hardware_json: string; locale: string }, [string]>("SELECT seeded, trashed_at, engine, chromium_runtime, hardware_json, locale FROM profiles WHERE id = ?")
+      .query<{ seeded: number; trashed_at: number; engine: unknown; chromium_runtime: unknown; chromium_version: unknown; hardware_json: string; locale: string }, [string]>("SELECT seeded, trashed_at, engine, chromium_runtime, chromium_version, hardware_json, locale FROM profiles WHERE id = ?")
       .get(p.id);
     if (!p.locale && existing?.locale) p = { ...p, locale: existing.locale };
     // The runtime is fixed at creation. An edit or re-import that omits it keeps it.
     const storedRuntime = existing ? normalizeChromiumRuntime(existing.chromium_runtime, storedProfileEngine(existing.engine)) : undefined;
     if (!p.chromiumRuntime && storedRuntime) p = { ...p, chromiumRuntime: storedRuntime };
+    const storedVersion = existing && typeof existing.chromium_version === "string" ? existing.chromium_version.trim() : "";
     // An edit or re-import that omits stored hardware keeps it. setHardware clears it.
     const storedHardware = existing?.hardware_json || "";
     if (!p.hardware && storedHardware) p = { ...p, hardware: JSON.parse(storedHardware) };
@@ -409,21 +412,24 @@ export class ProfileStore {
     if (existing && storedRuntime !== chromiumRuntime) {
       throw new Error("profile Chromium runtime cannot change in place");
     }
+    const chromiumVersion = browser.engine === "chromium" && chromiumRuntime === "aliasmode"
+      ? (p.chromiumVersion !== undefined ? p.chromiumVersion.trim() : storedVersion)
+      : "";
     const hardware = normalizeProfileHardware(p.hardware);
     const hardwareJson = hardware ? JSON.stringify(hardware) : "";
     const seeded = existing ? existing.seeded : p.seeded ? 1 : 0;
     this.db
       .query(
         `INSERT INTO profiles
-           (id, engine, chromium_runtime, hardware_json, firefox_config_json, acc_id, name, "group", platform, username, password, email, email_password, twofa, proxy_json, proxy_error, extensions_json, tags_json, notes, custom_no, ua, timezone, timezone_manual, locale, locale_manual, startup_mode, startup_urls_json, access_control_json,
+           (id, engine, chromium_runtime, chromium_version, hardware_json, firefox_config_json, acc_id, name, "group", platform, username, password, email, email_password, twofa, proxy_json, proxy_error, extensions_json, tags_json, notes, custom_no, ua, timezone, timezone_manual, locale, locale_manual, startup_mode, startup_urls_json, access_control_json,
             screen_width, screen_height, fingerprint_seed, platform_os, window_appearance, webrtc_mode, fp_observed_json, fp_expected_json, fp_verdict_json, cookies_json, seeded, created_at)
          -- fp_verdict_json is literal '': a verdict is a COMPUTED fact, written
          -- only by saveObservedFingerprint from a real measurement. If a caller
          -- could supply one, an import could hand itself a "verified" badge and
          -- the badge would mean nothing.
-         VALUES ($id,$engine,$chromiumRuntime,$hardware,$firefox,$acc,$name,$group,$platform,$user,$pass,$email,$emailPass,$twofa,$proxy,$proxyError,$ext,$tags,$notes,$customNo,$ua,$tz,$tzManual,$locale,$localeManual,$startupMode,$startupUrls,$accessControl,$w,$h,$seed,$platformOs,$windowAppearance,$webRtcMode,$fpObserved,$fpExpected,'',$cookies,$seeded,$created)
+         VALUES ($id,$engine,$chromiumRuntime,$chromiumVersion,$hardware,$firefox,$acc,$name,$group,$platform,$user,$pass,$email,$emailPass,$twofa,$proxy,$proxyError,$ext,$tags,$notes,$customNo,$ua,$tz,$tzManual,$locale,$localeManual,$startupMode,$startupUrls,$accessControl,$w,$h,$seed,$platformOs,$windowAppearance,$webRtcMode,$fpObserved,$fpExpected,'',$cookies,$seeded,$created)
          ON CONFLICT(id) DO UPDATE SET
-           engine=$engine, firefox_config_json=$firefox, hardware_json=$hardware, timezone_manual=$tzManual,
+           engine=$engine, chromium_version=$chromiumVersion, firefox_config_json=$firefox, hardware_json=$hardware, timezone_manual=$tzManual,
            locale_manual=$localeManual, startup_mode=$startupMode, startup_urls_json=$startupUrls, access_control_json=$accessControl,
            acc_id=$acc, name=$name, "group"=$group, platform=$platform, username=$user, password=$pass,
            email=$email, email_password=$emailPass, twofa=$twofa,
@@ -474,6 +480,7 @@ export class ProfileStore {
         $id: p.id,
         $engine: browser.engine,
         $chromiumRuntime: chromiumRuntime ?? "",
+        $chromiumVersion: chromiumVersion,
         $hardware: hardwareJson,
         $firefox: browser.firefox ? JSON.stringify(browser.firefox) : "",
         $acc: p.accId,
@@ -541,6 +548,7 @@ export class ProfileStore {
     next: {
       engine: ProfileEngine;
       chromiumRuntime?: Profile["chromiumRuntime"];
+      chromiumVersion?: string;
       firefox?: Profile["firefox"];
       hardware?: Profile["hardware"];
       ua?: string;
@@ -548,16 +556,17 @@ export class ProfileStore {
   ): void {
     const browser = normalizeProfileEngine(next.engine, next.firefox);
     const runtime = normalizeChromiumRuntime(next.chromiumRuntime, browser.engine) ?? "";
+    const version = browser.engine === "chromium" && runtime === "aliasmode" ? (next.chromiumVersion ?? "").trim() : "";
     const hw = next.hardware ? JSON.stringify(normalizeProfileHardware(next.hardware)) : "";
     const ff = browser.firefox ? JSON.stringify(browser.firefox) : "";
     this.db
       .query(
         `UPDATE profiles
-            SET engine = ?, chromium_runtime = ?, firefox_config_json = ?, hardware_json = ?,
+            SET engine = ?, chromium_runtime = ?, chromium_version = ?, firefox_config_json = ?, hardware_json = ?,
                 ua = ?, fp_observed_json = '', fp_verdict_json = ''
           WHERE id = ? AND trashed_at = 0`,
       )
-      .run(browser.engine, runtime, ff, hw, next.ua ?? "", id);
+      .run(browser.engine, runtime, version, ff, hw, next.ua ?? "", id);
   }
 
   /** Clear cached fingerprint observation/verdict after an explicit random fingerprint refresh. */
@@ -1435,6 +1444,7 @@ function rowToProfile(row: any): Profile {
     id: row.id,
     engine: browser.engine,
     ...(row.chromium_runtime ? { chromiumRuntime: normalizeChromiumRuntime(row.chromium_runtime, browser.engine) } : {}),
+    ...(browser.engine === "chromium" && typeof row.chromium_version === "string" && row.chromium_version.trim() ? { chromiumVersion: row.chromium_version.trim() } : {}),
     ...(row.hardware_json ? { hardware: normalizeProfileHardware(JSON.parse(row.hardware_json)) } : {}),
     ...(browser.firefox ? { firefox: browser.firefox } : {}),
     accId: row.acc_id ?? "",

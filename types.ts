@@ -90,6 +90,8 @@ export interface Profile {
   engine?: ProfileEngine;
   /** Chromium runtime fixed at creation: "aliasmode" is the Chromium 155 beta. */
   chromiumRuntime?: ChromiumRuntime;
+  /** Specific pinned Chromium kernel id (e.g. '155.0.8059.85-aliasmode.5' or '156...'). Empty = latest installed. */
+  chromiumVersion?: string;
   /** Stored hardware of a CloakBrowser profile. Profiles made before it existed have none and keep the engine default. */
   hardware?: ProfileHardware;
   /**
@@ -255,7 +257,7 @@ export interface FingerprintVerdict {
 
 /** Profile fields a running browser took at launch (see LAUNCH_PERSONA_KEYS in launcher.ts). */
 export type LaunchPersona = Partial<Pick<Profile,
-  | "engine" | "chromiumRuntime" | "firefox" | "hardware" | "ua" | "platformOs" | "platform" | "proxy" | "proxyError"
+  | "engine" | "chromiumRuntime" | "chromiumVersion" | "firefox" | "hardware" | "ua" | "platformOs" | "platform" | "proxy" | "proxyError"
   | "timezone" | "locale" | "screenWidth" | "screenHeight" | "displayScale" | "fingerprintSeed" | "extensions"
   | "accessControl">>;
 

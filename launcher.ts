@@ -52,6 +52,7 @@ export { isMobileUserAgent } from "./fingerprint.ts";
 import { startProxyRelay, type ProxyRelay } from "./proxy-relay.ts";
 import { checkProxy as runProxyCheck, type ProxyCheckResult } from "./proxy-check.ts";
 import { DirectBypassManager } from "./direct-bypass.ts";
+import { BUILTIN_CHROMIUM_KERNEL_ID, installChromiumKernel, resolveChromiumKernel } from "./chromium-kernels.ts";
 import {
   matchesLocalAccessRule,
   parseAccessControlPreset,
@@ -1197,6 +1198,10 @@ export class Launcher {
     return resolve(this.dataRoot);
   }
 
+  getChromiumRuntimeRoot(): string {
+    return this.chromiumRuntimeRoot;
+  }
+
   getDefaultDataRoot(): string {
     return this.defaultDataRoot;
   }
@@ -1362,15 +1367,34 @@ export class Launcher {
   }
 
   /** Hash and canonicalize the exact executable before every fresh generation. */
-  private async verifyConfiguredBinary(forceHash = false, engine: BinaryKind = "chromium"): Promise<{ path: string; sha256: string }> {
-    const expected = this.approvedBinarySha256(engine);
+  private async verifyConfiguredBinary(forceHash = false, engine: BinaryKind = "chromium", chromiumVersion?: string): Promise<{ path: string; sha256: string }> {
+    let expected = this.approvedBinarySha256(engine);
     let binaryPath = engine === "firefox" ? this.firefoxBinaryPath : this.binaryPath;
+    let skipPinHash = false;
     if (engine === "aliasmode") {
-      try {
-        binaryPath = await this.ensureAliasmodeChromiumFn(this.chromiumRuntimeRoot);
-      } catch (error) {
-        this.log(`AliasMode Chromium install failed: ${error instanceof Error ? error.message : String(error)}`);
-        throw new BrowserLaunchError("preflight", "chromium155_download");
+      const requestedVer = (chromiumVersion ?? "").trim();
+      const customKernel = requestedVer && requestedVer !== BUILTIN_CHROMIUM_KERNEL_ID
+        ? resolveChromiumKernel(this.store, this.chromiumRuntimeRoot, requestedVer, this.hostPlatform)
+        : null;
+      if (customKernel && customKernel.id !== BUILTIN_CHROMIUM_KERNEL_ID) {
+        try {
+          binaryPath = await installChromiumKernel(this.chromiumRuntimeRoot, customKernel, this.hostPlatform);
+          if (customKernel.executableSha256 && /^[a-f0-9]{64}$/.test(customKernel.executableSha256)) {
+            expected = customKernel.executableSha256;
+          } else {
+            skipPinHash = true;
+          }
+        } catch (error) {
+          this.log(`MlioNix Chromium (${customKernel.id}) install failed: ${error instanceof Error ? error.message : String(error)}`);
+          throw new BrowserLaunchError("preflight", "chromium155_download");
+        }
+      } else {
+        try {
+          binaryPath = await this.ensureAliasmodeChromiumFn(this.chromiumRuntimeRoot);
+        } catch (error) {
+          this.log(`AliasMode Chromium install failed: ${error instanceof Error ? error.message : String(error)}`);
+          throw new BrowserLaunchError("preflight", "chromium155_download");
+        }
       }
     } else if (engine === "chromium" && this.downloadsCloakBrowser()) {
       try {
@@ -1418,7 +1442,7 @@ export class Launcher {
         if (finalPath !== path || finalKey !== key || !finalStat.isFile()) {
           throw new Error("approved CloakBrowser binary changed while it was being verified; refusing to launch");
         }
-        if (actual !== expected) {
+        if (!skipPinHash && actual !== expected) {
           throw new Error(
             `CloakBrowser kernel hash mismatch for ${path}: expected ${expected}, measured ${actual}; refusing to launch`,
           );
@@ -2355,7 +2379,7 @@ export class Launcher {
     // been canonicalized and matched byte-for-byte against the deployment pin.
     let verifiedBinary: { path: string; sha256: string };
     try {
-      verifiedBinary = await this.verifyConfiguredBinary(false, binaryKind(profile));
+      verifiedBinary = await this.verifyConfiguredBinary(false, binaryKind(profile), profile.chromiumVersion);
     } catch (error) {
       if (error instanceof BrowserLaunchError) throw error;
       throw new BrowserLaunchError("binary_verification");
@@ -2482,7 +2506,7 @@ export class Launcher {
       // replacement cannot inherit the approval measured at launch start.
       let spawnVerifiedBinary: { path: string; sha256: string };
       try {
-        spawnVerifiedBinary = await this.verifyConfiguredBinary(true, binaryKind(profile));
+        spawnVerifiedBinary = await this.verifyConfiguredBinary(true, binaryKind(profile), profile.chromiumVersion);
       } catch {
         throw new BrowserLaunchError("binary_verification");
       }

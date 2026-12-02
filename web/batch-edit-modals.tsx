@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from "react";
-import { batchUpdateProfiles, type BatchUpdateAction } from "./api.ts";
+import React, { useEffect, useMemo, useState } from "react";
+import { batchUpdateProfiles, fetchChromiumKernels, type BatchUpdateAction, type ChromiumKernelEntry } from "./api.ts";
 
 export type BatchEditModalKind =
   | null
@@ -75,8 +75,25 @@ export function BatchEditModals({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
-  // 1. 内核
+  // 1. 内核（新到老排序 + UA 智能匹配）
   const [kernelChoice, setKernelChoice] = useState<"chromium155" | "cloakbrowser" | "firefox">("chromium155");
+  const [availableKernels, setAvailableKernels] = useState<ChromiumKernelEntry[]>([]);
+  const [selectedKernelId, setSelectedKernelId] = useState<string>("");
+
+  useEffect(() => {
+    if (kind !== "kernel") return;
+    let cancelled = false;
+    fetchChromiumKernels()
+      .then((snap) => {
+        if (cancelled) return;
+        setAvailableKernels(snap.kernels);
+        if (snap.kernels.length > 0) {
+          setSelectedKernelId((prev) => prev || snap.kernels[0]!.id);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [kind]);
 
   // 2. 启动页
   const [startupMode, setStartupMode] = useState<"last" | "urls">("urls");
@@ -141,9 +158,14 @@ export function BatchEditModals({
         kernelChoice === "firefox"
           ? { kind: "kernel", engine: "firefox" }
           : kernelChoice === "chromium155"
-            ? { kind: "kernel", engine: "chromium", chromiumRuntime: "aliasmode" }
+            ? {
+                kind: "kernel",
+                engine: "chromium",
+                chromiumRuntime: "aliasmode",
+                ...(selectedKernelId ? { chromiumVersion: selectedKernelId } : {}),
+              }
             : { kind: "kernel", engine: "chromium", chromiumRuntime: "" };
-      successText = "已批量修改内核，重启对应环境后生效";
+      successText = "已批量修改内核并智能匹配 UA，重启对应环境后生效";
     } else if (kind === "startup") {
       const cleaned = startupUrls.map((u) => u.trim()).filter(Boolean);
       if (startupMode === "urls" && cleaned.length === 0) {
@@ -224,7 +246,7 @@ export function BatchEditModals({
   };
 
   const titleMap: Record<Exclude<BatchEditModalKind, null>, string> = {
-    kernel: "修改内核",
+    kernel: "修改 UA / 内核",
     startup: "修改启动页",
     fingerprint: "修改指纹参数",
     custom_name: "修改自定义名称",
@@ -268,10 +290,30 @@ export function BatchEditModals({
                 <label className={`be-radio-card${kernelChoice === "chromium155" ? " active" : ""}`}>
                   <input type="radio" name="be-kernel" checked={kernelChoice === "chromium155"} onChange={() => setKernelChoice("chromium155")} />
                   <div>
-                    <div className="be-card-title">Chromium 155（MlioNix 推荐内核）</div>
-                    <div className="be-card-sub">高兼容性 Chrome 内核，完整支持多窗口同步器与扩展插件</div>
+                    <div className="be-card-title">MlioNix Chromium（按版本选择 · 智能匹配 UA）</div>
+                    <div className="be-card-sub">高兼容性定制 Chrome 内核，完整支持多窗口同步器与扩展插件</div>
                   </div>
                 </label>
+                {kernelChoice === "chromium155" && availableKernels.length > 0 && (
+                  <div style={{ margin: "6px 0 4px 26px" }}>
+                    <div className="be-field-label" style={{ marginBottom: 4 }}>选择内核版本（新的在上，老的在下）</div>
+                    <select
+                      className="be-select"
+                      value={selectedKernelId}
+                      onChange={(e) => setSelectedKernelId(e.target.value)}
+                      style={{ width: "100%" }}
+                    >
+                      {availableKernels.map((k) => (
+                        <option key={k.id} value={k.id}>
+                          {k.major}（{k.version}）{k.isLatest ? " · 最新" : ""}{k.installed ? " · 已安装" : " · 切换后启动时自动下载"}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="be-card-sub" style={{ marginTop: 4 }}>
+                      内核将根据所选版本智能匹配 UA；未下载的版本将在下次启动环境时自动拉取。
+                    </div>
+                  </div>
+                )}
                 <label className={`be-radio-card${kernelChoice === "cloakbrowser" ? " active" : ""}`}>
                   <input type="radio" name="be-kernel" checked={kernelChoice === "cloakbrowser"} onChange={() => setKernelChoice("cloakbrowser")} />
                   <div>

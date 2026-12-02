@@ -12,6 +12,7 @@ import { ProxiesPage } from "./proxies.tsx";
 import { ServicesPage } from "./services.tsx";
 import { ClearCacheModal, type ClearCacheProfile } from "./clear-cache-modal.tsx";
 import { BatchEditModals, type BatchEditModalKind } from "./batch-edit-modals.tsx";
+import { KernelManagerCard } from "./kernel-manager-card.tsx";
 import { DirectBypassCard, type DirectBypassDraftHandle } from "./direct-bypass-card.tsx";
 import { ProxyProviderOffer, ProxyStoreContext } from "./proxy-offer.tsx";
 import { useCloudStore } from "./store.tsx";
@@ -148,6 +149,8 @@ import {
   fetchTotp,
   fetchSavedProxies,
   batchModifyProfileProxies,
+  batchUpdateProfiles,
+  fetchChromiumKernels,
   checkProfileProxy,
   fetchUiPreferences,
   saveUiPreferences,
@@ -1745,6 +1748,9 @@ function App() {
   // Null until the profile detail loads, so a failed load never names a browser.
   const [editEngine, setEditEngine] = useState<"chromium" | "firefox" | null>(null);
   const [editChromiumRuntime, setEditChromiumRuntime] = useState("");
+  const [editChromiumVersion, setEditChromiumVersion] = useState("");
+  const [editKernels, setEditKernels] = useState<Array<{ id: string; major: number; version: string; installed: boolean; isLatest: boolean }>>([]);
+  const [editKernelBusy, setEditKernelBusy] = useState(false);
   const [editHardware, setEditHardware] = useState<{ gpu?: string; cores?: number } | undefined>();
   const [timezoneBusy, setTimezoneBusy] = useState(false);
   const editFetchId = useRef<string | null>(null);
@@ -3847,6 +3853,7 @@ function App() {
     setEditLive(false);
     setEditEngine(null);
     setEditChromiumRuntime("");
+    setEditChromiumVersion("");
     setEditHardware(undefined);
     setTimezoneBusy(false);
     setEditErr(null);
@@ -3879,6 +3886,8 @@ function App() {
         });
         setEditEngine(p.engine === "firefox" ? "firefox" : "chromium");
         setEditChromiumRuntime(p.chromiumRuntime ?? "");
+        setEditChromiumVersion((p as { chromiumVersion?: string }).chromiumVersion ?? "");
+        fetchChromiumKernels().then((snap) => setEditKernels(snap.kernels)).catch(() => {});
         setEditHardware(p.hardware);
         setEditExts(p.extensions ?? []);
         setEditInitialExts(p.extensions ?? []);
@@ -3900,6 +3909,7 @@ function App() {
     setEditLive(false);
     setEditEngine(null);
     setEditChromiumRuntime("");
+    setEditChromiumVersion("");
     setEditHardware(undefined);
     setTimezoneBusy(false);
     setEditLoading(false);
@@ -7140,6 +7150,7 @@ function App() {
                 className="settings-section"
               >
                 <h2 className="sect-title">{t("Updates and diagnostics")}</h2>
+                <KernelManagerCard />
                 <section className="settings-card update-settings">
                   <header><Icon name="import" className="sm" /><h2>{t("Updates")}</h2></header>
                   <div className="card-body">
@@ -7872,6 +7883,51 @@ function App() {
                       <button className="btn xs" onClick={() => navigator.clipboard?.writeText(editTotp.code)}>
                         <Icon name="copy" className="sm" />Copy
                       </button>
+                    </div>
+                  )}
+                  {editEngine === "chromium" && editChromiumRuntime === "aliasmode" && editKernels.length > 0 && !isCloudMode && (
+                    <div className="fld" style={{ marginBottom: 12 }}>
+                      <span>浏览器内核版本（新的在上，老的在下 · 自动匹配 UA）</span>
+                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                        <select
+                          value={editChromiumVersion || editKernels[0]?.id || ""}
+                          onChange={(e) => setEditChromiumVersion(e.target.value)}
+                          disabled={editKernelBusy || editSaving}
+                          style={{ flex: 1 }}
+                        >
+                          {editKernels.map((k) => (
+                            <option key={k.id} value={k.id}>
+                              {k.major}（{k.version}）{k.isLatest ? " · 最新" : ""}{k.installed ? " · 已安装" : " · 启动时自动下载"}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="btn xs"
+                          disabled={editKernelBusy || editSaving || !editId}
+                          onClick={async () => {
+                            if (!editId) return;
+                            const targetVer = editChromiumVersion || editKernels[0]?.id || "";
+                            setEditKernelBusy(true);
+                            try {
+                              await batchUpdateProfiles([editId], {
+                                kind: "kernel",
+                                engine: "chromium",
+                                chromiumRuntime: "aliasmode",
+                                chromiumVersion: targetVer,
+                              });
+                              await load();
+                              flash("已更换该环境内核并智能匹配 UA，重启环境后生效");
+                            } catch (e) {
+                              flash(e instanceof Error ? e.message : "更换内核失败");
+                            } finally {
+                              setEditKernelBusy(false);
+                            }
+                          }}
+                        >
+                          {editKernelBusy ? "更换中…" : "更换内核"}
+                        </button>
+                      </div>
                     </div>
                   )}
                   {editEngine && <FingerprintSettings

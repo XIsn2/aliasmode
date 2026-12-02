@@ -531,6 +531,8 @@ export function pruneBrowserRuntimes(root: string, inUse: readonly string[], pla
   const keep = new Set(pins.flatMap((spec) => [spec.dir, partialName(spec)]));
   for (const entry of entries) {
     if (!/^\.?(chromium|cloakbrowser)-/.test(entry) || keep.has(entry)) continue;
+    // Preserve all installed multi-version Chromium kernels (chromium-*) so profiles pinned to older majors stay runnable.
+    if (/^chromium-/.test(entry)) continue;
     // An install running now owns its temporary folder; the next install removes stale ones.
     if (pins.some((spec) => entry.startsWith(`.${spec.dir}-`))) continue;
     const path = join(real, entry);
