@@ -15,8 +15,8 @@ namespace AliasModeSync;
 
 public static class AuditTestRunner
 {
-    private const string ChromeExe = @"C:\Users\ZhiHao\AppData\Roaming\com.aliasmode.desktop\runtimes\chromium-155.0.8059.85-aliasmode.5\chrome.exe";
-    private const string OkxExtDir = @"C:\Users\ZhiHao\AppData\Roaming\com.aliasmode.desktop\extensions\mcohilncbfahbmgdjkbpemcciiolgcge";
+    private const string ChromeExe = @"C:\Users\ZhiHao\AppData\Roaming\com.mlionix\runtimes\chromium-155.0.8059.85-mlionix.5\chrome.exe";
+    private const string OkxExtDir = @"C:\Users\ZhiHao\AppData\Roaming\com.mlionix\extensions\mcohilncbfahbmgdjkbpemcciiolgcge";
     private const string ScratchRoot = @"E:\Antigravity_Acc2\Home\.gemini\antigravity\brain\09f18c86-748d-49e6-b1df-3bbb3d2dff94\scratch";
 
     public static async Task<int> RunFullSuiteAsync(string mode)

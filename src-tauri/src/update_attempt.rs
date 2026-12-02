@@ -10,8 +10,8 @@ const ATTEMPT_FILE: &str = "update-attempt.json";
 const ATTEMPT_TEMP_FILE: &str = "update-attempt.tmp";
 const ATTEMPT_ARGUMENT: &str = "--aliasmode-update-attempt=";
 const ATTEMPT_SCHEMA: u8 = 1;
-const MANUFACTURER_KEY: &str = r"Software\aliasmode\AliasMode";
-const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AliasMode";
+const MANUFACTURER_KEY: &str = r"Software\MlioNix\MlioNix";
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MlioNix";
 const MAX_REGISTRY_STRING_BYTES: u32 = 32 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +88,7 @@ fn install_root(executable: &Path) -> Option<PathBuf> {
 #[cfg(target_os = "linux")]
 fn ensure_replaceable(root: &Path) -> Result<(), UpdateAttemptError> {
     let parent = root.parent().ok_or(UpdateAttemptError::RunningPath)?;
-    let probe = parent.join(format!(".aliasmode-update-check-{}", std::process::id()));
+    let probe = parent.join(format!(".mlionix-update-check-{}", std::process::id()));
     File::create(&probe).map_err(|_| UpdateAttemptError::RunningPath)?;
     let _ = fs::remove_file(&probe);
     Ok(())
@@ -583,7 +583,7 @@ fn read_marker(attempt: &StoredUpdateAttempt) -> Result<String, UpdateAttemptErr
 fn marker_path(attempt: &StoredUpdateAttempt) -> PathBuf {
     attempt
         .expected_root
-        .join(format!(".aliasmode-update-{}.complete", attempt.id))
+        .join(format!(".mlionix-update-{}.complete", attempt.id))
 }
 
 pub fn last_update_result(data_dir: &Path) -> Result<Option<LastUpdateResult>, UpdateAttemptError> {
@@ -1108,7 +1108,7 @@ mod linux_tests {
                 "old"
             );
             assert!(!directory.path().join("escape").exists());
-            assert!(!directory.path().join(".aliasmode-update").exists());
+            assert!(!directory.path().join(".mlionix-update").exists());
         }
     }
 

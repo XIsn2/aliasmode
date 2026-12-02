@@ -635,7 +635,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
         SetFloatingBarVisibleCore(Config.ShowFloatingBar, updateConfigPref: false);
         IntPtr barHwnd = FloatingBarHwnd;
 
-        ApplyAutoTileMode(Config.AutoTileOnStart, synced, barHwnd);
+        await Task.Run(() => ApplyAutoTileMode(Config.AutoTileOnStart, synced, barHwnd));
 
         _cdp.PruneClosedPorts(synced.Select(p => p.DebugPort).Where(port => port > 0));
 
@@ -778,62 +778,67 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
         EnsureOneMasterMarked(items, masterProfileId ?? _master?.ProfileId);
         IntPtr barHwnd = FloatingBarHwnd;
-
-        switch (mode.Trim().ToLowerInvariant())
+        string normalizedMode = mode.Trim().ToLowerInvariant();
+        if (normalizedMode is not ("uniform" or "fullscreen" or "avoidregion" or "cascade" or "masterleft" or "custom" or "unifysize" or "bringalltofront"))
         {
-            case "uniform":
-                LayoutEngine.TileUniform(items, Config, floatingBarHwnd: barHwnd);
-                break;
-
-            case "fullscreen":
-                LayoutEngine.TileFullScreen(items, Config, floatingBarHwnd: barHwnd);
-                break;
-
-            case "avoidregion":
-                if (Config.HasAvoidRegion)
-                {
-                    var avoid = new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight);
-                    LayoutEngine.TileAvoidingRegion(items, Config, avoid, floatingBarHwnd: barHwnd);
-                }
-                else
-                {
-                    LayoutEngine.TileFullScreen(items, Config, floatingBarHwnd: barHwnd);
-                }
-                break;
-
-            case "cascade":
-                LayoutEngine.CascadeStack(items, Config, floatingBarHwnd: barHwnd);
-                break;
-
-            case "masterleft":
-                LayoutEngine.TileMasterLeftSlavesRight(items, Config, gapPx: Math.Max(0, gapX ?? 0), floatingBarHwnd: barHwnd);
-                break;
-
-            case "custom":
-                LayoutEngine.TileUniform(
-                    items,
-                    Config,
-                    customRows: Math.Max(0, rows ?? 0),
-                    customCols: Math.Max(0, cols ?? 0),
-                    gapPx: Math.Max(0, gapX ?? 0),
-                    startXOverride: startX ?? -1,
-                    startYOverride: startY ?? -1,
-                    floatingBarHwnd: barHwnd,
-                    gapYPx: gapY.HasValue ? Math.Max(0, gapY.Value) : -1);
-                break;
-
-            case "unifysize":
-                LayoutEngine.UnifySizeToMaster(items, floatingBarHwnd: barHwnd);
-                break;
-
-            case "bringalltofront":
-                LayoutEngine.BringAllToFront(items, barHwnd);
-                break;
-
-            default:
-                FailCommand(id, $"Unsupported layout mode: '{mode}'.");
-                return;
+            FailCommand(id, $"Unsupported layout mode: '{mode}'.");
+            return;
         }
+
+        await Task.Run(() =>
+        {
+            switch (normalizedMode)
+            {
+                case "uniform":
+                    LayoutEngine.TileUniform(items, Config, floatingBarHwnd: barHwnd);
+                    break;
+
+                case "fullscreen":
+                    LayoutEngine.TileFullScreen(items, Config, floatingBarHwnd: barHwnd);
+                    break;
+
+                case "avoidregion":
+                    if (Config.HasAvoidRegion)
+                    {
+                        var avoid = new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight);
+                        LayoutEngine.TileAvoidingRegion(items, Config, avoid, floatingBarHwnd: barHwnd);
+                    }
+                    else
+                    {
+                        LayoutEngine.TileFullScreen(items, Config, floatingBarHwnd: barHwnd);
+                    }
+                    break;
+
+                case "cascade":
+                    LayoutEngine.CascadeStack(items, Config, floatingBarHwnd: barHwnd);
+                    break;
+
+                case "masterleft":
+                    LayoutEngine.TileMasterLeftSlavesRight(items, Config, gapPx: Math.Max(0, gapX ?? 0), floatingBarHwnd: barHwnd);
+                    break;
+
+                case "custom":
+                    LayoutEngine.TileUniform(
+                        items,
+                        Config,
+                        customRows: Math.Max(0, rows ?? 0),
+                        customCols: Math.Max(0, cols ?? 0),
+                        gapPx: Math.Max(0, gapX ?? 0),
+                        startXOverride: startX ?? -1,
+                        startYOverride: startY ?? -1,
+                        floatingBarHwnd: barHwnd,
+                        gapYPx: gapY.HasValue ? Math.Max(0, gapY.Value) : -1);
+                    break;
+
+                case "unifysize":
+                    LayoutEngine.UnifySizeToMaster(items, floatingBarHwnd: barHwnd);
+                    break;
+
+                case "bringalltofront":
+                    LayoutEngine.BringAllToFront(items, barHwnd);
+                    break;
+            }
+        });
 
         _cdp.InvalidateAllMetrics(items.Select(p => (p.DebugPort, p.Hwnd)));
         _lastError = null;

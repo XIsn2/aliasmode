@@ -149,6 +149,27 @@ export function buildProxyHostResolverRules(localAccessEnabled: boolean, localAc
   return ["MAP * ~NOTFOUND", ...[...excludes].map((h) => `EXCLUDE ${h}`)].join(" , ");
 }
 
+/**
+ * Automatically remap the legacy default `<AppData>/com.aliasmode.plus/profiles` cache
+ * folder stored in `cacheSettings` to the new `<AppData>/com.mlionix/profiles` default,
+ * while preserving any operator-chosen custom directory elsewhere on disk.
+ */
+export function remapLegacyDefaultCacheDir(savedCacheDir: string, defaultDataRoot: string): string {
+  const trimmed = savedCacheDir.trim();
+  if (!trimmed) return "";
+  const resolvedDefault = resolve(defaultDataRoot);
+  const resolvedSaved = resolve(trimmed);
+  const appDataParent = dirname(dirname(resolvedDefault));
+  const legacyDefault = join(appDataParent, "com.aliasmode.plus", "profiles");
+  const eq = process.platform === "win32"
+    ? (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+    : (a: string, b: string) => a === b;
+  if (eq(resolvedSaved, legacyDefault) && !eq(resolvedDefault, legacyDefault)) {
+    return resolvedDefault;
+  }
+  return trimmed;
+}
+
 function needsProxyRelay(profile: Profile): boolean {
   return !!profile.proxy && (
     profile.proxy.type === "socks5"
@@ -1114,7 +1135,13 @@ export class Launcher {
     }
     this.defaultDataRoot = resolve(opts.dataRoot ?? DEFAULT_DATA_ROOT);
     const savedCache = parseCacheManagementSettings(this.store.getUiPreference("cacheSettings"), this.defaultDataRoot);
-    this.dataRoot = savedCache.cacheDir || this.defaultDataRoot;
+    const remappedCacheDir = remapLegacyDefaultCacheDir(savedCache.cacheDir, this.defaultDataRoot);
+    if (remappedCacheDir && remappedCacheDir !== savedCache.cacheDir) {
+      try {
+        this.store.setUiPreference("cacheSettings", JSON.stringify({ ...savedCache, cacheDir: remappedCacheDir }));
+      } catch {}
+    }
+    this.dataRoot = remappedCacheDir || this.defaultDataRoot;
     this.directBypass = new DirectBypassManager(this.store, this.dataRoot);
     this.chromiumRuntimeRoot = opts.chromiumRuntimeRoot ?? join(dirname(this.defaultDataRoot), "runtimes");
     this.ensureAliasmodeChromiumFn = opts.ensureAliasmodeChromium ?? ((root) => ensureAliasmodeChromium(root));
@@ -1724,8 +1751,6 @@ export class Launcher {
       if (accessPreset.localAccessEnabled && accessPreset.localAccessUrls.length > 0) {
         args.push(`--proxy-bypass-list=${accessPreset.localAccessUrls.join(";")}`);
       }
-      const resolverRules = buildProxyHostResolverRules(accessPreset.localAccessEnabled, accessPreset.localAccessUrls);
-      if (resolverRules) args.push(`--host-resolver-rules=${resolverRules}`);
     }
     // Load any assigned (unpacked) extensions. Resolve ids → install dirs and
     // skip any that are not installed on this device. --disable-extensions-except
@@ -4947,6 +4972,15 @@ export class Launcher {
         ...(prior && typeof prior === "object" && !Array.isArray(prior) ? prior : {}),
         ip_handling_policy: "disable_non_proxied_udp",
       };
+      const priorDnsPrefetch = prefs.dns_prefetching && typeof prefs.dns_prefetching === "object" && !Array.isArray(prefs.dns_prefetching)
+        ? prefs.dns_prefetching
+        : {};
+      prefs.dns_prefetching = { ...priorDnsPrefetch, enabled: false };
+      const priorNet = prefs.net && typeof prefs.net === "object" && !Array.isArray(prefs.net)
+        ? prefs.net
+        : {};
+      // 2 = NETWORK_PREDICTION_NEVER: disables speculative local DNS resolution without triggering BadFlagsPrompt.
+      prefs.net = { ...priorNet, network_prediction_options: 2 };
     }
     if (opts.startupMode) {
       const priorSession = prefs.session && typeof prefs.session === "object" && !Array.isArray(prefs.session)
@@ -6370,7 +6404,7 @@ function backupUnreadableCookies(userDataDir: string, now = new Date()): string 
  * every launch; a crash or power loss mid-write then leaves the old or the new file, never half of one.
  */
 async function writeFileAtomic(path: string, data: string): Promise<void> {
-  const temp = join(dirname(path), `.${basename(path)}.aliasmode-${randomUUID()}.tmp`);
+  const temp = join(dirname(path), `.${basename(path)}.mlionix-${randomUUID()}.tmp`);
   try {
     const fd = openSync(temp, "w");
     try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }

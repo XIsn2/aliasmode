@@ -67,15 +67,15 @@ test("Windows process identity does not depend on PowerShell modules or PATH", (
 
 test("runtime descriptor path uses the Tauri application data directory", () => {
   expect(defaultRuntimeDescriptorPath({ APPDATA: "C:\\Users\\me\\AppData\\Roaming" } as any, "win32"))
-    .toBe(join("C:\\Users\\me\\AppData\\Roaming", "com.aliasmode.desktop", "agent-runtime.json"));
+    .toBe(join("C:\\Users\\me\\AppData\\Roaming", "com.mlionix", "agent-runtime.json"));
   // Linux follows Tauri's data folder: XDG_DATA_HOME when it is absolute, else ~/.local/share.
   // Linux paths use "/" whatever system runs the code.
   expect(defaultRuntimeDescriptorPath({ HOME: "/home/me" } as any, "linux"))
-    .toBe("/home/me/.local/share/com.aliasmode.desktop/agent-runtime.json");
+    .toBe("/home/me/.local/share/com.mlionix/agent-runtime.json");
   expect(defaultRuntimeDescriptorPath({ HOME: "/home/me", XDG_DATA_HOME: "/data/me" } as any, "linux"))
-    .toBe("/data/me/com.aliasmode.desktop/agent-runtime.json");
+    .toBe("/data/me/com.mlionix/agent-runtime.json");
   expect(defaultRuntimeDescriptorPath({ HOME: "/home/me", XDG_DATA_HOME: "relative" } as any, "linux"))
-    .toBe("/home/me/.local/share/com.aliasmode.desktop/agent-runtime.json");
+    .toBe("/home/me/.local/share/com.mlionix/agent-runtime.json");
   expect(defaultRuntimeDescriptorPath({
     ALIASMODE_RUNTIME_DESCRIPTOR: "C:\\fixture\\runtime.json",
   } as any)).toBe("C:\\fixture\\runtime.json");

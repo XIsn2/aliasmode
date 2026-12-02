@@ -5,10 +5,10 @@
   "wingetId": "AliasMode.AliasMode",
   "releaseManifest": "https://github.com/aliasmode/aliasmode/releases/download/v{version}/aliasmode-agent-bootstrap.json",
   "bootstrapScript": "scripts/install-agent.ps1",
-  "installedHelper": "%LOCALAPPDATA%\\AliasMode\\aliasmode-mcp.exe",
+  "installedHelper": "%LOCALAPPDATA%\\MlioNix\\aliasmode-mcp.exe",
   "mcp": {
     "transport": "stdio",
-    "command": "%LOCALAPPDATA%\\AliasMode\\playwright\\node\\node.exe",
-    "args": ["%LOCALAPPDATA%\\AliasMode\\playwright\\agent\\mcp-host.mjs"]
+    "command": "%LOCALAPPDATA%\\MlioNix\\playwright\\node\\node.exe",
+    "args": ["%LOCALAPPDATA%\\MlioNix\\playwright\\agent\\mcp-host.mjs"]
   }
 }

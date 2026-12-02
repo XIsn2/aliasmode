@@ -201,7 +201,7 @@ public partial class App : System.Windows.Application
                 <input id='q' style='width:70vw;height:22vh;font-size:28px;padding:12px;border:3px solid #386bff;border-radius:10px' placeholder='Type here...' />
             </body></html>");
 
-            string chromeExe = @"C:\Users\ZhiHao\AppData\Roaming\com.aliasmode.desktop\runtimes\chromium-155.0.8059.85-aliasmode.5\chrome.exe";
+            string chromeExe = @"C:\Users\ZhiHao\AppData\Roaming\com.mlionix\runtimes\chromium-155.0.8059.85-mlionix.5\chrome.exe";
             string fileUrl = new Uri(htmlPath).AbsoluteUri;
 
             p1 = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(chromeExe,

@@ -40,7 +40,7 @@ public partial class MasterBadgeWindow : Window
         if (hwnd != IntPtr.Zero)
         {
             long ex = Win32.GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
-            Win32.SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW));
+            Win32.SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr((ex & ~Win32.WS_EX_TOPMOST) | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW));
         }
     }
 
@@ -95,18 +95,59 @@ public partial class MasterBadgeWindow : Window
             if (src.CompositionTarget.TransformToDevice.M22 > 0) myScaleY = src.CompositionTarget.TransformToDevice.M22;
         }
 
-        double badgeW = ActualWidth > 10 ? ActualWidth : 52;
+        double badgeW = ActualWidth > 8 ? ActualWidth : 36;
         // Anchor neatly on the top-right title strip just left of Chrome's minimize/maximize/close buttons (~146 DIPs)
         double rightEdgeDip = frame.Right / myScaleX;
         double leftEdgeDip = frame.Left / myScaleX;
         double topEdgeDip = frame.Top / myScaleY;
 
         double targetLeft = Math.Max(leftEdgeDip + 8, rightEdgeDip - 146 - badgeW);
-        double targetTop = topEdgeDip + 6;
+        double targetTop = topEdgeDip + 7;
 
         if (Math.Abs(Left - targetLeft) > 0.5) Left = targetLeft;
         if (Math.Abs(Top - targetTop) > 0.5) Top = targetTop;
 
         if (!IsVisible) Show();
+        IntPtr badgeHwnd = new WindowInteropHelper(this).Handle;
+        if (badgeHwnd != IntPtr.Zero)
+            SyncZOrderAboveMaster(badgeHwnd, master.Hwnd);
+    }
+
+    private static void SyncZOrderAboveMaster(IntPtr badgeHwnd, IntPtr masterHwnd)
+    {
+        if ((Win32.GetWindowLongPtr(badgeHwnd, GWL_EXSTYLE).ToInt64() & Win32.WS_EX_TOPMOST) != 0)
+        {
+            Win32.SetWindowPos(badgeHwnd, Win32.HWND_NOTOPMOST, 0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+        }
+
+        // Walk upward from Master (GW_HWNDPREV) to find the first visible non-topmost covering window.
+        IntPtr insertAfter = Win32.HWND_TOP;
+        IntPtr cur = Win32.GetWindow(masterHwnd, Win32.GW_HWNDPREV);
+        int guard = 0;
+        while (cur != IntPtr.Zero && guard++ < 512)
+        {
+            if (cur != badgeHwnd && Win32.IsWindowVisible(cur)
+                && (Win32.GetWindowLongPtr(cur, GWL_EXSTYLE).ToInt64() & Win32.WS_EX_TOPMOST) == 0)
+            {
+                insertAfter = cur;
+                break;
+            }
+            cur = Win32.GetWindow(cur, Win32.GW_HWNDPREV);
+        }
+
+        if (insertAfter != Win32.HWND_TOP)
+        {
+            if (Win32.GetWindow(badgeHwnd, Win32.GW_HWNDPREV) != insertAfter)
+            {
+                Win32.SetWindowPos(badgeHwnd, insertAfter, 0, 0, 0, 0,
+                    Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+            }
+        }
+        else if (Win32.GetWindow(masterHwnd, Win32.GW_HWNDPREV) != badgeHwnd)
+        {
+            Win32.SetWindowPos(badgeHwnd, Win32.HWND_TOP, 0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+        }
     }
 }

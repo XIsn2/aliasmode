@@ -19,11 +19,13 @@ import { trackRuntimeDownload } from "./runtime-download.ts";
 // A new build changes the version, the release tag, and each target's two SHA-256 values and archive size.
 const OWN_VERSION = "155.0.8059.85";
 const OWN_RELEASE = "aliasmode.5";
+const OWN_LOCAL_DIR = `chromium-${OWN_VERSION}-mlionix.5`;
+const LEGACY_OWN_LOCAL_DIR = `chromium-${OWN_VERSION}-${OWN_RELEASE}`;
 const OWN_RELEASE_URL = `https://github.com/aliasmode/aliasmode-chromium/releases/download/v${OWN_VERSION}-${OWN_RELEASE}`;
 const WINDOWS_BUILD = {
   root: `aliasmode-chromium-${OWN_VERSION}-windows-x64`,
   url: `${OWN_RELEASE_URL}/aliasmode-chromium-${OWN_VERSION}-windows-x64.zip`,
-  dir: `chromium-${OWN_VERSION}-${OWN_RELEASE}`,
+  dir: OWN_LOCAL_DIR,
   archiveSha256: "52ab2c6a616813bd95f5473fd73c492b7ee333ae4f0e57c4a366da956b2a7b8c",
   size: 203517665,
   executable: "chrome.exe",
@@ -43,7 +45,7 @@ const WINDOWS_BUILD = {
 const MACOS_BUILD = {
   root: `aliasmode-chromium-${OWN_VERSION}-macos-arm64`,
   url: `${OWN_RELEASE_URL}/aliasmode-chromium-${OWN_VERSION}-macos-arm64.zip`,
-  dir: `chromium-${OWN_VERSION}-${OWN_RELEASE}`,
+  dir: OWN_LOCAL_DIR,
   archiveSha256: "5723d95c1d13e5efa6eba581ff799472cb9f4042a6a46961f43ba7eac7f78084",
   size: 159506881,
   executable: "Chromium.app/Contents/MacOS/Chromium",
@@ -56,7 +58,7 @@ const MACOS_BUILD = {
 const LINUX_BUILD = {
   root: `aliasmode-chromium-${OWN_VERSION}-linux-x64`,
   url: `${OWN_RELEASE_URL}/aliasmode-chromium-${OWN_VERSION}-linux-x64.tar.zst`,
-  dir: `chromium-${OWN_VERSION}-${OWN_RELEASE}`,
+  dir: OWN_LOCAL_DIR,
   archiveSha256: "86e6c4304161ece6628ceb79eb6c9e5f57a148f5bec211753b8b4399319220d0",
   size: 197916653,
   executable: "chrome",
@@ -414,6 +416,12 @@ async function install(spec: PinnedRuntime, root: string, deps: AliasmodeChromiu
   const hashFile = deps.hashFile ?? sha256File;
   const target = join(root, spec.dir);
   const executable = join(target, spec.executable);
+  if (spec.dir === OWN_LOCAL_DIR && !existsSync(target)) {
+    const legacyTarget = join(root, LEGACY_OWN_LOCAL_DIR);
+    if (existsSync(legacyTarget)) {
+      await rename(legacyTarget, target).catch(() => {});
+    }
+  }
   if (existsSync(executable) && await hashFile(executable) === spec.executableSha256) {
     await prepareWindowsAccess(target, deps, platform);
     return executable;

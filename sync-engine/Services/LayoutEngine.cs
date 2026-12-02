@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 using AliasModeSync.Models;
 using AliasModeSync.Native;
 
@@ -7,6 +9,18 @@ namespace AliasModeSync.Services;
 public static class LayoutEngine
 {
     private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    private const int NominalStaggerMs = 65;
+    private const int MaxTotalStaggerMs = 1200;
+    private static int _layoutGeneration;
+
+    internal static int ComputeStaggerDelayMs(int windowCount)
+    {
+        if (windowCount <= 1) return 0;
+        int intervals = windowCount - 1;
+        if (NominalStaggerMs * intervals <= MaxTotalStaggerMs) return NominalStaggerMs;
+        int compressed = MaxTotalStaggerMs / intervals;
+        return compressed >= 12 ? compressed : 0;
+    }
 
     public static System.Drawing.Rectangle GetPrimaryWorkingArea()
     {
@@ -140,8 +154,8 @@ public static class LayoutEngine
         else if (customRows > 0) { rows = customRows; cols = (int)Math.Ceiling(ordered.Count / (double)rows); }
         else (rows, cols) = ComputeBestGrid(ordered.Count, totalW, totalH);
 
-        PlaceInGrid(ordered, sx, sy, totalW, totalH, rows, cols, gapPx, gapYPx >= 0 ? gapYPx : gapPx);
-        BringAllToFront(ordered, floatingBarHwnd);
+        var placements = BuildGridPlacements(ordered, sx, sy, totalW, totalH, rows, cols, gapPx, gapYPx >= 0 ? gapYPx : gapPx);
+        ApplyPlacementsMoreLoginStyle(placements, floatingBarHwnd);
     }
 
     /// <summary>
@@ -158,13 +172,11 @@ public static class LayoutEngine
 
         var area = GetPrimaryWorkingArea();
         var rects = ComputeFullScreenRects(area, ordered.Count);
-
+        var placements = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(Math.Min(ordered.Count, rects.Count));
         for (int i = 0; i < ordered.Count && i < rects.Count; i++)
-        {
-            var r = rects[i];
-            MoveWindowSeamless(ordered[i].Hwnd, r.Left, r.Top, r.Width, r.Height);
-        }
-        BringAllToFront(ordered, floatingBarHwnd);
+            placements.Add((ordered[i], rects[i]));
+
+        ApplyPlacementsMoreLoginStyle(placements, floatingBarHwnd);
     }
 
     internal static List<System.Drawing.Rectangle> ComputeFullScreenRects(System.Drawing.Rectangle area, int count)
@@ -186,13 +198,11 @@ public static class LayoutEngine
 
         var area = GetPrimaryWorkingArea();
         var rects = ComputeUniformAvoidRegionRects(area, avoidRectPx, ordered.Count);
-
+        var placements = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(Math.Min(ordered.Count, rects.Count));
         for (int i = 0; i < ordered.Count && i < rects.Count; i++)
-        {
-            var r = rects[i];
-            MoveWindowSeamless(ordered[i].Hwnd, r.Left, r.Top, r.Width, r.Height);
-        }
-        BringAllToFront(ordered, floatingBarHwnd);
+            placements.Add((ordered[i], rects[i]));
+
+        ApplyPlacementsMoreLoginStyle(placements, floatingBarHwnd);
     }
 
     internal static List<System.Drawing.Rectangle> ComputeUniformAvoidRegionRects(
@@ -593,8 +603,9 @@ public static class LayoutEngine
 
         if (slaves.Count == 0)
         {
-            MoveWindowSeamless(master.Hwnd, area.Left, area.Top, Math.Min(area.Width, capW), Math.Min(area.Height, capH));
-            BringAllToFront(ordered, floatingBarHwnd);
+            ApplyPlacementsMoreLoginStyle(
+                new[] { (master, new System.Drawing.Rectangle(area.Left, area.Top, Math.Min(area.Width, capW), Math.Min(area.Height, capH))) },
+                floatingBarHwnd);
             return;
         }
 
@@ -603,11 +614,13 @@ public static class LayoutEngine
         int rightX = area.Left + masterW + gapPx;
         int rightW = Math.Max(360, area.Width - masterW - gapPx);
 
-        MoveWindowSeamless(master.Hwnd, area.Left, area.Top, masterW, masterH);
-
         var (rows, cols) = ComputeBestGrid(slaves.Count, rightW, area.Height);
-        PlaceInGrid(slaves, rightX, area.Top, rightW, area.Height, rows, cols, gapPx);
-        BringAllToFront(ordered, floatingBarHwnd);
+        var placements = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(ordered.Count)
+        {
+            (master, new System.Drawing.Rectangle(area.Left, area.Top, masterW, masterH)),
+        };
+        placements.AddRange(BuildGridPlacements(slaves, rightX, area.Top, rightW, area.Height, rows, cols, gapPx));
+        ApplyPlacementsMoreLoginStyle(placements, floatingBarHwnd);
     }
 
     public static void CascadeStack(IReadOnlyList<ProfileItem> profiles, SyncConfig config, IntPtr floatingBarHwnd = default)
@@ -625,12 +638,21 @@ public static class LayoutEngine
         var master = ordered.FirstOrDefault(p => p.IsMaster) ?? ordered[0];
         var backToFront = ordered.Where(p => p != master).Append(master).ToList();
 
-        for (int i = 0; i < backToFront.Count; i++)
+        // Feed non-masters in front-to-back reverse so ApplyPlacementsMoreLoginStyle places
+        // back-most slot 0 first and Master's front-most slot last, preserving cascade Z-order.
+        var placements = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(backToFront.Count);
+        var masterRect = new System.Drawing.Rectangle(
+            area.Left + ((backToFront.Count - 1) % maxSlots) * stepX,
+            area.Top + ((backToFront.Count - 1) % maxSlots) * stepY,
+            winW,
+            winH);
+        placements.Add((master, masterRect));
+        for (int i = backToFront.Count - 2; i >= 0; i--)
         {
             int slot = i % maxSlots;
-            MoveWindowSeamless(backToFront[i].Hwnd, area.Left + slot * stepX, area.Top + slot * stepY, winW, winH);
+            placements.Add((backToFront[i], new System.Drawing.Rectangle(area.Left + slot * stepX, area.Top + slot * stepY, winW, winH)));
         }
-        BringAllToFront(ordered, floatingBarHwnd);
+        ApplyPlacementsMoreLoginStyle(placements, floatingBarHwnd);
     }
 
     /// <summary>
@@ -729,6 +751,7 @@ public static class LayoutEngine
         if (count == 3) return areaW >= areaH * 1.6 ? (1, 3) : (2, 2);
         if (count <= 4) return (2, 2);
         if (count <= 6) return (2, 3);
+        if (count <= 8) return areaW >= areaH ? (2, 4) : (4, 2);
         if (count <= 9) return (3, 3);
         if (count <= 12) return (3, 4);
         int cols = Math.Max(2, (int)Math.Ceiling(Math.Sqrt(count * (areaW / (double)Math.Max(1, areaH)))));
@@ -736,7 +759,16 @@ public static class LayoutEngine
         return (rows, cols);
     }
 
-    private static void PlaceInGrid(IReadOnlyList<ProfileItem> items, int startX, int startY, int totalW, int totalH, int rows, int cols, int gapPx, int gapYPx = -1)
+    private static List<(ProfileItem Item, System.Drawing.Rectangle Rect)> BuildGridPlacements(
+        IReadOnlyList<ProfileItem> items,
+        int startX,
+        int startY,
+        int totalW,
+        int totalH,
+        int rows,
+        int cols,
+        int gapPx,
+        int gapYPx = -1)
     {
         rows = Math.Max(1, rows);
         cols = Math.Max(1, cols);
@@ -744,40 +776,172 @@ public static class LayoutEngine
         int gy = gapYPx >= 0 ? gapYPx : gx;
 
         var (capW, capH) = GetSafeProfileCapPx(items);
-        // Every window in TileUniform gets IDENTICAL cellW x cellH capped safely below AliasMode's fingerprint clamp!
-        int rawCellW = Math.Max(260, (totalW - gx * (cols - 1)) / cols);
-        int rawCellH = Math.Max(220, (totalH - gy * (rows - 1)) / rows);
+        int availW = Math.Max(cols * 260, totalW - gx * (cols - 1));
+        int availH = Math.Max(rows * 220, totalH - gy * (rows - 1));
+        int rawCellW = Math.Max(260, availW / cols);
+        int rawCellH = Math.Max(220, availH / rows);
         int cellW = Math.Min(rawCellW, capW);
         int cellH = Math.Min(rawCellH, capH);
 
+        // Distribute pixel remainder across leading cols/rows when unconstrained by fingerprint caps
+        int remW = rawCellW <= capW ? Math.Max(0, availW - cellW * cols) : 0;
+        int remH = rawCellH <= capH ? Math.Max(0, availH - cellH * rows) : 0;
+
+        var colX = new int[cols];
+        var colW = new int[cols];
+        int curX = startX;
+        for (int c = 0; c < cols; c++)
+        {
+            int w = cellW + (c < remW && cellW < capW ? 1 : 0);
+            colX[c] = curX;
+            colW[c] = w;
+            curX += w + gx;
+        }
+
+        var rowY = new int[rows];
+        var rowH = new int[rows];
+        int curY = startY;
+        for (int r = 0; r < rows; r++)
+        {
+            int h = cellH + (r < remH && cellH < capH ? 1 : 0);
+            rowY[r] = curY;
+            rowH[r] = h;
+            curY += h + gy;
+        }
+
+        var placements = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(items.Count);
         for (int i = 0; i < items.Count; i++)
         {
             int r = (i / cols) % rows;
             int c = i % cols;
-            int x = startX + c * (cellW + gx);
-            int y = startY + r * (cellH + gy);
-            MoveWindowSeamless(items[i].Hwnd, x, y, cellW, cellH);
+            placements.Add((items[i], new System.Drawing.Rectangle(colX[c], rowY[r], colW[c], rowH[r])));
+        }
+        return placements;
+    }
+
+    private static void ApplyPlacementsMoreLoginStyle(
+        IReadOnlyList<(ProfileItem Item, System.Drawing.Rectangle Rect)> placements,
+        IntPtr floatingBarHwnd)
+    {
+        var valid = placements.Where(p => p.Item.Hwnd != IntPtr.Zero && Win32.IsWindow(p.Item.Hwnd)).ToList();
+        if (valid.Count == 0) return;
+
+        int gen = Interlocked.Increment(ref _layoutGeneration);
+        var master = valid.FirstOrDefault(x => x.Item.IsMaster).Item ?? valid[0].Item;
+        (ProfileItem Item, System.Drawing.Rectangle Rect)? masterPlacement = null;
+        var nonMasters = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(valid.Count);
+        foreach (var entry in valid)
+        {
+            if (masterPlacement == null && ReferenceEquals(entry.Item, master))
+                masterPlacement = entry;
+            else
+                nonMasters.Add(entry);
+        }
+
+        // Reverse order (bottom-right -> top-left) with Master last so Master lands on top with focus
+        var execOrder = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(valid.Count);
+        for (int i = nonMasters.Count - 1; i >= 0; i--)
+            execOrder.Add(nonMasters[i]);
+        if (masterPlacement is { } mp)
+            execOrder.Add(mp);
+
+        int staggerMs = ComputeStaggerDelayMs(execOrder.Count);
+        var sw = Stopwatch.StartNew();
+
+        for (int i = 0; i < execOrder.Count; i++)
+        {
+            if (Volatile.Read(ref _layoutGeneration) != gen) return;
+            var (item, rect) = execOrder[i];
+            PlaceSingleWindow(item, rect, isMaster: ReferenceEquals(item, master));
+
+            if (staggerMs > 0 && i < execOrder.Count - 1)
+            {
+                int remainingBudget = MaxTotalStaggerMs - (int)sw.ElapsedMilliseconds;
+                if (remainingBudget > 0)
+                    Thread.Sleep(Math.Min(staggerMs, remainingBudget));
+            }
+        }
+
+        if (Volatile.Read(ref _layoutGeneration) != gen) return;
+
+        IntPtr focusTarget = WindowTracker.FindTopSecondaryPopupWindow(master.Pid, master.Hwnd);
+        ForceForegroundWindow(focusTarget != IntPtr.Zero ? focusTarget : master.Hwnd);
+
+        if (floatingBarHwnd != IntPtr.Zero && Win32.IsWindow(floatingBarHwnd))
+        {
+            Win32.SetWindowPos(floatingBarHwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
         }
     }
 
-    private static void MoveWindowSeamless(IntPtr hwnd, int targetX, int targetY, int targetW, int targetH)
+    private static void PlaceSingleWindow(ProfileItem item, System.Drawing.Rectangle targetRect, bool isMaster)
     {
+        IntPtr hwnd = item.Hwnd;
         if (hwnd == IntPtr.Zero || !Win32.IsWindow(hwnd)) return;
-        if (Win32.IsIconic(hwnd) || Win32.IsZoomed(hwnd))
-            Win32.ShowWindow(hwnd, Win32.SW_RESTORE);
 
-        int padLeft = 0, padTop = 0, padRight = 0, padBottom = 0;
-        if (Win32.GetWindowRect(hwnd, out var winRect) &&
-            Win32.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out var frameRect, Marshal.SizeOf<Win32.RECT>()) == 0 &&
-            frameRect.Width > 0)
+        double dpiScale = Math.Max(1.0, Win32.GetDpiForWindow(hwnd) / 96.0);
+
+        if (Win32.IsIconic(hwnd))
         {
-            padLeft = frameRect.Left - winRect.Left;
-            padTop = frameRect.Top - winRect.Top;
-            padRight = winRect.Right - frameRect.Right;
-            padBottom = winRect.Bottom - frameRect.Bottom;
+            var (padLeft, padTop, padRight, padBottom) = GetDwmFramePadding(hwnd, dpiScale);
+            int outerX = targetRect.Left - padLeft;
+            int outerY = targetRect.Top - padTop;
+            int outerW = targetRect.Width + padLeft + padRight;
+            int outerH = targetRect.Height + padTop + padBottom;
+
+            var screen = System.Windows.Forms.Screen.FromRectangle(targetRect);
+            int wsOffsetX = screen.WorkingArea.Left - screen.Bounds.Left;
+            int wsOffsetY = screen.WorkingArea.Top - screen.Bounds.Top;
+
+            var wp = new Win32.WINDOWPLACEMENT { length = Marshal.SizeOf<Win32.WINDOWPLACEMENT>() };
+            if (Win32.GetWindowPlacement(hwnd, ref wp))
+            {
+                wp.flags &= ~Win32.WPF_RESTORETOMAXIMIZED;
+                wp.rcNormalPosition = new Win32.RECT
+                {
+                    Left = outerX - wsOffsetX,
+                    Top = outerY - wsOffsetY,
+                    Right = outerX - wsOffsetX + outerW,
+                    Bottom = outerY - wsOffsetY + outerH,
+                };
+                wp.showCmd = isMaster ? Win32.SW_RESTORE : Win32.SW_SHOWNOACTIVATE;
+                Win32.SetWindowPlacement(hwnd, ref wp);
+            }
+            else
+            {
+                Win32.ShowWindow(hwnd, Win32.SW_RESTORE);
+                Win32.SetWindowPos(hwnd, IntPtr.Zero, outerX, outerY, outerW, outerH,
+                    Win32.SWP_NOACTIVATE | Win32.SWP_NOZORDER | Win32.SWP_SHOWWINDOW);
+            }
+
+            Win32.SetWindowPos(hwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+            Win32.SetWindowPos(hwnd, Win32.HWND_NOTOPMOST, 0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+        }
+        else
+        {
+            if (Win32.IsZoomed(hwnd))
+                Win32.ShowWindow(hwnd, Win32.SW_RESTORE);
+
+            var (padLeft, padTop, padRight, padBottom) = GetDwmFramePadding(hwnd, dpiScale);
+            int outerX = targetRect.Left - padLeft;
+            int outerY = targetRect.Top - padTop;
+            int outerW = targetRect.Width + padLeft + padRight;
+            int outerH = targetRect.Height + padTop + padBottom;
+
+            Win32.SetWindowPos(hwnd, Win32.HWND_TOPMOST, outerX, outerY, outerW, outerH,
+                Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+            Win32.SetWindowPos(hwnd, Win32.HWND_NOTOPMOST, 0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
         }
 
-        uint flags = Win32.SWP_NOACTIVATE | Win32.SWP_NOZORDER | Win32.SWP_SHOWWINDOW;
-        Win32.SetWindowPos(hwnd, IntPtr.Zero, targetX - padLeft, targetY - padTop, targetW + padLeft + padRight, targetH + padTop + padBottom, flags);
+        foreach (var pop in WindowTracker.FindSecondaryPopupWindows(item.Pid, hwnd))
+        {
+            Win32.SetWindowPos(pop, Win32.HWND_TOPMOST, 0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+            Win32.SetWindowPos(pop, Win32.HWND_NOTOPMOST, 0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+        }
     }
 }

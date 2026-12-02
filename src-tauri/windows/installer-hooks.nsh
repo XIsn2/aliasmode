@@ -63,7 +63,7 @@
 
     aliasmode_attempt_valid:
       ClearErrors
-      FileOpen $R1 "$INSTDIR\.aliasmode-update-$R0.complete" w
+      FileOpen $R1 "$INSTDIR\.mlionix-update-$R0.complete" w
       ${If} ${Errors}
         Abort
       ${EndIf}

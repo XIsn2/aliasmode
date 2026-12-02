@@ -1081,7 +1081,7 @@ export async function handleUiRequest(
     if (!options.paths) return Response.json({ ok: false, error: "logs are unavailable" }, { status: 503 });
     try {
       const dir = join(options.paths.root, "logs");
-      const name = readdirSync(dir).filter((f) => /^aliasmode-\d{4}-\d{2}-\d{2}\.log$/.test(f)).sort().pop();
+      const name = readdirSync(dir).filter((f) => /^(?:mlionix|aliasmode)-\d{4}-\d{2}-\d{2}\.log$/.test(f)).sort().pop();
       if (!name) return Response.json({ ok: false, error: "no log file yet" });
       const content = readFileSync(join(dir, name), "utf8");
       return Response.json({ ok: true, file: name, content: content.slice(-64 * 1024) });

@@ -64,6 +64,7 @@ describe("chromium-kernels multi-version registry & UA smart-matching", () => {
       expect(snap.kernels[1]?.installed).toBe(true);
 
       expect(resolveChromiumKernel(store, runtimesDir, "155", "win32").id).toBe(BUILTIN_CHROMIUM_KERNEL_ID);
+      expect(resolveChromiumKernel(store, runtimesDir, "155.0.8059.85-aliasmode.5", "win32").id).toBe(BUILTIN_CHROMIUM_KERNEL_ID);
       expect(resolveChromiumKernel(store, runtimesDir, "156", "win32").major).toBe(156);
 
       // Cannot delete a running kernel

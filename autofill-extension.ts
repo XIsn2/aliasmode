@@ -1,7 +1,7 @@
 import { join } from "node:path";
 
 export const AUTOFILL_EXTENSION_REVISION = 1;
-export const autofillExtensionDir = (userDataDir: string) => join(userDataDir, "aliasmode-autofill");
+export const autofillExtensionDir = (userDataDir: string) => join(userDataDir, "mlionix-autofill");
 
 // No content script and no page UI: the menu is the browser's own context menu,
 // and AliasMode types the value as real key events, so pages see only typing.

@@ -37,6 +37,7 @@ import {
   platformHomeUrl,
   quoteWindowsCommandArg,
   readSnapshotChildBounded,
+  remapLegacyDefaultCacheDir,
   shouldLaunchViaWindowsSession,
   splitLaunchUrls,
   type SpawnFn,
@@ -6274,7 +6275,7 @@ test("buildProxyHostResolverRules prevents direct DNS leaks and skips conservati
   expect(buildProxyHostResolverRules(true, ["192.168.0.0/16", "intranet.local"])).toBeNull();
 });
 
-test("proxied Chromium applies --disable-quic, --host-resolver-rules, and two-layer WebRTC inheritance", async () => {
+test("proxied Chromium applies --disable-quic, silent DNS prefetch prefs, and two-layer WebRTC inheritance", async () => {
   const proxy = { type: "http" as const, host: "proxy.example", port: "8080", user: "", pass: "" };
   const store = new ProfileStore(":memory:");
   const pDirect = { ...buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false), proxy: null };
@@ -6305,12 +6306,15 @@ test("proxied Chromium applies --disable-quic, --host-resolver-rules, and two-la
   expect(spawnedArgs[0]?.some((a) => a.startsWith("--host-resolver-rules="))).toBe(false);
   await launcher.stop(pDirect.id);
 
-  // Global default: proxy_ip
+  // Global default: proxy_ip; omits --host-resolver-rules to prevent BadFlagsPrompt infobar, writes silent DNS prefetch prefs.
   await launcher.start(pInherit.id);
   expect(spawnedArgs[1]).toContain("--disable-quic");
-  expect(spawnedArgs[1]).toContain("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost");
+  expect(spawnedArgs[1]?.some((a) => a.startsWith("--host-resolver-rules="))).toBe(false);
   expect(spawnedArgs[1]).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
   expect(spawnedArgs[1]).toContain("--fingerprint-webrtc-ip=203.0.113.7");
+  const prefs = JSON.parse(readFileSync(join(launcher.userDataDir(pInherit.id), "Default", "Preferences"), "utf8"));
+  expect(prefs.dns_prefetching).toEqual({ enabled: false });
+  expect(prefs.net).toEqual({ network_prediction_options: 2 });
   await launcher.stop(pInherit.id);
 
   // Switch global policy to disable_non_proxied_udp_only: inherited profile drops spoofed IP, override keeps it.
@@ -6325,6 +6329,21 @@ test("proxied Chromium applies --disable-quic, --host-resolver-rules, and two-la
   expect(spawnedArgs[3]).toContain("--fingerprint-webrtc-ip=203.0.113.7");
   await launcher.stop(pOverride.id);
 
+  store.close();
+});
+
+test("remapLegacyDefaultCacheDir remaps com.aliasmode.plus/profiles to com.mlionix/profiles while keeping custom paths", () => {
+  const base = join(tmpdir(), `mlionix-remap-${crypto.randomUUID()}`);
+  const nextDefault = join(base, "com.mlionix", "profiles");
+  const legacyDefault = join(base, "com.aliasmode.plus", "profiles");
+  expect(remapLegacyDefaultCacheDir(legacyDefault, nextDefault)).toBe(nextDefault);
+  expect(remapLegacyDefaultCacheDir("D:\\CustomProfiles", nextDefault)).toBe("D:\\CustomProfiles");
+
+  const store = new ProfileStore(":memory:");
+  store.setUiPreference("cacheSettings", JSON.stringify({ cacheDir: legacyDefault, autoCleanEnabled: false, autoCleanDays: 30 }));
+  const launcher = new Launcher({ store, binaryPath: "/fake", dataRoot: nextDefault });
+  expect(launcher.getDataRoot()).toBe(nextDefault);
+  expect(JSON.parse(store.getUiPreference("cacheSettings")!).cacheDir).toBe(nextDefault);
   store.close();
 });
 

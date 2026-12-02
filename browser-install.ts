@@ -101,7 +101,7 @@ async function preparePinnedWindowsArchive(cacheDir: string): Promise<void> {
     if (!downloaded) throw new Error("official CloakBrowser archive did not match the pinned Windows x64 SHA-256");
   }
 
-  const extractRoot = join(cacheDir, `_aliasmode_extract_${process.pid}`);
+  const extractRoot = join(cacheDir, `_mlionix_extract_${process.pid}`);
   const binaryDir = join(cacheDir, `chromium-${CLOAKBROWSER_VERSION}`);
   rmSync(extractRoot, { recursive: true, force: true });
   mkdirSync(extractRoot, { recursive: true });

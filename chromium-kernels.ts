@@ -74,7 +74,7 @@ export interface ChromiumKernelRegistrySnapshot {
 }
 
 const BUILTIN_VERSION = "155.0.8059.85";
-const BUILTIN_RELEASE = "aliasmode.5";
+const BUILTIN_RELEASE = "mlionix.5";
 export const BUILTIN_CHROMIUM_KERNEL_ID = `${BUILTIN_VERSION}-${BUILTIN_RELEASE}`;
 
 function defaultExecutableForPlatform(platform: NodeJS.Platform): string {
@@ -378,7 +378,8 @@ export function resolveChromiumKernel(
   platform: NodeJS.Platform = process.platform,
 ): ChromiumKernelEntry {
   const snapshot = listChromiumKernels(store, runtimeRoot, platform);
-  const query = (versionOrId ?? "").trim();
+  const rawQuery = (versionOrId ?? "").trim();
+  const query = rawQuery === "155.0.8059.85-aliasmode.5" ? BUILTIN_CHROMIUM_KERNEL_ID : rawQuery;
   if (query) {
     const exact = snapshot.kernels.find((k) => k.id === query || k.version === query);
     if (exact) return exact;

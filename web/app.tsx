@@ -1641,7 +1641,8 @@ function App() {
   const [railForced, setRailForced] = useState(readRailForced);
   const [tableScrolled, setTableScrolled] = useState(false);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
-  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  type BusyAction = "opening" | "closing" | "other";
+  const [busy, setBusy] = useState<Record<string, BusyAction>>({});
   const [rowFailedShake, setRowFailedShake] = useState<Record<string, number>>({});
   const [runtimeDownloads, setRuntimeDownloads] = useState<RuntimeDownload[]>([]);
   // Two error slots so an auto-refresh can't silently wipe why an action failed:
@@ -3479,9 +3480,9 @@ function App() {
     }, 460);
   }, []);
 
-  const act = async (id: string, fn: (id: string) => Promise<any>) => {
+  const act = async (id: string, fn: (id: string) => Promise<any>, kind: BusyAction = "other") => {
     setActionErr(null);
-    setBusy((b) => ({ ...b, [id]: true }));
+    setBusy((b) => ({ ...b, [id]: kind }));
     try {
       const r = await fn(id);
       await load(); // refresh first; load() no longer clears action errors
@@ -3494,13 +3495,17 @@ function App() {
       triggerRowFailedShake(id);
       setActionErr(String(e));
     } finally {
-      setBusy((b) => ({ ...b, [id]: false }));
+      setBusy((b) => {
+        const next = { ...b };
+        delete next[id];
+        return next;
+      });
     }
   };
 
   /** While a profile opens, its Open button shows the browser download it waits for. */
   const openLabel = (profile: UiProfile) => {
-    if (!busy[profile.id]) return t("Open");
+    if (busy[profile.id] !== "opening") return t("Open");
     const waiting = profileDownloads(profile, runtimeDownloads);
     return waiting.length > 0
       ? t("Downloading browser… {percent}%", { percent: String(downloadPercent(waiting)) })
@@ -3519,7 +3524,7 @@ function App() {
       "Restore the session saved on this device for {name} ({savedAt})?\n\nIts cookies and logins replace the ones Cloud has for this profile. Everything else keeps its current Cloud values.",
       { name: profile.name, savedAt },
     ))) return;
-    void act(profile.id, restoreParkedSession);
+    void act(profile.id, restoreParkedSession, "other");
   };
 
   const openCookie = (targets: UiProfile[]) => {
@@ -4147,11 +4152,11 @@ function App() {
     return [...inFiltered, ...rest];
   }, [filtered, profiles, selected]);
 
-  const bulkRun = async (op: (id: string) => Promise<any>, pick: (p: UiProfile) => boolean) => {
+  const bulkRun = async (op: (id: string) => Promise<any>, pick: (p: UiProfile) => boolean, kind: BusyAction = "other") => {
     const ids = [...selected].filter((id) => { const p = profiles.find((x) => x.id === id); return p && pick(p); });
     if (!ids.length) return;
     setActionErr(null);
-    setBusy((b) => { const n = { ...b }; ids.forEach((id) => (n[id] = true)); return n; });
+    setBusy((b) => { const n = { ...b }; ids.forEach((id) => (n[id] = kind)); return n; });
     const issues: string[] = [];
     await runPool(ids, 4, async (id) => {
       try {
@@ -4178,9 +4183,9 @@ function App() {
       void executeBatchLaunch(ids, batchLaunchInterval);
       return;
     }
-    bulkRun(openCountedProfile, (p) => !p.running && !p.mobilePersona);
+    bulkRun(openCountedProfile, (p) => !p.running && !p.mobilePersona, "opening");
   };
-  const closeSelected = () => bulkRun(closeAndArchiveProfile, (p) => p.running);
+  const closeSelected = () => bulkRun(closeAndArchiveProfile, (p) => p.running, "closing");
   /**
    * F2: Execute sequential batch launch with configurable interval AFTER each profile finishes opening.
    * Marks only the actively opening profile busy one at a time, shows live countdown state, and supports abort.
@@ -4197,7 +4202,7 @@ function App() {
       if (controller.signal.aborted) break;
       const currentId = ids[i]!;
       setBatchLaunchProgress({ current: i + 1, total: ids.length, phase: "opening" });
-      setBusy((b) => ({ ...b, [currentId]: true }));
+      setBusy((b) => ({ ...b, [currentId]: "opening" }));
       try {
         const r = await openCountedProfile(currentId);
         if (r?.ok === false) issues.push(`${currentId}: ${r.error || "action failed"}`);
@@ -4564,7 +4569,7 @@ function App() {
       { count: String(ids.length) },
     ))) return;
     setActionErr(null);
-    setBusy((b) => { const n = { ...b }; ids.forEach((id) => (n[id] = true)); return n; });
+    setBusy((b) => { const n = { ...b }; ids.forEach((id) => (n[id] = "other")); return n; });
     const failed: string[] = [];
     await runPool(ids, 4, async (id) => {
       try {
@@ -5712,7 +5717,7 @@ function App() {
                 // session stay read-only — that writer owns the profile.
                 const canEditRow = !isCloudMode || (p.permission === "edit" && !p.lockedBy);
                 return (
-                <tr key={p.id} className={`${p.running ? "running" : ""}${!p.running && busy[p.id] ? " launching" : ""}${archivingIds[p.id] ? " closing" : ""}${selected.has(p.id) ? " selected" : ""}`}
+                <tr key={p.id} className={`${p.running ? "running" : ""}${busy[p.id] === "opening" ? " launching" : ""}${busy[p.id] === "closing" || archivingIds[p.id] ? " closing" : ""}${selected.has(p.id) ? " selected" : ""}`}
                   onClick={(e) => {
                     // F1: Row click with Shift/Ctrl triggers multi-select (skip if clicking interactive elements)
                     const target = e.target as HTMLElement;
@@ -5775,7 +5780,7 @@ function App() {
                                 className="status-chip warn tip"
                                 data-tip={t("Saved proxy or fingerprint changes apply when this browser restarts. Click to restart it now.")}
                                 aria-label={t("Restart {profile} so the saved changes apply", { profile: p.name })}
-                                disabled={busy[p.id]}
+                                disabled={!!busy[p.id]}
                                 onClick={() => act(p.id, restartProfile)}
                               ><Icon name="refresh" className="sm" />{t("Applies at next start")}</button>
                             )}
@@ -5795,24 +5800,33 @@ function App() {
                   {columnVisible("action") && (
                     <td className="col-action">
                       <span className="rowactions">
-                        {p.running ? (
+                        {busy[p.id] === "opening" ? (
                           <button
-                            className={`btn sm lifecycle-btn ${busy[p.id] ? "is-closing" : "is-running"}${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
-                            aria-label={`Close ${p.name}`}
-                            disabled={busy[p.id]}
-                            onClick={() => act(p.id, closeAndArchiveProfile)}
+                            className={`btn sm lifecycle-btn is-launching${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
+                            aria-label={`Open ${p.name}`}
+                            disabled
                           >
-                            <LifecycleIcon icon="stop" spinning={!!busy[p.id]} />
-                            <span className="lifecycle-label">{busy[p.id] ? t("Closing…") : t("Close")}</span>
+                            <LifecycleIcon icon="play" spinning />
+                            <span className="lifecycle-label">{openLabel(p)}</span>
                           </button>
-                        ) : archivingIds[p.id] ? (
+                        ) : (busy[p.id] === "closing" || archivingIds[p.id]) ? (
                           <button className="btn sm lifecycle-btn is-closing" type="button" disabled>
                             <LifecycleIcon icon="stop" spinning />
                             <span className="lifecycle-label">{t("Closing…")}</span>
                           </button>
+                        ) : p.running ? (
+                          <button
+                            className={`btn sm lifecycle-btn is-running${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
+                            aria-label={`Close ${p.name}`}
+                            disabled={!!busy[p.id]}
+                            onClick={() => act(p.id, closeAndArchiveProfile, "closing")}
+                          >
+                            <LifecycleIcon icon="stop" spinning={false} />
+                            <span className="lifecycle-label">{t("Close")}</span>
+                          </button>
                         ) : p.mobilePersona ? (
                           !p.lockedBy && (!isCloudMode || p.permission === "edit") ? (
-                            <button className="btn sm warn" disabled={busy[p.id]} title={t("Convert this mobile persona to a desktop device")} onClick={() => openEdit(p.id)}>
+                            <button className="btn sm warn" disabled={!!busy[p.id]} title={t("Convert this mobile persona to a desktop device")} onClick={() => openEdit(p.id)}>
                               <Icon name="laptop" className="sm" />{t("Convert")}
                             </button>
                           ) : null
@@ -5822,30 +5836,30 @@ function App() {
                               className="btn sm warn tip"
                               data-tip={t("Saved on this device {time}", { time: new Date(p.parkedSession.savedAt).toLocaleString() })}
                               aria-label={`Restore the saved session of ${p.name}`}
-                              disabled={busy[p.id]}
+                              disabled={!!busy[p.id]}
                               onClick={() => restoreSession(p)}
                             >
                               <Icon name="refresh" className="sm" />{t("Restore session")}
                             </button>
                             <button
-                              className={`btn sm lifecycle-btn ${busy[p.id] ? "is-launching" : "is-idle"}${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
+                              className={`btn sm lifecycle-btn is-idle${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
                               aria-label={`Open ${p.name}`}
-                              disabled={busy[p.id]}
-                              onClick={() => act(p.id, openCountedProfile)}
+                              disabled={!!busy[p.id]}
+                              onClick={() => act(p.id, openCountedProfile, "opening")}
                             >
-                              <LifecycleIcon icon="play" spinning={!!busy[p.id]} />
+                              <LifecycleIcon icon="play" spinning={false} />
                               <span className="lifecycle-label">{openLabel(p)}</span>
                             </button>
                           </>
                         ) : (
                           <button
-                            className={`btn sm lifecycle-btn ${busy[p.id] ? "is-launching" : "is-idle"}${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
+                            className={`btn sm lifecycle-btn is-idle${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
                             aria-label={`Open ${p.name}`}
                             title={p.lockedBy ? `Open — session writer: ${p.lockedBy}; this browser will not save its session back` : undefined}
-                            disabled={busy[p.id]}
-                            onClick={() => act(p.id, openCountedProfile)}
+                            disabled={!!busy[p.id]}
+                            onClick={() => act(p.id, openCountedProfile, "opening")}
                           >
-                            <LifecycleIcon icon="play" spinning={!!busy[p.id]} />
+                            <LifecycleIcon icon="play" spinning={false} />
                             <span className="lifecycle-label">{openLabel(p)}</span>
                           </button>
                         )}
@@ -5887,14 +5901,14 @@ function App() {
                               className="iconbtn tip run-extra"
                               data-tip={t("Bring to front")}
                               aria-label={t("Bring this browser window to the front")}
-                              disabled={busy[p.id]}
+                              disabled={!!busy[p.id]}
                               onClick={() => act(p.id, bringToFront)}
                             ><Icon name="raise" className="sm" /></button>
                             <button
                               className="iconbtn tip run-extra"
                               data-tip={t("Check fingerprint")}
                               aria-label={t("Open the fingerprint test in {profile}", { profile: p.name })}
-                              disabled={busy[p.id]}
+                              disabled={!!busy[p.id]}
                               onClick={() => act(p.id, (id) => checkFingerprint(id, fingerprintPage))}
                             ><Icon name="fingerprint" className="sm" /></button>
                           </>

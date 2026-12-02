@@ -533,6 +533,72 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn migrates_legacy_com_aliasmode_plus_data_dir_and_runtime_folder() {
+        let base = tempfile::tempdir().unwrap();
+        let legacy = base.path().join("com.aliasmode.plus");
+        let next = base.path().join("com.mlionix");
+        fs::create_dir_all(legacy.join("profiles")).unwrap();
+        fs::create_dir_all(legacy.join("runtimes").join("chromium-155.0.8059.85-aliasmode.5")).unwrap();
+        fs::write(legacy.join("profiles.sqlite"), b"db").unwrap();
+        fs::write(
+            legacy.join("runtimes").join("chromium-155.0.8059.85-aliasmode.5").join("chrome.exe"),
+            b"bin",
+        )
+        .unwrap();
+
+        super::migrate_legacy_data_dir(&next);
+
+        assert!(!legacy.exists());
+        assert_eq!(fs::read(next.join("profiles.sqlite")).unwrap(), b"db");
+        assert!(next.join("runtimes").join("chromium-155.0.8059.85-mlionix.5").join("chrome.exe").is_file());
+
+        // If target already has profiles.sqlite, legacy dir must NOT overwrite it.
+        fs::create_dir_all(legacy.join("profiles")).unwrap();
+        fs::write(legacy.join("profiles.sqlite"), b"old").unwrap();
+        super::migrate_legacy_data_dir(&next);
+        assert_eq!(fs::read(next.join("profiles.sqlite")).unwrap(), b"db");
+        assert!(legacy.join("profiles.sqlite").is_file());
+    }
+}
+
+fn migrate_legacy_data_dir(data_dir: &Path) {
+    if let Some(parent) = data_dir.parent() {
+        let legacy_dir = parent.join("com.aliasmode.plus");
+        if legacy_dir != data_dir
+            && legacy_dir.is_dir()
+            && !data_dir.join("profiles.sqlite").exists()
+            && (legacy_dir.join("profiles.sqlite").exists()
+                || legacy_dir.join("profiles").is_dir()
+                || legacy_dir.join("runtimes").is_dir())
+        {
+            if !data_dir.exists() {
+                if fs::rename(&legacy_dir, data_dir).is_err() {
+                    let _ = fs::create_dir_all(data_dir);
+                }
+            }
+            if legacy_dir.is_dir() {
+                let _ = fs::create_dir_all(data_dir);
+                if let Ok(entries) = fs::read_dir(&legacy_dir) {
+                    for entry in entries.flatten() {
+                        let dst = data_dir.join(entry.file_name());
+                        if !dst.exists() {
+                            let _ = fs::rename(entry.path(), dst);
+                        }
+                    }
+                }
+                let _ = fs::remove_dir(&legacy_dir);
+            }
+        }
+    }
+
+    let runtimes = data_dir.join("runtimes");
+    let legacy_rt = runtimes.join("chromium-155.0.8059.85-aliasmode.5");
+    let next_rt = runtimes.join("chromium-155.0.8059.85-mlionix.5");
+    if legacy_rt.is_dir() && !next_rt.exists() {
+        let _ = fs::rename(&legacy_rt, &next_rt);
+    }
 }
 
 fn format_unix_date(secs: u64) -> (i64, u32, u32, u64, u64, u64) {
@@ -638,6 +704,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             let data_dir = app.path().app_data_dir()?;
+            migrate_legacy_data_dir(&data_dir);
             match import_request {
                 Err(error) => {
                     present_import_result(

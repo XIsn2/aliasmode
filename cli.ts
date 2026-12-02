@@ -2499,7 +2499,7 @@ function installFileLogging(root: string): void {
   try {
     const dir = join(root, "logs");
     mkdirSync(dir, { recursive: true });
-    const file = join(dir, `aliasmode-${new Date().toISOString().slice(0, 10)}.log`);
+    const file = join(dir, `mlionix-${new Date().toISOString().slice(0, 10)}.log`);
     appendFileSync(file, `${new Date().toISOString()} sidecar start v${ALIASMODE_VERSION} pid=${process.pid}\n`);
       const write = (stream: NodeJS.WriteStream, args: unknown[], isError = false) => {
       const formatted = args

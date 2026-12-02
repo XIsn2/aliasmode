@@ -92,7 +92,7 @@ export function KernelManagerCard() {
   };
 
   const installedCount = kernels.filter((k) => k.installed).length;
-  const dirDisplay = runtimeRoot || "%APPDATA%\\com.aliasmode.plus\\runtimes";
+  const dirDisplay = runtimeRoot || "%APPDATA%\\com.mlionix\\runtimes";
 
   return (
     <section className="settings-card">

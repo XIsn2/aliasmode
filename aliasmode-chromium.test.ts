@@ -56,7 +56,7 @@ function fakeRelease(options: { archiveHash?: string; executableHash?: string } 
 
 test("installs AliasMode's own 155 build once, beside any earlier runtime", async () => {
   const root = mkdtempSync(join(tmpdir(), "aliasmode-chromium-"));
-  mkdirSync(join(root, ".chromium-155.0.8059.85-aliasmode.5-stale"));
+  mkdirSync(join(root, ".chromium-155.0.8059.85-mlionix.5-stale"));
   // Earlier runtimes stay put for browsers still running from them.
   const earlier = ["chromium-155.0.8059.31", "chromium-155.0.8059.31-aliasmode.1", "chromium-155.0.8059.31-aliasmode.2", "chromium-155.0.8059.85-aliasmode.1", "chromium-155.0.8059.85-aliasmode.2", "chromium-155.0.8059.85-aliasmode.3", "chromium-155.0.8059.85-aliasmode.4"];
   for (const dir of earlier) mkdirSync(join(root, dir));
@@ -72,8 +72,8 @@ test("installs AliasMode's own 155 build once, beside any earlier runtime", asyn
     "52ab2c6a616813bd95f5473fd73c492b7ee333ae4f0e57c4a366da956b2a7b8c",
     "0ef4de1bef7c12534031318e07ac89fa7942916a3abc89057985aafefbca619f",
   ]);
-  expect(executable).toBe(join(root, "chromium-155.0.8059.85-aliasmode.5", "chrome.exe"));
-  expect(readdirSync(root).sort()).toEqual([...earlier, "chromium-155.0.8059.85-aliasmode.5"]);
+  expect(executable).toBe(join(root, "chromium-155.0.8059.85-mlionix.5", "chrome.exe"));
+  expect(readdirSync(root).sort()).toEqual([...earlier, "chromium-155.0.8059.85-mlionix.5"]);
 
   expect(await ensureAliasmodeChromium(root, release.deps, "win32")).toBe(executable);
   expect(release.downloads).toHaveLength(1);
@@ -204,7 +204,7 @@ test("Linux x64 installs AliasMode's own 155 build from its zstd tar archive", a
   expect(supportsChromium155Host("linux", "x64")).toBe(true);
   expect(supportsChromium155Host("linux", "arm64")).toBe(false);
   const executable = await ensureAliasmodeChromium(root, deps, "linux");
-  expect(executable).toBe(join(root, "chromium-155.0.8059.85-aliasmode.5", "chrome"));
+  expect(executable).toBe(join(root, "chromium-155.0.8059.85-mlionix.5", "chrome"));
   expect(executable).toBe(aliasmodeChromiumExecutable(root, "linux"));
   expect(downloads).toEqual([
     "https://github.com/aliasmode/aliasmode-chromium/releases/download/v155.0.8059.85-aliasmode.5/aliasmode-chromium-155.0.8059.85-linux-x64.tar.zst",
@@ -213,14 +213,14 @@ test("Linux x64 installs AliasMode's own 155 build from its zstd tar archive", a
     "86e6c4304161ece6628ceb79eb6c9e5f57a148f5bec211753b8b4399319220d0",
     "a49eb6c62fe794d9cf32d14ddfd59731a96074af02e5563da7b7fc800ffce2f1",
   ]);
-  expect(readdirSync(root)).toEqual(["chromium-155.0.8059.85-aliasmode.5"]);
+  expect(readdirSync(root)).toEqual(["chromium-155.0.8059.85-mlionix.5"]);
 });
 
 test("Windows, Linux and Apple Silicon macOS pin AliasMode's own 155.0.8059.85 build", () => {
-  expect(aliasmodeChromiumExecutable("/runtimes", "win32")).toBe(join("/runtimes", "chromium-155.0.8059.85-aliasmode.5", "chrome.exe"));
+  expect(aliasmodeChromiumExecutable("/runtimes", "win32")).toBe(join("/runtimes", "chromium-155.0.8059.85-mlionix.5", "chrome.exe"));
   expect(aliasmodeChromiumExecutable("/runtimes", "darwin"))
-    .toBe(join("/runtimes", "chromium-155.0.8059.85-aliasmode.5", "Chromium.app/Contents/MacOS/Chromium"));
-  expect(aliasmodeChromiumExecutable("/runtimes", "linux")).toBe(join("/runtimes", "chromium-155.0.8059.85-aliasmode.5", "chrome"));
+    .toBe(join("/runtimes", "chromium-155.0.8059.85-mlionix.5", "Chromium.app/Contents/MacOS/Chromium"));
+  expect(aliasmodeChromiumExecutable("/runtimes", "linux")).toBe(join("/runtimes", "chromium-155.0.8059.85-mlionix.5", "chrome"));
   const mac = aliasmodeChromiumArchive("darwin");
   expect(mac.url)
     .toBe("https://github.com/aliasmode/aliasmode-chromium/releases/download/v155.0.8059.85-aliasmode.5/aliasmode-chromium-155.0.8059.85-macos-arm64.zip");
@@ -541,8 +541,8 @@ test("Chromium 155 profiles share one copy of each downloaded component beside t
   component("a", "hyphen-data", "120.0.6050.0");
   mkdirSync(join(root, "a", "Default", "Network"), { recursive: true });
   writeFileSync(join(root, "a", "Default", "Network", "Cookies"), "login");
-  mkdirSync(join(root, "a", "aliasmode-autofill"), { recursive: true });
-  writeFileSync(join(root, "a", "aliasmode-autofill", "manifest.json"), JSON.stringify({ version: "1" }));
+  mkdirSync(join(root, "a", "mlionix-autofill"), { recursive: true });
+  writeFileSync(join(root, "a", "mlionix-autofill", "manifest.json"), JSON.stringify({ version: "1" }));
 
   await shareChromiumComponents(join(root, "a"), runtime);
   expect(JSON.parse(readFileSync(join(runtime, "WidevineCdm", "manifest.json"), "utf8")).version).toBe("4.10.3112.0");
@@ -552,7 +552,7 @@ test("Chromium 155 profiles share one copy of each downloaded component beside t
   expect(existsSync(join(root, "a", "hyphen-data"))).toBe(false);
   // Logins, extensions and the browser's own folders stay.
   expect(readFileSync(join(root, "a", "Default", "Network", "Cookies"), "utf8")).toBe("login");
-  expect(existsSync(join(root, "a", "aliasmode-autofill", "manifest.json"))).toBe(true);
+  expect(existsSync(join(root, "a", "mlionix-autofill", "manifest.json"))).toBe(true);
   expect(readdirSync(join(runtime, "locales"))).toEqual(["en-US.pak"]);
   expect(readdirSync(runtime).filter((name) => name.endsWith(".tmp"))).toEqual([]);
 
@@ -567,12 +567,24 @@ test("Chromium 155 profiles share one copy of each downloaded component beside t
 });
 
 test("Chromium components are shared only beside the Windows and Linux 155 builds", () => {
-  expect(chromiumComponentsDir(join("/data", "runtimes", "chromium-155.0.8059.85-aliasmode.5", "chrome.exe"), "win32"))
-    .toBe(join("/data", "runtimes", "chromium-155.0.8059.85-aliasmode.5"));
-  expect(chromiumComponentsDir(join("/data", "runtimes", "chromium-155.0.8059.85-aliasmode.5", "chrome"), "linux"))
-    .toBe(join("/data", "runtimes", "chromium-155.0.8059.85-aliasmode.5"));
+  expect(chromiumComponentsDir(join("/data", "runtimes", "chromium-155.0.8059.85-mlionix.5", "chrome.exe"), "win32"))
+    .toBe(join("/data", "runtimes", "chromium-155.0.8059.85-mlionix.5"));
+  expect(chromiumComponentsDir(join("/data", "runtimes", "chromium-155.0.8059.85-mlionix.5", "chrome"), "linux"))
+    .toBe(join("/data", "runtimes", "chromium-155.0.8059.85-mlionix.5"));
   expect(chromiumComponentsDir(join("/data", ".cloakbrowser", "chromium-146.0.7680.177.5", "chrome.exe"), "win32")).toBeNull();
   expect(chromiumComponentsDir(aliasmodeChromiumExecutable("/data/runtimes", "darwin"), "darwin")).toBeNull();
+});
+
+test("ensureAliasmodeChromium migrates legacy chromium-155.0.8059.85-aliasmode.5 runtime folder without re-downloading", async () => {
+  const root = mkdtempSync(join(tmpdir(), "mlionix-chr-migrate-"));
+  const legacyDir = join(root, "chromium-155.0.8059.85-aliasmode.5");
+  mkdirSync(legacyDir, { recursive: true });
+  writeFileSync(join(legacyDir, "chrome.exe"), WINDOWS_155.executableSha256);
+  const release = fakeRelease();
+  const executable = await ensureAliasmodeChromium(root, release.deps, "win32");
+  expect(executable).toBe(join(root, "chromium-155.0.8059.85-mlionix.5", "chrome.exe"));
+  expect(existsSync(legacyDir)).toBe(false);
+  expect(release.downloads).toHaveLength(0);
 });
 
 test("customChromiumOverride lets ensureAliasmodeChromium launch a SHA-256 verified local custom build without downloading", async () => {
