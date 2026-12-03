@@ -43,3 +43,6 @@ sync-engine/publish/
 resources/sync/
 src-tauri/resources/sync/
 
+
+# Bun runtime cache
+.bun-cache/
