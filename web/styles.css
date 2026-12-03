@@ -476,9 +476,9 @@ button:disabled { cursor: default; }
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg);
   box-shadow: var(--sh-pop);
   transform-origin: top center;
-  animation: pop-in var(--motion-fast) var(--ease);
+  animation: pop-in var(--motion-base) var(--ease);
 }
-@keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(-6px) scale(.97); } to { opacity: 1; transform: none; } }
 .popover .pop-head { padding: 7px 9px 5px; color: var(--muted); font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; }
 .popover button.pop-item {
   display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 9px;
@@ -1918,7 +1918,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   position: fixed; inset: 0; z-index: 70;
   display: flex; align-items: center; justify-content: center; padding: 24px;
   background: var(--backdrop);
-  animation: fade-in var(--motion-fast) ease-out;
+  animation: fade-in var(--motion-base) ease-out;
 }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
@@ -1926,9 +1926,9 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   width: 100%; max-width: 560px; max-height: calc(100vh - 48px);
   display: flex; flex-direction: column; overflow: hidden;
   background: var(--surface); border-radius: var(--r-xl); box-shadow: var(--sh-modal);
-  animation: modal-in var(--motion-base) var(--ease);
+  animation: modal-in var(--motion-slow) var(--ease);
 }
-@keyframes modal-in { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes modal-in { from { opacity: 0; transform: translateY(16px) scale(.97); } to { opacity: 1; transform: none; } }
 
 .modal-head {
   display: flex; align-items: center; gap: 8px; flex: 0 0 auto;
@@ -5510,7 +5510,7 @@ button.newgroup:hover:not(:disabled) {
   box-shadow: 0 12px 28px color-mix(in srgb, var(--accent-fill) 32%, rgba(15, 23, 42, 0.28));
   font-size: 12px;
   line-height: 1.55;
-  animation: pop-in .12s var(--ease);
+  animation: pop-in .18s var(--ease);
 }
 .proxy-format-popover::before {
   content: "";
