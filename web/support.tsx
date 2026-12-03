@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSegmentedPill } from "./use-segmented-pill.ts";
 import { useTranslation } from "./i18n.tsx";
 import { CardPaymentView, CryptoPaymentView, formatUsd, isStripeCheckoutUrl, mayStillBeCredited, useNow, watchDeposit, type ActiveDeposit } from "./store.tsx";
 import { SupportRequestError, cancelSupportMonthly, createSupport, fetchSupport, updateSupportProfile, type SupportStatus } from "./api.ts";
@@ -342,6 +343,8 @@ export function SupportPanel({ source, mode, owner, state, balanceCents, onClose
   const amountCents = preset === "custom" ? Math.round(Number(custom) * 100) : preset;
   const canUseBalance = owner && balanceCents !== null && balanceCents >= Math.max(amountCents || 0, MIN_BALANCE_CENTS);
   const [chosenMethod, setMethod] = useState<"balance" | "card" | "crypto">("card");
+  const payMethodSegRef = useRef<HTMLDivElement>(null);
+  useSegmentedPill(payMethodSegRef);
   const method = chosenMethod === "balance" && !canUseBalance ? "card" : chosenMethod;
   const [monthlyChosen, setMonthlyChosen] = useState(true);
   const monthlyRule = monthlyAvailability(method, state?.available === true && state.canMonthly, supporter);
@@ -490,7 +493,8 @@ export function SupportPanel({ source, mode, owner, state, balanceCents, onClose
           {preset === "custom" && custom && !validAmount && <p className="support-hint">{t("Enter an amount from {min} to {max}.", { min: formatUsd(minCents, language), max: formatUsd(maxCents, language) })}</p>}
           {validAmount && after && after.id !== supporter?.tier && <p className="support-unlock"><HeartIcon filled />{t("This makes you an MlioNix {tier} for 3 months.", { tier: tierLabel(after.id, t) })}</p>}
           <div className="fld"><span>{t("Pay with")}</span>
-            <div className="segmented support-methods" role="radiogroup" aria-label={t("Payment method")}>
+            <div className="segmented support-methods" ref={payMethodSegRef} role="radiogroup" aria-label={t("Payment method")}>
+              <span className="seg-pill" aria-hidden="true" />
               <button type="button" role="radio" aria-checked={method === "card"} className={method === "card" ? "active" : ""} onClick={() => setMethod("card")}>{t("Card")}</button>
               <button type="button" role="radio" aria-checked={method === "crypto"} className={method === "crypto" ? "active" : ""} onClick={() => setMethod("crypto")}>{t("Crypto")}</button>
               {canUseBalance && <button type="button" role="radio" aria-checked={method === "balance"} className={method === "balance" ? "active" : ""} onClick={() => setMethod("balance")}>

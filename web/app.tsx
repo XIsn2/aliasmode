@@ -14,6 +14,7 @@ import { ServicesPage } from "./services.tsx";
 import { ClearCacheModal, type ClearCacheProfile } from "./clear-cache-modal.tsx";
 import { CookieBotModal, type CookieBotTargetProfile } from "./cookie-bot-modal.tsx";
 import { BatchEditModals, type BatchEditModalKind } from "./batch-edit-modals.tsx";
+import { useSegmentedPill } from "./use-segmented-pill.ts";
 import { KernelManagerCard } from "./kernel-manager-card.tsx";
 import { DirectBypassCard, type DirectBypassDraftHandle } from "./direct-bypass-card.tsx";
 import { ProxyProviderOffer, ProxyStoreContext } from "./proxy-offer.tsx";
@@ -1697,6 +1698,10 @@ function App() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   /** F1: Track the index of the last clicked profile + checkbox click modifier keys. */
   const lastClickedIndexRef = useRef<number | null>(null);
+  const importSourceSegRef = useRef<HTMLDivElement>(null);
+  useSegmentedPill(importSourceSegRef);
+  const proxySourceSegRef = useRef<HTMLDivElement>(null);
+  useSegmentedPill(proxySourceSegRef);
   const checkboxModifiersRef = useRef<{ shiftKey: boolean; ctrlKey: boolean; metaKey: boolean } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const deleteInFlight = useRef(false);
@@ -5171,7 +5176,7 @@ function App() {
             aria-expanded={!sidebarCollapsed}
             onClick={toggleSidebar}
           >
-            <Icon name={sidebarCollapsed ? "chevronRight" : "chevronLeft"} className="sm" />
+            <Icon key={sidebarCollapsed ? "chev-r" : "chev-l"} name={sidebarCollapsed ? "chevronRight" : "chevronLeft"} className="sm icon-xfade" />
           </button>
         )}
         <div className="brandrow" title={appVersion ? `MlioNix ${appVersion}` : "MlioNix"}>
@@ -5305,7 +5310,7 @@ function App() {
                   <>
                     {folders.some((folder) => folder.parentName === g) ? <button className="folder-toggle" type="button" aria-label={t("Expand or collapse {folder}", { folder: g })} aria-expanded={!collapsedFolders.has(g)} onClick={(event) => {
                       event.stopPropagation(); setCollapsedFolders((current) => { const next = new Set(current); if (next.has(g)) next.delete(g); else next.add(g); return next; });
-                    }}><Icon name={collapsedFolders.has(g) ? "chevronRight" : "chevronDown"} className="sm" /></button> : <Icon name="folder" className="sm" />}
+                    }}><Icon key={collapsedFolders.has(g) ? "chev-r" : "chev-d"} name={collapsedFolders.has(g) ? "chevronRight" : "chevronDown"} className="sm icon-xfade" /></button> : <Icon name="folder" className="sm" />}
                     <button className="fname folder-select" title={g} onClick={() => selectFolder(g)}>{label ?? g}</button>
                     {!appMode?.legacyRemote && (canEditGroup(g) || canManageCloudFolders) && (
                       <span className="gactions menuwrap" ref={folderMenu === g ? folderMenuRef : undefined} onClick={(event) => event.stopPropagation()}>
@@ -8224,7 +8229,8 @@ function App() {
               </ol>
               <p className="hint">{t("Encrypted or proprietary profile archives cannot be imported. Use a readable export instead.")}</p>
 
-              <div className="segmented" role="tablist" aria-label={t("Import source")}>
+              <div className="segmented" ref={importSourceSegRef} role="tablist" aria-label={t("Import source")}>
+                <span className="seg-pill" aria-hidden="true" />
                 <button
                   type="button"
                   role="tab"
@@ -8455,7 +8461,8 @@ function App() {
 
               {batchProxyModifyTab === "same" ? (
                 <>
-                  <div className="segmented" role="radiogroup" aria-label={t("Proxy source")}>
+                  <div className="segmented" ref={proxySourceSegRef} role="radiogroup" aria-label={t("Proxy source")}>
+                    <span className="seg-pill" aria-hidden="true" />
                     <button type="button" role="radio" aria-checked={batchProxySameSource === "new"} className={batchProxySameSource === "new" ? "active" : ""} onClick={() => setBatchProxySameSource("new")}>{t("New proxy")}</button>
                     <button type="button" role="radio" aria-checked={batchProxySameSource === "saved"} className={batchProxySameSource === "saved" ? "active" : ""} onClick={() => setBatchProxySameSource("saved")}>{t("Select saved proxy")}</button>
                     <button type="button" role="radio" aria-checked={batchProxySameSource === "clear"} className={batchProxySameSource === "clear" ? "active" : ""} onClick={() => setBatchProxySameSource("clear")}>{t("No proxy (direct)")}</button>

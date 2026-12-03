@@ -160,6 +160,16 @@
   --ease: cubic-bezier(.2, .8, .3, 1);
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
 
+  /* Motion tokens (2026-12-03, phase 0): three duration steps, two easing
+     curves. Micro-interactions 120ms, overlays 180ms, views/drawers/sidebar
+     240ms; every exit is 120ms — faster and crisper than its entrance. */
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --motion-slow: 240ms;
+  --motion-exit: 120ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out-swift: cubic-bezier(0.2, 0, 0, 1);
+
   --sidebar-w: 232px;
   --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
     "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", Roboto, Helvetica, Arial, sans-serif;
@@ -280,18 +290,18 @@ button:disabled { cursor: default; }
   border: 1px solid var(--ctl-border); border-radius: var(--r-md);
   box-shadow: var(--sh-ctl);
   font-size: var(--t-sm); font-weight: 600; letter-spacing: -0.005em; white-space: nowrap;
-  transition: background .13s var(--ease), border-color .13s var(--ease),
-    color .13s var(--ease), box-shadow .13s var(--ease), transform .08s var(--ease);
+  transition: background var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease),
+    color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease), transform .08s var(--ease);
 }
 .btn:hover:not(:disabled), .iconbtn:hover:not(:disabled) {
   background: var(--ctl-hover);
   border-color: var(--line-strong); color: var(--ink); box-shadow: var(--sh-ctl-hover);
 }
 .btn:active:not(:disabled), .iconbtn:active:not(:disabled) {
-  background: var(--surface-active); box-shadow: none; transform: translateY(.5px);
+  background: var(--surface-active); box-shadow: none; transform: scale(.98);
 }
 .btn:disabled, .iconbtn:disabled { opacity: .5; box-shadow: none; filter: saturate(.65); }
-.btn .icon { color: var(--muted); transition: color .13s var(--ease); }
+.btn .icon { color: var(--muted); transition: color var(--motion-fast) var(--ease); }
 .btn:hover:not(:disabled) .icon { color: currentColor; }
 
 /* The filled primary is flat — the live build's exact blue, identical in both
@@ -355,7 +365,7 @@ button:disabled { cursor: default; }
   color: var(--ink); background: var(--surface);
   border: 1px solid var(--line); border-radius: var(--r-md);
   box-shadow: var(--sh-field);
-  outline: none; transition: border-color .13s var(--ease), box-shadow .13s var(--ease);
+  outline: none; transition: border-color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease);
 }
 .input::placeholder { color: var(--faint); }
 .fld input::placeholder, .fld textarea::placeholder { color: var(--faint); font-weight: 400; }
@@ -443,7 +453,7 @@ button:disabled { cursor: default; }
 .tip::after, .tip::before {
   position: absolute; left: 50%; z-index: 45;
   opacity: 0; pointer-events: none;
-  transition: opacity .12s var(--ease) .28s, transform .12s var(--ease) .28s;
+  transition: opacity var(--motion-fast) var(--ease) .28s, transform var(--motion-fast) var(--ease) .28s;
 }
 .tip::after {
   content: attr(data-tip);
@@ -511,22 +521,32 @@ button:disabled { cursor: default; }
   padding: 14px 12px 14px;
   background: color-mix(in srgb, var(--accent-soft) 52%, var(--surface));
   border-right: 1px solid color-mix(in srgb, var(--accent-line) 45%, var(--line));
-  transition: flex-basis .18s var(--ease), width .18s var(--ease);
+  transition: flex-basis var(--motion-slow) var(--ease-out), width var(--motion-slow) var(--ease-out);
 }
 
 /* Collapsed rail: icons only. Labels are removed from the flow rather than
    hidden, so nothing reflows oddly at the narrow width. */
 .sidebar.collapsed { --sidebar-w: 64px; padding-left: 8px; padding-right: 8px; }
+/* Collapsed labels fade instead of blinking out. display flips via
+   allow-discrete (Chromium 117+; older WebView2 falls back to the old
+   instant flip). The .1s delay on expand lets the rail widen before the
+   text appears; collapsing fades out immediately (delay overridden below). */
+.sidebar .navlabel, .sidebar .appversion, .sidebar .sidesection,
+.sidebar .navitem .cnt, .sidebar .brand-m-emblem,
+.sidebar .brand-wordmark-text, .sidebar .brand-wordmark {
+  transition: opacity var(--motion-fast) var(--ease) .1s,
+    display var(--motion-fast) var(--ease) allow-discrete;
+}
 .sidebar.collapsed .navlabel,
 .sidebar.collapsed .appversion,
 .sidebar.collapsed .sidesection,
-.sidebar.collapsed .navitem .cnt { display: none; }
+.sidebar.collapsed .navitem .cnt { display: none; opacity: 0; transition-delay: 0s; }
 .sidebar.collapsed .brandrow { justify-content: center; min-height: 52px; padding: 4px 0 10px; }
 .sidebar.collapsed .brand { font-size: 0; gap: 0; }
 .sidebar.collapsed .brand-lockup { justify-content: center; gap: 0; }
 .sidebar.collapsed .brand-m-emblem,
-.sidebar.collapsed .brand-wordmark-text { display: none; }
-.sidebar.collapsed .brand-wordmark { display: none; }
+.sidebar.collapsed .brand-wordmark-text { display: none; opacity: 0; transition-delay: 0s; }
+.sidebar.collapsed .brand-wordmark { display: none; opacity: 0; transition-delay: 0s; }
 .sidebar.collapsed .brand-mark { display: block; }
 .sidebar.collapsed .newrow { flex-direction: column; gap: 8px; margin-top: 10px; padding: 0 0 14px; }
 /* .newrow becomes a column here, so the row-axis `flex: 1` would start
@@ -544,7 +564,7 @@ button:disabled { cursor: default; }
   z-index: 45; padding: 5px 9px; border-radius: var(--r-sm);
   background: var(--ink); color: var(--surface); font-size: 11px; font-weight: 550; white-space: nowrap;
   box-shadow: 0 4px 12px rgba(27, 26, 24, .22);
-  opacity: 0; pointer-events: none; transition: opacity .12s var(--ease) .2s;
+  opacity: 0; pointer-events: none; transition: opacity var(--motion-fast) var(--ease) .2s;
 }
 .sidebar.collapsed .navitem, .sidebar.collapsed .newrow .btn { position: relative; }
 .sidebar.collapsed .navitem:hover::after,
@@ -560,7 +580,7 @@ button:disabled { cursor: default; }
   color: var(--muted); background: var(--surface);
   border: 1px solid var(--line); border-radius: 50%;
   box-shadow: var(--sh-ctl);
-  transition: color .12s var(--ease), background .12s var(--ease), border-color .12s var(--ease);
+  transition: color var(--motion-fast) var(--ease), background var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease);
 }
 .rail-toggle:hover { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
 
@@ -575,19 +595,19 @@ button:disabled { cursor: default; }
 .brand-lockup {
   display: inline-flex; align-items: center; justify-content: center; gap: 9px;
   min-width: 0; user-select: none;
-  transition: transform .18s var(--ease);
+  transition: transform var(--motion-base) var(--ease);
 }
 .brand:hover .brand-lockup { transform: scale(1.02); }
 .brand-m-emblem {
   display: block; height: 34px; width: auto; flex: 0 0 auto;
   object-fit: contain; user-select: none;
-  transition: filter .18s var(--ease);
+  transition: filter var(--motion-base) var(--ease);
 }
 .brand-wordmark-text {
   font-family: "Segoe UI Variable Display", "Segoe UI", "Inter", system-ui, sans-serif;
   font-size: 21px; font-weight: 800; line-height: 1; letter-spacing: -0.035em;
   color: #183472;
-  transition: color .18s var(--ease);
+  transition: color var(--motion-base) var(--ease);
 }
 .onboarding-brand .brand-m-emblem { height: 38px; }
 .onboarding-brand .brand-wordmark-text { font-size: 23px; }
@@ -602,7 +622,7 @@ button:disabled { cursor: default; }
 .brand-wordmark {
   display: block; height: 42px; max-width: 184px; width: auto;
   object-fit: contain; user-select: none;
-  transition: transform .18s var(--ease);
+  transition: transform var(--motion-base) var(--ease);
 }
 .brand:hover .brand-wordmark { transform: scale(1.02); }
 .brand-mark {
@@ -632,7 +652,7 @@ button:disabled { cursor: default; }
   padding: 8px 10px; border: 0; border-radius: var(--r-md);
   color: var(--ink-soft); background: none;
   font-size: var(--t-base); font-weight: 500; text-align: left;
-  transition: background .12s ease, color .12s ease;
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease;
 }
 a.navitem { box-sizing: border-box; text-decoration: none; cursor: pointer; }
 .navitem .icon { color: var(--muted); }
@@ -661,7 +681,7 @@ a.navitem { box-sizing: border-box; text-decoration: none; cursor: pointer; }
   text-transform: none; letter-spacing: 0;
 }
 .sidehead:hover { color: var(--ink); }
-.sidehead .chev { display: inline-flex; transition: transform .15s ease; }
+.sidehead .chev { display: inline-flex; transition: transform var(--motion-fast) ease; }
 .sidehead .chev.open { transform: rotate(90deg); }
 .sidehead .cnt { font-weight: 600; font-size: var(--t-sm); }
 
@@ -671,7 +691,8 @@ a.navitem { box-sizing: border-box; text-decoration: none; cursor: pointer; }
   display: flex; align-items: center; gap: 8px;
   padding: 7px 10px; border-radius: var(--r-md); cursor: pointer;
   color: var(--ink-soft); font-size: var(--t-base);
-  transition: background .12s ease, color .12s ease;
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease;
+  animation: row-in var(--motion-fast) var(--ease);
 }
 .folder .icon { color: var(--faint); }
 .folder:hover { background: var(--surface-hover); color: var(--ink); }
@@ -747,11 +768,11 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
   color: var(--ink-soft); background: var(--surface);
   border: 1px solid var(--line); border-radius: var(--r-pill);
   box-shadow: var(--sh-ctl); text-align: left;
-  transition: background .13s var(--ease), border-color .13s var(--ease), box-shadow .13s var(--ease);
+  transition: background var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease);
 }
 .account-button { background: var(--surface-sunken); }
 .account-button:hover { background: var(--surface-hover); border-color: var(--line-strong); box-shadow: var(--sh-ctl-hover); }
-.account-button:active { transform: translateY(.5px); }
+.account-button:active { transform: scale(.98); }
 .account-button .avatar {
   display: inline-flex; align-items: center; justify-content: center;
   width: 28px; height: 28px; flex: 0 0 auto; border-radius: 50%;
@@ -817,7 +838,7 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 }
 .toolbar .move-group-chevron {
   color: var(--muted);
-  transition: transform .18s cubic-bezier(0.16, 1, 0.3, 1), color .15s var(--ease);
+  transition: transform var(--motion-base) var(--ease-out), color var(--motion-fast) var(--ease);
 }
 .toolbar .move-group-trigger.active .move-group-chevron {
   transform: rotate(180deg);
@@ -870,16 +891,17 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
   position: relative; padding: 14px 12px 12px;
   color: var(--muted); background: none; border: 0;
   font-size: var(--t-base); font-weight: 550; white-space: nowrap;
-  transition: color .13s var(--ease);
+  transition: color var(--motion-fast) var(--ease);
 }
 .tab::after {
   content: ""; position: absolute; left: 12px; right: 12px; bottom: -1px; height: 2px;
   border-radius: 2px 2px 0 0; background: transparent;
-  transition: background .13s var(--ease);
+  transform: scaleX(0); transform-origin: center;
+  transition: background var(--motion-fast) var(--ease), transform var(--motion-base) var(--ease-out);
 }
 .tab:hover { color: var(--ink-soft); }
 .tab.active { color: var(--ink); font-weight: 650; }
-.tab.active::after { background: var(--accent); }
+.tab.active::after { background: var(--accent); transform: scaleX(1); }
 
 .settingspage {
   flex: 1; min-height: 0; overflow-y: auto;
@@ -959,7 +981,7 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
   font-weight: 500;
   text-align: left;
   cursor: pointer;
-  transition: color .15s var(--ease), background .15s var(--ease), transform .12s var(--ease);
+  transition: color var(--motion-fast) var(--ease), background var(--motion-fast) var(--ease), transform var(--motion-fast) var(--ease);
 }
 .settings-anchor-item:hover {
   color: var(--ink);
@@ -1132,7 +1154,7 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 .profile-table thead th.sortable { cursor: pointer; }
 .profile-table thead th.sortable:hover { color: var(--ink); background: var(--surface-active); }
 .profile-table thead th .th-inner { display: inline-flex; align-items: center; gap: 4px; }
-.profile-table thead th .sortglyph { color: var(--faint); opacity: 0; transition: opacity .12s ease; }
+.profile-table thead th .sortglyph { color: var(--faint); opacity: 0; transition: opacity var(--motion-fast) ease; }
 .profile-table thead th.sortable:hover .sortglyph { opacity: .55; }
 .profile-table thead th.sorted { color: var(--accent-ink); }
 .profile-table thead th.sorted .sortglyph { color: var(--accent); opacity: 1; }
@@ -1156,7 +1178,7 @@ td.col-name, td.col-platform, td.col-proxy, td.col-notes, td.col-group {
 .profile-table thead th { position: relative; }
 .col-resize-handle {
   position: absolute; right: 0; top: 0; bottom: 0; width: 6px;
-  cursor: col-resize; z-index: 2; background: transparent; transition: background .15s;
+  cursor: col-resize; z-index: 2; background: transparent; transition: background var(--motion-fast);
 }
 .col-resize-handle:hover, .col-resize-handle.active { background: var(--accent); opacity: 0.45; }
 
@@ -1182,7 +1204,7 @@ td.col-name, td.col-platform, td.col-proxy, td.col-notes, td.col-group {
   display: inline-flex; align-items: center; justify-content: center;
   width: 20px; height: 20px; flex: 0 0 20px; border-radius: 50%; cursor: pointer;
   border: 0; padding: 0; background: transparent;
-  transition: color .14s var(--ease), background .14s var(--ease), transform .12s var(--ease);
+  transition: color var(--motion-fast) var(--ease), background var(--motion-fast) var(--ease), transform var(--motion-fast) var(--ease);
 }
 .morelogin-proxy-status-icon:hover:not(:disabled) {
   background: var(--surface-hover, rgba(56, 107, 255, .08));
@@ -1308,8 +1330,8 @@ td.col-name, td.col-platform, td.col-proxy, td.col-notes, td.col-group {
   border-radius: 10px; padding: 9px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.18);
   display: flex; align-items: center; gap: 10px; font-size: 13px; white-space: nowrap;
 }
-.profile-table tbody tr { transition: background-color 240ms var(--ease-spring); }
-.profile-table tbody tr td { transition: background-color 240ms var(--ease-spring), box-shadow 240ms var(--ease-spring); }
+.profile-table tbody tr { transition: background-color var(--motion-fast) var(--ease); }
+.profile-table tbody tr td { transition: background-color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease); }
 .profile-table tbody tr:hover td { background: var(--surface-sunken); }
 .profile-table tbody tr.running td { background: color-mix(in srgb, var(--success-soft) 54%, var(--surface)); }
 .profile-table tbody tr.running:hover td { background: color-mix(in srgb, var(--success-soft) 72%, var(--surface-sunken)); }
@@ -1411,17 +1433,17 @@ th.col-action, td.col-action { text-align: left; }
   content: "";
   position: absolute;
   top: -35%;
-  left: -120%;
+  left: 0;
   width: 75%;
   height: 170%;
   background: linear-gradient(108deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.42) 50%, rgba(255, 255, 255, 0) 100%);
-  transform: skewX(-18deg);
+  transform: translateX(-160%) skewX(-18deg);
   pointer-events: none;
   opacity: 0;
-  transition: left 480ms var(--ease-spring), opacity 220ms ease;
+  transition: transform 200ms var(--ease-out), opacity var(--motion-base) var(--ease);
 }
 .rowactions .lifecycle-btn:hover:not(:disabled)::after {
-  left: 145%;
+  transform: translateX(193%) skewX(-18deg);
   opacity: 1;
 }
 .rowactions .lifecycle-btn:active:not(:disabled) {
@@ -1689,7 +1711,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   font-variant-numeric: tabular-nums;
   text-align: left;
   cursor: pointer;
-  transition: background .12s var(--ease), color .12s var(--ease);
+  transition: background var(--motion-fast) var(--ease), color var(--motion-fast) var(--ease);
 }
 .page-size-opt:hover {
   background: var(--surface-hover, #f3f5f8);
@@ -1721,7 +1743,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   outline: none;
-  transition: border-color .12s var(--ease), box-shadow .12s var(--ease);
+  transition: border-color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease);
 }
 .page-size-input:focus {
   border-color: var(--accent);
@@ -1743,7 +1765,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: opacity .12s var(--ease);
+  transition: opacity var(--motion-fast) var(--ease);
 }
 .page-size-go:hover:not(:disabled) { opacity: .9; }
 .page-size-go:disabled { opacity: .45; cursor: not-allowed; }
@@ -1831,7 +1853,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   display: flex; align-items: center; gap: 11px;
   padding: 10px 12px; color: var(--ink); background: var(--surface); border: 1px solid var(--line);
   border-radius: var(--r-md); text-decoration: none;
-  transition: background .12s ease, border-color .12s ease;
+  transition: background var(--motion-fast) ease, border-color var(--motion-fast) ease;
 }
 .proxy-referral:hover { background: var(--accent-soft); border-color: var(--accent-line); }
 .proxy-referral:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -1945,7 +1967,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   color: var(--ink); background: var(--surface);
   border: 1px solid var(--line); border-radius: var(--r-md); outline: none;
   box-shadow: var(--sh-field);
-  transition: border-color .13s var(--ease), box-shadow .13s var(--ease);
+  transition: border-color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease);
 }
 .fld select {
   display: inline-flex; align-items: center;
@@ -1960,7 +1982,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   border: 1px solid var(--line); border-radius: var(--r-md); outline: none;
   box-shadow: var(--sh-field);
   font: 12px/1.6 var(--mono);
-  transition: border-color .13s var(--ease), box-shadow .13s var(--ease);
+  transition: border-color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease);
 }
 .fld input:hover:not(:disabled), .fld select:hover, .fld textarea:hover { border-color: var(--line-strong); }
 .fld input:focus, .fld select:focus, .fld textarea:focus { border-color: var(--accent); box-shadow: var(--sh-field), var(--ring); }
@@ -1985,7 +2007,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   display: inline-flex; align-items: center; justify-content: center;
   width: 26px; height: 26px; padding: 0;
   color: var(--faint); background: none; border: 0; border-radius: var(--r-xs);
-  transition: color .12s var(--ease), background .12s var(--ease);
+  transition: color var(--motion-fast) var(--ease), background var(--motion-fast) var(--ease);
 }
 .inline-action:hover { color: var(--accent); background: var(--accent-soft); }
 .inline-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -2029,7 +2051,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px;
   min-height: 104px; padding: 18px 28px; cursor: pointer;
   background: var(--browser-surface); border: 1px solid var(--browser-line); border-radius: var(--r-lg);
-  font-size: 13px; font-weight: 600; transition: background .13s var(--ease), border-color .13s var(--ease), color .13s var(--ease);
+  font-size: 13px; font-weight: 600; transition: background var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease), color var(--motion-fast) var(--ease);
 }
 .browser-card:hover { border-color: var(--browser-ink); }
 .browser-card:has(input:checked) { background: var(--browser-selected); border-color: var(--browser-selected-line); }
@@ -2064,7 +2086,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 .fingerprint-settings > summary::before {
   content: ""; width: 0; height: 0; flex: 0 0 auto;
   border: 4px solid transparent; border-left-color: var(--muted); border-right-width: 0;
-  transition: transform .15s ease;
+  transition: transform var(--motion-fast) ease;
 }
 .fingerprint-settings[open] > summary::before { transform: rotate(90deg) translateX(-1px); }
 .automatic-badge {
@@ -2081,19 +2103,32 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 /* Segmented control: a small either/or choice that shows its options at rest,
    unlike a select. Used to pick one import source instead of stacking both. */
 .segmented {
+  position: relative;
   display: inline-flex; align-self: flex-start; gap: 2px; padding: 3px;
   background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--r-md);
 }
+/* Sliding pill (JS-measured, see use-segmented-pill.ts): the pill carries
+   the active background + shadow and glides between buttons; buttons stay
+   transparent so the pill is the only moving surface. */
+.segmented .seg-pill {
+  position: absolute; top: 3px; bottom: 3px; left: 0;
+  width: var(--seg-w, 0px); transform: translateX(var(--seg-x, 0px));
+  background: var(--surface); border-radius: var(--r-sm); box-shadow: var(--sh-ctl);
+  opacity: 0; pointer-events: none;
+  transition: transform var(--motion-base) var(--ease-out), width var(--motion-base) var(--ease-out), opacity var(--motion-fast) var(--ease);
+}
+.segmented.has-pill .seg-pill { opacity: 1; }
 .segmented button {
+  position: relative; z-index: 1;
   display: inline-flex; align-items: center; gap: 6px;
   height: 28px; padding: 0 12px; border: 0; border-radius: var(--r-sm);
   color: var(--muted); background: none;
   font-size: 12.5px; font-weight: 550; white-space: nowrap;
-  transition: color .13s var(--ease), background .13s var(--ease), box-shadow .13s var(--ease);
+  transition: color var(--motion-fast) var(--ease), background var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease);
 }
 .segmented button .icon { color: currentColor; }
 .segmented button:hover:not(.active) { color: var(--ink-soft); }
-.segmented button.active { color: var(--ink); background: var(--surface); box-shadow: var(--sh-ctl); }
+.segmented button.active { color: var(--ink); background: none; box-shadow: none; }
 
 /* Chosen files, each removable — a comma-joined string gave no way to drop one. */
 .filelist { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -2119,7 +2154,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   padding: 28px 16px; text-align: center; cursor: pointer;
   color: var(--muted); background: var(--surface-sunken);
   border: 1.5px dashed var(--accent-line); border-radius: var(--r-lg);
-  transition: border-color .12s ease, background .12s ease, color .12s ease;
+  transition: border-color var(--motion-fast) ease, background var(--motion-fast) ease, color var(--motion-fast) ease;
 }
 .bulkdrop:hover, .bulkdrop.over { color: var(--ink); background: var(--accent-soft); border-color: var(--accent); }
 .bulkdrop .icon { width: 26px; height: 26px; color: var(--accent); }
@@ -2253,7 +2288,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   min-height: 148px; padding: 20px; text-align: left;
   color: var(--ink); background: var(--surface);
   border: 1px solid var(--line); border-radius: var(--r-xl);
-  transition: border-color .12s ease, background .12s ease, box-shadow .12s ease, transform .12s ease;
+  transition: border-color var(--motion-fast) ease, background var(--motion-fast) ease, box-shadow var(--motion-fast) ease, transform var(--motion-fast) ease;
 }
 .mode-option:hover:not(:disabled) { border-color: var(--accent-line); background: var(--accent-soft); box-shadow: var(--sh-sm); transform: translateY(-1px); }
 .mode-option .badge {
@@ -3306,7 +3341,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 9px;
   border: 1px solid var(--line-soft); border-radius: var(--r-sm); background: var(--surface-sunken);
   color: var(--ink-soft); font-size: 12px; font-weight: 550; text-align: left;
-  transition: border-color .12s var(--ease), background .12s var(--ease), color .12s var(--ease);
+  transition: border-color var(--motion-fast) var(--ease), background var(--motion-fast) var(--ease), color var(--motion-fast) var(--ease);
 }
 .theme-swatch-btn:hover { background: var(--surface-hover); border-color: var(--line-strong); color: var(--ink); }
 .theme-swatch-btn.active {
@@ -3331,7 +3366,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 .theme-card {
   display: flex; flex-direction: column; gap: 7px; padding: 8px; text-align: left;
   background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--r-md);
-  color: var(--ink-soft); transition: border-color .13s var(--ease), background .13s var(--ease), box-shadow .13s var(--ease);
+  color: var(--ink-soft); transition: border-color var(--motion-fast) var(--ease), background var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease);
 }
 .theme-card:hover { border-color: var(--line-strong); background: var(--surface-hover); color: var(--ink); }
 .theme-card.active {
@@ -3368,7 +3403,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 .label-mode-card {
   display: flex; flex-direction: column; gap: 8px; padding: 9px; text-align: left;
   background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--r-md);
-  color: var(--ink-soft); transition: border-color .13s var(--ease), background .13s var(--ease), box-shadow .13s var(--ease);
+  color: var(--ink-soft); transition: border-color var(--motion-fast) var(--ease), background var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease);
 }
 .label-mode-card:hover { border-color: var(--line-strong); background: var(--surface-hover); color: var(--ink); }
 .label-mode-card.active {
@@ -4092,7 +4127,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 
 /* Brand title: clean accent sheen on hover without layout shift. */
 .brand {
-  transition: color .18s var(--ease), text-shadow .22s var(--ease);
+  transition: color var(--motion-base) var(--ease), text-shadow .22s var(--ease);
 }
 .brand:hover {
   color: var(--accent);
@@ -4103,7 +4138,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 .navitem .navlabel,
 .navitem .icon,
 .navitem .cnt {
-  transition: color .18s var(--ease), transform .18s var(--ease), background-color .18s var(--ease);
+  transition: color var(--motion-base) var(--ease), transform var(--motion-base) var(--ease), background-color var(--motion-base) var(--ease);
 }
 .navitem .navlabel { display: inline-block; }
 .navitem:hover:not(:disabled) .navlabel {
@@ -4123,7 +4158,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 
 .folder .fname,
 .folder .icon {
-  transition: color .16s var(--ease), transform .16s var(--ease);
+  transition: color var(--motion-base) var(--ease), transform var(--motion-base) var(--ease);
 }
 .folder:hover .fname {
   color: var(--ink);
@@ -4133,7 +4168,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 .folder.active:hover .fname { color: var(--accent-ink); transform: none; }
 
 .sidehead {
-  transition: color .16s var(--ease), letter-spacing .18s var(--ease);
+  transition: color var(--motion-base) var(--ease), letter-spacing var(--motion-base) var(--ease);
 }
 .sidehead:hover {
   color: var(--ink-soft);
@@ -4141,7 +4176,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 }
 
 button.newgroup {
-  transition: color .16s var(--ease), background .16s var(--ease), border-color .16s var(--ease), letter-spacing .16s var(--ease);
+  transition: color var(--motion-base) var(--ease), background var(--motion-base) var(--ease), border-color var(--motion-base) var(--ease), letter-spacing var(--motion-base) var(--ease);
 }
 button.newgroup:hover:not(:disabled) {
   color: var(--accent);
@@ -4152,7 +4187,7 @@ button.newgroup:hover:not(:disabled) {
 .account-button .who b,
 .account-button .who span,
 .account-button > .icon {
-  transition: color .16s var(--ease), transform .16s var(--ease);
+  transition: color var(--motion-base) var(--ease), transform var(--motion-base) var(--ease);
 }
 .account-button:hover .who b { color: var(--accent-ink); }
 .account-button:hover .who span { color: var(--muted); }
@@ -4164,7 +4199,7 @@ button.newgroup:hover:not(:disabled) {
 /* Table column headers: understated accent underline sweep on hover. */
 .profile-table thead th.sortable .th-inner {
   position: relative;
-  transition: color .16s var(--ease);
+  transition: color var(--motion-base) var(--ease);
 }
 .profile-table thead th.sortable .th-inner::after {
   content: "";
@@ -4194,14 +4229,14 @@ button.newgroup:hover:not(:disabled) {
 
 /* Table row name & inline editable notes typography cues. */
 .name-cell .n {
-  transition: color .16s var(--ease);
+  transition: color var(--motion-base) var(--ease);
 }
 .profile-table tbody tr:hover .name-cell .n {
   color: var(--accent-ink);
 }
 .notes-cell,
 .notes-empty {
-  transition: color .16s var(--ease);
+  transition: color var(--motion-base) var(--ease);
 }
 .notes-cell:hover,
 .notes-empty:hover {
@@ -4216,7 +4251,7 @@ button.newgroup:hover:not(:disabled) {
 .tab::after {
   transform: scaleX(0);
   transform-origin: center;
-  transition: transform .2s var(--ease), background .16s var(--ease);
+  transition: transform .2s var(--ease), background var(--motion-base) var(--ease);
 }
 .tab:hover::after {
   background: var(--line-strong);
@@ -4229,14 +4264,14 @@ button.newgroup:hover:not(:disabled) {
 
 .statusbar .stat,
 .statusbar .stat b {
-  transition: color .16s var(--ease);
+  transition: color var(--motion-base) var(--ease);
 }
 .statusbar .stat:hover { color: var(--ink); }
 .statusbar .stat:hover b { color: var(--accent-ink); }
 
 .statusbar .diag {
   position: relative;
-  transition: color .16s var(--ease);
+  transition: color var(--motion-base) var(--ease);
 }
 .statusbar .diag::after {
   content: "";
@@ -4248,7 +4283,7 @@ button.newgroup:hover:not(:disabled) {
   background: var(--accent);
   transform: scaleX(0);
   transform-origin: left center;
-  transition: transform .18s var(--ease);
+  transition: transform var(--motion-base) var(--ease);
 }
 .statusbar .diag:hover { color: var(--accent-ink); }
 .statusbar .diag:hover::after { transform: scaleX(1); }
@@ -4363,7 +4398,7 @@ button.newgroup:hover:not(:disabled) {
   border: 1px solid var(--line);
   background: var(--surface);
   cursor: pointer;
-  transition: border-color .16s var(--ease), background-color .16s var(--ease);
+  transition: border-color var(--motion-base) var(--ease), background-color var(--motion-base) var(--ease);
 }
 .be-radio-card:hover {
   border-color: var(--accent-line, var(--accent));
@@ -4408,7 +4443,7 @@ button.newgroup:hover:not(:disabled) {
   color: var(--ink);
   font-size: 13.5px;
   outline: none;
-  transition: border-color .16s var(--ease), box-shadow .16s var(--ease);
+  transition: border-color var(--motion-base) var(--ease), box-shadow var(--motion-base) var(--ease);
 }
 .be-input:focus, .be-select:focus {
   border-color: var(--accent);
@@ -4428,7 +4463,7 @@ button.newgroup:hover:not(:disabled) {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: border-color .15s, color .15s, background-color .15s;
+  transition: border-color var(--motion-fast), color var(--motion-fast), background-color var(--motion-fast);
 }
 .be-circle-btn:hover {
   border-color: var(--accent);
@@ -4486,7 +4521,7 @@ button.newgroup:hover:not(:disabled) {
   font-size: 13px;
   color: var(--ink-soft, var(--ink));
   cursor: pointer;
-  transition: background-color .15s, color .15s;
+  transition: background-color var(--motion-fast), color var(--motion-fast);
 }
 .be-seg-tabs button + button {
   border-left: 1px solid var(--line);
@@ -4610,7 +4645,7 @@ button.newgroup:hover:not(:disabled) {
   height: 22px;
   border-radius: 999px;
   background: var(--line-strong, #cbd5e1);
-  transition: background-color .18s var(--ease);
+  transition: background-color var(--motion-base) var(--ease);
 }
 .be-switch-track::after {
   content: "";
@@ -4622,7 +4657,7 @@ button.newgroup:hover:not(:disabled) {
   border-radius: 999px;
   background: #ffffff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
-  transition: transform .18s var(--ease);
+  transition: transform var(--motion-base) var(--ease);
 }
 .be-switch-input:checked + .be-switch-track {
   background: var(--accent);
@@ -4654,7 +4689,7 @@ button.newgroup:hover:not(:disabled) {
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color .16s var(--ease), background-color .16s var(--ease), color .16s var(--ease);
+  transition: border-color var(--motion-base) var(--ease), background-color var(--motion-base) var(--ease), color var(--motion-base) var(--ease);
 }
 .be-os-btn:hover {
   border-color: var(--accent-line, var(--accent));
@@ -4774,7 +4809,7 @@ button.newgroup:hover:not(:disabled) {
   line-height: 1;
   padding: 0;
   cursor: help;
-  transition: color .15s var(--ease), border-color .15s var(--ease), background-color .15s var(--ease);
+  transition: color var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease), background-color var(--motion-fast) var(--ease);
 }
 .settings-help-btn:hover,
 .settings-help-tip-wrap:focus-within .settings-help-btn {
@@ -4800,7 +4835,7 @@ button.newgroup:hover:not(:disabled) {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity .16s var(--ease), visibility .16s var(--ease);
+  transition: opacity var(--motion-base) var(--ease), visibility var(--motion-base) var(--ease);
 }
 .settings-help-bubble::before {
   content: "";
@@ -4920,7 +4955,7 @@ button.newgroup:hover:not(:disabled) {
   justify-content: center;
   gap: 6px;
   cursor: pointer;
-  transition: border-color .16s var(--ease), background-color .16s var(--ease), color .16s var(--ease);
+  transition: border-color var(--motion-base) var(--ease), background-color var(--motion-base) var(--ease), color var(--motion-base) var(--ease);
 }
 .settings-secondary-action-btn:hover:not(:disabled) {
   border-color: var(--accent);
@@ -4974,7 +5009,7 @@ button.newgroup:hover:not(:disabled) {
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color .15s var(--ease), opacity .15s var(--ease);
+  transition: background-color var(--motion-fast) var(--ease), opacity var(--motion-fast) var(--ease);
 }
 .settings-cache-change-btn:hover:not(:disabled) {
   background: var(--accent-soft);
@@ -4996,7 +5031,7 @@ button.newgroup:hover:not(:disabled) {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: border-color .16s var(--ease), background-color .16s var(--ease), color .16s var(--ease);
+  transition: border-color var(--motion-base) var(--ease), background-color var(--motion-base) var(--ease), color var(--motion-base) var(--ease);
 }
 .settings-folder-icon-btn:hover:not(:disabled) {
   border-color: var(--accent);
@@ -5450,7 +5485,7 @@ button.newgroup:hover:not(:disabled) {
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  transition: color .14s var(--ease), background-color .14s var(--ease);
+  transition: color var(--motion-fast) var(--ease), background-color var(--motion-fast) var(--ease);
 }
 .proxy-help-icon-btn:hover,
 .proxy-help-icon-btn:focus-visible {
@@ -5601,4 +5636,29 @@ button.newgroup:hover:not(:disabled) {
   border-color: var(--line);
   cursor: not-allowed;
   filter: none;
+}
+
+/* Motion system (2026-12-03, phase 0) -------------------------------------- */
+
+/* Exit state: any overlay root carrying .is-exiting is inert while it fades
+   out, so fast double-clicks cannot submit during the exit animation. */
+.is-exiting { pointer-events: none; }
+
+/* Folder rows unfold with a restrained fade + 4px rise when their parent
+   expands. Mount-only: stable keys mean re-renders do not replay it. */
+@keyframes row-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
+/* Icon crossfade: remounting an .icon-xfade icon (key change) fades the new
+   glyph in over 120ms instead of swapping it instantly. */
+.icon-xfade { animation: fade-in var(--motion-fast) var(--ease); }
+
+/* Reduced motion: hard stop for every animation/transition, including the
+   ones with their own local handling above. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

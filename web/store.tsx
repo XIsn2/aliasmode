@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useSegmentedPill } from "./use-segmented-pill.ts";
 import { useTranslation } from "./i18n.tsx";
 import { ProxyToolsError, proxyRequest, readProxyProgress, requestProxyPreview } from "./proxies.tsx";
 import { qrMatrix, qrSvgPath } from "./qr.ts";
@@ -487,6 +488,8 @@ export function CryptoPaymentView({ deposit, now = Date.now() }: { deposit: Acti
   const { t, language } = useTranslation();
   const methods = deposit.crypto?.methods ?? [];
   const [methodId, setMethodId] = useState(methods[0]?.id ?? "");
+  const coinsSegRef = useRef<HTMLDivElement>(null);
+  useSegmentedPill(coinsSegRef);
   const method = methods.find((candidate) => candidate.id === methodId) ?? methods[0];
   const left = countdown(deposit.expiresAt, now);
   const head = <div className="store-payment-head"><Glyph name="coin" /><h4>{t("Pay {amount} in crypto", { amount: formatUsd(deposit.amountCents, language) })}</h4>
@@ -495,7 +498,8 @@ export function CryptoPaymentView({ deposit, now = Date.now() }: { deposit: Acti
   return <div className="store-payment">
     {head}
     {deposit.status === "pending" && <>
-      {methods.length > 1 && <div className="segmented store-coins" role="radiogroup" aria-label={t("Coin and network")}>
+      {methods.length > 1 && <div className="segmented store-coins" ref={coinsSegRef} role="radiogroup" aria-label={t("Coin and network")}>
+        <span className="seg-pill" aria-hidden="true" />
         {methods.map((candidate) => <button key={candidate.id} type="button" role="radio" aria-checked={candidate.id === method.id} className={candidate.id === method.id ? "active" : ""} onClick={() => setMethodId(candidate.id)}>{candidate.label}</button>)}
       </div>}
       <div className="store-crypto">
@@ -533,6 +537,8 @@ export function WalletPanel({ wallet, owner, initialAmount = "20", onClose, onRe
   const { t, language } = useTranslation();
   const [amount, setAmount] = useState(initialAmount);
   const [method, setMethod] = useState<"card" | "crypto">("card");
+  const payMethodSegRef = useRef<HTMLDivElement>(null);
+  useSegmentedPill(payMethodSegRef);
   const [deposit, setDeposit] = useState<ActiveDeposit | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -596,7 +602,8 @@ export function WalletPanel({ wallet, owner, initialAmount = "20", onClose, onRe
           </span>
         </label>
         <div className="fld"><span>{t("Payment method")}</span>
-          <div className="segmented" role="radiogroup" aria-label={t("Payment method")}>
+          <div className="segmented" ref={payMethodSegRef} role="radiogroup" aria-label={t("Payment method")}>
+            <span className="seg-pill" aria-hidden="true" />
             {(["card", "crypto"] as const).map((value) => <button key={value} type="button" role="radio" aria-checked={method === value} className={method === value ? "active" : ""} onClick={() => setMethod(value)}>{value === "card" ? t("Card") : t("Crypto")}</button>)}
           </div>
         </div>
