@@ -86,11 +86,14 @@ function statusLabel(status: string, t: (k: string, vars?: Record<string, string
 export function CookieBotModal({
   profiles,
   initialTab = "config",
+  exiting,
   onClose,
   onRunStateChange,
 }: {
   profiles: CookieBotTargetProfile[];
   initialTab?: "config" | "progress";
+  /** Phase 2 exit: true while the closing animation plays. */
+  exiting?: boolean;
   onClose: () => void;
   onRunStateChange?: (activeRun: CookieBotRun | null) => void;
 }) {
@@ -330,7 +333,7 @@ export function CookieBotModal({
   };
 
   return (
-    <div className="modal-backdrop">
+    <div className={exiting ? "modal-backdrop is-exiting" : "modal-backdrop"}>
       <div className="modal cookie-bot-modal" role="dialog" aria-modal="true" aria-labelledby="cookie-bot-title">
         <div className="modal-head" id="cookie-bot-title">
           <div className="cb-head-left">

@@ -50,7 +50,7 @@
   position: fixed; inset: 0; z-index: 72;
   display: flex; justify-content: flex-end;
   background: var(--backdrop);
-  animation: fade-in .14s ease-out;
+  animation: fade-in var(--motion-fast) ease-out;
 }
 .support-sheet {
   display: flex; flex-direction: column; width: min(480px, 100vw); height: 100%;
@@ -253,3 +253,8 @@
 @media (prefers-reduced-motion: reduce) {
   .support-backdrop, .support-sheet, .support-prompt, .support-thanks-mark { animation: none; }
 }
+
+/* Phase 2 — sheet exit (2026-12-03). */
+@keyframes support-sheet-out { from { transform: none; opacity: 1; } to { transform: translateX(44px); opacity: 0; } }
+.support-sheet.is-exiting { animation: support-sheet-out var(--motion-base) var(--ease-out-swift) forwards; }
+.support-backdrop.is-exiting { animation: fade-out var(--motion-exit) var(--ease-out-swift) forwards; }

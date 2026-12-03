@@ -203,8 +203,8 @@ test("dashboard lists the supported profile platforms", () => {
 });
 
 test("New and Edit profile dialogs check proxies and show only relevant provider offers", () => {
-  const createModal = app.slice(app.indexOf("{showCreate && ("), app.indexOf("{editId && ("));
-  const editModal = app.slice(app.indexOf("{editId && ("), app.indexOf("{showBulk && ("));
+  const createModal = app.slice(app.indexOf("{createExit.shouldRender && ("), app.indexOf("{editExit.shouldRender && ("));
+  const editModal = app.slice(app.indexOf("{editExit.shouldRender && ("), app.indexOf("{bulkExit.shouldRender && ("));
 
   expect(proxyOffer).toContain('const PROXY_PROVIDER_URL = "https://nobleproxy.com/t/aliasmode";');
   // Every link names its placement, so NobleProxy can report which one sells.
@@ -257,8 +257,8 @@ test("New and Edit profile dialogs check proxies and show only relevant provider
 });
 
 test("dashboard selects browser for new profiles", () => {
-  const createModal = app.slice(app.indexOf("{showCreate && ("), app.indexOf("{editId && ("));
-  const editModal = app.slice(app.indexOf("{editId && ("), app.indexOf("{showBulk && ("));
+  const createModal = app.slice(app.indexOf("{createExit.shouldRender && ("), app.indexOf("{editExit.shouldRender && ("));
+  const editModal = app.slice(app.indexOf("{editExit.shouldRender && ("), app.indexOf("{bulkExit.shouldRender && ("));
   expect(createModal).toContain('className="browser-options"');
   expect(createModal).toContain('engine: "chromium", label: "Chrome"');
   expect(createModal).toContain('engine: "firefox", label: "Firefox"');
@@ -469,7 +469,7 @@ test("Team settings guide invitations and explicit folder access", () => {
   expect(app).toContain('t("{folder} access for {email}", { folder: folder.name, email: member.email })');
   expect(app).toContain('t("Resend invitation to {email}", { email: invite.email })');
   expect(app).toContain('if (ok) setTeamEmail("")');
-  expect(app).toContain('className="notice" role="status"');
+  expect(app).toContain('className={noticeExit.isExiting ? "notice is-exiting" : "notice"} role="status"');
   expect(styles).toContain(".team-tag");
   expect(styles).toContain(".team-code input:focus");
 });
@@ -671,11 +671,11 @@ test("export shows live progress, blocks duplicate exports, and always clears bu
 
 test("export progress banner renders counts, the build phase, and disables competing actions", () => {
   expect(app).toContain('const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);');
-  expect(app).toContain('exportProgress.completed >= exportProgress.total');
+  expect(app).toContain('shownExport.completed >= shownExport.total');
   expect(app).toContain('t("Building export file…")');
   expect(app).toContain('t("Preparing export: {completed} / {total} profiles"');
   expect(app).toContain('disabled={!selected.size || !!exportProgress}'); // export menu + file-update dialog
-  expect(app).toContain("{exportOpen && selected.size > 0 && !exportProgress && (");
+  expect(app).toContain("{exportMenuExit.shouldRender && (");
 });
 
 test("header controls stay reachable and dismissable", () => {
@@ -1007,7 +1007,7 @@ test("Support is not a shell entry, and profile opens still go through openCount
 });
 
 test("editable Cloud selections expose exports and Edit from file", () => {
-  const toolbar = app.slice(app.indexOf('className="toolbar active"'), app.indexOf("className={`tablewrap"));
+  const toolbar = app.slice(app.indexOf('toolbarExit.isExiting ? "toolbar active is-exiting" : "toolbar active"'), app.indexOf("className={`tablewrap"));
   expect(toolbar).toContain("(!isCloudMode || selectedEditable) && <>");
   // Export and file edits use Cloud; mobile conversion remains Local-only.
   expect(toolbar).not.toContain("{!isCloudMode && <>");
@@ -1023,7 +1023,7 @@ test("file update results retain partial counts and per-profile failures before 
   expect(submit).toContain("r.errors.map(");
   expect(submit).toContain("${item.id}: ${item.error}");
   expect(submit).toContain("setUpdateResult(m);\n      await load();");
-  const modal = app.slice(app.indexOf("{showUpdate && ("));
+  const modal = app.slice(app.indexOf("{updateExit.shouldRender && ("));
   expect(modal).toContain("{updateErr &&");
   expect(modal).toContain("{updateResult &&");
   expect(modal).toMatch(/\{!isCloudMode && <li>[^\n]*<code>custom_no<\/code>/);

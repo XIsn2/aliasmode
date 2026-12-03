@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { batchUpdateProfiles, fetchChromiumKernels, type BatchUpdateAction, type ChromiumKernelEntry } from "./api.ts";
+import { useExitTransition } from "./use-exit-transition.ts";
 
 export type BatchEditModalKind =
   | null
@@ -74,6 +75,10 @@ export function BatchEditModals({
 }: BatchEditModalsProps) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const exit = useExitTransition(kind);
+  // Last non-null kind: the body sections are keyed on `kind`, so without
+  // this the closing modal would blank mid-fade.
+  const shownKind = kind ?? exit.snapshot;
 
   // 1. 内核（新到老排序 + UA 智能匹配）
   const [kernelChoice, setKernelChoice] = useState<"chromium155" | "cloakbrowser" | "firefox">("chromium155");
@@ -146,7 +151,7 @@ export function BatchEditModals({
     return [0, 1, 2].map((i) => `${namePrefix}${startNum + i}`).join(", ") + ", ...";
   }, [nameMode, namePrefix, nameStart, nameFixed, nameRandLen]);
 
-  if (!kind) return null;
+  if (!exit.shouldRender) return null;
 
   const submitAction = async () => {
     setErr(null);
@@ -259,10 +264,10 @@ export function BatchEditModals({
     LANGUAGE_OPTIONS.find((item) => item.code === code)?.label ?? code;
 
   return (
-    <div className="modal-backdrop" onClick={() => { if (!busy) onClose(); }}>
+    <div className={exit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"} onClick={() => { if (!busy) onClose(); }}>
       <div className="modal batch-edit-modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <span>{titleMap[kind]}</span>
+          <span>{titleMap[shownKind!]}</span>
           <button type="button" className="modal-close" aria-label="关闭" disabled={busy} onClick={onClose}>
             ✕
           </button>
@@ -276,7 +281,7 @@ export function BatchEditModals({
           )}
 
           {/* ==================== 1. 修改内核 ==================== */}
-          {kind === "kernel" && (
+          {shownKind === "kernel" && (
             <>
               <div className="be-selected-line">
                 已选环境：<span className="be-count">{selectedIds.length}</span>
@@ -333,7 +338,7 @@ export function BatchEditModals({
           )}
 
           {/* ==================== 2. 修改启动页 ==================== */}
-          {kind === "startup" && (
+          {shownKind === "startup" && (
             <>
               <div className="be-selected-line">
                 环境启动后将打开指定网页，已选环境：<span className="be-count">{selectedIds.length}</span>
@@ -393,7 +398,7 @@ export function BatchEditModals({
           )}
 
           {/* ==================== 3. 修改指纹参数 ==================== */}
-          {kind === "fingerprint" && (
+          {shownKind === "fingerprint" && (
             <>
               <div className="be-selected-line">
                 已选环境：<span className="be-count">{selectedIds.length}</span>
@@ -573,7 +578,7 @@ export function BatchEditModals({
           )}
 
           {/* ==================== 4. 修改自定义名称 ==================== */}
-          {kind === "custom_name" && (
+          {shownKind === "custom_name" && (
             <>
               <div className="be-warn-banner">
                 <span>⚠</span>
@@ -650,7 +655,7 @@ export function BatchEditModals({
           )}
 
           {/* ==================== 5. 修改访问控制 ==================== */}
-          {kind === "access_control" && (
+          {shownKind === "access_control" && (
             <>
               <div className="be-selected-line">
                 已选环境：<span className="be-count">{selectedIds.length}</span>
@@ -705,7 +710,7 @@ export function BatchEditModals({
           )}
 
           {/* ==================== 6. 修改操作系统 ==================== */}
-          {kind === "os" && (
+          {shownKind === "os" && (
             <>
               <div className="be-warn-banner">
                 <span>⚠</span>
@@ -752,7 +757,7 @@ export function BatchEditModals({
           )}
 
           {/* ==================== 7. 修改窗口外观 ==================== */}
-          {kind === "window_appearance" && (
+          {shownKind === "window_appearance" && (
             <>
               <div className="be-selected-line">
                 已选环境：<span className="be-count">{selectedIds.length}</span>

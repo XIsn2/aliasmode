@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useExitTransition } from "./use-exit-transition.ts";
 import { useTranslation } from "./i18n.tsx";
 import { Markdown } from "./markdown.tsx";
 import { WalletPanel, formatUsd } from "./store.tsx";
@@ -316,6 +317,8 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
   const { t } = useTranslation();
   const [panelOpen, setPanelOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
+  const panelExit = useExitTransition(panelOpen ? true : null, 180);
+  const walletExit = useExitTransition(walletOpen ? true : null);
   const agent = useAgentController(active || panelOpen);
   const launcherRef = useRef<HTMLButtonElement>(null);
 
@@ -351,7 +354,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
       {agent.anyRunning && <span className="agent-launcher-dot" aria-hidden="true" />}
     </button>}
 
-    {!active && panelOpen && <aside className="agent-panel" role="dialog" aria-label={t("Agent")}
+    {!active && panelExit.shouldRender && <aside className={panelExit.isExiting ? "agent-panel is-exiting" : "agent-panel"} role="dialog" aria-label={t("Agent")}
       onKeyDown={(event) => {
         if (event.key === "Escape" && !document.querySelector(".agent-panel .agent-pop")) { event.preventDefault(); closePanel(); }
       }}>
@@ -365,7 +368,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
       {chat(true)}
     </aside>}
 
-    {walletOpen && wallet && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setWalletOpen(false); }}
+    {walletExit.shouldRender && wallet && <div className={walletExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"} onMouseDown={(event) => { if (event.target === event.currentTarget) setWalletOpen(false); }}
       onKeyDown={(event) => { if (event.key === "Escape") setWalletOpen(false); }}>
       <div className="agent-wallet proxy-page" role="dialog" aria-modal="true" aria-label={t("Add funds")}>
         <WalletPanel wallet={wallet} owner={owner} onClose={() => setWalletOpen(false)} onReload={async () => { await onReloadWallet(); await agent.loadUsage(); }} />
@@ -404,12 +407,13 @@ function ChatSwitcher({ agent }: { agent: Agent }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const ref = useDismiss<HTMLDivElement>(open, () => setOpen(false));
+  const switcherExit = useExitTransition(open ? true : null);
   const title = agent.conversation?.title || agent.conversations.find((item) => item.id === agent.selectedId)?.title || t("New chat");
   return <div className="agent-switcher" ref={ref}>
     <button type="button" className="agent-switcher-btn" aria-haspopup="true" aria-expanded={open} title={t("Chats")} onClick={() => setOpen((value) => !value)}>
       <span className="agent-switcher-title">{title}</span><Glyph name="chevronDown" className="sm" />
     </button>
-    {open && <div className="popover agent-pop agent-switcher-pop">
+    {switcherExit.shouldRender && <div className={switcherExit.isExiting ? "popover agent-pop agent-switcher-pop is-exiting" : "popover agent-pop agent-switcher-pop"}>
       <ChatList agent={agent} onPicked={() => setOpen(false)} />
     </div>}
   </div>;
@@ -628,13 +632,14 @@ function ModelMenu({ settings, open, up, onToggle, onSaved }: {
 }) {
   const { t } = useTranslation();
   const ref = useDismiss<HTMLDivElement>(open, () => onToggle(false));
+  const modelExit = useExitTransition(open ? true : null);
   const label = settings?.source === "own" ? settings.model || t("Your own model") : "MlioNix AI";
   return <div className="agent-model" ref={ref}>
     <button type="button" className="agent-model-chip" aria-haspopup="dialog" aria-expanded={open} title={t("Model")} disabled={!settings}
       onClick={() => onToggle(!open)}>
       <Glyph name="sparkle" className="sm" /><span>{label}</span><Glyph name="chevronDown" className="sm" />
     </button>
-    {open && settings && <div className={`popover agent-pop agent-model-pop${up ? " up" : ""}`} role="dialog" aria-label={t("Model")}>
+    {modelExit.shouldRender && settings && <div className={`popover agent-pop agent-model-pop${up ? " up" : ""}${modelExit.isExiting ? " is-exiting" : ""}`} role="dialog" aria-label={t("Model")}>
       <AgentSettingsPanel settings={settings} onSaved={(next) => { onSaved(next); onToggle(false); }} onClose={() => onToggle(false)} />
     </div>}
   </div>;

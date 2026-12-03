@@ -10,6 +10,7 @@ import type { ScriptRun } from "../scripts.ts";
 import type { PythonRuntimeStatus } from "../python-runtime.ts";
 import type { UiProfile } from "./api.ts";
 import { useTranslation } from "./i18n.tsx";
+import { useExitTransition } from "./use-exit-transition.ts";
 import {
   createScript,
   deleteScript,
@@ -429,6 +430,7 @@ export function ScriptRunPanel({ open, selectedProfiles, onClose }: {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const offset = useRef(0);
+  const exit = useExitTransition(open ? true : null);
   const desktop = scriptsDesktopAvailable();
   const runActive = run?.status === "running" || run?.status === "stopping";
   const [python, downloadPython] = usePythonRuntime(open && desktop && scripts.find((script) => script.id === scriptId)?.language === "python");
@@ -496,9 +498,9 @@ export function ScriptRunPanel({ open, selectedProfiles, onClose }: {
     finally { setBusy(false); }
   };
 
-  if (!open) return null;
+  if (!exit.shouldRender) return null;
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className={exit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"} onClick={onClose}>
       <div className="modal script-run-modal" role="dialog" aria-modal="true" aria-labelledby="script-run-title" onClick={(event) => event.stopPropagation()}>
         <div className="modal-head" id="script-run-title">{t("Run script")}<button type="button" className="modal-close" aria-label={t("Close")} onClick={onClose}>×</button></div>
         <div className="modal-body">

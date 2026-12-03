@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useExitTransition } from "./use-exit-transition.ts";
 import {
   clearRpaHistory,
   createRpaFromTemplate,
@@ -329,6 +330,8 @@ export function RpaPage({
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [expandedProfiles, setExpandedProfiles] = useState<Record<string, boolean>>({});
   const [previewArtifact, setPreviewArtifact] = useState<string | null>(null);
+  const runModalExit = useExitTransition(runModalOpen ? true : null);
+  const previewExit = useExitTransition(previewArtifact);
 
   // Import JSON input ref
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -1673,8 +1676,8 @@ await fetch("${apiOrigin}/api/env/stop", {
         </div>
       )}
 
-      {runModalOpen && (
-        <div className="modal-backdrop">
+      {runModalExit.shouldRender && (
+        <div className={runModalExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"}>
           <div className="modal cookie-bot-modal" role="dialog" aria-modal="true">
             <div className="modal-head">
               <span>{runStartStepId ? t("Debug RPA from step") : t("Run RPA Workflow")}</span>
@@ -1804,15 +1807,15 @@ await fetch("${apiOrigin}/api/env/stop", {
         </div>
       )}
 
-      {previewArtifact && (
-        <div className="modal-backdrop" onClick={() => setPreviewArtifact(null)}>
+      {previewExit.shouldRender && (
+        <div className={previewExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"} onClick={() => setPreviewArtifact(null)}>
           <div className="modal" style={{ maxWidth: "90vw", width: "auto" }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <span>{t("Screenshot Preview")}</span>
               <button type="button" className="modal-close" onClick={() => setPreviewArtifact(null)}>×</button>
             </div>
             <div className="modal-body" style={{ display: "flex", justifyContent: "center" }}>
-              <img className="rpa-shot-preview" src={previewArtifact} alt="RPA screenshot" />
+              <img className="rpa-shot-preview" src={previewArtifact ?? previewExit.snapshot ?? ""} alt="RPA screenshot" />
             </div>
           </div>
         </div>

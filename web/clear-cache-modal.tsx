@@ -19,8 +19,10 @@ const TYPE_OPTIONS: Array<{ key: keyof ClearCacheTypes; label: string }> = [
   { key: "cookie", label: "Cookies" },
 ];
 
-export function ClearCacheModal({ profiles, onClose, onDone }: {
+export function ClearCacheModal({ profiles, exiting, onClose, onDone }: {
   profiles: ClearCacheProfile[];
+  /** Phase 2 exit: true while the closing animation plays. */
+  exiting?: boolean;
   onClose: () => void;
   onDone: (message: string) => void;
 }) {
@@ -58,7 +60,7 @@ export function ClearCacheModal({ profiles, onClose, onDone }: {
   };
 
   return (
-    <div className="modal-backdrop">
+    <div className={exiting ? "modal-backdrop is-exiting" : "modal-backdrop"}>
       <div className="modal clear-cache-modal" role="dialog" aria-modal="true" aria-labelledby="clear-cache-title">
         <div className="modal-head" id="clear-cache-title">
           {t("Clear profile cache")}

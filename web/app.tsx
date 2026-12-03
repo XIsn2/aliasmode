@@ -15,6 +15,7 @@ import { ClearCacheModal, type ClearCacheProfile } from "./clear-cache-modal.tsx
 import { CookieBotModal, type CookieBotTargetProfile } from "./cookie-bot-modal.tsx";
 import { BatchEditModals, type BatchEditModalKind } from "./batch-edit-modals.tsx";
 import { useSegmentedPill } from "./use-segmented-pill.ts";
+import { useExitTransition } from "./use-exit-transition.ts";
 import { KernelManagerCard } from "./kernel-manager-card.tsx";
 import { DirectBypassCard, type DirectBypassDraftHandle } from "./direct-bypass-card.tsx";
 import { ProxyProviderOffer, ProxyStoreContext } from "./proxy-offer.tsx";
@@ -3407,6 +3408,44 @@ function App() {
   const canEditGroup = (name: string) => !isCloudMode ||
     team?.folders.some((folder) => folder.name === name && folder.permission === "edit" && !folder.archivedAt) === true;
   const selectedMovable = !isCloudMode || [...selected].every((id) => canEditGroup(profiles.find((profile) => profile.id === id)?.group ?? ""));
+  // Phase 2 — exit transitions (2026-12-03). Each overlay keeps rendering
+  // for 120ms after its driving state clears, then unmounts. Reopening
+  // during the exit cancels the timer; the exiting root gets
+  // `.is-exiting` (pointer-events: none) from the stylesheet.
+  const modeExit = useExitTransition(pendingMode);
+  const createExit = useExitTransition(showCreate ? true : null);
+  const unsavedExit = useExitTransition(unsavedLeaveOpen ? true : null);
+  const logExit = useExitTransition(logView ?? logErr ?? null);
+  const pendingViewExit = useExitTransition(pendingView);
+  const cookieExit = useExitTransition(cookieTargets);
+  const movingFolderExit = useExitTransition(movingFolder);
+  const accessExit = useExitTransition(accessTarget);
+  const editExit = useExitTransition(editId);
+  const bulkExit = useExitTransition(showBulk ? true : null);
+  const updateExit = useExitTransition(showUpdate ? true : null);
+  const batchProxyExit = useExitTransition(batchProxyModifyOpen ? true : null);
+  const folderMenuExit = useExitTransition(folderMenu);
+  const nodesExit = useExitTransition(nodesOpen ? true : null);
+  const colsExit = useExitTransition(colsOpen ? true : null);
+  const themeExit = useExitTransition(themeMenuOpen ? true : null);
+  const batchEditMenuExit = useExitTransition(batchEditMenuOpen && selected.size > 0 ? true : null);
+  const exportMenuExit = useExitTransition(exportOpen && selected.size > 0 && !exportProgress ? true : null);
+  const moveMenuExit = useExitTransition(moveMenuOpen && selected.size > 0 && selectedMovable ? true : null);
+  const proxyHelpExit = useExitTransition(batchProxyHelpTip);
+  const noticeExit = useExitTransition(notice);
+  const exportNoticeExit = useExitTransition(exportProgress);
+  const toolbarExit = useExitTransition(selected.size > 0 ? selected : null);
+  const clearCacheExit = useExitTransition(clearCacheOpen ? true : null);
+  const cookieBotExit = useExitTransition(cookieBotOpen ? true : null);
+  // Last non-null content for overlays whose driving value is also displayed.
+  const shownLog = logView ?? logErr ?? logExit.snapshot;
+  const shownPendingView = pendingView ?? pendingViewExit.snapshot;
+  const shownCookieTargets = cookieTargets ?? cookieExit.snapshot;
+  const shownMovingFolder = movingFolder ?? movingFolderExit.snapshot;
+  const shownAccessTarget = accessTarget ?? accessExit.snapshot;
+  const shownProxyHelp = batchProxyHelpTip ?? proxyHelpExit.snapshot;
+  const shownExport = exportProgress ?? exportNoticeExit.snapshot;
+  const shownEditId = editId ?? editExit.snapshot;
   const editableDefaultGroups = groupExtensionDefaults.filter((item) => item.permission === "edit");
   const installedExtensionIds = new Set(extensions.map((item) => item.id));
   const storedGroupDefaultExts = groupExtensionDefaults.find((item) => item.name === groupDefaultName)?.extensions ?? [];
@@ -3610,9 +3649,6 @@ function App() {
   };
   const closeCookie = () => {
     setCookieTargets(null);
-    setCookieForm(BLANK_COOKIE_FORM);
-    setCookieText("");
-    setCookieErr(null);
   };
   const openPendingCookies = async (profile: UiProfile) => {
     setPendingView({ profile, cookies: null, error: null, busy: false });
@@ -3695,9 +3731,6 @@ function App() {
   };
   const closeBulk = () => {
     setShowBulk(false);
-    setBulkFiles([]);
-    setBulkText("");
-    setBulkErr(null);
   };
   const submitBulk = async () => {
     if ((!bulkFiles.length && !bulkText.trim()) || (isCloudMode && !bulkGroup.trim())) return;
@@ -3754,11 +3787,6 @@ function App() {
   const closeCreate = () => {
     resetCreateProxyCheck();
     setShowCreate(false);
-    setCreateBatch(false);
-    setForm(BLANK_FORM);
-    setProxyPaste("");
-    setProxyPasteOk(null);
-    setCreateErr(null);
   };
   const applyProxyPaste = (raw: string) => {
     try {
@@ -3982,24 +4010,55 @@ function App() {
     })();
   };
   const closeEdit = () => {
-    resetEditProxyCheck();
-    editFetchId.current = null;
     setEditId(null);
-    setEditExpectedVersion(null);
-    setEditLive(false);
-    setEditEngine(null);
-    setEditChromiumRuntime("");
-    setEditChromiumVersion("");
-    setEditHardware(undefined);
-    setTimezoneBusy(false);
-    setEditLoading(false);
-    setEditForm({});
-    setEditInitialFingerprint({});
-    setEditExts([]);
-    setEditInitialExts([]);
-    setEditErr(null);
-    setEditMobile(null);
   };
+  // Phase 2 — defer clearing modal form state until the exit animation has
+  // finished (shouldRender false), so a closing modal never blanks mid-fade.
+  // The close functions keep only the boolean flip. These effects also run
+  // once on mount, when the state is already blank.
+  useEffect(() => {
+    if (!createExit.shouldRender) {
+      setForm(BLANK_FORM);
+      setProxyPaste("");
+      setProxyPasteOk(null);
+      setCreateErr(null);
+      setCreateBatch(false);
+    }
+  }, [createExit.shouldRender]);
+  useEffect(() => {
+    if (!editExit.shouldRender) {
+      resetEditProxyCheck();
+      editFetchId.current = null;
+      setEditExpectedVersion(null);
+      setEditLive(false);
+      setEditEngine(null);
+      setEditChromiumRuntime("");
+      setEditChromiumVersion("");
+      setEditHardware(undefined);
+      setTimezoneBusy(false);
+      setEditLoading(false);
+      setEditForm({});
+      setEditInitialFingerprint({});
+      setEditExts([]);
+      setEditInitialExts([]);
+      setEditErr(null);
+      setEditMobile(null);
+    }
+  }, [editExit.shouldRender]);
+  useEffect(() => {
+    if (!bulkExit.shouldRender) {
+      setBulkFiles([]);
+      setBulkText("");
+      setBulkErr(null);
+    }
+  }, [bulkExit.shouldRender]);
+  useEffect(() => {
+    if (!cookieExit.shouldRender) {
+      setCookieForm(BLANK_COOKIE_FORM);
+      setCookieText("");
+      setCookieErr(null);
+    }
+  }, [cookieExit.shouldRender]);
   const checkEditedProxy = async () => {
     const generation = ++editProxyCheckGeneration.current;
     const value = editForm.proxy ?? "";
@@ -5056,9 +5115,9 @@ function App() {
           )}
           </section>
         </main>
-        {pendingMode && (
+        {modeExit.shouldRender && (
           <ModeSwitchConfirmation
-            mode={pendingMode}
+            mode={(pendingMode ?? modeExit.snapshot)!}
             busy={modeBusy}
             error={modeErr}
             onConfirm={() => void confirmModeSwitch()}
@@ -5315,7 +5374,7 @@ function App() {
                     {!appMode?.legacyRemote && (canEditGroup(g) || canManageCloudFolders) && (
                       <span className="gactions menuwrap" ref={folderMenu === g ? folderMenuRef : undefined} onClick={(event) => event.stopPropagation()}>
                         <button type="button" title={t("Folder actions")} aria-label={t("Actions for {folder}", { folder: g })} aria-expanded={folderMenu === g} onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); setFolderMenuPosition({ left: rect.right + 8, top: Math.min(rect.top, window.innerHeight - 220) }); setFolderMenu(folderMenu === g ? null : g); }}><Icon name="more" className="sm" /></button>
-                        {folderMenu === g && <span className="popover folder-menu" style={folderMenuPosition} onClick={() => setFolderMenu(null)}>
+                        {folderMenuExit.shouldRender && folderMenuExit.snapshot === g && <span className={folderMenuExit.isExiting ? "popover folder-menu is-exiting" : "popover folder-menu"} style={folderMenuPosition} onClick={() => setFolderMenu(null)}>
                           {canEditGroup(g) && <>
                             <button className="pop-item" onClick={() => { setNewFolderParent(g); setSidebarGroupName(""); setAddingGroup(true); }}><Icon name="plus" className="sm" />{t("New subfolder")}</button>
                             <button className="pop-item" onClick={() => startRename(g)}><Icon name="edit" className="sm" />{t("Rename")}</button>
@@ -5390,8 +5449,8 @@ function App() {
               aria-label={t("Automation node freshness")}
               onClick={() => setNodesOpen((o) => !o)}
             ><Icon name="activity" /></button>
-            {nodesOpen && (
-              <div className="popover below-right">
+            {nodesExit.shouldRender && (
+              <div className={nodesExit.isExiting ? "popover below-right is-exiting" : "popover below-right"}>
                 <div className="pop-head">{t("Automation nodes")}</div>
                 <HealthSources sources={healthSources} />
               </div>
@@ -5414,8 +5473,8 @@ function App() {
               aria-label={t("Choose visible columns")}
               onClick={() => setColsOpen((o) => !o)}
             ><Icon name="columns" /></button>
-            {colsOpen && (
-              <div className="popover below-right">
+            {colsExit.shouldRender && (
+              <div className={colsExit.isExiting ? "popover below-right is-exiting" : "popover below-right"}>
                 <div className="pop-head">{t("Visible columns")}</div>
                 {COLUMNS.map((column) => (
                   <label className="pop-item" key={column.key}>
@@ -5435,8 +5494,8 @@ function App() {
               aria-label={t("Switch theme")}
               onClick={() => setThemeMenuOpen((o) => !o)}
             ><Icon name="themeSwitch" /></button>
-            {themeMenuOpen && (
-              <div className="popover below-right theme-pop" role="menu" aria-label={t("Theme")}>
+            {themeExit.shouldRender && (
+              <div className={themeExit.isExiting ? "popover below-right theme-pop is-exiting" : "popover below-right theme-pop"} role="menu" aria-label={t("Theme")}>
                 <div className="pop-head">{t("Theme")}</div>
                 {THEMES.filter((item) => item.group === "system").map((option) => (
                   <button
@@ -5513,19 +5572,19 @@ function App() {
           </button>
         </div>
       )}
-      {notice && (
-        <div className="notice" role="status" onClick={() => setNotice(null)}>
-          <Icon name="check" className="sm" />{notice}
+      {noticeExit.shouldRender && (
+        <div className={noticeExit.isExiting ? "notice is-exiting" : "notice"} role="status" onClick={() => setNotice(null)}>
+          <Icon name="check" className="sm" />{noticeExit.snapshot}
         </div>
       )}
-      {exportProgress && (
-        <div className="notice" role="status">
+      {exportNoticeExit.shouldRender && shownExport && (
+        <div className={exportNoticeExit.isExiting ? "notice is-exiting" : "notice"} role="status">
           <Icon name="export" className="sm" />
-          {exportProgress.completed >= exportProgress.total
+          {shownExport.completed >= shownExport.total
             ? t("Building export file…")
             : t("Preparing export: {completed} / {total} profiles", {
-                completed: exportProgress.completed.toLocaleString(),
-                total: exportProgress.total.toLocaleString(),
+                completed: shownExport.completed.toLocaleString(),
+                total: shownExport.total.toLocaleString(),
               })}
         </div>
       )}
@@ -5586,17 +5645,19 @@ function App() {
       <AgentHost key={`agent:${appMode?.mode}:${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`} active={view === "agent"}
         cloudMode={isCloudMode} owner={cloudAuth?.workspace?.role === "owner"} wallet={storeSnapshot?.wallet ?? null} draft={agentDraft}
         onReloadWallet={cloudStore.reload} onUseCloud={() => requestModeSwitch("cloud")} onOpenPage={() => setView("agent")} />
-      {clearCacheOpen && (
+      {clearCacheExit.shouldRender && (
         <ClearCacheModal
           profiles={clearCacheProfiles}
+          exiting={clearCacheExit.isExiting}
           onClose={() => setClearCacheOpen(false)}
           onDone={(message) => { setClearCacheOpen(false); setNotice(message); }}
         />
       )}
-      {cookieBotOpen && (
+      {cookieBotExit.shouldRender && (
         <CookieBotModal
           profiles={cookieBotProfiles}
           initialTab={cookieBotInitialTab}
+          exiting={cookieBotExit.isExiting}
           onClose={() => setCookieBotOpen(false)}
           onRunStateChange={(run) => setActiveCookieBotRun(run)}
         />
@@ -5655,11 +5716,11 @@ function App() {
 
         {/* Bulk actions only exist once there is a selection to act on — an
             always-present strip of disabled buttons read as clutter. */}
-        {selected.size > 0 && (
-        <div className="toolbar active">
+        {toolbarExit.shouldRender && (
+        <div className={toolbarExit.isExiting ? "toolbar active is-exiting" : "toolbar active"}>
           <span className="selcount">
             <Icon name="check" className="sm" />
-            {t("{count} selected", { count: selected.size })}
+            {t("{count} selected", { count: selected.size > 0 ? selected.size : (toolbarExit.snapshot?.size ?? 0) })}
           </span>
           <button
             className={`btn ${batchLaunchProgress ? "warn" : "primary"} tip`}
@@ -5725,8 +5786,8 @@ function App() {
               >
                 <Icon name="edit" className="sm" />{t("Batch edit")}<Icon name="chevronDown" className="sm" />
               </button>
-              {batchEditMenuOpen && selected.size > 0 && (
-                <div className="batch-edit-menu popover below-left" role="menu">
+              {batchEditMenuExit.shouldRender && (
+                <div className={batchEditMenuExit.isExiting ? "batch-edit-menu popover below-left is-exiting" : "batch-edit-menu popover below-left"} role="menu">
                   <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); openBatchProxyModify(); }}>
                     {t("Proxy info")}
                   </button>
@@ -5814,8 +5875,8 @@ function App() {
             <button className="btn tip" data-tip={t("Export selected profiles")} disabled={!selected.size || !!exportProgress} onClick={() => setExportOpen((o) => !o)}>
               <Icon name="export" className="sm" />{t("Export")}<Icon name="chevronDown" className="sm" />
             </button>
-            {exportOpen && selected.size > 0 && !exportProgress && (
-              <div className="exportmenu popover below-left" onMouseLeave={() => setExportOpen(false)}>
+            {exportMenuExit.shouldRender && (
+              <div className={exportMenuExit.isExiting ? "exportmenu popover below-left is-exiting" : "exportmenu popover below-left"} onMouseLeave={() => setExportOpen(false)}>
                 <button className="pop-item" onClick={() => exportSelected("csv")}><Icon name="file" className="sm" />{t("Export as CSV (credentials)")}</button>
                 <button className="pop-item" onClick={() => exportSelected("txt")}><Icon name="file" className="sm" />{t("Export as .txt (full profile)")}</button>
                 <button className="pop-item" onClick={() => exportSelected("xlsx")}><Icon name="file" className="sm" />{t("Export as Excel (full profile)")}</button>
@@ -5844,8 +5905,8 @@ function App() {
                   <span className="move-group-label">{moveTarget || t("Move to…")}</span>
                   <Icon name="chevronDown" className="sm move-group-chevron" />
                 </button>
-                {moveMenuOpen && selected.size > 0 && selectedMovable && (
-                  <div className="popover below-left move-group-menu" role="listbox" aria-label={t("Move to group")}>
+                {moveMenuExit.shouldRender && (
+                  <div className={moveMenuExit.isExiting ? "popover below-left move-group-menu is-exiting" : "popover below-left move-group-menu"} role="listbox" aria-label={t("Move to group")}>
                     {editableGroups.map((g) => (
                       <button
                         key={g}
@@ -7531,9 +7592,9 @@ function App() {
       ) : null}
       </div>
 
-      {unsavedLeaveOpen && (
+      {unsavedExit.shouldRender && (
         <div
-          className="modal-backdrop"
+          className={unsavedExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"}
           onClick={() => {
             if (!savingSettings) {
               pendingLeaveActionRef.current = null;
@@ -7616,26 +7677,27 @@ function App() {
         </div>
       )}
 
-      {(logView || logErr) && (
-        <div className="modal-backdrop" onClick={() => { setLogView(null); setLogErr(null); }}>
+      {logExit.shouldRender && (
+        <div className={logExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"} onClick={() => { setLogView(null); setLogErr(null); }}>
           <div className="modal" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
             <div className="modal-head">{t("Detailed logs")}<button type="button" className="modal-close" aria-label={t("Close")} onClick={() => { setLogView(null); setLogErr(null); }}><Icon name="close" className="sm" /></button></div>
             <div className="modal-body">
-              {logErr && <p className="hint">{logErr}</p>}
-              {logView && (
+              {typeof shownLog === "string" ? (
+                <p className="hint">{shownLog}</p>
+              ) : shownLog ? (
                 <pre className="logpre">
-                  {logView.file + "\n" + logView.content}
+                  {shownLog.file + "\n" + shownLog.content}
                 </pre>
-              )}
+              ) : null}
             </div>
             <div className="modal-foot"><button className="btn ghost" type="button" onClick={() => { setLogView(null); setLogErr(null); }}>{t("Close")}</button></div>
           </div>
         </div>
       )}
 
-      {pendingMode && (
+      {modeExit.shouldRender && (
         <ModeSwitchConfirmation
-          mode={pendingMode}
+          mode={(pendingMode ?? modeExit.snapshot)!}
           busy={modeBusy}
           error={modeErr}
           onConfirm={() => void confirmModeSwitch()}
@@ -7643,25 +7705,25 @@ function App() {
         />
       )}
 
-      {pendingView && (
-        <div className="modal-backdrop" onClick={() => { if (!pendingView.busy) setPendingView(null); }}>
+      {pendingViewExit.shouldRender && shownPendingView && (
+        <div className={pendingViewExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"} onClick={() => { if (!shownPendingView!.busy) setPendingView(null); }}>
           <div className="modal" role="dialog" aria-modal="true" aria-labelledby="pending-cookie-title" onClick={(event) => event.stopPropagation()}>
             <div className="modal-head" id="pending-cookie-title">
-              <Icon name="cookie" />{t("Cookies at next start")}<span className="mono muted">{pendingView.profile.name}</span>
-              <button type="button" className="modal-close" aria-label={t("Close")} disabled={pendingView.busy} onClick={() => setPendingView(null)}><Icon name="close" className="sm" /></button>
+              <Icon name="cookie" />{t("Cookies at next start")}<span className="mono muted">{shownPendingView!.profile.name}</span>
+              <button type="button" className="modal-close" aria-label={t("Close")} disabled={shownPendingView!.busy} onClick={() => setPendingView(null)}><Icon name="close" className="sm" /></button>
             </div>
             <div className="modal-body">
-              {pendingView.error && <div className="modal-err"><Icon name="alert" className="sm" />{pendingView.error}</div>}
+              {shownPendingView!.error && <div className="modal-err"><Icon name="alert" className="sm" />{shownPendingView!.error}</div>}
               <p className="hint">{t("The browser sets these cookies the next time it starts, before the first page opens.")}</p>
-              {pendingView.cookies === null
+              {shownPendingView!.cookies === null
                 ? <p className="muted">{t("Loading…")}</p>
-                : <ul className="pending-cookies">{pendingView.cookies.map((cookie, index) => (
+                : <ul className="pending-cookies">{shownPendingView!.cookies.map((cookie, index) => (
                   <li key={index}><span className="mono">{cookie.domain}</span><span className="mono muted">{cookie.name}</span></li>
                 ))}</ul>}
             </div>
             <div className="modal-foot">
-              <button className="btn ghost" type="button" disabled={pendingView.busy} onClick={() => setPendingView(null)}>{t("Close")}</button>
-              <button className="btn danger" type="button" disabled={pendingView.busy || !pendingView.cookies?.length} onClick={() => void removePendingCookies()}>
+              <button className="btn ghost" type="button" disabled={shownPendingView!.busy} onClick={() => setPendingView(null)}>{t("Close")}</button>
+              <button className="btn danger" type="button" disabled={shownPendingView!.busy || !shownPendingView!.cookies?.length} onClick={() => void removePendingCookies()}>
                 <Icon name="trash" className="sm" />{t("Remove pending cookies")}
               </button>
             </div>
@@ -7669,8 +7731,8 @@ function App() {
         </div>
       )}
 
-      {cookieTargets && (
-        <div className="modal-backdrop">
+      {cookieExit.shouldRender && shownCookieTargets && (
+        <div className={cookieExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"}>
           <form
             className="modal"
             role="dialog"
@@ -7680,14 +7742,14 @@ function App() {
           >
             <div className="modal-head" id="add-cookie-title">
               <Icon name="cookie" />{t("Add cookies")}
-              <span className="mono muted">{cookieTargets.length === 1 ? cookieTargets[0]!.name : t("{count} profiles", { count: String(cookieTargets.length) })}</span>
+              <span className="mono muted">{shownCookieTargets!.length === 1 ? shownCookieTargets![0]!.name : t("{count} profiles", { count: String(shownCookieTargets!.length) })}</span>
               <button type="button" className="modal-close" aria-label={t("Close")} disabled={cookieSaving} onClick={closeCookie}><Icon name="close" className="sm" /></button>
             </div>
             <div className="modal-body">
               {cookieErr && <div className="modal-err" style={{ whiteSpace: "pre-line" }}><Icon name="alert" className="sm" />{cookieErr}</div>}
-              <p className="hint">{cookieTargets.length > 1
+              <p className="hint">{shownCookieTargets!.length > 1
                 ? t("Open browsers get the cookies now. Closed profiles get them the next time they start, before the first page opens.")
-                : cookieTargets[0]!.running
+                : shownCookieTargets![0]!.running
                   ? t("The open browser gets the cookies now.")
                   : t("The browser sets these cookies the next time it starts, before the first page opens.")}</p>
               <label className="fld">
@@ -7728,13 +7790,13 @@ function App() {
         </div>
       )}
 
-      {movingFolder && <div className="modal-backdrop" onClick={() => { if (!folderMoveBusy) setMovingFolder(null); }}>
+      {movingFolderExit.shouldRender && shownMovingFolder && <div className={movingFolderExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"} onClick={() => { if (!folderMoveBusy) setMovingFolder(null); }}>
         <div className="modal mode-confirm" role="dialog" aria-modal="true" aria-labelledby="folder-move-title" onClick={(event) => event.stopPropagation()}>
-          <div className="modal-head" id="folder-move-title">{t("Move {folder}", { folder: movingFolder })}</div>
+          <div className="modal-head" id="folder-move-title">{t("Move {folder}", { folder: shownMovingFolder! })}</div>
           <div className="modal-body">
             <label className="fld"><span>{t("Parent folder")}</span><select value={folderParent} disabled={folderMoveBusy} onChange={(event) => setFolderParent(event.target.value)}>
               <option value="">{t("Top level")}</option>
-              {tree.filter((folder) => folder.name !== movingFolder && !folder.ancestors.includes(movingFolder)).map((folder) => <option key={folder.name} value={folder.name}>{folder.name}</option>)}
+              {tree.filter((folder) => folder.name !== shownMovingFolder! && !folder.ancestors.includes(shownMovingFolder!)).map((folder) => <option key={folder.name} value={folder.name}>{folder.name}</option>)}
             </select></label>
             {isCloudMode && <p className="hint">{t("Inherited access follows the new parent folder.")}</p>}
             {folderMoveErr && <div className="modal-err" role="alert">{folderMoveErr}</div>}
@@ -7743,17 +7805,17 @@ function App() {
         </div>
       </div>}
 
-      {accessTarget && isCloudMode && canManageCloudFolders && <div className="modal-backdrop" onClick={() => { if (!teamBusy) setAccessTarget(null); }}>
+      {accessExit.shouldRender && shownAccessTarget && isCloudMode && canManageCloudFolders && <div className={accessExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"} onClick={() => { if (!teamBusy) setAccessTarget(null); }}>
         <div className="modal mode-confirm" role="dialog" aria-modal="true" aria-labelledby="manage-access-title" onClick={(event) => event.stopPropagation()}>
-          <div className="modal-head" id="manage-access-title">{t("Manage access")} · {accessTarget.name}</div>
+          <div className="modal-head" id="manage-access-title">{t("Manage access")} · {shownAccessTarget!.name}</div>
           <div className="modal-body">
             <p className="hint">{t("Owners and admins have access to all folders and profiles.")}</p>
-            <p className="hint">{accessTarget.kind === "folder" ? t("Folder access includes all subfolders. The strongest grant applies.") : t("Profile access shares only this profile and follows it when moved.")}</p>
+            <p className="hint">{shownAccessTarget!.kind === "folder" ? t("Folder access includes all subfolders. The strongest grant applies.") : t("Profile access shares only this profile and follows it when moved.")}</p>
             {team?.members.filter((member) => member.role === "member").map((member) => {
-              const profile = accessTarget.kind === "profile";
-              const direct = profile ? member.profileGrants?.find((grant) => grant.profileId === accessTarget.id)?.permission ?? ""
-                : member.grants.find((grant) => grant.folderName === accessTarget.id)?.permission ?? "";
-              return <GrantControl key={member.accountId} label={member.email} direct={direct} inherited={folderGrantPermission(team.folders, member.grants, accessTarget.folder, profile)} busy={teamBusy} onChange={(permission) => void runTeamAction(profile ? permission ? "profile-grant" : "remove-profile-grant" : permission ? "grant" : "remove-grant", { ...(profile ? { profileId: accessTarget.id } : { folderName: accessTarget.id }), accountId: member.accountId, permission })} />;
+              const profile = shownAccessTarget!.kind === "profile";
+              const direct = profile ? member.profileGrants?.find((grant) => grant.profileId === shownAccessTarget!.id)?.permission ?? ""
+                : member.grants.find((grant) => grant.folderName === shownAccessTarget!.id)?.permission ?? "";
+              return <GrantControl key={member.accountId} label={member.email} direct={direct} inherited={folderGrantPermission(team.folders, member.grants, shownAccessTarget!.folder, profile)} busy={teamBusy} onChange={(permission) => void runTeamAction(profile ? permission ? "profile-grant" : "remove-profile-grant" : permission ? "grant" : "remove-grant", { ...(profile ? { profileId: shownAccessTarget!.id } : { folderName: shownAccessTarget!.id }), accountId: member.accountId, permission })} />;
             })}
             {team && !team.members.some((member) => member.role === "member") && <p>{t("Invite members in Settings → Team to share access.")}</p>}
             {teamErr && <div className="modal-err" role="alert">{teamErr}</div>}
@@ -7762,10 +7824,10 @@ function App() {
         </div>
       </div>}
 
-      {showCreate && (
+      {createExit.shouldRender && (
         /* Form dialog: a stray backdrop click must not discard typed input —
            close via Cancel, the X, or Escape (the backdrop has no onClick). */
-        <div className="modal-backdrop">
+        <div className={createExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"}>
           <div className="modal" role="dialog" aria-modal="true" aria-labelledby="create-profile-title" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head" id="create-profile-title">
               <Icon name="plus" />{createBatch ? t("Batch create") : t("New profile")}
@@ -7936,13 +7998,13 @@ function App() {
         </div>
       )}
 
-      {editId && (
+      {editExit.shouldRender && (
         /* Form dialog: a stray backdrop click must not discard typed input —
            close via Cancel, the X, or Escape (the backdrop has no onClick). */
-        <div className="modal-backdrop">
+        <div className={editExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"}>
           <div className="modal" role="dialog" aria-modal="true" aria-labelledby="edit-profile-title" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head" id="edit-profile-title">
-              <Icon name="edit" />{t("Edit profile")}<span className="mono muted">{editId}</span>
+              <Icon name="edit" />{t("Edit profile")}<span className="mono muted">{shownEditId}</span>
               <button type="button" className="modal-close" aria-label="Close" onClick={closeEdit}><Icon name="close" className="sm" /></button>
             </div>
             <div className="modal-body">
@@ -7996,7 +8058,7 @@ function App() {
                   <div className="fld-row">
                     <label className="fld grow">
                       <span>{t("Folder")}</span>
-                      {canEditGroup(profiles.find((profile) => profile.id === editId)?.group ?? "")
+                      {canEditGroup(profiles.find((profile) => profile.id === shownEditId)?.group ?? "")
                         ? <GroupPicker value={editForm.group ?? ""} onChange={(v) => setEF("group", v)} groups={editableGroups} allowCreate={!isCloudMode} />
                         : <input value={editForm.group ?? ""} readOnly />}
                     </label>
@@ -8211,10 +8273,10 @@ function App() {
         </div>
       )}
 
-      {showBulk && (
+      {bulkExit.shouldRender && (
         /* Form dialog: a stray backdrop click must not discard typed input —
            close via Cancel, the X, or Escape (the backdrop has no onClick). */
-        <div className="modal-backdrop">
+        <div className={bulkExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <Icon name="fileImport" />Import profiles
@@ -8346,10 +8408,10 @@ function App() {
         </div>
       )}
 
-      {showUpdate && (
+      {updateExit.shouldRender && (
         /* Form dialog: a stray backdrop click must not discard typed input —
            close via Cancel, the X, or Escape (the backdrop has no onClick). */
-        <div className="modal-backdrop">
+        <div className={updateExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">{t("Update profiles from file")}<button type="button" className="modal-close" aria-label={t("Close")} onClick={() => setShowUpdate(false)}><Icon name="close" className="sm" /></button></div>
             <div className="modal-body">
@@ -8442,8 +8504,8 @@ function App() {
           flash(message);
         }}
       />
-      {batchProxyModifyOpen && (
-        <div className="modal-backdrop">
+      {batchProxyExit.shouldRender && (
+        <div className={batchProxyExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"}>
           <div className="modal" role="dialog" aria-modal="true" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <Icon name="edit" />{t("Modify proxy")}
@@ -8709,15 +8771,15 @@ function App() {
               </button>
             </div>
           </div>
-          {batchProxyModifyTab === "different" && batchProxyHelpTip && (
+          {batchProxyModifyTab === "different" && proxyHelpExit.shouldRender && shownProxyHelp && (
             <div
-              className={`proxy-format-popover is-${batchProxyHelpTip.placement}`}
+              className={`proxy-format-popover is-${shownProxyHelp!.placement}${proxyHelpExit.isExiting ? " is-exiting" : ""}`}
               role="tooltip"
               style={{
-                left: batchProxyHelpTip.left,
-                width: batchProxyHelpTip.width,
-                ...(batchProxyHelpTip.top !== undefined ? { top: batchProxyHelpTip.top } : { bottom: batchProxyHelpTip.bottom }),
-                ["--arrow-left" as string]: `${batchProxyHelpTip.arrowLeft}px`,
+                left: shownProxyHelp!.left,
+                width: shownProxyHelp!.width,
+                ...(shownProxyHelp!.top !== undefined ? { top: shownProxyHelp!.top } : { bottom: shownProxyHelp!.bottom }),
+                ["--arrow-left" as string]: `${shownProxyHelp!.arrowLeft}px`,
               }}
             >
               <div className="proxy-format-popover-head">

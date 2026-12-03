@@ -414,3 +414,7 @@
   .agent-shimmer { animation: none; color: var(--muted); background: none; }
   .agent-suggestions button:hover, .agent-launcher:hover { transform: none; }
 }
+
+/* Phase 2 — panel exit (2026-12-03). */
+@keyframes agent-panel-out { from { transform: none; opacity: 1; } to { transform: translateX(40px); opacity: 0; } }
+.agent-panel.is-exiting { animation: agent-panel-out var(--motion-base) var(--ease-out-swift) forwards; }

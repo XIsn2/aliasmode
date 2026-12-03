@@ -476,7 +476,7 @@ button:disabled { cursor: default; }
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg);
   box-shadow: var(--sh-pop);
   transform-origin: top center;
-  animation: pop-in .13s var(--ease);
+  animation: pop-in var(--motion-fast) var(--ease);
 }
 @keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
 .popover .pop-head { padding: 7px 9px 5px; color: var(--muted); font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; }
@@ -496,8 +496,8 @@ button:disabled { cursor: default; }
 .popover .pop-sep { height: 1px; margin: 4px 0; background: var(--line); }
 
 /* Popover placement relative to its .menuwrap anchor. */
-.popover.below-right { top: calc(100% + 6px); right: 0; }
-.popover.below-left { top: calc(100% + 6px); left: 0; }
+.popover.below-right { top: calc(100% + 6px); right: 0; transform-origin: top right; }
+.popover.below-left { top: calc(100% + 6px); left: 0; transform-origin: top left; }
 .exportmenu { min-width: 234px; }
 
 .modal-err .icon, .modal-ok .icon, .mode-error .icon, .auth-notice .icon { flex: 0 0 auto; margin-top: 1px; }
@@ -807,7 +807,7 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
   display: flex; align-items: center; gap: 6px; flex: 0 0 auto; flex-wrap: wrap;
   padding: 9px 14px; border-bottom: 1px solid var(--line-soft);
   background: var(--surface);
-  animation: toolbar-in .15s var(--ease);
+  animation: toolbar-in var(--motion-fast) var(--ease);
 }
 @keyframes toolbar-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 .toolbar.active { background: var(--accent-soft); border-bottom-color: var(--accent-line); }
@@ -1897,7 +1897,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   padding: 9px 15px; border-radius: var(--r-pill);
   color: var(--success-ink); background: var(--surface); border: 1px solid var(--success-line);
   font-size: 12.5px; font-weight: 550; box-shadow: var(--sh-pop);
-  animation: notice-in .18s cubic-bezier(.2, .8, .3, 1);
+  animation: notice-in var(--motion-base) var(--ease);
 }
 @keyframes notice-in { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
@@ -1918,7 +1918,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   position: fixed; inset: 0; z-index: 70;
   display: flex; align-items: center; justify-content: center; padding: 24px;
   background: var(--backdrop);
-  animation: fade-in .12s ease-out;
+  animation: fade-in var(--motion-fast) ease-out;
 }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
@@ -1926,7 +1926,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   width: 100%; max-width: 560px; max-height: calc(100vh - 48px);
   display: flex; flex-direction: column; overflow: hidden;
   background: var(--surface); border-radius: var(--r-xl); box-shadow: var(--sh-modal);
-  animation: modal-in .16s cubic-bezier(.2, .8, .3, 1);
+  animation: modal-in var(--motion-base) var(--ease);
 }
 @keyframes modal-in { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
 
@@ -5662,3 +5662,17 @@ button.newgroup:hover:not(:disabled) {
     scroll-behavior: auto !important;
   }
 }
+
+/* Phase 2 — exit animations (2026-12-03). Wired via useExitTransition:
+   the closing overlay keeps `.is-exiting` for 120ms, then unmounts. */
+@keyframes fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes modal-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(6px) scale(.96); } }
+@keyframes pop-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-4px) scale(.95); } }
+@keyframes notice-out { from { opacity: 1; transform: translate(-50%, 0); } to { opacity: 0; transform: translate(-50%, 8px); } }
+@keyframes toolbar-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-4px); } }
+.modal-backdrop.is-exiting { animation: fade-out var(--motion-exit) var(--ease-out-swift) forwards; }
+.modal-backdrop.is-exiting .modal { animation: modal-out var(--motion-exit) var(--ease-out-swift) forwards; }
+.popover.is-exiting { animation: pop-out var(--motion-exit) var(--ease-out-swift) forwards; }
+.notice.is-exiting { animation: notice-out var(--motion-exit) var(--ease-out-swift) forwards; }
+.toolbar.is-exiting { animation: toolbar-out var(--motion-exit) var(--ease-out-swift) forwards; }
+.proxy-format-popover.is-exiting { animation: pop-out var(--motion-exit) var(--ease-out-swift) forwards; }
