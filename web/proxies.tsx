@@ -709,7 +709,6 @@ export function ProxiesPage({ groups, folders = [], onChanged, active }: {
   </>;
 
   return <div className="workspace proxy-page" hidden={!active}>
-    <div className="tools-intro"><div><span className="tools-eyebrow">{t("PROXY TOOLS")}</span><h2>{t("Keep your profiles connected.")}</h2><p>{t("Check saved connections or replace proxies across entire folders.")}</p></div></div>
     {tools}
   </div>;
 }

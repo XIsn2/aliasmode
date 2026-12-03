@@ -1537,7 +1537,7 @@ export async function deleteSavedProxies(ids: string[]): Promise<{ ok: boolean; 
 }
 
 export async function batchModifyProfileProxies(
-  assignments: Array<{ id: string; proxy: string; proxyType: string }>,
+  assignments: Array<{ id: string; proxy: string; proxyType: string; ipChannel?: IpLookupChannel }>,
 ): Promise<{ ok: boolean; updated?: number; errors?: Array<{ id: string; error: string }>; error?: string }> {
   const path = "/ui/api/profiles/batch-proxy";
   return apiJson(

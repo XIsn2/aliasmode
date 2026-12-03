@@ -887,10 +887,10 @@ test("My proxies without any order shows one calm empty state; owners get a Buy 
   expect(member).not.toContain('class="btn primary">Buy proxies</button>');
 });
 
-test("Proxies page renders only proxy tools with no NobleProxy recommendation or buy buttons", () => {
+test("Proxies page renders proxy tools without intro banner, NobleProxy recommendation or buy buttons", () => {
   const local = render(<ProxiesPage active groups={["", "Team"]} onChanged={noop} />);
-  expect(local).toContain("PROXY TOOLS");
-  expect(local).toContain("Keep your profiles connected.");
+  expect(local).not.toContain("PROXY TOOLS");
+  expect(local).not.toContain("Keep your profiles connected.");
   expect(local).toContain("Check proxies");
   expect(local).toContain("Replace proxies");
   expect(local).not.toContain("nobleproxy");

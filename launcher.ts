@@ -73,7 +73,7 @@ import { dpapiKeysReadable, localStateDpapiKey } from "./dpapi.ts";
 import { captureFingerprint, recordCapture } from "./fingerprint-capture.ts";
 import type { FingerprintSample } from "./diagnose.ts";
 import { claimedScreenArea, watchWindowFit } from "./window-fit.ts";
-import { applyWindowsTaskbarIcon, type TaskbarIconApplier } from "./taskbar-icon.ts";
+import { applyWindowsTaskbarIcon, removeWindowsTaskbarIcon, type TaskbarIconApplier } from "./taskbar-icon.ts";
 import {
   captureCdpWindowBounds,
   isWindowBoundsVisible,
@@ -1977,6 +1977,7 @@ export class Launcher {
         displayNo,
         engine: "chromium",
         cacheDir: join(this.dataRoot, "_taskbar-icons"),
+        binaryPath: launch.binaryPath,
         titleLabel: buildWindowLabel(profile.name, displayNo).trimEnd(),
         singleShot: true,
         log: (m) => this.log(m),
@@ -2677,6 +2678,7 @@ export class Launcher {
             displayNo: earlyDisplayNo,
             engine: "chromium",
             cacheDir: join(this.dataRoot, "_taskbar-icons"),
+            binaryPath: spawnVerifiedBinary.path,
             titleLabel: buildWindowLabel(profile.name, earlyDisplayNo).trimEnd(),
             log: (m) => this.log(m),
           });
@@ -2950,6 +2952,7 @@ export class Launcher {
           displayNo,
           engine: "chromium",
           cacheDir: join(this.dataRoot, "_taskbar-icons"),
+          binaryPath: launchBinaryPath,
           titleLabel: buildWindowLabel(profile.name, displayNo).trimEnd(),
           singleShot: earlyPid > 0,
           log: (m) => this.log(m),
@@ -3257,6 +3260,7 @@ export class Launcher {
           displayNo,
           engine: "firefox",
           cacheDir: join(this.dataRoot, "_taskbar-icons"),
+          binaryPath: launch.binaryPath,
           log: (m) => this.log(m),
         });
       }
@@ -3692,6 +3696,9 @@ export class Launcher {
     // launch generation is dead. Cleaning here covers explicit stops, direct
     // window closes discovered by reconciliation, and failed-start rollback.
     // start() cannot reuse the profile until its lifecycle transition finishes.
+    if (!this.unsafeDisableIdentityGates && !launch.headless) {
+      removeWindowsTaskbarIcon(join(this.dataRoot, "_taskbar-icons"), profileId);
+    }
     this.clearPostStopCache(profileId, launch.binaryPath);
     return true;
   }

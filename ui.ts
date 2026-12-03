@@ -2513,7 +2513,7 @@ export async function handleUiRequest(
     if (remote) return noStoreJson({ ok: false, error: "remote mode: update via the hub" }, 400);
     try {
       const body = (await req.json()) as {
-        assignments?: Array<{ id?: unknown; proxy?: unknown; proxyType?: unknown }>;
+        assignments?: Array<{ id?: unknown; proxy?: unknown; proxyType?: unknown; ipChannel?: unknown }>;
       };
       const assignments = Array.isArray(body.assignments) ? body.assignments : [];
       if (!assignments.length) return noStoreJson({ ok: false, error: "no profile assignments provided" }, 400);
@@ -2544,6 +2544,7 @@ export async function handleUiRequest(
                 syncFirefoxTimezone(live);
               }
               await options.cloudBrowser.commitLiveEdit?.(live);
+              if (item.ipChannel !== undefined) setProfileIpChannelOverride(store, id, item.ipChannel);
               updated++;
               continue;
             }
@@ -2554,6 +2555,7 @@ export async function handleUiRequest(
             const editor = new CloudProfileEditor(options.cloudConnection.client, store, options.timezoneFetch);
             const expectedVersion = await editor.closedProfileVersion(id);
             await editor.save(id, expectedVersion, set);
+            if (item.ipChannel !== undefined) setProfileIpChannelOverride(store, id, item.ipChannel);
             updated++;
             continue;
           }
@@ -2572,6 +2574,7 @@ export async function handleUiRequest(
             }
           }
           store.upsertProfile(p);
+          if (item.ipChannel !== undefined) setProfileIpChannelOverride(store, id, item.ipChannel);
           updated++;
         } catch (err) {
           errors.push({ id, error: msg(err) });

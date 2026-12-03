@@ -6,7 +6,14 @@ import { parseMoreLoginProxy } from "./morelogin-proxy.ts";
 import { ProfileStore } from "./store.ts";
 import { handleUiRequest, listUiProfiles } from "./ui.ts";
 import { Launcher } from "./launcher.ts";
-import { buildNumberedIcoBuffer, ensureNumberedIconFile, ensureTaskbarHelperExe, formatBadgeNumber } from "./taskbar-icon.ts";
+import {
+  buildNumberedIcoBuffer,
+  buildTaskbarHelperArgs,
+  ensureNumberedIconFile,
+  ensureTaskbarHelperExe,
+  expectedWindowClassForEngine,
+  formatBadgeNumber,
+} from "./taskbar-icon.ts";
 import {
   captureCdpWindowBounds,
   isWindowBoundsVisible,
@@ -246,8 +253,8 @@ describe("F4 & F5: MoreLogin proxy parser, Batch Proxy Modify, and Proxy Library
           headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
           body: JSON.stringify({
             assignments: [
-              { id: "p1", proxy: "1.1.1.1:8080:u1:p1", proxyType: "http" },
-              { id: "p2", proxy: "2.2.2.2:1080:u2:p2", proxyType: "socks5" },
+              { id: "p1", proxy: "1.1.1.1:8080:u1:p1", proxyType: "http", ipChannel: "maxmind" },
+              { id: "p2", proxy: "2.2.2.2:1080:u2:p2", proxyType: "socks5", ipChannel: "ip-api" },
             ],
           }),
         }),
@@ -259,6 +266,31 @@ describe("F4 & F5: MoreLogin proxy parser, Batch Proxy Modify, and Proxy Library
       expect(await batchRes!.json()).toMatchObject({ ok: true, updated: 2 });
       expect(store.getProfile("p1")?.proxy).toEqual({ type: "http", host: "1.1.1.1", port: "8080", user: "u1", pass: "p1" });
       expect(store.getProfile("p2")?.proxy).toEqual({ type: "socks5", host: "2.2.2.2", port: "1080", user: "u2", pass: "p2" });
+
+      const editP1Res = await handleUiRequest(new Request("http://127.0.0.1/ui/api/profiles/p1"), launcher, store);
+      const editP2Res = await handleUiRequest(new Request("http://127.0.0.1/ui/api/profiles/p2"), launcher, store);
+      expect((await editP1Res!.json()).profile.ipChannel).toBe("maxmind");
+      expect((await editP2Res!.json()).profile.ipChannel).toBe("ip-api");
+
+      const appSrc = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8");
+      const cssSrc = readFileSync(join(import.meta.dir, "web", "styles.css"), "utf8");
+      const zhSrc = readFileSync(join(import.meta.dir, "web", "locales", "zh-CN.json"), "utf8");
+      expect(appSrc).toContain("IP_CHANNEL_OPTIONS.map");
+      expect(appSrc).toContain("setBatchProxyIpChannel");
+      expect(appSrc).not.toContain("IP2Location / MlioNix GeoIP");
+      expect(appSrc).not.toContain("morelogin-format-guide");
+      expect(appSrc).toContain("proxy-format-popover");
+      expect(appSrc).toContain('hasBatchDiffProxy ? "btn primary" : "btn batch-proxy-check-empty"');
+      expect(appSrc).toContain("morelogin-status-col");
+      expect(appSrc).toContain("morelogin-line-spinner");
+      expect(appSrc).toContain("BATCH_PROXY_MODAL_CHECK_CONCURRENCY");
+      const helpBtnBlock = cssSrc.slice(cssSrc.indexOf(".proxy-help-icon-btn {"), cssSrc.indexOf(".proxy-format-popover {"));
+      expect(helpBtnBlock).toContain("cursor: pointer;");
+      expect(helpBtnBlock).not.toContain("cursor: help;");
+      expect(cssSrc).toContain("color-mix(in srgb, var(--accent-fill) 84%, transparent)");
+      expect(zhSrc).toContain("仅支持HTTP、HTTPS、SSH、SOCKS5四种代理类型");
+      expect(zhSrc).toContain("1.代理类型://代理host:代理端口:代理账号:代理密码[刷新URL]");
+      expect(zhSrc).toContain("2.代理类型://代理账号:代理密码@代理host:代理端口[刷新URL]");
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
@@ -295,10 +327,62 @@ describe("F6: Numbered Windows Taskbar Icon Generator", () => {
       if (process.platform === "win32") {
         const helperExe = await ensureTaskbarHelperExe(dir);
         expect(helperExe).toBeTruthy();
+        expect(helperExe!).toContain("aliasmode-taskbar-helper-v6.exe");
         expect(existsSync(helperExe!)).toBe(true);
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("binds helper args to exact binaryPath/class and passes native v6 isolation self-tests", async () => {
+    expect(expectedWindowClassForEngine("chromium")).toBe("Chrome_WidgetWin_1");
+    expect(expectedWindowClassForEngine("firefox")).toBe("MozillaWindowClass");
+
+    const args = buildTaskbarHelperArgs(
+      {
+        profileId: "prof12",
+        pid: 4321,
+        displayNo: 12,
+        engine: "chromium",
+        cacheDir: "E:\\cache",
+        binaryPath: "E:\\MlioNix\\chrome.exe",
+        titleLabel: "Account 12 · #12",
+      },
+      "E:\\cache\\icon.ico",
+    );
+    expect(args).toEqual([
+      "4321",
+      "E:\\cache\\icon.ico",
+      "AliasMode.Profile.prof12.12.v6",
+      "Account 12 · #12",
+      "E:\\MlioNix\\chrome.exe",
+      "Chrome_WidgetWin_1",
+    ]);
+
+    if (process.platform === "win32") {
+      const dir = mkdtempSync(join(tmpdir(), "alias-f6-selftest-"));
+      try {
+        // Ensure legacy v4/v5 artifacts in cacheDir are cleaned up on v6 compilation
+        writeFileSync(join(dir, "aliasmode-taskbar-helper-v5.exe"), "stale");
+        const helperExe = await ensureTaskbarHelperExe(dir);
+        expect(helperExe).toBeTruthy();
+        expect(existsSync(join(dir, "aliasmode-taskbar-helper-v5.exe"))).toBe(false);
+
+        const proc = Bun.spawn([helperExe!, "--self-test"], {
+          stdout: "pipe",
+          stderr: "pipe",
+          windowsHide: true,
+        });
+        const [exitCode, stderrText] = await Promise.all([
+          proc.exited,
+          new Response(proc.stderr).text(),
+        ]);
+        expect(stderrText).toBe("");
+        expect(exitCode).toBe(0);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
   });
 });

@@ -106,6 +106,17 @@ test("parseEgressResponse handles IP2Location, DB-IP, and IP-API schemas and rej
     query: "192.0.2.88",
     message: "reserved range",
   }))).toBeNull();
+
+  // Prefer ISO 2-letter countryCode over full country name (e.g. IP-API / MaxMind)
+  expect(parseEgressResponse(JSON.stringify({
+    status: "success",
+    query: "203.0.113.77",
+    country: "Japan",
+    countryCode: "JP",
+  }))).toEqual({
+    ip: "203.0.113.77",
+    country: "JP",
+  });
 });
 
 test("resolveEgressEndpointsForChannel prioritizes selected channel and tracks fallback usage", async () => {

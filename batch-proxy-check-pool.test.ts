@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { BATCH_PROXY_CHECK_CONCURRENCY, runConcurrencyPool } from "./web/concurrency.ts";
+import {
+  BATCH_PROXY_CHECK_CONCURRENCY,
+  BATCH_PROXY_MODAL_CHECK_CONCURRENCY,
+  runConcurrencyPool,
+} from "./web/concurrency.ts";
 
 interface Deferred {
   promise: Promise<void>;
@@ -102,4 +106,34 @@ test("runConcurrencyPool stops scheduling remaining items once aborted", async (
 test("batchCheckProxies in web/app.tsx uses runConcurrencyPool with BATCH_PROXY_CHECK_CONCURRENCY", () => {
   const app = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8");
   expect(app).toContain("runConcurrencyPool(\n        orderedTargets,\n        BATCH_PROXY_CHECK_CONCURRENCY,");
+});
+
+test("BATCH_PROXY_MODAL_CHECK_CONCURRENCY is 6 and caps >6 modal proxy checks at 6 concurrent", async () => {
+  expect(BATCH_PROXY_MODAL_CHECK_CONCURRENCY).toBe(6);
+
+  const items = Array.from({ length: 10 }, (_, i) => i);
+  const gates = items.map(() => deferred());
+  let active = 0;
+  let peak = 0;
+  const started: number[] = [];
+
+  const done = runConcurrencyPool(items, BATCH_PROXY_MODAL_CHECK_CONCURRENCY, async (item) => {
+    started.push(item);
+    active++;
+    peak = Math.max(peak, active);
+    await gates[item]!.promise;
+    active--;
+  });
+
+  await Promise.resolve();
+  expect(active).toBe(6);
+  expect(started).toEqual([0, 1, 2, 3, 4, 5]);
+
+  for (const g of gates) g.resolve();
+  await done;
+  expect(peak).toBe(6);
+  expect(started.length).toBe(10);
+
+  const app = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8");
+  expect(app).toContain("BATCH_PROXY_MODAL_CHECK_CONCURRENCY");
 });

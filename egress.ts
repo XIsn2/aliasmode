@@ -94,7 +94,7 @@ export function parseEgressResponse(body: string): EgressInfo | null {
         const info: EgressInfo = { ip: canonicalIp(candidate)! };
         const pick = (...keys: string[]) =>
           keys.map((k) => parsed[k]).find((v): v is string => typeof v === "string" && v.trim().length > 0);
-        const country = pick("country", "countryCode", "country_code", "countryName", "country_name");
+        const country = pick("countryCode", "country_code", "country", "countryName", "country_name");
         const region = pick("region", "regionName", "region_name", "stateProv");
         const city = pick("city", "city_name");
         const org = pick("org", "isp", "as", "organization_name");

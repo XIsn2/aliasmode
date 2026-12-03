@@ -1,4 +1,5 @@
 export const BATCH_PROXY_CHECK_CONCURRENCY = 5;
+export const BATCH_PROXY_MODAL_CHECK_CONCURRENCY = 6;
 
 /**
  * Runs up to `concurrency` workers in parallel over `items` using a sliding window:

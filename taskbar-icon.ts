@@ -1,17 +1,18 @@
 /**
  * F6: Windows Taskbar Numbered Badge Icon Generator & Native Win32 HWND Applier.
  *
- * Generates a MoreLogin-style multi-size (16, 24, 32, 48, 64) 32-bit BGRA .ico
- * badge with the profile's display number ("01", "26", "150", etc.) on top and
- * the browser emblem below, then compiles (once, cached on disk) a tiny 8 KB
- * native Win32 GUI-subsystem helper via Windows' built-in .NET Framework csc.exe
- * to apply both IPropertyStore (24-byte x64 PROPVARIANT: clear + commit + set
- * RelaunchIconResource & AppUserModelID) and SetClassLongPtrW / WM_SETICON on
- * the launched browser's top-level HWND(s).
+ * Generates a MoreLogin-style multi-size (16..128) 32-bit BGRA .ico badge with
+ * the profile's display number ("01", "26", "150", etc.) on top and the browser
+ * emblem below, then compiles (once, cached on disk) a v6 native Win32 GUI
+ * helper via Windows' built-in .NET Framework csc.exe to apply both
+ * IPropertyStore (24-byte x64 PROPVARIANT: clear + commit + set
+ * RelaunchIconResource & AppUserModelID) and WM_SETICON on the launched
+ * browser's top-level HWND(s) — gated by strict (PID + CreationTime + FullExePath
+ * + WindowClass) verification so unrelated Electron/Chromium apps are never touched.
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** Format a profile display number like MoreLogin: 1 -> "01", 26 -> "26", 150 -> "150". */
@@ -393,16 +394,23 @@ export function ensureNumberedIconFile(
 
 /**
  * Native C# Win32 single-instance resident helper compiled once by Windows' built-in
- * Framework64 csc.exe into a zero-window GUI executable (`aliasmode-taskbar-helper-v4.exe`).
+ * Framework64 csc.exe into a zero-window GUI executable (`aliasmode-taskbar-helper-v6.exe`).
  *
  * Why a single-instance resident daemon is required on Windows 11:
  * - HICON handles created via LoadImage(..., LR_LOADFROMFILE) are owned by the creating
  *   process and immediately destroyed by win32k.sys when that process exits.
- * - If a short-lived helper exits after sending WM_SETICON, Chromium's HWND ends up with
- *   a dangling HICON and Windows 11 Taskbar falls back to chrome.exe's default icon.
- * - Keeping ONE lightweight (~5 MB) daemon alive while any tracked browser window exists
- *   keeps every cached HICON 100% valid, re-applies WM_SETICON if Chromium overwrites it,
- *   and cleanly exits once all tracked browser windows close.
+ * - Keeping ONE lightweight daemon alive while any tracked browser window exists keeps
+ *   every cached HICON valid and re-applies WM_SETICON if Chromium overwrites it.
+ *
+ * Strict v6 Isolation Rules (prevents touching unrelated Electron apps like Docker Desktop / Antigravity):
+ * 1. Every TrackedJob is bound to an exact normalized executable path + expected window class
+ *    ("Chrome_WidgetWin_1" for Chromium, "MozillaWindowClass" for Firefox).
+ * 2. Processes are identified by (PID, GetProcessTimes CreationTime, QueryFullProcessImageName),
+ *    never by raw PID alone or parent-PID ghosting across PID reuse.
+ * 3. TitleNeedle is NEVER used when job.Pid > 0, and even when job.Pid == 0 is only evaluated
+ *    after exact ExePath + WindowClass match.
+ * 4. No sticky MatchedHwnds set: every tick re-verifies every candidate HWND's live PID, creation time,
+ *    exe path, and window class right before touching SHGetPropertyStoreForWindow / WM_SETICON.
  */
 const HELPER_CS_SOURCE = `
 using System;
@@ -436,7 +444,20 @@ internal static class Program {
   [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool Process32First(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessTimes(IntPtr hProcess, out FILETIME lpCreationTime, out FILETIME lpExitTime, out FILETIME lpKernelTime, out FILETIME lpUserTime);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr hObject);
+
+  const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+  const uint STILL_ACTIVE = 259;
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct FILETIME {
+    public uint dwLowDateTime;
+    public uint dwHighDateTime;
+  }
 
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
   public struct PROCESSENTRY32 {
@@ -480,13 +501,22 @@ internal static class Program {
     public IntPtr Small;
   }
 
+  sealed class ProcIdentity {
+    public bool Alive;
+    public string ExePath;
+    public long CreationTime;
+  }
+
   sealed class TrackedJob {
     public uint Pid;
+    public long PidCreationTime;
+    public string ExpectedExePath;
+    public string ExpectedClass;
     public string IcoPath;
     public string AppId;
     public string TitleNeedle;
     public DateTime CreatedUtc;
-    public HashSet<IntPtr> MatchedHwnds = new HashSet<IntPtr>();
+    public Dictionary<uint, long> VerifiedPids = new Dictionary<uint, long>();
   }
 
   static readonly object JobsLock = new object();
@@ -494,6 +524,114 @@ internal static class Program {
   static readonly Dictionary<string, IconPair> IconCache = new Dictionary<string, IconPair>(StringComparer.OrdinalIgnoreCase);
   static readonly AutoResetEvent WakeEvent = new AutoResetEvent(false);
   static volatile bool Stopping = false;
+
+  static string NormalizePath(string path) {
+    if (string.IsNullOrEmpty(path)) return "";
+    string s = path.Trim().Replace('/', (char)92);
+    string uncPrefix = new string(new char[] { (char)92, (char)92, '?', (char)92 });
+    if (s.StartsWith(uncPrefix, StringComparison.Ordinal)) {
+      s = s.Substring(4);
+    }
+    try {
+      if (Path.IsPathRooted(s)) {
+        s = Path.GetFullPath(s);
+      }
+    } catch {}
+    return s.TrimEnd((char)92);
+  }
+
+  static bool IsAllowedFallbackBrowserExe(string normalizedExePath) {
+    if (string.IsNullOrEmpty(normalizedExePath)) return false;
+    string name = "";
+    try { name = Path.GetFileName(normalizedExePath) ?? ""; } catch { return false; }
+    return string.Equals(name, "chrome.exe", StringComparison.OrdinalIgnoreCase)
+      || string.Equals(name, "chromium.exe", StringComparison.OrdinalIgnoreCase)
+      || string.Equals(name, "firefox.exe", StringComparison.OrdinalIgnoreCase)
+      || string.Equals(name, "aliasmode.exe", StringComparison.OrdinalIgnoreCase)
+      || string.Equals(name, "cloakbrowser.exe", StringComparison.OrdinalIgnoreCase);
+  }
+
+  static bool TryGetProcessIdentity(uint pid, out string exePath, out long creationTime) {
+    exePath = "";
+    creationTime = 0;
+    if (pid == 0) return false;
+    IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+    if (hProc == IntPtr.Zero) return false;
+    try {
+      uint exitCode = 0;
+      if (!GetExitCodeProcess(hProc, out exitCode) || exitCode != STILL_ACTIVE) return false;
+
+      FILETIME ftCreate, ftExit, ftKernel, ftUser;
+      if (!GetProcessTimes(hProc, out ftCreate, out ftExit, out ftKernel, out ftUser)) return false;
+      creationTime = (((long)ftCreate.dwHighDateTime) << 32) | (uint)ftCreate.dwLowDateTime;
+      if (creationTime <= 0) return false;
+
+      StringBuilder sb = new StringBuilder(1024);
+      uint sz = (uint)sb.Capacity;
+      if (!QueryFullProcessImageName(hProc, 0, sb, ref sz) || sz == 0) return false;
+      exePath = NormalizePath(sb.ToString(0, (int)sz));
+      return !string.IsNullOrEmpty(exePath);
+    } catch {
+      return false;
+    } finally {
+      CloseHandle(hProc);
+    }
+  }
+
+  static ProcIdentity GetCachedIdentity(uint pid, Dictionary<uint, ProcIdentity> cache) {
+    ProcIdentity cached;
+    if (cache.TryGetValue(pid, out cached)) return cached;
+    string exe;
+    long createTime;
+    bool alive = TryGetProcessIdentity(pid, out exe, out createTime);
+    cached = new ProcIdentity {
+      Alive = alive,
+      ExePath = exe ?? "",
+      CreationTime = createTime,
+    };
+    cache[pid] = cached;
+    return cached;
+  }
+
+  static bool IsValidDescendant(long parentCreateTime, long childCreateTime, string childExe, string expectedExe) {
+    if (parentCreateTime <= 0 || childCreateTime <= 0) return false;
+    if (childCreateTime < parentCreateTime) return false;
+    string normExpected = NormalizePath(expectedExe);
+    string normChild = NormalizePath(childExe);
+    if (string.IsNullOrEmpty(normExpected) || string.IsNullOrEmpty(normChild)) return false;
+    return string.Equals(normChild, normExpected, StringComparison.OrdinalIgnoreCase);
+  }
+
+  static bool ShouldMatchWindow(
+    uint jobPid,
+    string expectedExe,
+    string expectedClass,
+    string titleNeedle,
+    Dictionary<uint, long> verifiedPids,
+    uint winPid,
+    long winCreateTime,
+    string winExe,
+    string winClass,
+    string winTitle
+  ) {
+    if (winPid == 0 || winCreateTime <= 0) return false;
+    string normExpectedExe = NormalizePath(expectedExe);
+    string normWinExe = NormalizePath(winExe);
+    if (string.IsNullOrEmpty(normExpectedExe) || string.IsNullOrEmpty(normWinExe)) return false;
+    if (!string.Equals(normWinExe, normExpectedExe, StringComparison.OrdinalIgnoreCase)) return false;
+    if (!string.IsNullOrEmpty(expectedClass) && !string.Equals(winClass, expectedClass, StringComparison.Ordinal)) {
+      return false;
+    }
+
+    if (jobPid > 0) {
+      long pinnedCreate;
+      if (verifiedPids == null || !verifiedPids.TryGetValue(winPid, out pinnedCreate)) return false;
+      return pinnedCreate > 0 && pinnedCreate == winCreateTime;
+    }
+
+    if (string.IsNullOrEmpty(titleNeedle) || string.IsNullOrEmpty(winTitle)) return false;
+    return winTitle.IndexOf(titleNeedle, StringComparison.OrdinalIgnoreCase) >= 0;
+  }
 
   static IconPair GetOrLoadIcons(string icoPath) {
     IconPair pair;
@@ -512,17 +650,6 @@ internal static class Program {
     pair = new IconPair { Big = hBig, Small = hSmall };
     IconCache[icoPath] = pair;
     return pair;
-  }
-
-  static bool IsPidAlive(uint pid) {
-    if (pid == 0) return false;
-    try {
-      using (var p = Process.GetProcessById((int)pid)) {
-        return !p.HasExited;
-      }
-    } catch {
-      return false;
-    }
   }
 
   static Dictionary<uint, List<uint>> SnapshotParentMap() {
@@ -546,24 +673,6 @@ internal static class Program {
       CloseHandle(snap);
     }
     return children;
-  }
-
-  static HashSet<uint> CollectProcessTree(uint rootPid, Dictionary<uint, List<uint>> childrenMap) {
-    var set = new HashSet<uint>();
-    if (rootPid == 0) return set;
-    var queue = new Queue<uint>();
-    set.Add(rootPid);
-    queue.Enqueue(rootPid);
-    while (queue.Count > 0) {
-      uint cur = queue.Dequeue();
-      List<uint> kids;
-      if (childrenMap.TryGetValue(cur, out kids)) {
-        foreach (uint k in kids) {
-          if (set.Add(k)) queue.Enqueue(k);
-        }
-      }
-    }
-    return set;
   }
 
   static void SetStringProp(IPropertyStore store, ref PROPERTYKEY key, string val) {
@@ -632,26 +741,65 @@ internal static class Program {
     }
   }
 
-  static void UpsertJob(uint pid, string icoPath, string appId, string titleNeedle) {
+  static void UpsertJob(uint pid, string icoPath, string appId, string titleNeedle, string expectedExePath, string expectedClass) {
     if (string.IsNullOrEmpty(icoPath) || string.IsNullOrEmpty(appId)) return;
+    string normExpected = NormalizePath(expectedExePath);
+    string winClass = string.IsNullOrEmpty(expectedClass) ? "Chrome_WidgetWin_1" : expectedClass;
+
+    long createTime = 0;
+    var verified = new Dictionary<uint, long>();
+    if (pid > 0) {
+      string actualExe;
+      if (!TryGetProcessIdentity(pid, out actualExe, out createTime)) return;
+      if (!string.IsNullOrEmpty(normExpected)) {
+        if (!string.Equals(actualExe, normExpected, StringComparison.OrdinalIgnoreCase)) return;
+      } else {
+        if (!IsAllowedFallbackBrowserExe(actualExe)) return;
+        normExpected = actualExe;
+      }
+      verified[pid] = createTime;
+    } else {
+      if (string.IsNullOrEmpty(normExpected) || string.IsNullOrEmpty(titleNeedle)) return;
+    }
+
     lock (JobsLock) {
       for (int i = 0; i < Jobs.Count; i++) {
         if (string.Equals(Jobs[i].AppId, appId, StringComparison.OrdinalIgnoreCase)) {
-          if (pid > 0) Jobs[i].Pid = pid;
+          Jobs[i].Pid = pid;
+          Jobs[i].PidCreationTime = createTime;
+          Jobs[i].ExpectedExePath = normExpected;
+          Jobs[i].ExpectedClass = winClass;
           Jobs[i].IcoPath = icoPath;
-          if (!string.IsNullOrEmpty(titleNeedle)) Jobs[i].TitleNeedle = titleNeedle;
+          Jobs[i].TitleNeedle = titleNeedle ?? "";
           Jobs[i].CreatedUtc = DateTime.UtcNow;
+          Jobs[i].VerifiedPids = verified;
           WakeEvent.Set();
           return;
         }
       }
       Jobs.Add(new TrackedJob {
         Pid = pid,
+        PidCreationTime = createTime,
+        ExpectedExePath = normExpected,
+        ExpectedClass = winClass,
         IcoPath = icoPath,
         AppId = appId,
         TitleNeedle = titleNeedle ?? "",
         CreatedUtc = DateTime.UtcNow,
+        VerifiedPids = verified,
       });
+      WakeEvent.Set();
+    }
+  }
+
+  static void RemoveJobsByPrefix(string appIdPrefix) {
+    if (string.IsNullOrEmpty(appIdPrefix)) return;
+    lock (JobsLock) {
+      for (int i = Jobs.Count - 1; i >= 0; i--) {
+        if (Jobs[i].AppId.StartsWith(appIdPrefix, StringComparison.OrdinalIgnoreCase)) {
+          Jobs.RemoveAt(i);
+        }
+      }
       WakeEvent.Set();
     }
   }
@@ -666,13 +814,21 @@ internal static class Program {
             string line = reader.ReadLine();
             if (!string.IsNullOrEmpty(line)) {
               string[] parts = line.Split('\\t');
-              if (parts.Length >= 3) {
+              if (parts.Length >= 2 && parts[0] == "REMOVE") {
+                RemoveJobsByPrefix(parts[1]);
+              } else if (parts.Length >= 7 && parts[0] == "SET") {
+                uint pid = 0;
+                uint.TryParse(parts[1], out pid);
+                UpsertJob(pid, parts[2], parts[3], parts[4], parts[5], parts[6]);
+              } else if (parts.Length >= 3 && parts[0] != "SET" && parts[0] != "REMOVE") {
                 uint pid = 0;
                 uint.TryParse(parts[0], out pid);
                 string icoPath = parts[1];
                 string appId = parts[2];
                 string titleNeedle = parts.Length >= 4 ? parts[3] : "";
-                UpsertJob(pid, icoPath, appId, titleNeedle);
+                string expectedExe = parts.Length >= 5 ? parts[4] : "";
+                string expectedClass = parts.Length >= 6 ? parts[5] : "";
+                UpsertJob(pid, icoPath, appId, titleNeedle, expectedExe, expectedClass);
               }
             }
           }
@@ -683,26 +839,45 @@ internal static class Program {
     }
   }
 
-  static bool SendToDaemon(string pipeName, string payload) {
-    for (int attempt = 0; attempt < 4; attempt++) {
+  static bool SendToDaemon(string pipeName, string payload, int maxAttempts, int connectTimeoutMs) {
+    for (int attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out)) {
-          client.Connect(1200);
+          client.Connect(connectTimeoutMs);
           byte[] bytes = Encoding.UTF8.GetBytes(payload + "\\n");
           client.Write(bytes, 0, bytes.Length);
           client.Flush();
           return true;
         }
       } catch {
-        Thread.Sleep(150);
+        if (attempt + 1 < maxAttempts) Thread.Sleep(150);
       }
     }
     return false;
   }
 
+  static void StopLegacyHelperDaemons(int sessionId) {
+    try {
+      Process[] all = Process.GetProcesses();
+      foreach (Process p in all) {
+        try {
+          if (p.SessionId != sessionId) continue;
+          string name = p.ProcessName ?? "";
+          if (string.Equals(name, "aliasmode-taskbar-helper-v4", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "aliasmode-taskbar-helper-v5", StringComparison.OrdinalIgnoreCase)) {
+            p.Kill();
+          }
+        } catch {} finally {
+          try { p.Dispose(); } catch {}
+        }
+      }
+    } catch {}
+  }
+
   struct TopWin {
     public IntPtr Hwnd;
     public uint Pid;
+    public string ClassName;
     public string Title;
   }
 
@@ -720,7 +895,7 @@ internal static class Program {
       if (title.Length == 0 && !IsWindowVisible(hWnd)) return true;
       uint winPid = 0;
       GetWindowThreadProcessId(hWnd, out winPid);
-      wins.Add(new TopWin { Hwnd = hWnd, Pid = winPid, Title = title });
+      wins.Add(new TopWin { Hwnd = hWnd, Pid = winPid, ClassName = cls, Title = title });
       return true;
     }, IntPtr.Zero);
     return wins;
@@ -731,8 +906,76 @@ internal static class Program {
     return s.Replace('\\t', ' ').Replace('\\r', ' ').Replace('\\n', ' ');
   }
 
+  static void Assert(bool cond, string message) {
+    if (!cond) throw new Exception("Self-test assertion failed: " + message);
+  }
+
+  static int RunSelfTest() {
+    try {
+      string b = new string((char)92, 1);
+      string unc = b + b + "?" + b;
+      Assert(
+        string.Equals(NormalizePath(unc + "E:/MlioNix/bin/chrome.exe/"), "E:" + b + "MlioNix" + b + "bin" + b + "chrome.exe", StringComparison.Ordinal),
+        "NormalizePath strips UNC prefix and trailing slash"
+      );
+
+      string chromeExe = "E:" + b + "MlioNix" + b + "chrome.exe";
+      string dockerExe = "C:" + b + "Program Files" + b + "Docker" + b + "Docker" + b + "frontend" + b + "Docker Desktop.exe";
+      string antigravityExe = "C:" + b + "Users" + b + "ZhiHao" + b + "AppData" + b + "Local" + b + "Programs" + b + "Antigravity" + b + "Antigravity.exe";
+
+      // 1. Parent-PID ghosting: child existed before parent started
+      Assert(!IsValidDescendant(2000, 1000, chromeExe, chromeExe), "Reject child older than parent");
+      // 2. Different executable on descendant PID
+      Assert(!IsValidDescendant(1000, 1500, dockerExe, chromeExe), "Reject Docker Desktop descendant");
+      Assert(!IsValidDescendant(1000, 1500, antigravityExe, chromeExe), "Reject Antigravity descendant");
+      // 3. Valid descendant
+      Assert(IsValidDescendant(1000, 1500, "e:/MlioNix/chrome.exe", chromeExe), "Accept genuine browser child");
+
+      var verified = new Dictionary<uint, long>();
+      verified[101] = 1000;
+
+      // 4. Title match on Antigravity / Docker must NEVER match
+      Assert(!ShouldMatchWindow(101, chromeExe, "Chrome_WidgetWin_1", "Account #12", verified, 202, 500, antigravityExe, "Chrome_WidgetWin_1", "Account #12 - Antigravity"), "Reject title collision on Antigravity");
+      Assert(!ShouldMatchWindow(0, chromeExe, "Chrome_WidgetWin_1", "Account #12", null, 202, 500, dockerExe, "Chrome_WidgetWin_1", "Account #12 - Docker Desktop"), "Reject pid=0 title collision on Docker Desktop");
+
+      // 5. Recycled PID with newer creation time must NEVER match
+      Assert(!ShouldMatchWindow(101, chromeExe, "Chrome_WidgetWin_1", "Account #12", verified, 101, 2000, chromeExe, "Chrome_WidgetWin_1", "Account #12"), "Reject recycled PID");
+
+      // 6. When jobPid > 0, never fall back to TitleNeedle on another PID even with same exe
+      Assert(!ShouldMatchWindow(101, chromeExe, "Chrome_WidgetWin_1", "Account #12", verified, 999, 1000, chromeExe, "Chrome_WidgetWin_1", "Account #12"), "Reject unverified PID title fallback");
+
+      // 7. Window class mismatch rejected
+      Assert(!ShouldMatchWindow(101, chromeExe, "Chrome_WidgetWin_1", "Account #12", verified, 101, 1000, chromeExe, "MozillaWindowClass", "Account #12"), "Reject class mismatch");
+
+      // 8. Valid Chrome profile window accepted
+      Assert(ShouldMatchWindow(101, chromeExe, "Chrome_WidgetWin_1", "Account #12", verified, 101, 1000, chromeExe, "Chrome_WidgetWin_1", "New Tab"), "Accept valid tracked Chromium window");
+
+      // 9. pid==0 with matching exe + class + title accepted
+      Assert(ShouldMatchWindow(0, chromeExe, "Chrome_WidgetWin_1", "Account #12", null, 303, 1200, chromeExe, "Chrome_WidgetWin_1", "Account #12 - Chromium"), "Accept pid=0 exact exe + class + title");
+
+      // 10. Allowed fallback exe list
+      Assert(IsAllowedFallbackBrowserExe(chromeExe), "Allow chrome.exe fallback");
+      Assert(!IsAllowedFallbackBrowserExe(dockerExe), "Reject Docker Desktop.exe fallback");
+      Assert(!IsAllowedFallbackBrowserExe(antigravityExe), "Reject Antigravity.exe fallback");
+
+      // 11. Live GetProcessTimes + QueryFullProcessImageName on current process
+      string selfExe;
+      long selfCreate;
+      Assert(TryGetProcessIdentity((uint)Process.GetCurrentProcess().Id, out selfExe, out selfCreate), "Query self process identity");
+      Assert(selfCreate > 0 && !string.IsNullOrEmpty(selfExe), "Self process identity populated");
+      return 0;
+    } catch (Exception ex) {
+      Console.Error.WriteLine(ex.Message);
+      return 1;
+    }
+  }
+
   [STAThread]
   public static int Main(string[] args) {
+    if (args.Length >= 1 && string.Equals(args[0], "--self-test", StringComparison.OrdinalIgnoreCase)) {
+      return RunSelfTest();
+    }
+
     // Enable Per-Monitor V2 DPI awareness so GetSystemMetrics(SM_CXICON / SM_CXSMICON)
     // loads native 40/48/64px HiDPI frames instead of blurry upscaled 32px icons.
     try {
@@ -742,26 +985,43 @@ internal static class Program {
     } catch {
       try { SetProcessDPIAware(); } catch {}
     }
+
+    int sessionId = Process.GetCurrentProcess().SessionId;
+    string mutexName = "Local\\\\MlioNixTaskbarIconDaemonV6_" + sessionId;
+    string pipeName = "MlioNixTaskbarIconDaemonV6_" + sessionId;
+
+    if (args.Length >= 2 && string.Equals(args[0], "--remove", StringComparison.OrdinalIgnoreCase)) {
+      string removePayload = "REMOVE\\t" + CleanField(args[1]);
+      SendToDaemon(pipeName, removePayload, 1, 250);
+      return 0;
+    }
+
     if (args.Length < 3) return 2;
     uint targetPid = 0;
     uint.TryParse(args[0], out targetPid);
     string icoPath = args[1];
     string appId = args[2];
     string titleNeedle = args.Length >= 4 ? args[3] : "";
+    string expectedExePath = args.Length >= 5 ? args[4] : "";
+    string expectedClass = args.Length >= 6 ? args[5] : "";
     if (!File.Exists(icoPath)) return 3;
 
-    int sessionId = Process.GetCurrentProcess().SessionId;
-    string mutexName = "Local\\\\MlioNixTaskbarIconDaemonV5_" + sessionId;
-    string pipeName = "MlioNixTaskbarIconDaemonV5_" + sessionId;
-    string payload = targetPid.ToString() + "\\t" + CleanField(icoPath) + "\\t" + CleanField(appId) + "\\t" + CleanField(titleNeedle);
+    string payload = "SET\\t"
+      + targetPid.ToString() + "\\t"
+      + CleanField(icoPath) + "\\t"
+      + CleanField(appId) + "\\t"
+      + CleanField(titleNeedle) + "\\t"
+      + CleanField(expectedExePath) + "\\t"
+      + CleanField(expectedClass);
 
     bool createdNew = false;
     using (var mutex = new Mutex(true, mutexName, out createdNew)) {
       if (!createdNew) {
-        return SendToDaemon(pipeName, payload) ? 0 : 1;
+        return SendToDaemon(pipeName, payload, 4, 1200) ? 0 : 1;
       }
 
-      UpsertJob(targetPid, icoPath, appId, titleNeedle);
+      StopLegacyHelperDaemons(sessionId);
+      UpsertJob(targetPid, icoPath, appId, titleNeedle, expectedExePath, expectedClass);
       var pipeThread = new Thread(() => PipeServerLoop(pipeName));
       pipeThread.IsBackground = true;
       pipeThread.Start();
@@ -775,7 +1035,7 @@ internal static class Program {
 
         if (snapshot.Count == 0) {
           if (idleSinceUtc == DateTime.MinValue) idleSinceUtc = DateTime.UtcNow;
-          if ((DateTime.UtcNow - idleSinceUtc).TotalSeconds >= 30) break;
+          if ((DateTime.UtcNow - idleSinceUtc).TotalSeconds >= 20) break;
           WakeEvent.WaitOne(1000);
           continue;
         }
@@ -783,6 +1043,7 @@ internal static class Program {
 
         var wins = EnumBrowserWindows();
         var childrenMap = SnapshotParentMap();
+        var procCache = new Dictionary<uint, ProcIdentity>();
         bool anyFresh = false;
         var toRemove = new List<TrackedJob>();
 
@@ -791,35 +1052,93 @@ internal static class Program {
           if (ageSec < 8.0) anyFresh = true;
 
           IconPair pair = GetOrLoadIcons(job.IcoPath);
-          if (pair == null) {
+          if (pair == null || string.IsNullOrEmpty(job.ExpectedExePath)) {
             toRemove.Add(job);
             continue;
           }
 
-          var pids = CollectProcessTree(job.Pid, childrenMap);
-          var aliveHwnds = new HashSet<IntPtr>();
-          foreach (var h in job.MatchedHwnds) {
-            if (IsWindow(h)) aliveHwnds.Add(h);
-          }
-
-          foreach (var w in wins) {
-            bool pidMatch = pids.Contains(w.Pid);
-            bool titleMatch = !string.IsNullOrEmpty(job.TitleNeedle) && w.Title.IndexOf(job.TitleNeedle, StringComparison.OrdinalIgnoreCase) >= 0;
-            if (pidMatch || titleMatch) {
-              aliveHwnds.Add(w.Hwnd);
+          if (job.Pid > 0) {
+            // Re-verify all pinned PIDs against live creation time and executable path
+            var surviving = new Dictionary<uint, long>();
+            foreach (var kv in job.VerifiedPids) {
+              ProcIdentity id = GetCachedIdentity(kv.Key, procCache);
+              if (id.Alive
+                && id.CreationTime == kv.Value
+                && string.Equals(id.ExePath, job.ExpectedExePath, StringComparison.OrdinalIgnoreCase)) {
+                surviving[kv.Key] = kv.Value;
+              }
             }
-          }
 
-          job.MatchedHwnds = aliveHwnds;
-          foreach (var h in aliveHwnds) {
-            ApplyToWindow(h, job, pair);
-          }
+            // Expand child processes ONLY when created >= parent and running the exact same browser binary
+            var queue = new Queue<uint>(surviving.Keys);
+            while (queue.Count > 0) {
+              uint cur = queue.Dequeue();
+              long curCreate = surviving[cur];
+              List<uint> kids;
+              if (childrenMap.TryGetValue(cur, out kids)) {
+                foreach (uint k in kids) {
+                  if (surviving.ContainsKey(k)) continue;
+                  ProcIdentity kidId = GetCachedIdentity(k, procCache);
+                  if (kidId.Alive && IsValidDescendant(curCreate, kidId.CreationTime, kidId.ExePath, job.ExpectedExePath)) {
+                    surviving[k] = kidId.CreationTime;
+                    queue.Enqueue(k);
+                  }
+                }
+              }
+            }
 
-          if (aliveHwnds.Count == 0) {
-            bool pidDead = job.Pid > 0 && !IsPidAlive(job.Pid);
-            if (ageSec > 20.0 || (pidDead && ageSec > 6.0)) {
+            job.VerifiedPids = surviving;
+            if (job.VerifiedPids.Count == 0) {
+              // Tracked browser process exited or PID was recycled -> evict immediately
               toRemove.Add(job);
+              continue;
             }
+          }
+
+          bool matchedAny = false;
+          foreach (var w in wins) {
+            if (w.Pid == 0) continue;
+            ProcIdentity wId = GetCachedIdentity(w.Pid, procCache);
+            if (!wId.Alive) continue;
+
+            if (!ShouldMatchWindow(
+              job.Pid,
+              job.ExpectedExePath,
+              job.ExpectedClass,
+              job.TitleNeedle,
+              job.VerifiedPids,
+              w.Pid,
+              wId.CreationTime,
+              wId.ExePath,
+              w.ClassName,
+              w.Title
+            )) {
+              continue;
+            }
+
+            if (job.Pid == 0) {
+              job.Pid = w.Pid;
+              job.PidCreationTime = wId.CreationTime;
+              job.VerifiedPids[w.Pid] = wId.CreationTime;
+            }
+
+            // Defense-in-depth re-check immediately before touching HWND properties/icon
+            uint livePid = 0;
+            if (!IsWindow(w.Hwnd)) continue;
+            GetWindowThreadProcessId(w.Hwnd, out livePid);
+            if (livePid != w.Pid) continue;
+            StringBuilder clsNow = new StringBuilder(128);
+            GetClassName(w.Hwnd, clsNow, clsNow.Capacity);
+            if (!string.IsNullOrEmpty(job.ExpectedClass) && clsNow.ToString() != job.ExpectedClass) continue;
+            ProcIdentity liveId = GetCachedIdentity(livePid, procCache);
+            if (!liveId.Alive || liveId.CreationTime != wId.CreationTime || !string.Equals(liveId.ExePath, job.ExpectedExePath, StringComparison.OrdinalIgnoreCase)) continue;
+
+            ApplyToWindow(w.Hwnd, job, pair);
+            matchedAny = true;
+          }
+
+          if (job.Pid == 0 && !matchedAny && ageSec > 20.0) {
+            toRemove.Add(job);
           }
         }
 
@@ -845,11 +1164,19 @@ internal static class Program {
 
 let helperCompilePromise: Promise<string | null> | null = null;
 
-/** Compile `aliasmode-taskbar-helper-v5.exe` once into `cacheDir` using Windows' built-in Framework64 csc.exe. */
+/** Compile `aliasmode-taskbar-helper-v6.exe` once into `cacheDir` using Windows' built-in Framework64 csc.exe. */
 export async function ensureTaskbarHelperExe(cacheDir: string): Promise<string | null> {
   if (process.platform !== "win32") return null;
   mkdirSync(cacheDir, { recursive: true });
-  const exePath = join(cacheDir, "aliasmode-taskbar-helper-v5.exe");
+  for (const stale of [
+    "aliasmode-taskbar-helper-v4.exe",
+    "aliasmode-taskbar-helper-v4.cs",
+    "aliasmode-taskbar-helper-v5.exe",
+    "aliasmode-taskbar-helper-v5.cs",
+  ]) {
+    try { rmSync(join(cacheDir, stale), { force: true }); } catch {}
+  }
+  const exePath = join(cacheDir, "aliasmode-taskbar-helper-v6.exe");
   if (existsSync(exePath)) return exePath;
 
   if (helperCompilePromise) return helperCompilePromise;
@@ -863,7 +1190,7 @@ export async function ensureTaskbarHelperExe(cacheDir: string): Promise<string |
       const csc = candidates.find((p) => existsSync(p));
       if (!csc) return null;
 
-      const csPath = join(cacheDir, "aliasmode-taskbar-helper-v5.cs");
+      const csPath = join(cacheDir, "aliasmode-taskbar-helper-v6.cs");
       writeFileSync(csPath, HELPER_CS_SOURCE, "utf8");
       const proc = Bun.spawn(
         [csc, "/nologo", "/target:winexe", "/optimize+", "/r:System.Core.dll", `/out:${exePath}`, csPath],
@@ -887,12 +1214,31 @@ export interface TaskbarIconRequest {
   displayNo: string | number | null;
   engine: "chromium" | "firefox";
   cacheDir: string;
+  binaryPath?: string;
   titleLabel?: string;
   singleShot?: boolean;
   log?: (msg: string) => void;
 }
 
 export type TaskbarIconApplier = (req: TaskbarIconRequest) => Promise<void>;
+
+export function expectedWindowClassForEngine(engine: "chromium" | "firefox"): string {
+  return engine === "firefox" ? "MozillaWindowClass" : "Chrome_WidgetWin_1";
+}
+
+export function buildTaskbarHelperArgs(req: TaskbarIconRequest, icoPath: string): string[] {
+  const badge = formatBadgeNumber(req.displayNo);
+  const appId = `AliasMode.Profile.${req.profileId}.${badge}.v6`;
+  const pidArg = Number.isInteger(req.pid) && req.pid > 0 ? req.pid : 0;
+  return [
+    String(pidArg),
+    icoPath,
+    appId,
+    req.titleLabel ?? "",
+    req.binaryPath ? req.binaryPath.trim() : "",
+    expectedWindowClassForEngine(req.engine),
+  ];
+}
 
 function isRealPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -904,19 +1250,28 @@ function isRealPidAlive(pid: number): boolean {
   }
 }
 
+/** Notify the running v6 taskbar icon helper to stop tracking a closed profile immediately. */
+export function removeWindowsTaskbarIcon(cacheDir: string, profileId: string): void {
+  if (process.platform !== "win32") return;
+  try {
+    const helperExe = join(cacheDir, "aliasmode-taskbar-helper-v6.exe");
+    if (!existsSync(helperExe)) return;
+    const child = spawn(helperExe, ["--remove", `AliasMode.Profile.${profileId}.`], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.unref();
+  } catch {}
+}
+
 /** Apply MoreLogin-style numbered taskbar badge to the launched browser window on Windows. */
-export const applyWindowsTaskbarIcon: TaskbarIconApplier = async ({
-  profileId,
-  pid,
-  displayNo,
-  engine,
-  cacheDir,
-  titleLabel,
-  log,
-}) => {
+export const applyWindowsTaskbarIcon: TaskbarIconApplier = async (req) => {
+  const { profileId, pid, displayNo, engine, cacheDir, binaryPath, titleLabel, log } = req;
   if (process.platform !== "win32") return;
   if (pid > 0 && !isRealPidAlive(pid)) return;
-  if ((!Number.isInteger(pid) || pid <= 0) && !titleLabel) return;
+  const hasValidPid = Number.isInteger(pid) && pid > 0;
+  if (!hasValidPid && (!titleLabel || !binaryPath)) return;
   try {
     const icoPath = ensureNumberedIconFile(cacheDir, displayNo, engine);
     const helperExe = await ensureTaskbarHelperExe(cacheDir);
@@ -924,20 +1279,12 @@ export const applyWindowsTaskbarIcon: TaskbarIconApplier = async ({
       log?.(`taskbar helper unavailable for ${profileId}`);
       return;
     }
-    const badge = formatBadgeNumber(displayNo);
-    const appId = `AliasMode.Profile.${profileId}.${badge}.v5`;
-    const args = [
-      helperExe,
-      String(pid > 0 ? pid : 0),
-      icoPath,
-      appId,
-      titleLabel ?? "",
-    ];
+    const helperArgs = buildTaskbarHelperArgs(req, icoPath);
     // Fire-and-forget detached spawn: the first invocation stays resident as a
     // single-instance daemon holding the HICON handles alive until all tracked
     // browser windows close; subsequent invocations forward the request over the
     // named pipe and exit in < 20ms.
-    const child = spawn(helperExe, args.slice(1), {
+    const child = spawn(helperExe, helperArgs, {
       detached: true,
       stdio: "ignore",
       windowsHide: true,

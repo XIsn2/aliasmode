@@ -28,7 +28,11 @@ import { I18nProvider, availableLanguages, languageNativeName, useTranslation } 
 import { localeTimezoneMismatch } from "../profile-locale.ts";
 import { folderTree, folderScope, folderGrantPermission, type FolderInfo } from "../folders.ts";
 import { THEME_KEY, readThemeChoice, themeCookie, type ThemeChoice } from "./theme.ts";
-import { BATCH_PROXY_CHECK_CONCURRENCY, runConcurrencyPool } from "./concurrency.ts";
+import {
+  BATCH_PROXY_CHECK_CONCURRENCY,
+  BATCH_PROXY_MODAL_CHECK_CONCURRENCY,
+  runConcurrencyPool,
+} from "./concurrency.ts";
 import {
   DEFAULT_ACCESS_CONTROL_PRESET,
   DEFAULT_CACHE_MANAGEMENT_SETTINGS,
@@ -241,7 +245,7 @@ const MIN_PAGE_SIZE = 1;
 const MAX_PAGE_SIZE = 5000;
 
 const PAGE_TITLES: Record<"profiles" | "scripts" | "rpa" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent", string> = {
-  profiles: "Profiles",
+  profiles: "Profile Management",
   scripts: "Scripts",
   rpa: "RPA Automation",
   settings: "Settings",
@@ -602,6 +606,11 @@ const ICONS = {
   rpa: <><rect x="3" y="4" width="6" height="6" rx="1.5" /><rect x="15" y="4" width="6" height="6" rx="1.5" /><rect x="9" y="14" width="6" height="6" rx="1.5" /><path d="M9 7h6M12 10v4" /></>,
   help: <><circle cx="12" cy="12" r="9" /><path d="M9.4 9.1a2.7 2.7 0 015.3.7c0 1.8-2.7 2.2-2.7 3.7" /><path d="M12 16.8v.3" /></>,
   palette: <><circle cx="13.5" cy="6.5" r=".9" fill="currentColor" stroke="none" /><circle cx="17.5" cy="10.5" r=".9" fill="currentColor" stroke="none" /><circle cx="8.5" cy="7.5" r=".9" fill="currentColor" stroke="none" /><circle cx="6.5" cy="12.5" r=".9" fill="currentColor" stroke="none" /><path d="M12 3a9 9 0 100 18 1.8 1.8 0 001.8-1.8c0-.5-.2-.9-.5-1.2-.3-.3-.4-.7-.4-1.2a1.8 1.8 0 011.8-1.8H17a4 4 0 004-4c0-4.4-4-8-9-8z" /></>,
+  /* Theme switch button (top-right): the user-supplied Icons8 PNG itself, used as an alpha mask over currentColor, so the pixels match the original exactly and the colour follows the theme. */
+  themeSwitch: <><defs><mask id="themeSwitchMask"><image href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADIAAAAyCAYAAAAeP4ixAAAB/0lEQVR42u3YT29NQRjH8c+VCloR/7ZILWvBTqoiqQix8A5suhHRSOxseQF2YlG0SrqSWEhsiNCFRNiQiGDVih0SQgmqj0Wnyc3JTXvv6W17UvNLZjFznjNzvvPMzDPnqUWE1aA1VokySAbJIPOro8Q7G3EWx7EBz3EDz1YSpNbi8bsd4+hp8OwlhjCGr8tOEhGtlOFYWFPJrrfFvhdVWvHINnzA+hbm6U1adtfwuSoeOVeY+W8RcT8ifjbhpR8RMRoRfVXwyCvsqavfxdW04XvRj31N9PMWI7iOT8u92Q/gSaFtEO8LbTtwGEexaYE+f6XJGMJDxHKADGOgrv4a5+exX4v9OIa9qC3Q/7s0xjA+LhVIDZfQlWa5Aw/wtMkxduIEtta1zeA7pht46U464mMp40i+omSQNt+1urGr5N1sMZrGRCqLCoi7I2I8Vl6PIqK7bEDcjBfJE1XQZAq4X1rdI2cqBCF9y+kye6SvwRn/p00f1VmYxCn8bmC3LtnO6WAZkM5CfQT32gRyJV1n5jSA2w3sBnG5rt6V40gGySAZJINkkAySQTJIBskg/0XyYaZQ78HfNo1b/K84gi1N/NzNlAEp5nUPpbIUOtWk3USZpTVawRV0swzIY1ysEMQFsznhhmom99uPk2aT0SuhSdyaD6JZkHz8ZpAMkkGqo3+XVmFQeseAcAAAAABJRU5ErkJggg==" x="0" y="0" width="24" height="24" /></mask></defs><rect x="0" y="0" width="24" height="24" fill="currentColor" stroke="none" mask="url(#themeSwitchMask)" /></>,
+  /* Per-profile Add cookies button (behind the launch button): traced from user-supplied figure 2 (bitten cookie + plus), thickened to match the 1.7 stroke of the other icons. */
+  /* Left-nav Window Synchronizer button: two rounded-corner rectangles exchanging arrows (v1 with larger corner radius). */
+  synchronizerAlt: <><rect x="3" y="4" width="10" height="8" rx="3" /><rect x="11" y="12" width="10" height="8" rx="3" /><path d="M14 8h4M17 6l2 2-2 2" /><path d="M10 16H6M7 14l-2 2 2 2" /></>,
 } as const;
 
 type IconName = keyof typeof ICONS;
@@ -1734,10 +1743,24 @@ function App() {
   const [batchProxySavedId, setBatchProxySavedId] = useState("");
   const [batchProxyDiffInput, setBatchProxyDiffInput] = useState("");
   const [batchProxyDiffType, setBatchProxyDiffType] = useState<ProxyProtocolChoice>("auto");
+  const [batchProxyIpChannel, setBatchProxyIpChannel] = useState<IpLookupChannel>("ip2location");
+  const [batchProxyHelpTip, setBatchProxyHelpTip] = useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+    width: number;
+    arrowLeft: number;
+    placement: "below" | "above";
+  } | null>(null);
   const [batchProxySkipDup, setBatchProxySkipDup] = useState(false);
   const [batchProxyModalErr, setBatchProxyModalErr] = useState<string | null>(null);
   const [batchProxyModalCheckMsg, setBatchProxyModalCheckMsg] = useState<string | null>(null);
   const [batchProxyModalChecking, setBatchProxyModalChecking] = useState(false);
+  const [batchProxyDiffLineChecks, setBatchProxyDiffLineChecks] = useState<
+    Record<number, { status: "queued" | "checking" | "working" | "failed"; country?: string; ip?: string; reason?: string }>
+  >({});
+  const batchProxyModalAbortRef = useRef<AbortController | null>(null);
+  const batchProxyCheckGenRef = useRef(0);
   const [batchProxyModifyBusy, setBatchProxyModifyBusy] = useState(false);
   const batchDiffGutterRef = useRef<HTMLDivElement>(null);
   // F3: Resizable column widths + inline notes editor
@@ -4453,10 +4476,36 @@ function App() {
     }
   };
 
+  const showBatchProxyHelpTip = (el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    const pad = 12;
+    const width = Math.min(452, Math.max(240, window.innerWidth - pad * 2));
+    const left = Math.max(pad, Math.min(rect.left - 16, window.innerWidth - width - pad));
+    const arrowLeft = Math.max(16, Math.min(rect.left + rect.width / 2 - left, width - 16));
+    const estimatedHeight = 168;
+    const openBelow = rect.bottom + 10 + estimatedHeight <= window.innerHeight - pad;
+    setBatchProxyHelpTip(
+      openBelow
+        ? { left, top: rect.bottom + 10, width, arrowLeft, placement: "below" }
+        : { left, bottom: Math.max(pad, window.innerHeight - rect.top + 10), width, arrowLeft, placement: "above" },
+    );
+  };
+
+  const resetBatchProxyDiffChecks = () => {
+    batchProxyCheckGenRef.current += 1;
+    batchProxyModalAbortRef.current?.abort();
+    batchProxyModalAbortRef.current = null;
+    setBatchProxyDiffLineChecks({});
+    setBatchProxyModalChecking(false);
+  };
+
   /** F4B: Open MoreLogin-style Batch Proxy Modify modal. */
   const openBatchProxyModify = () => {
+    resetBatchProxyDiffChecks();
     setBatchProxyModalErr(null);
     setBatchProxyModalCheckMsg(null);
+    setBatchProxyIpChannel("ip2location");
+    setBatchProxyHelpTip(null);
     setBatchProxyModifyOpen(true);
     void fetchSavedProxies().then((list) => {
       setBatchProxySavedList(list);
@@ -4470,6 +4519,7 @@ function App() {
     setBatchProxyModalChecking(true);
     setBatchProxyModalErr(null);
     setBatchProxyModalCheckMsg(null);
+    const gen = batchProxyModifyTab === "different" ? ++batchProxyCheckGenRef.current : batchProxyCheckGenRef.current;
     try {
       if (batchProxyModifyTab === "same") {
         let spec: ProxyCheckInput | null = null;
@@ -4494,28 +4544,109 @@ function App() {
           setBatchProxyModalErr(`✕ ${proxyFailureMessage(t, res.reason)}`);
         }
       } else {
-        const lines = batchProxyDiffInput.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-        if (!lines.length) throw new Error(t("Paste at least one proxy line first."));
-        const parsedList = lines.map((line, idx) => {
-          try { return parseMoreLoginProxy(line, batchProxyDiffType); }
-          catch (e) { throw new Error(`Line ${idx + 1}: ${e instanceof Error ? e.message : String(e)}`); }
-        });
+        const rawLines = batchProxyDiffInput.split(/\r?\n/);
+        const targets = rawLines
+          .map((line, lineIndex) => ({ lineIndex, raw: line.trim() }))
+          .filter((item) => item.raw.length > 0);
+        if (!targets.length) throw new Error(t("Paste at least one proxy line first."));
+
+        batchProxyModalAbortRef.current?.abort();
+        const controller = new AbortController();
+        batchProxyModalAbortRef.current = controller;
+
+        const initialStates: Record<number, { status: "queued" | "checking" | "working" | "failed" }> = {};
+        for (const target of targets) {
+          initialStates[target.lineIndex] = { status: "queued" };
+        }
+        setBatchProxyDiffLineChecks(initialStates);
+
         let alive = 0;
         let dead = 0;
-        await runPool(parsedList, 4, async (item) => {
-          if (item.type === "https") { dead++; return; }
-          try {
-            const r = await checkProxy({ type: item.type, host: item.host, port: item.port, user: item.user, pass: item.pass });
-            if (r.status === "working") alive++;
-            else dead++;
-          } catch { dead++; }
-        });
-        setBatchProxyModalCheckMsg(t("Checked {total} proxies: {alive} alive, {dead} dead or unsupported", { total: parsedList.length, alive, dead }));
+        await runConcurrencyPool(
+          targets,
+          BATCH_PROXY_MODAL_CHECK_CONCURRENCY,
+          async (target) => {
+            if (controller.signal.aborted || batchProxyCheckGenRef.current !== gen) return;
+            setBatchProxyDiffLineChecks((prev) => ({
+              ...prev,
+              [target.lineIndex]: { status: "checking" },
+            }));
+
+            let parsed;
+            try {
+              parsed = parseMoreLoginProxy(target.raw, batchProxyDiffType);
+            } catch (err) {
+              if (controller.signal.aborted || batchProxyCheckGenRef.current !== gen) return;
+              dead++;
+              setBatchProxyDiffLineChecks((prev) => ({
+                ...prev,
+                [target.lineIndex]: {
+                  status: "failed",
+                  reason: err instanceof Error ? err.message : String(err),
+                },
+              }));
+              return;
+            }
+
+            if (parsed.type === "https") {
+              if (controller.signal.aborted || batchProxyCheckGenRef.current !== gen) return;
+              dead++;
+              setBatchProxyDiffLineChecks((prev) => ({
+                ...prev,
+                [target.lineIndex]: {
+                  status: "failed",
+                  reason: t("HTTPS proxy checks are not supported; HTTP and SOCKS5 can be checked."),
+                },
+              }));
+              return;
+            }
+
+            try {
+              const r = await checkProxy(
+                { type: parsed.type, host: parsed.host, port: parsed.port, user: parsed.user, pass: parsed.pass },
+                batchProxyIpChannel,
+              );
+              if (controller.signal.aborted || batchProxyCheckGenRef.current !== gen) return;
+              if (r.status === "working") {
+                alive++;
+                const cc = normalizeCountryCode(r.country);
+                setBatchProxyDiffLineChecks((prev) => ({
+                  ...prev,
+                  [target.lineIndex]: { status: "working", ...(cc ? { country: cc } : {}), ...(r.ip ? { ip: r.ip } : {}) },
+                }));
+              } else {
+                dead++;
+                setBatchProxyDiffLineChecks((prev) => ({
+                  ...prev,
+                  [target.lineIndex]: { status: "failed", reason: proxyFailureMessage(t, r.reason) },
+                }));
+              }
+            } catch (err) {
+              if (controller.signal.aborted || batchProxyCheckGenRef.current !== gen) return;
+              dead++;
+              setBatchProxyDiffLineChecks((prev) => ({
+                ...prev,
+                [target.lineIndex]: { status: "failed", reason: err instanceof Error ? err.message : String(err) },
+              }));
+            }
+          },
+          controller.signal,
+        );
+        if (!controller.signal.aborted && batchProxyCheckGenRef.current === gen) {
+          setBatchProxyModalCheckMsg(t("Checked {total} proxies: {alive} alive, {dead} dead or unsupported", { total: targets.length, alive, dead }));
+        }
       }
     } catch (err) {
-      setBatchProxyModalErr(err instanceof Error ? err.message : String(err));
+      if (batchProxyModifyTab !== "different" || batchProxyCheckGenRef.current === gen) {
+        setBatchProxyModalErr(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBatchProxyModalChecking(false);
+      if (batchProxyModifyTab !== "different" || batchProxyCheckGenRef.current === gen) {
+        if (batchProxyCheckGenRef.current === gen) {
+          batchProxyModalAbortRef.current = null;
+        }
+        setBatchProxyModalChecking(false);
+      }
     }
   };
 
@@ -4525,7 +4656,7 @@ function App() {
     setBatchProxyModifyBusy(true);
     setBatchProxyModalErr(null);
     try {
-      const assignments: Array<{ id: string; proxy: string; proxyType: string }> = [];
+      const assignments: Array<{ id: string; proxy: string; proxyType: string; ipChannel?: IpLookupChannel }> = [];
       if (batchProxyModifyTab === "same") {
         if (batchProxySameSource === "clear") {
           for (const p of targets) assignments.push({ id: p.id, proxy: "", proxyType: "http" });
@@ -4559,7 +4690,7 @@ function App() {
             } catch (parseErr) {
               throw new Error(`Line ${i + 1}: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`);
             }
-            assignments.push({ id: targets[i]!.id, proxy: parsed.legacyString, proxyType: parsed.type });
+            assignments.push({ id: targets[i]!.id, proxy: parsed.legacyString, proxyType: parsed.type, ipChannel: batchProxyIpChannel });
           }
         } else {
           let lineCursor = 0;
@@ -4578,7 +4709,7 @@ function App() {
                 continue; // skip duplicate proxy and take next line for this profile
               }
               seenKeys.add(parsed.dedupeKey);
-              assignments.push({ id: targets[i]!.id, proxy: parsed.legacyString, proxyType: parsed.type });
+              assignments.push({ id: targets[i]!.id, proxy: parsed.legacyString, proxyType: parsed.type, ipChannel: batchProxyIpChannel });
               break;
             }
           }
@@ -4595,6 +4726,8 @@ function App() {
         for (const a of assignments) delete next[a.id];
         return next;
       });
+      setBatchProxyHelpTip(null);
+      resetBatchProxyDiffChecks();
       setBatchProxyModifyOpen(false);
       await load();
       if (res.errors?.length) {
@@ -5095,7 +5228,7 @@ function App() {
             title={t("Window Synchronizer")}
             onClick={() => void openWindowSync([])}
           >
-            <Icon name="synchronizer" /><span className="navlabel">{t("Window Synchronizer")}</span>
+            <Icon name="synchronizerAlt" /><span className="navlabel">{t("Window Synchronizer")}</span>
           </button>
           <button
             type="button"
@@ -5296,7 +5429,7 @@ function App() {
               data-tip={t("Switch theme")}
               aria-label={t("Switch theme")}
               onClick={() => setThemeMenuOpen((o) => !o)}
-            ><Icon name="palette" /></button>
+            ><Icon name="themeSwitch" /></button>
             {themeMenuOpen && (
               <div className="popover below-right theme-pop" role="menu" aria-label={t("Theme")}>
                 <div className="pop-head">{t("Theme")}</div>
@@ -5955,14 +6088,6 @@ function App() {
                           <button className="iconbtn tip" data-tip={t("Edit profile")} aria-label={`Edit ${p.name}`} onClick={() => openEdit(p.id)}>
                             <Icon name="edit" className="sm" />
                           </button>
-                        )}
-                        {canEditRow && (
-                          <button
-                            className="iconbtn tip"
-                            data-tip={t("Add cookies")}
-                            aria-label={t("Add cookies to {profile}", { profile: p.name })}
-                            onClick={() => openCookie([p])}
-                          ><Icon name="cookie" className="sm" /></button>
                         )}
                         {canEditRow && (
                           <button
@@ -8316,12 +8441,12 @@ function App() {
           <div className="modal" role="dialog" aria-modal="true" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <Icon name="edit" />{t("Modify proxy")}
-              <button type="button" className="modal-close" aria-label={t("Close")} disabled={batchProxyModifyBusy} onClick={() => setBatchProxyModifyOpen(false)}><Icon name="close" className="sm" /></button>
+              <button type="button" className="modal-close" aria-label={t("Close")} disabled={batchProxyModifyBusy} onClick={() => { setBatchProxyHelpTip(null); resetBatchProxyDiffChecks(); setBatchProxyModifyOpen(false); }}><Icon name="close" className="sm" /></button>
             </div>
             <div className="modal-body">
               <div className="tabs" role="tablist" style={{ marginBottom: 8 }}>
-                <button type="button" role="tab" aria-selected={batchProxyModifyTab === "same"} className={`tab${batchProxyModifyTab === "same" ? " active" : ""}`} onClick={() => { setBatchProxyModifyTab("same"); setBatchProxyModalErr(null); setBatchProxyModalCheckMsg(null); }}>{t("Same proxy")}</button>
-                <button type="button" role="tab" aria-selected={batchProxyModifyTab === "different"} className={`tab${batchProxyModifyTab === "different" ? " active" : ""}`} onClick={() => { setBatchProxyModifyTab("different"); setBatchProxyModalErr(null); setBatchProxyModalCheckMsg(null); }}>{t("Different proxy")}</button>
+                <button type="button" role="tab" aria-selected={batchProxyModifyTab === "same"} className={`tab${batchProxyModifyTab === "same" ? " active" : ""}`} onClick={() => { setBatchProxyModifyTab("same"); setBatchProxyModalErr(null); setBatchProxyModalCheckMsg(null); setBatchProxyHelpTip(null); resetBatchProxyDiffChecks(); }}>{t("Same proxy")}</button>
+                <button type="button" role="tab" aria-selected={batchProxyModifyTab === "different"} className={`tab${batchProxyModifyTab === "different" ? " active" : ""}`} onClick={() => { setBatchProxyModifyTab("different"); setBatchProxyModalErr(null); setBatchProxyModalCheckMsg(null); setBatchProxyHelpTip(null); resetBatchProxyDiffChecks(); }}>{t("Different proxy")}</button>
               </div>
               <p className="hint">{t("Selected profiles:")} <b style={{ color: "var(--accent)" }}>{selectedProfilesInOrder.length}</b></p>
 
@@ -8415,20 +8540,24 @@ function App() {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 550 }}>
                       {t("Proxy info")}
-                      <span
-                        className="tip"
-                        data-tip={t("Formats: 1) type://host:port:user:pass[refreshURL]  2) type://user:pass@host:port[refreshURL]  3) host:port:user:pass")}
-                        style={{ cursor: "help", color: "var(--muted)" }}
+                      <button
+                        type="button"
+                        className="proxy-help-icon-btn"
+                        aria-label={t("Proxy format help")}
+                        onMouseEnter={(e) => showBatchProxyHelpTip(e.currentTarget)}
+                        onMouseLeave={() => setBatchProxyHelpTip(null)}
+                        onFocus={(e) => showBatchProxyHelpTip(e.currentTarget)}
+                        onBlur={() => setBatchProxyHelpTip(null)}
                       >
                         <Icon name="help" className="sm" />
-                      </span>
+                      </button>
                     </span>
                     <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13 }}>
                       <span>{t("Protocol type")}</span>
                       <select
                         className="select"
                         value={batchProxyDiffType}
-                        onChange={(e) => setBatchProxyDiffType(e.target.value as ProxyProtocolChoice)}
+                        onChange={(e) => { setBatchProxyDiffType(e.target.value as ProxyProtocolChoice); resetBatchProxyDiffChecks(); }}
                       >
                         <option value="auto">{t("Auto detect")}</option>
                         <option value="http">HTTP</option>
@@ -8442,6 +8571,7 @@ function App() {
                   {(() => {
                     const totalEditorRows = Math.max(selectedProfilesInOrder.length, batchProxyDiffInput.split("\n").length, 12);
                     const contentHeight = totalEditorRows * 24 + 16;
+                    const hasLineStatuses = Object.keys(batchProxyDiffLineChecks).length > 0;
                     return (
                       <div className="morelogin-editor">
                         <div
@@ -8470,19 +8600,52 @@ function App() {
                           style={{ height: contentHeight }}
                           placeholder={t("Enter or paste proxies, one per line")}
                           value={batchProxyDiffInput}
-                          onChange={(e) => setBatchProxyDiffInput(e.target.value)}
+                          onChange={(e) => {
+                            setBatchProxyDiffInput(e.target.value);
+                            resetBatchProxyDiffChecks();
+                          }}
                         />
+                        {hasLineStatuses && (
+                          <div className="morelogin-status-col" style={{ height: contentHeight }}>
+                            {Array.from({ length: totalEditorRows }, (_, idx) => {
+                              const st = batchProxyDiffLineChecks[idx];
+                              return (
+                                <div className="morelogin-status-row" key={idx}>
+                                  {(st?.status === "queued" || st?.status === "checking") && (
+                                    <span
+                                      className={`morelogin-line-spinner${st.status === "queued" ? " queued" : ""}`}
+                                      aria-label={t("Checking…")}
+                                      title={t("Checking…")}
+                                    />
+                                  )}
+                                  {st?.status === "working" && (
+                                    <span className="morelogin-line-result ok" title={[st.country, st.ip || t("Alive")].filter(Boolean).join(" · ")}>
+                                      {st.country && (
+                                        <span className="morelogin-line-geo">
+                                          <CountryFlagBadge country={st.country} />
+                                          <span className="morelogin-line-cc">{st.country}</span>
+                                        </span>
+                                      )}
+                                      <svg className="morelogin-line-mark ok" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-label={t("Alive")}>
+                                        <path d="M3.2 8.4l3.1 3.1L12.8 4.8" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+                                      </svg>
+                                    </span>
+                                  )}
+                                  {st?.status === "failed" && (
+                                    <span className="morelogin-line-result fail" title={st.reason || t("Proxy status: Failed")}>
+                                      <svg className="morelogin-line-mark fail" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-label={t("Dead")}>
+                                        <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+                                      </svg>
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     );
                   })()}
-                  <details className="morelogin-format-guide">
-                    <summary>{t("Supported proxy formats (IPv4 / IPv6 / SOCKS5 default)")}</summary>
-                    <div style={{ marginTop: 6 }}>
-                      <div><b>IPv4:</b> <code>type://host:port:user:pass[refreshURL]&#123;group&#125;(name)</code> · <code>type://user:pass@host:port</code> · <code>host:port:user:pass</code></div>
-                      <div><b>IPv6:</b> <code>type://[host]:port:user:pass[refreshURL]&#123;group&#125;(name)</code> · <code>type://user:pass@[host]:port</code></div>
-                      <div>{t("When protocol type is omitted in Auto detect mode, SOCKS5 is used by default.")}</div>
-                    </div>
-                  </details>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <span className="muted" style={{ fontSize: 12 }}>
                       {t("{lines} proxy line(s) · {profiles} selected profile(s)", {
@@ -8490,13 +8653,19 @@ function App() {
                         profiles: selectedProfilesInOrder.length,
                       })}
                     </span>
-                    <button type="button" className="btn xs ghost" onClick={() => setBatchProxyDiffInput("")}>{t("Clear")}</button>
+                    <button type="button" className="btn xs ghost" onClick={() => { setBatchProxyDiffInput(""); resetBatchProxyDiffChecks(); }}>{t("Clear")}</button>
                   </div>
 
                   <label className="fld">
                     <span>{t("IP lookup channel")}</span>
-                    <select className="select" defaultValue="ip2location">
-                      <option value="ip2location">IP2Location / MlioNix GeoIP</option>
+                    <select
+                      className="select"
+                      value={batchProxyIpChannel}
+                      onChange={(e) => { setBatchProxyIpChannel(e.target.value as IpLookupChannel); resetBatchProxyDiffChecks(); }}
+                    >
+                      {IP_CHANNEL_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
                     </select>
                   </label>
 
@@ -8508,21 +8677,59 @@ function App() {
               )}
             </div>
             <div className="modal-foot">
-              <button
-                className="btn ghost"
-                type="button"
-                disabled={batchProxyModifyBusy || batchProxyModalChecking}
-                onClick={() => void checkModalBatchProxies()}
-              >
-                {batchProxyModalChecking ? t("Checking…") : t("Check proxy")}
-              </button>
+              {(() => {
+                const isDiffTab = batchProxyModifyTab === "different";
+                const hasBatchDiffProxy = batchProxyDiffInput.trim().length > 0;
+                const checkDisabled = batchProxyModifyBusy || batchProxyModalChecking || (isDiffTab && !hasBatchDiffProxy);
+                const checkClassName = isDiffTab
+                  ? (hasBatchDiffProxy ? "btn primary" : "btn batch-proxy-check-empty")
+                  : "btn ghost";
+                return (
+                  <button
+                    className={checkClassName}
+                    type="button"
+                    disabled={checkDisabled}
+                    onClick={() => void checkModalBatchProxies()}
+                  >
+                    {batchProxyModalChecking ? t("Checking…") : t("Check proxy")}
+                  </button>
+                );
+              })()}
               <span className="spacer" />
-              <button className="btn ghost" type="button" disabled={batchProxyModifyBusy} onClick={() => setBatchProxyModifyOpen(false)}>{t("Cancel")}</button>
+              <button className="btn ghost" type="button" disabled={batchProxyModifyBusy} onClick={() => { setBatchProxyHelpTip(null); resetBatchProxyDiffChecks(); setBatchProxyModifyOpen(false); }}>{t("Cancel")}</button>
               <button className="btn primary" type="button" disabled={batchProxyModifyBusy} onClick={() => void applyBatchProxyModify()}>
                 {batchProxyModifyBusy ? t("Applying…") : t("Confirm")}
               </button>
             </div>
           </div>
+          {batchProxyModifyTab === "different" && batchProxyHelpTip && (
+            <div
+              className={`proxy-format-popover is-${batchProxyHelpTip.placement}`}
+              role="tooltip"
+              style={{
+                left: batchProxyHelpTip.left,
+                width: batchProxyHelpTip.width,
+                ...(batchProxyHelpTip.top !== undefined ? { top: batchProxyHelpTip.top } : { bottom: batchProxyHelpTip.bottom }),
+                ["--arrow-left" as string]: `${batchProxyHelpTip.arrowLeft}px`,
+              }}
+            >
+              <div className="proxy-format-popover-head">
+                <span className="proxy-format-popover-dot" aria-hidden="true" />
+                <span>{t("Only HTTP, HTTPS, SSH, and SOCKS5 proxy types are supported")}</span>
+              </div>
+              <div className="proxy-format-popover-sub">
+                {t("Format (IPv6 host must be enclosed in []):")}
+              </div>
+              <div className="proxy-format-popover-list">
+                <div className="proxy-format-popover-item">
+                  {t("1.type://host:port:username:password[refreshURL]")}
+                </div>
+                <div className="proxy-format-popover-item">
+                  {t("2.type://username:password@host:port[refreshURL]")}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
       {proxyHoverTip && (() => {
@@ -8590,8 +8797,50 @@ function MoreLoginProxyStatusSvg({ status }: { status: "idle" | "working" | "uns
   );
 }
 
+const COUNTRY_NAME_TO_CODE: Record<string, string> = {
+  "united states": "US",
+  "united states of america": "US",
+  "usa": "US",
+  "japan": "JP",
+  "united kingdom": "GB",
+  "great britain": "GB",
+  "germany": "DE",
+  "france": "FR",
+  "singapore": "SG",
+  "hong kong": "HK",
+  "taiwan": "TW",
+  "china": "CN",
+  "south korea": "KR",
+  "korea": "KR",
+  "republic of korea": "KR",
+  "netherlands": "NL",
+  "russia": "RU",
+  "russian federation": "RU",
+  "canada": "CA",
+  "australia": "AU",
+  "vietnam": "VN",
+  "turkey": "TR",
+  "india": "IN",
+  "brazil": "BR",
+  "indonesia": "ID",
+  "italy": "IT",
+  "spain": "ES",
+  "sweden": "SE",
+  "switzerland": "CH",
+  "poland": "PL",
+};
+
+function normalizeCountryCode(country?: string): string {
+  const raw = (country ?? "").trim();
+  if (!raw) return "";
+  if (/^[A-Za-z]{2}$/.test(raw)) return raw.toUpperCase();
+  const mapped = COUNTRY_NAME_TO_CODE[raw.toLowerCase()];
+  if (mapped) return mapped;
+  return raw.slice(0, 2).toUpperCase();
+}
+
 function CountryFlagBadge({ country }: { country?: string }) {
-  const cc = (country ?? "").trim().toUpperCase();
+  const cc = normalizeCountryCode(country);
   if (!cc) return null;
   if (cc === "JP") {
     return (
@@ -8686,6 +8935,65 @@ function CountryFlagBadge({ country }: { country?: string }) {
           <rect width="14" height="3.4" fill={cc === "NL" ? "#ae1c28" : "#ffffff"} />
           <rect y="3.3" width="14" height="3.4" fill={cc === "NL" ? "#ffffff" : "#0039a6"} />
           <rect y="6.6" width="14" height="3.4" fill={cc === "NL" ? "#21468b" : "#d52b1e"} />
+        </svg>
+      </span>
+    );
+  }
+  if (cc === "CA") {
+    return (
+      <span className="morelogin-flag" title="CA">
+        <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
+          <rect width="3.5" height="10" fill="#d80621" />
+          <rect x="3.5" width="7" height="10" fill="#ffffff" />
+          <rect x="10.5" width="3.5" height="10" fill="#d80621" />
+          <circle cx="7" cy="5" r="1.8" fill="#d80621" />
+        </svg>
+      </span>
+    );
+  }
+  if (cc === "AU") {
+    return (
+      <span className="morelogin-flag" title="AU">
+        <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
+          <rect width="14" height="10" fill="#00008b" />
+          <rect width="6.5" height="5" fill="#012169" />
+          <path d="M3.25 0v5M0 2.5h6.5" stroke="#ffffff" strokeWidth="1.2" />
+          <path d="M3.25 0v5M0 2.5h6.5" stroke="#e4002b" strokeWidth="0.6" />
+          <circle cx="10.5" cy="3.2" r="0.9" fill="#ffffff" />
+          <circle cx="10.2" cy="7.2" r="1.1" fill="#ffffff" />
+        </svg>
+      </span>
+    );
+  }
+  if (cc === "IT" || cc === "ES" || cc === "SE" || cc === "CH" || cc === "PL" || cc === "IN" || cc === "BR" || cc === "ID") {
+    const tri: Record<string, [string, string, string]> = {
+      IT: ["#009246", "#ffffff", "#ce2b37"],
+      ES: ["#aa151b", "#f1bf00", "#aa151b"],
+      SE: ["#006aa7", "#fecc00", "#006aa7"],
+      CH: ["#d52b1e", "#ffffff", "#d52b1e"],
+      PL: ["#ffffff", "#ffffff", "#dc143c"],
+      IN: ["#ff9933", "#ffffff", "#138808"],
+      BR: ["#009c3b", "#ffdf00", "#009c3b"],
+      ID: ["#ce1126", "#ce1126", "#ffffff"],
+    };
+    const [c1, c2, c3] = tri[cc]!;
+    if (cc === "IT") {
+      return (
+        <span className="morelogin-flag" title="IT">
+          <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
+            <rect width="4.7" height="10" fill={c1} />
+            <rect x="4.7" width="4.6" height="10" fill={c2} />
+            <rect x="9.3" width="4.7" height="10" fill={c3} />
+          </svg>
+        </span>
+      );
+    }
+    return (
+      <span className="morelogin-flag" title={cc}>
+        <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
+          <rect width="14" height="3.4" fill={c1} />
+          <rect y="3.3" width="14" height="3.4" fill={c2} />
+          <rect y="6.6" width="14" height="3.4" fill={c3} />
         </svg>
       </span>
     );
