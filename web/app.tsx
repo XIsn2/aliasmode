@@ -1894,6 +1894,17 @@ function App() {
 
   // The app resolves "system" itself and stamps the result on <html>, so the
   // stylesheet carries exactly one dark palette instead of a duplicated media query.
+  // Phase 3 — theme switch anti-flash: on a real theme change (never on first
+  // mount), <html> carries .theme-animating for 300ms so key surfaces
+  // cross-fade their colors instead of snapping.
+  const themeAnimTimerRef = useRef<number | null>(null);
+  const themeAnimFirstRunRef = useRef(true);
+  const markThemeAnimating = () => {
+    const el = document.documentElement;
+    el.classList.add("theme-animating");
+    if (themeAnimTimerRef.current !== null) window.clearTimeout(themeAnimTimerRef.current);
+    themeAnimTimerRef.current = window.setTimeout(() => el.classList.remove("theme-animating"), 300);
+  };
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
@@ -1902,10 +1913,16 @@ function App() {
       document.documentElement.dataset.colorScheme = DARK_THEME_KEYS.has(resolved) ? "dark" : "light";
     };
     apply();
+    if (themeAnimFirstRunRef.current) {
+      themeAnimFirstRunRef.current = false;
+    } else {
+      markThemeAnimating();
+    }
     // Only follow the OS while the operator has actually asked us to.
     if (theme !== "system") return;
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
+    const onSystemThemeChange = () => { apply(); markThemeAnimating(); };
+    media.addEventListener("change", onSystemThemeChange);
+    return () => media.removeEventListener("change", onSystemThemeChange);
   }, [theme]);
 
   useEffect(() => {
@@ -5663,7 +5680,7 @@ function App() {
         />
       )}
       {view === "profiles" ? (
-      <div className="workspace">
+      <div className="workspace view-in">
         {(breadcrumb || sharedOnly) && <nav className="folder-breadcrumb" aria-label={t("Folder path")}>
           <button className="btn ghost xs" onClick={() => selectFolder("all")}>{t("All profiles")}</button>
           {sharedOnly ? <span>{t("Shared with me")}</span> : [...(breadcrumb?.ancestors ?? []), group].map((name) => <span key={name}> / <button className="btn ghost xs" onClick={() => selectFolder(name)}>{folderLabel(name)}</button></span>)}
@@ -6094,7 +6111,7 @@ function App() {
                             disabled
                           >
                             <LifecycleIcon icon="play" spinning />
-                            <span className="lifecycle-label">{openLabel(p)}</span>
+                            <span className="lifecycle-label" key={openLabel(p)}>{openLabel(p)}</span>
                           </button>
                         ) : (busy[p.id] === "closing" || archivingIds[p.id]) ? (
                           <button className="btn sm lifecycle-btn is-closing" type="button" disabled>
@@ -6135,7 +6152,7 @@ function App() {
                               onClick={() => act(p.id, openCountedProfile, "opening")}
                             >
                               <LifecycleIcon icon="play" spinning={false} />
-                              <span className="lifecycle-label">{openLabel(p)}</span>
+                              <span className="lifecycle-label" key={openLabel(p)}>{openLabel(p)}</span>
                             </button>
                           </>
                         ) : (
@@ -6147,7 +6164,7 @@ function App() {
                             onClick={() => act(p.id, openCountedProfile, "opening")}
                           >
                             <LifecycleIcon icon="play" spinning={false} />
-                            <span className="lifecycle-label">{openLabel(p)}</span>
+                            <span className="lifecycle-label" key={openLabel(p)}>{openLabel(p)}</span>
                           </button>
                         )}
                         {canEditRow && (
@@ -6375,7 +6392,7 @@ function App() {
       ) : view === "scripts" ? (
       <ScriptsPage onViewRun={() => setScriptRunOpen(true)} />
       ) : view === "extensions" ? (
-      <div className="workspace">
+      <div className="workspace view-in">
         <div className="settingspage">
           <h2 className="sect-title">{t("Extensions")}</h2>
           {extErr && <div className="modal-err"><Icon name="alert" className="sm" />{extErr}</div>}
@@ -6499,7 +6516,7 @@ function App() {
         </footer>
       </div>
       ) : view === "settings" ? (
-      <div className="workspace settings-workspace">
+      <div className="workspace settings-workspace view-in">
         <aside className="settings-anchor-rail" aria-label={t("Settings sections")}>
           <nav className="settings-anchor-nav">
             <div className="settings-anchor-title">{t("Settings")}</div>
@@ -6615,7 +6632,7 @@ function App() {
                       <p>{t("Connect an AI client on another computer. Browser windows open on this Windows PC, so keep MlioNix running.")}</p>
                       {remoteMcp.state === "loading" && <p className="hint" role="status">{t("Preparing your secure connection…")}</p>}
                       {remoteMcp.state === "active" && remoteMcp.url && remoteMcp.token && (
-                        <>
+                        <div className="fade-col">
                           <label className="fld remote-mcp-field">
                             <span>{t("MCP server URL")}</span>
                             <span className="remote-mcp-value">
@@ -6648,7 +6665,7 @@ function App() {
                             <button className="btn" type="button" disabled={authBusy} onClick={() => void regenerateRemoteMcp()}>{t("Regenerate key")}</button>
                             <button className="btn danger" type="button" disabled={authBusy} onClick={() => void disableRemoteMcp()}>{t("Disable")}</button>
                           </div>
-                        </>
+                        </div>
                       )}
                       {remoteMcp.state === "disabled" && (
                         <>
@@ -8012,7 +8029,7 @@ function App() {
               {editLoading ? (
                 <p className="hint" role="status">{t("Loading profile…")}</p>
               ) : (
-                <>
+                <div className="fade-col">
                   {editForm.proxyError && <div className="modal-err"><Icon name="alert" className="sm" />Stored proxy quarantined: {editForm.proxyError}. Replace it below or clear the field.</div>}
                   {(editLive || (!isCloudMode && editRunning)) && (
                     <p className="hint" role="status">
@@ -8262,7 +8279,7 @@ function App() {
                     {t("Cookies and locked fingerprint values are preserved. Only editable fields change.")}
                     {t(" Extensions load when the browser opens.")}
                   </p>
-                </>
+                </div>
               )}
             </div>
             <div className="modal-foot">
@@ -8522,7 +8539,7 @@ function App() {
               {batchProxyModalCheckMsg && <div className="proxy-paste-ok" role="status"><Icon name="check" className="sm" />{batchProxyModalCheckMsg}</div>}
 
               {batchProxyModifyTab === "same" ? (
-                <>
+                <div className="fade-col">
                   <div className="segmented" ref={proxySourceSegRef} role="radiogroup" aria-label={t("Proxy source")}>
                     <span className="seg-pill" aria-hidden="true" />
                     <button type="button" role="radio" aria-checked={batchProxySameSource === "new"} className={batchProxySameSource === "new" ? "active" : ""} onClick={() => setBatchProxySameSource("new")}>{t("New proxy")}</button>
@@ -8603,9 +8620,9 @@ function App() {
                   {batchProxySameSource === "clear" && (
                     <p className="hint">{t("Clears the proxy on all selected profiles so they connect directly.")}</p>
                   )}
-                </>
+                </div>
               ) : (
-                <>
+                <div className="fade-col">
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 550 }}>
                       {t("Proxy info")}
@@ -8742,7 +8759,7 @@ function App() {
                     <input type="checkbox" checked={batchProxySkipDup} onChange={(e) => setBatchProxySkipDup(e.target.checked)} />
                     <span>{t("Skip duplicate proxies")}</span>
                   </label>
-                </>
+                </div>
               )}
             </div>
             <div className="modal-foot">

@@ -826,7 +826,7 @@ export function RpaPage({
   const apiOrigin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:4555";
 
   return (
-    <div className="workspace rpa-page">
+    <div className="workspace rpa-page view-in">
       <div className="rpa-header">
         <div>
           <h2>{t("RPA Automation")}</h2>
@@ -880,7 +880,7 @@ export function RpaPage({
       {error && <div className="modal-err" role="alert">{error}</div>}
 
       {tab === "workflows" && (
-        <div style={{ overflow: "auto", flex: 1 }}>
+        <div className="tab-in" style={{ overflow: "auto", flex: 1 }}>
           {workflows.length === 0 ? (
             <div className="rpa-card" style={{ textAlign: "center", padding: "36px 20px" }}>
               <p style={{ marginBottom: "12px" }}>{t("No RPA workflows yet. Create a blank flow or copy a starter template.")}</p>
@@ -931,7 +931,7 @@ export function RpaPage({
       )}
 
       {tab === "editor" && editingWorkflow && (
-        <div className="rpa-editor-shell">
+        <div className="rpa-editor-shell tab-in">
           <div className="rpa-editor-topbar">
             <input
               className="input rpa-name-input"
@@ -1466,7 +1466,7 @@ export function RpaPage({
       )}
 
       {tab === "templates" && (
-        <div style={{ overflow: "auto", flex: 1 }}>
+        <div className="tab-in" style={{ overflow: "auto", flex: 1 }}>
           <div className="rpa-grid">
             {templates.map((tpl) => (
               <div key={tpl.id} className="rpa-wf-card">
@@ -1491,7 +1491,7 @@ export function RpaPage({
       )}
 
       {tab === "runs" && (
-        <div className="cb-progress-panel" style={{ flex: 1, overflow: "auto" }}>
+        <div className="cb-progress-panel tab-in" style={{ flex: 1, overflow: "auto" }}>
           <div className="cb-history-bar">
             <select
               className="select"
@@ -1627,7 +1627,7 @@ export function RpaPage({
       )}
 
       {tab === "api" && (
-        <div className="rpa-card" style={{ overflow: "auto", flex: 1, display: "flex", flexDirection: "column", gap: "12px" }}>
+        <div className="rpa-card tab-in" style={{ overflow: "auto", flex: 1, display: "flex", flexDirection: "column", gap: "12px" }}>
           <div>
             <strong>{t("Local API Base URL")}: </strong>
             <code>{apiOrigin}</code>

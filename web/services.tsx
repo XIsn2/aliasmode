@@ -51,7 +51,7 @@ export function ServicesPage({ active }: { active: boolean }) {
     try { await navigator.clipboard.writeText(code); setCopied(slug); } catch {}
   };
 
-  return <div className="workspace proxy-page services-page" hidden={!active}>
+  return <div className="workspace proxy-page services-page view-in" hidden={!active}>
     <div className="tools-intro">
       <div><span className="tools-eyebrow">{t("SERVICES")}</span><h2>{t("Tools we recommend for multi-account work.")}</h2>
         <p>{t("Proxies, servers, phone numbers and more, with member deals for MlioNix users.")}</p></div>

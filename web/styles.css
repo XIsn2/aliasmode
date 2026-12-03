@@ -5676,3 +5676,71 @@ button.newgroup:hover:not(:disabled) {
 .notice.is-exiting { animation: notice-out var(--motion-exit) var(--ease-out-swift) forwards; }
 .toolbar.is-exiting { animation: toolbar-out var(--motion-exit) var(--ease-out-swift) forwards; }
 .proxy-format-popover.is-exiting { animation: pop-out var(--motion-exit) var(--ease-out-swift) forwards; }
+
+/* Phase 3 — view / tab / theme / details / loading micro-interactions (2026-12-03).
+   Presentation only: transform / opacity keyframes on mount, no layout properties. */
+@keyframes view-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes fade-up-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes lifecycle-label-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* 1. Main views fade in on mount (240ms). Each view root mounts fresh on a
+   view switch, so the animation replays; resident pages (hidden attribute)
+   replay it when they become visible again. */
+.view-in { animation: view-in var(--motion-slow) var(--ease-out); }
+
+/* 2. In-tab content fades + rises 4px on tab switch (150ms). Store panels
+   switch via the hidden attribute, so the animation replays on show with
+   no TSX change; RPA tab roots carry .tab-in (see rpa.tsx). */
+.tab-in { animation: fade-up-in 150ms var(--ease-out); }
+.store-panel { animation: fade-up-in 150ms var(--ease-out); }
+
+/* 3. Theme switch anti-flash: while <html> carries .theme-animating (300ms
+   window set by markThemeAnimating in app.tsx), key surfaces cross-fade
+   their colors instead of snapping. Scoped selector list only — never `*`
+   (200+ rows would drop frames). Color properties only. */
+html.theme-animating body,
+html.theme-animating .app,
+html.theme-animating .main,
+html.theme-animating .sidebar,
+html.theme-animating .workspace,
+html.theme-animating .modal,
+html.theme-animating .modal-backdrop,
+html.theme-animating .popover,
+html.theme-animating .toolbar,
+html.theme-animating .notice,
+html.theme-animating .settings-card,
+html.theme-animating .btn,
+html.theme-animating .iconbtn,
+html.theme-animating .input,
+html.theme-animating .select,
+html.theme-animating .tab,
+html.theme-animating .segmented,
+html.theme-animating .agent-panel,
+html.theme-animating .filterbar,
+html.theme-animating .profile-table,
+html.theme-animating .store-panel,
+html.theme-animating .rpa-card {
+  transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out), color 120ms var(--ease-out);
+}
+
+/* 4. Lifecycle capsule text crossfades when its span remounts (120ms).
+   The icon morph is untouched. */
+.lifecycle-label { animation: lifecycle-label-in var(--motion-fast) var(--ease-out); }
+
+/* 5. <details> — NO animation (probed 2026-12-03, Chromium 159):
+   grid-rows 0fr->1fr, a CSS animation on the content, a transition on
+   [open], and @starting-style + display allow-discrete were all tried;
+   NONE produces a transition on native <details> — getAnimations() is
+   empty immediately after opening (the UA's discrete open flip defeats
+   every pure-CSS mechanism; the identical @starting-style technique DOES
+   animate a plain div smoothly). A controlled-collapse replacement would
+   touch component structure for a minor interaction, so details keeps its
+   native instant open/close. Do not re-add a fade here without re-probing. */
+
+/* 6. Loaded content fades in when a loading state resolves (150ms).
+   .fade-col is the same fade for a fragment that used to be a direct child
+   of a flex column (modal-body / card-body): it replicates the parent's
+   column layout via gap: inherit so spacing is unchanged. */
+.content-fade { animation: fade-up-in 150ms var(--ease-out); }
+.fade-col { display: flex; flex-direction: column; gap: inherit; animation: fade-up-in 150ms var(--ease-out); }
+.fade-col > * { flex: 0 0 auto; }

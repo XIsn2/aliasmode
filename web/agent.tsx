@@ -338,7 +338,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
     onAddFunds={openWallet} onUseCloud={onUseCloud} />;
 
   return <>
-    {active && <div className="workspace agent-page">
+    {active && <div className="workspace agent-page view-in">
       <aside className="agent-history" aria-label={t("Chats")}>
         <button type="button" className="agent-newchat" onClick={() => agent.newChat()}>
           <Glyph name="compose" />{t("New chat")}

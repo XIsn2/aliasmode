@@ -708,7 +708,7 @@ export function ProxiesPage({ groups, folders = [], onChanged, active }: {
     </>}
   </>;
 
-  return <div className="workspace proxy-page" hidden={!active}>
+  return <div className="workspace proxy-page view-in" hidden={!active}>
     {tools}
   </div>;
 }

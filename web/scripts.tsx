@@ -252,7 +252,7 @@ export function ScriptsPage({ onViewRun }: { onViewRun: () => void }) {
   };
 
   if (!desktop) {
-    return <div className="workspace scripts-page"><div className="emptystate"><b>{t("Scripts require the desktop app.")}</b><p>{t("Open MlioNix in the desktop app to manage local scripts.")}</p></div></div>;
+    return <div className="workspace scripts-page view-in"><div className="emptystate"><b>{t("Scripts require the desktop app.")}</b><p>{t("Open MlioNix in the desktop app to manage local scripts.")}</p></div></div>;
   }
 
   const isPublished = script?.publishedRevision !== null && script?.publishedRevision !== undefined;
@@ -382,7 +382,7 @@ function PublicLibrary({ onImported }: { onImported: (script: ScriptRecord) => P
     finally { setBusy(false); }
   };
 
-  return <div className="scripts-library">
+  return <div className="scripts-library view-in">
     <form className="scripts-library-search" onSubmit={(event) => { event.preventDefault(); search(); }}>
       <input className="input" aria-label={t("Search public scripts")} placeholder={t("Search scripts")} value={queryInput} onChange={(event) => setQueryInput(event.target.value)} />
       <select className="select" aria-label={t("Script language")} value={language} onChange={(event) => { setOffset(0); setLanguage(event.target.value as ScriptLanguage | ""); }}>

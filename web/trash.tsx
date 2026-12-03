@@ -97,7 +97,7 @@ export function TrashPage({ active, onChanged, folderTree = [] }: { active: bool
     setFolders(next); setSelected(new Set()); setPage(0); setNotice("");
   };
 
-  return <div className="workspace proxy-page trash-page" hidden={!active}>
+  return <div className="workspace proxy-page trash-page view-in" hidden={!active}>
     <div className="tools-intro">
       <div><span className="tools-eyebrow">{t("PROFILE RECOVERY")}</span><h2>{t("Pick up where you left off.")}</h2>
         <p>{t("Restore profiles with their saved identity and session, right back to their original folders.")}</p></div>
