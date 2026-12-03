@@ -477,6 +477,7 @@ button:disabled { cursor: default; }
   box-shadow: var(--sh-pop);
   transform-origin: top center;
   animation: pop-in var(--motion-base) var(--ease);
+  will-change: transform, opacity;
 }
 @keyframes pop-in { from { opacity: 0; transform: translateY(-6px) scale(.97); } to { opacity: 1; transform: none; } }
 .popover .pop-head { padding: 7px 9px 5px; color: var(--muted); font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; }
@@ -1330,7 +1331,7 @@ td.col-name, td.col-platform, td.col-proxy, td.col-notes, td.col-group {
   border-radius: 10px; padding: 9px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.18);
   display: flex; align-items: center; gap: 10px; font-size: 13px; white-space: nowrap;
 }
-.profile-table tbody tr { transition: background-color var(--motion-fast) var(--ease); }
+.profile-table tbody tr { transition: background-color var(--motion-fast) var(--ease); content-visibility: auto; contain-intrinsic-size: auto 54px; }
 .profile-table tbody tr td { transition: background-color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease); }
 .profile-table tbody tr:hover td { background: var(--surface-sunken); }
 .profile-table tbody tr.running td { background: color-mix(in srgb, var(--success-soft) 54%, var(--surface)); }
@@ -1919,6 +1920,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   display: flex; align-items: center; justify-content: center; padding: 24px;
   background: var(--backdrop);
   animation: fade-in var(--motion-base) ease-out;
+  will-change: transform, opacity;
 }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
@@ -1927,6 +1929,7 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   display: flex; flex-direction: column; overflow: hidden;
   background: var(--surface); border-radius: var(--r-xl); box-shadow: var(--sh-modal);
   animation: modal-in var(--motion-slow) var(--ease);
+  will-change: transform, opacity;
 }
 @keyframes modal-in { from { opacity: 0; transform: translateY(16px) scale(.97); } to { opacity: 1; transform: none; } }
 
@@ -2112,10 +2115,11 @@ td.col-tags .chip + .chip { margin-left: 4px; }
    transparent so the pill is the only moving surface. */
 .segmented .seg-pill {
   position: absolute; top: 3px; bottom: 3px; left: 0;
-  width: var(--seg-w, 0px); transform: translateX(var(--seg-x, 0px));
+  width: 100px; transform: translateX(var(--seg-x, 0px)) scaleX(var(--seg-scale, 1));
   background: var(--surface); border-radius: var(--r-sm); box-shadow: var(--sh-ctl);
   opacity: 0; pointer-events: none;
-  transition: transform var(--motion-base) var(--ease-out), width var(--motion-base) var(--ease-out), opacity var(--motion-fast) var(--ease);
+  transition: transform var(--motion-base) var(--ease-out), opacity var(--motion-fast) var(--ease);
+  transform-origin: left center;
 }
 .segmented.has-pill .seg-pill { opacity: 1; }
 .segmented button {

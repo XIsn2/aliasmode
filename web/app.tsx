@@ -1,5 +1,5 @@
 import { Channel } from "@tauri-apps/api/core";
-import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import "./proxies.css";
@@ -16,6 +16,7 @@ import { CookieBotModal, type CookieBotTargetProfile } from "./cookie-bot-modal.
 import { BatchEditModals, type BatchEditModalKind } from "./batch-edit-modals.tsx";
 import { useSegmentedPill } from "./use-segmented-pill.ts";
 import { useExitTransition } from "./use-exit-transition.ts";
+import { reconcileRoster, type RosterSnapshot } from "./roster-diff.ts";
 import { KernelManagerCard } from "./kernel-manager-card.tsx";
 import { DirectBypassCard, type DirectBypassDraftHandle } from "./direct-bypass-card.tsx";
 import { ProxyProviderOffer, ProxyStoreContext } from "./proxy-offer.tsx";
@@ -241,6 +242,7 @@ function downloadText(name: string, text: string, type: string): void {
 }
 
 const REFRESH_MS = 3000;
+const IDLE_REFRESH_MS = 10000;
 const PROFILE_PAGE_SIZE = 100;
 const PAGE_SIZES = [25, 50, 100, 200, 500];
 const MIN_PAGE_SIZE = 1;
@@ -667,7 +669,7 @@ function displayNo(profile: UiProfile, fallbackIndex: number): { value: string; 
  * import claimed. Renders nothing when there is no attestation to check
  * against — "unknown" must not look like "verified".
  */
-function FingerprintBadge({ p }: { p: UiProfile }) {
+const FingerprintBadge = memo(function FingerprintBadge({ p }: { p: UiProfile }) {
   const v = p.fpVerdict;
   if (!v) return null;
   if (v.verdict === "match") {
@@ -685,11 +687,11 @@ function FingerprintBadge({ p }: { p: UiProfile }) {
       identity changed
     </span>
   );
-}
+});
 
-function StatusDot({ running }: { running: boolean }) {
+const StatusDot = memo(function StatusDot({ running }: { running: boolean }) {
   return <span className={`dot ${running ? "on" : ""}`} title={running ? "running" : "stopped"} />;
-}
+});
 
 /** Morphs smoothly between an action glyph (play/stop) and a fine spinner without changing button width. */
 function LifecycleIcon({ icon, spinning }: { icon: "play" | "stop"; spinning: boolean }) {
@@ -817,7 +819,7 @@ const KNOWN_PLATFORMS: { value: string; label: string }[] = [
   { value: "etsy.com", label: "Etsy" },
 ];
 
-function PlatformPill({ platform }: { platform: string }) {
+const PlatformPill = memo(function PlatformPill({ platform }: { platform: string }) {
   if (!platform) return <span className="muted">—</span>;
   const known = KNOWN_PLATFORMS.find((candidate) => candidate.value === platform);
   const mark = PLATFORM_MARKS[platform];
@@ -831,7 +833,7 @@ function PlatformPill({ platform }: { platform: string }) {
       {known?.label ?? platform}
     </span>
   );
-}
+});
 
 function PageSizePicker({ value, onChange }: { value: number; onChange: (size: number) => void }) {
   const { t } = useTranslation();
@@ -1723,6 +1725,10 @@ function App() {
   // F7: Post-close brief "Archiving…" (存档中…) state per profile
   const [archivingIds, setArchivingIds] = useState<Record<string, boolean>>({});
   const prevRunningIdsRef = useRef<Set<string> | null>(null);
+  // Previous roster for loadRoster's diff (a ref, not state: the serialLoader
+  // created on the first render captures the first loadRoster closure, so
+  // state read here would be stale).
+  const prevRosterRef = useRef<RosterSnapshot | null>(null);
   const [batchProxyModifyOpen, setBatchProxyModifyOpen] = useState(false);
   const [batchEditMenuOpen, setBatchEditMenuOpen] = useState(false);
   const [batchEditModal, setBatchEditModal] = useState<BatchEditModalKind>(null);
@@ -1996,19 +2002,31 @@ function App() {
   const loadRoster = async () => {
     try {
       const roster = await fetchProfiles();
-      const nextRunning = new Set(roster.profiles.filter((p) => p.running).map((p) => p.id));
-      if (prevRunningIdsRef.current) {
-        for (const prevId of prevRunningIdsRef.current) {
-          if (!nextRunning.has(prevId)) {
-            markArchiving(prevId, 1500);
+      const reconciled = reconcileRoster(prevRosterRef.current, {
+        profiles: roster.profiles,
+        groups: roster.groups,
+        folders: roster.folders ?? [],
+        healthSources: roster.healthSources,
+      });
+      prevRosterRef.current = reconciled;
+      if (reconciled.changed) {
+        // On the unchanged path the running set is identical (profiles are
+        // element-wise equal), so no archiving marks are needed; the setStates
+        // below are skipped, which is what stops the 3s full re-render.
+        const nextRunning = new Set(reconciled.profiles.filter((p) => p.running).map((p) => p.id));
+        if (prevRunningIdsRef.current) {
+          for (const prevId of prevRunningIdsRef.current) {
+            if (!nextRunning.has(prevId)) {
+              markArchiving(prevId, 1500);
+            }
           }
         }
+        prevRunningIdsRef.current = nextRunning;
+        setProfiles(reconciled.profiles);
+        setRegisteredGroups(reconciled.groups);
+        setLocalFolders(reconciled.folders);
+        setHealthSources(reconciled.healthSources);
       }
-      prevRunningIdsRef.current = nextRunning;
-      setProfiles(roster.profiles);
-      setRegisteredGroups(roster.groups);
-      setLocalFolders(roster.folders ?? []);
-      setHealthSources(roster.healthSources);
       setConnErr(null); // manages connectivity only; never clears an action error
     } catch (e) {
       setConnErr(String(e));
@@ -2777,11 +2795,17 @@ function App() {
     );
   }, [groupExtensionDefaults, groupDefaultName]);
 
+  // Roster polling runs hot (3s) while anything is moving — a launch in
+  // flight, a running profile, or a runtime download — and backs off to 10s
+  // when idle. User actions already call load() after mutations, so
+  // freshness after an action is unaffected.
+  const rosterActive = Object.values(busy).some(Boolean) || profiles.some((p) => p.running) || runtimeDownloads.length > 0;
+
   useEffect(() => {
     if (!appMode || !workspaceReady || restartRequired) return;
-    const t = setInterval(pollRoster, REFRESH_MS);
+    const t = setInterval(pollRoster, rosterActive ? REFRESH_MS : IDLE_REFRESH_MS);
     return () => clearInterval(t);
-  }, [appMode?.mode, restartRequired, workspaceReady]);
+  }, [appMode?.mode, restartRequired, workspaceReady, rosterActive]);
 
   // Both browsers delete saved site data when the profiles drive is almost full.
   useEffect(() => {

@@ -13,6 +13,12 @@ import { useLayoutEffect, type RefObject } from "react";
  * style writes, no React state so no render loop), on container resize via
  * ResizeObserver, on window resize, and once webfonts settle (font swaps
  * change button widths).
+ *
+ * The pill is a fixed 100px wide and is sized with scaleX, not width:
+ * animating width is a layout property (every frame re-lays out), while
+ * transform is compositor-only. With transform-origin: left center the pill
+ * spans exactly [offsetLeft, offsetLeft + offsetWidth], the same geometry
+ * as the old width-driven version.
  */
 export function positionSegmentedPill(container: HTMLElement | null): boolean {
   if (!container) return false;
@@ -24,7 +30,7 @@ export function positionSegmentedPill(container: HTMLElement | null): boolean {
     return false;
   }
   container.style.setProperty("--seg-x", `${active.offsetLeft}px`);
-  container.style.setProperty("--seg-w", `${active.offsetWidth}px`);
+  container.style.setProperty("--seg-scale", `${active.offsetWidth / 100}`);
   container.classList.add("has-pill");
   return true;
 }

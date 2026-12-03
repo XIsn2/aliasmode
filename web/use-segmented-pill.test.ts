@@ -28,7 +28,7 @@ describe("positionSegmentedPill", () => {
     const { el, props, classes } = fakeContainer({ offsetLeft: 42, offsetWidth: 88 });
     expect(positionSegmentedPill(el)).toBe(true);
     expect(props.get("--seg-x")).toBe("42px");
-    expect(props.get("--seg-w")).toBe("88px");
+    expect(props.get("--seg-scale")).toBe("0.88");
     expect(classes.has("has-pill")).toBe(true);
   });
 
