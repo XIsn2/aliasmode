@@ -1647,5 +1647,21 @@
   "Only HTTP, HTTPS, SSH, and SOCKS5 proxy types are supported": "仅支持HTTP、HTTPS、SSH、SOCKS5四种代理类型",
   "Format (IPv6 host must be enclosed in []):": "填写格式（IPv6格式的代理需将代理host填写在 [] 内）：",
   "1.type://host:port:username:password[refreshURL]": "1.代理类型://代理host:代理端口:代理账号:代理密码[刷新URL]",
-  "2.type://username:password@host:port[refreshURL]": "2.代理类型://代理账号:代理密码@代理host:代理端口[刷新URL]"
+  "2.type://username:password@host:port[refreshURL]": "2.代理类型://代理账号:代理密码@代理host:代理端口[刷新URL]",
+  "Toggle options": "展开或收起选项",
+  "No saved items": "暂无可选项",
+  "Add \"{name}\"": "新增 \"{name}\"",
+  "Search or enter platform…": "搜索或输入平台…",
+  "(none)": "无",
+  "Edit name": "修改名称",
+  "Edit platform": "修改平台",
+  "Edit tags": "修改标签",
+  "Enter or select tag": "输入或选择标签",
+  "Edit proxy": "修改代理",
+  "Edit notes": "修改备注",
+  "Edit group": "修改分组",
+  "Enter or select group": "输入或选择分组",
+  "Confirm deletion": "确认删除",
+  "Deleted historical data cannot be recovered. Are you sure you want to delete it?": "删除后历史数据将无法找回，是否确定删除？",
+  "Confirm delete": "确定删除"
 }

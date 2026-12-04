@@ -1,5 +1,6 @@
 import { Channel } from "@tauri-apps/api/core";
 import { type CSSProperties, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import "./proxies.css";
@@ -305,16 +306,31 @@ const MAX_CUSTOM_NO = 12;
  * Only the checkbox column is fixed; everything else can be hidden.
  */
 const COLUMNS = [
-  { key: "no", label: "No.", sort: true, width: 76 },
-  { key: "name", label: "Name", sort: true, width: 220 },
-  { key: "action", label: "Action", sort: false, width: 276 },
-  { key: "platform", label: "Platform", sort: true, width: 128 },
-  { key: "tags", label: "Tags", sort: false, width: 140 },
-  { key: "proxy", label: "Proxy", sort: true, width: 160 },
+  { key: "no", label: "No.", sort: true, width: 76, minWidth: 72 },
+  { key: "name", label: "Name", sort: true, width: 220, minWidth: 140 },
+  { key: "action", label: "Action", sort: false, width: 276, minWidth: 220 },
+  { key: "platform", label: "Platform", sort: true, width: 128, minWidth: 116 },
+  { key: "tags", label: "Tags", sort: false, width: 140, minWidth: 116 },
+  { key: "proxy", label: "Proxy", sort: true, width: 160, minWidth: 148 },
   /* F3: Notes column — user-defined remarks, like MoreLogin */
-  { key: "notes", label: "Notes", sort: true, width: 150 },
-  { key: "group", label: "Group", sort: true, width: 120 },
+  { key: "notes", label: "Notes", sort: true, width: 150, minWidth: 110 },
+  { key: "group", label: "Group", sort: true, width: 120, minWidth: 110 },
 ] as const;
+
+const COLUMN_MIN_WIDTHS: Record<string, number> = Object.fromEntries(
+  COLUMNS.map((column) => [column.key, column.minWidth]),
+);
+const COLUMN_DEFAULT_WIDTHS: Record<string, number> = Object.fromEntries(
+  COLUMNS.map((column) => [column.key, column.width]),
+);
+
+function getColumnMinWidth(columnKey: string): number {
+  return COLUMN_MIN_WIDTHS[columnKey] ?? 72;
+}
+
+function clampColumnWidth(columnKey: string, width: number): number {
+  return Math.max(getColumnMinWidth(columnKey), Math.min(1200, Math.round(width)));
+}
 
 /** Width of the always-present select-all checkbox column. */
 const CHECKBOX_COLUMN_WIDTH = 44;
@@ -367,6 +383,19 @@ function readTheme(): ThemeChoice {
 
 const SIDEBAR_KEY = "mlionix.shell.sidebarCollapsed";
 
+type SearchFieldKey = "number" | "name" | "platform" | "tags" | "proxy" | "notes" | "group";
+const SEARCH_FILTER_OPTIONS: ReadonlyArray<{ key: SearchFieldKey; label: string }> = [
+  { key: "number", label: "编号" },
+  { key: "name", label: "名称" },
+  { key: "platform", label: "平台" },
+  { key: "tags", label: "标签" },
+  { key: "proxy", label: "代理" },
+  { key: "notes", label: "备注" },
+  { key: "group", label: "分组" },
+];
+const ALL_SEARCH_FIELDS: SearchFieldKey[] = SEARCH_FILTER_OPTIONS.map((o) => o.key);
+const NUMBER_RANGE_RE = /^(\d+)-(\d+)$/;
+
 /**
  * Below this width the sidebar always renders as the icon rail. Hiding it
  * entirely (the old breakpoint behavior) left a small window with no
@@ -387,7 +416,11 @@ const DEFAULT_HIDDEN_COLUMNS: ColumnKey[] = ["tags"];
 
 function parseHiddenColumnsList(raw: unknown): Set<ColumnKey> {
   const known = new Set(COLUMNS.map((column) => column.key as string));
-  return new Set((Array.isArray(raw) ? raw : []).filter((key) => typeof key === "string" && known.has(key)) as ColumnKey[]);
+  return new Set(
+    (Array.isArray(raw) ? raw : []).filter(
+      (key) => typeof key === "string" && known.has(key) && key !== "action",
+    ) as ColumnKey[],
+  );
 }
 
 /** Roster layout preferences are a convenience: a hostile/empty store must not break the view. */
@@ -453,7 +486,9 @@ function readColumnWidths(): Record<string, number> {
     if (!parsed || typeof parsed !== "object") return {};
     const clean: Record<string, number> = {};
     for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === "number" && Number.isFinite(v) && v >= 50 && v <= 1200) clean[k] = Math.round(v);
+      if (typeof v === "number" && Number.isFinite(v) && v >= 50 && v <= 1200) {
+        clean[k] = clampColumnWidth(k, v);
+      }
     }
     return clean;
   } catch { return {}; }
@@ -606,7 +641,7 @@ const ICONS = {
   agent: <><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" /></>,
   services: <><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></>,
   synchronizer: <><rect x="3" y="4" width="8" height="7" rx="1.5" /><rect x="13" y="4" width="8" height="7" rx="1.5" /><rect x="3" y="13" width="8" height="7" rx="1.5" /><path d="M14 16.5h6M18 14.5l2 2-2 2" /></>,
-  clearCache: <><path d="M3 21h10" /><path d="M14 4l6 6" /><path d="M8 20l12-12-4-4L4 16z" /></>,
+  clearCache: <><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" /><path d="M22 21H7" /><path d="m5 11 9 9" /></>,
   robot: <><path d="M12 3v3" /><circle cx="12" cy="3" r="1" /><rect x="4" y="7" width="16" height="12" rx="3" /><circle cx="9.5" cy="12" r="1.2" /><circle cx="14.5" cy="12" r="1.2" /><path d="M9 15.5h6M2 12h2M20 12h2" /></>,
   rpa: <><rect x="3" y="4" width="6" height="6" rx="1.5" /><rect x="15" y="4" width="6" height="6" rx="1.5" /><rect x="9" y="14" width="6" height="6" rx="1.5" /><path d="M9 7h6M12 10v4" /></>,
   help: <><circle cx="12" cy="12" r="9" /><path d="M9.4 9.1a2.7 2.7 0 015.3.7c0 1.8-2.7 2.2-2.7 3.7" /><path d="M12 16.8v.3" /></>,
@@ -970,6 +1005,371 @@ function PlatformPicker({ value, onChange }: { value: string; onChange: (v: stri
       {KNOWN_PLATFORMS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
       <option value="__new__">{t("➕ New platform…")}</option>
     </select>
+  );
+}
+
+/**
+ * Portal-anchored combobox used directly inside roster cells (`标签` and `分组`).
+ * Renders its option menu in `document.body` so table overflow clipping and
+ * `content-visibility: auto` never cut off the dropdown.
+ */
+function RosterComboEditor({
+  placeholder,
+  options,
+  selectedValues,
+  multi,
+  allowCreate = true,
+  allowClear = false,
+  clearLabel,
+  onSelectExisting,
+  onCreateNew,
+  onClear,
+  onClose,
+}: {
+  placeholder: string;
+  options: string[];
+  selectedValues: string[];
+  multi: boolean;
+  allowCreate?: boolean;
+  allowClear?: boolean;
+  clearLabel?: string;
+  onSelectExisting: (value: string) => Promise<void> | void;
+  onCreateNew: (value: string) => Promise<void> | void;
+  onClear?: () => Promise<void> | void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [coords, setCoords] = useState<{ left: number; top: number; width: number; maxHeight: number; above: boolean } | null>(null);
+
+  const trimmed = query.trim();
+  const needle = trimmed.toLowerCase();
+  const filteredOptions = useMemo(
+    () => (needle ? options.filter((item) => item.toLowerCase().includes(needle)) : options),
+    [options, needle],
+  );
+  const exactExisting = useMemo(
+    () => (trimmed ? options.find((item) => item.toLowerCase() === needle) ?? null : null),
+    [options, trimmed, needle],
+  );
+  const canShowCreate = allowCreate && !!trimmed && !exactExisting;
+
+  const updateCoords = useCallback(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const pad = 8;
+    const width = Math.max(rect.width, 190);
+    const left = Math.max(pad, Math.min(rect.left, window.innerWidth - width - pad));
+    const spaceBelow = window.innerHeight - rect.bottom - pad;
+    const spaceAbove = rect.top - pad;
+    const above = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(120, Math.min(240, above ? spaceAbove - 4 : spaceBelow - 4));
+    const top = above ? rect.top - 4 : rect.bottom + 4;
+    setCoords({ left, top, width, maxHeight, above });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateCoords();
+  }, [open, filteredOptions.length, canShowCreate, updateCoords]);
+
+  useEffect(() => {
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      onClose();
+    };
+    const onScrollOrResize = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      if (open) updateCoords();
+    };
+    window.addEventListener("mousedown", onPointerDown, true);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown, true);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [open, onClose, updateCoords]);
+
+  const handleChooseExisting = async (value: string) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await onSelectExisting(value);
+      if (multi) {
+        setQuery("");
+        inputRef.current?.focus();
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreate = async (value: string) => {
+    if (saving || !value) return;
+    setSaving(true);
+    try {
+      await onCreateNew(value);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleClear = async () => {
+    if (saving || !onClear) return;
+    setSaving(true);
+    try {
+      await onClear();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div ref={rootRef} className="roster-combo" onClick={(e) => e.stopPropagation()}>
+      <input
+        ref={inputRef}
+        className="roster-combo-input"
+        autoFocus
+        disabled={saving}
+        value={query}
+        placeholder={placeholder}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          if (!open) setOpen(true);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            if (open) setOpen(false);
+            else onClose();
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setOpen(true);
+          } else if (e.key === "Enter") {
+            e.preventDefault();
+            if (exactExisting) void handleChooseExisting(exactExisting);
+            else if (canShowCreate) void handleCreate(trimmed);
+            else if (filteredOptions.length === 1 && !multi) void handleChooseExisting(filteredOptions[0]!);
+          }
+        }}
+      />
+      <button
+        type="button"
+        className={`roster-combo-toggle${open ? " open" : ""}`}
+        aria-label={t("Toggle options")}
+        aria-expanded={open}
+        disabled={saving}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((prev) => !prev);
+          inputRef.current?.focus();
+        }}
+      >
+        <Icon name="chevronDown" className="sm" />
+      </button>
+      {open && coords && createPortal(
+        <div
+          ref={menuRef}
+          className={`roster-combo-menu${coords.above ? " above" : ""}`}
+          style={{
+            left: coords.left,
+            top: coords.top,
+            minWidth: coords.width,
+            maxHeight: coords.maxHeight,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {allowClear && !trimmed && onClear && (
+            <button
+              type="button"
+              className={`roster-combo-opt muted-opt${selectedValues.length === 0 ? " active" : ""}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void handleClear()}
+            >
+              <span className="roster-combo-opt-label">{clearLabel ?? t("(ungrouped)")}</span>
+              {selectedValues.length === 0 && <Icon name="check" className="sm" />}
+            </button>
+          )}
+          {filteredOptions.map((item) => {
+            const active = selectedValues.includes(item);
+            return (
+              <button
+                key={item}
+                type="button"
+                className={`roster-combo-opt${active ? " active" : ""}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void handleChooseExisting(item)}
+              >
+                <span className="roster-combo-opt-label">{item}</span>
+                {active && <Icon name="check" className="sm" />}
+              </button>
+            );
+          })}
+          {filteredOptions.length === 0 && !canShowCreate && (
+            <div className="roster-combo-empty">{t("No saved items")}</div>
+          )}
+          {canShowCreate && (
+            <button
+              type="button"
+              className="roster-combo-create"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void handleCreate(trimmed)}
+            >
+              + {t('Add "{name}"', { name: trimmed })}
+            </button>
+          )}
+        </div>,
+        document.body,
+      )}
+    </div>
+  );
+}
+
+/**
+ * Compact portal-anchored platform picker opened from the `平台` column's hover pencil.
+ */
+function PlatformQuickPopover({
+  anchorRect,
+  currentPlatform,
+  onSelect,
+  onClose,
+}: {
+  anchorRect: { left: number; top: number; bottom: number; width: number };
+  currentPlatform: string;
+  onSelect: (value: string) => Promise<void> | void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [filter, setFilter] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const trimmed = filter.trim();
+  const needle = trimmed.toLowerCase();
+  const knownChoices = useMemo(
+    () => KNOWN_PLATFORMS.filter((item) => item.value !== ""),
+    [],
+  );
+  const filtered = useMemo(
+    () => (needle ? knownChoices.filter((item) => item.label.toLowerCase().includes(needle) || item.value.toLowerCase().includes(needle)) : knownChoices),
+    [knownChoices, needle],
+  );
+  const exactKnown = useMemo(
+    () => (trimmed ? knownChoices.find((item) => item.value.toLowerCase() === needle || item.label.toLowerCase() === needle) ?? null : null),
+    [knownChoices, trimmed, needle],
+  );
+
+  const pad = 10;
+  const menuWidth = 228;
+  const left = Math.max(pad, Math.min(anchorRect.left, window.innerWidth - menuWidth - pad));
+  const spaceBelow = window.innerHeight - anchorRect.bottom - pad;
+  const spaceAbove = anchorRect.top - pad;
+  const above = spaceBelow < 240 && spaceAbove > spaceBelow;
+  const top = above ? Math.max(pad, anchorRect.top - 4) : anchorRect.bottom + 4;
+
+  useEffect(() => {
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (target && menuRef.current?.contains(target)) return;
+      onClose();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [onClose]);
+
+  const pick = async (value: string) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await onSelect(value);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      className={`platform-quick-pop${above ? " above" : ""}`}
+      style={{ left, top, width: menuWidth }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="platform-quick-search">
+        <input
+          autoFocus
+          disabled={saving}
+          value={filter}
+          placeholder={t("Search or enter platform…")}
+          onChange={(e) => setFilter(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && trimmed) {
+              e.preventDefault();
+              void pick(exactKnown ? exactKnown.value : trimmed);
+            }
+          }}
+        />
+      </div>
+      <div className="platform-quick-list">
+        {!needle && (
+          <button
+            type="button"
+            className={`roster-combo-opt muted-opt${!currentPlatform ? " active" : ""}`}
+            onClick={() => void pick("")}
+          >
+            <span className="roster-combo-opt-label">{t("(none)")}</span>
+            {!currentPlatform && <Icon name="check" className="sm" />}
+          </button>
+        )}
+        {filtered.map((item) => {
+          const active = currentPlatform === item.value;
+          return (
+            <button
+              key={item.value}
+              type="button"
+              className={`roster-combo-opt${active ? " active" : ""}`}
+              onClick={() => void pick(item.value)}
+            >
+              <span className="roster-combo-opt-label">
+                <PlatformPill platform={item.value} />
+              </span>
+              {active && <Icon name="check" className="sm" />}
+            </button>
+          );
+        })}
+        {trimmed && !exactKnown && (
+          <button
+            type="button"
+            className="roster-combo-create"
+            onClick={() => void pick(trimmed)}
+          >
+            + {t('Add "{name}"', { name: trimmed })}
+          </button>
+        )}
+      </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -1671,6 +2071,11 @@ function App() {
   const [diag, setDiag] = useState<DiagnoseReport | null>(null);
   const [showDiag, setShowDiag] = useState(false);
   const [q, setQ] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [searchFields, setSearchFields] = useState<Set<SearchFieldKey>>(() => new Set(ALL_SEARCH_FIELDS));
+  const [searchFilterOpen, setSearchFilterOpen] = useState(false);
+  const searchFilterExit = useExitTransition(searchFilterOpen ? true : null, 140);
+  const searchFilterRef = useDismiss<HTMLDivElement>(searchFilterOpen, () => setSearchFilterOpen(false));
   const [group, setGroup] = useState("all");
   const [profilePage, setProfilePage] = useState(0);
   const [pageSize, setPageSize] = useState(readPageSize);
@@ -1698,6 +2103,11 @@ function App() {
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [connErr, setConnErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null); // transient success banner
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [loaded, setLoaded] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   /** F1: Track the index of the last clicked profile + checkbox click modifier keys. */
@@ -1781,6 +2191,24 @@ function App() {
   const columnResizing = useRef<{ key: string; startX: number; startWidth: number } | null>(null);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingNoteVal, setEditingNoteVal] = useState("");
+  const [editingNameId, setEditingNameId] = useState<string | null>(null);
+  const [editingNameVal, setEditingNameVal] = useState("");
+  const [editingTagsId, setEditingTagsId] = useState<string | null>(null);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [platformPicker, setPlatformPicker] = useState<{
+    profile: UiProfile;
+    rect: { left: number; top: number; bottom: number; width: number };
+  } | null>(null);
+  const [proxyEditProfile, setProxyEditProfile] = useState<UiProfile | null>(null);
+  const [proxyEditType, setProxyEditType] = useState("http");
+  const [proxyEditVal, setProxyEditVal] = useState("");
+  const [proxyEditChannel, setProxyEditChannel] = useState("");
+  const [proxyEditLoading, setProxyEditLoading] = useState(false);
+  const [proxyEditCheck, setProxyEditCheck] = useState<ProxyCheckUiState>(EMPTY_PROXY_CHECK);
+  const [proxyEditSaving, setProxyEditSaving] = useState(false);
+  const [proxyEditErr, setProxyEditErr] = useState<string | null>(null);
+  const proxyEditCheckGenRef = useRef(0);
+  const proxyEditFetchGenRef = useRef(0);
   const [moveTarget, setMoveTarget] = useState("");
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
   const [newMode, setNewMode] = useState(false);
@@ -2633,7 +3061,13 @@ function App() {
         writeCookieValue(PAGE_SIZE_COOKIE, String(prefs.pageSize));
       }
       if (prefs.columnWidths && Object.keys(prefs.columnWidths).length > 0) {
-        setColumnWidths((prev) => (Object.keys(prev).length > 0 ? prev : prefs.columnWidths!));
+        const clamped: Record<string, number> = {};
+        for (const [k, v] of Object.entries(prefs.columnWidths)) {
+          if (typeof v === "number" && Number.isFinite(v)) clamped[k] = clampColumnWidth(k, v);
+        }
+        if (Object.keys(clamped).length > 0) {
+          setColumnWidths((prev) => (Object.keys(prev).length > 0 ? prev : clamped));
+        }
       }
       if (Array.isArray(prefs.hiddenColumns) && !hiddenColsTouchedRef.current) {
         const nextHidden = parseHiddenColumnsList(prefs.hiddenColumns);
@@ -2923,18 +3357,59 @@ function App() {
   };
 
   const filtered = useMemo(() => {
+    const trimmedQ = q.trim();
+    const rangeMatch = trimmedQ ? NUMBER_RANGE_RE.exec(trimmedQ) : null;
+    const rangeMin = rangeMatch ? Math.min(Number(rangeMatch[1]), Number(rangeMatch[2])) : 0;
+    const rangeMax = rangeMatch ? Math.max(Number(rangeMatch[1]), Number(rangeMatch[2])) : 0;
+    const needle = trimmedQ.toLowerCase();
+
     const matched = profiles.filter((p) => {
       if (sharedOnly ? !sharedProfiles.includes(p) : group !== "all" && !selectedScope.has(p.group)) return false;
-      if (q) {
-        const needle = q.toLowerCase();
+      if (trimmedQ) {
         const no = numbering.get(p.id)?.value ?? "";
-        if (
-          !p.id.toLowerCase().includes(needle) &&
-          !p.name.toLowerCase().includes(needle) &&
-          !no.includes(needle) &&
-          !(p.notes ?? "").toLowerCase().includes(needle) &&
-          !(p.tags ?? []).some((tag) => tag.toLowerCase().includes(needle))
-        ) return false;
+        // Range search (e.g. "5-8"): strictly matches numeric profile No. only, and only when 编号 is checked.
+        if (rangeMatch) {
+          if (!searchFields.has("number")) return false;
+          if (!/^\d+$/.test(no)) return false;
+          const num = Number(no);
+          return num >= rangeMin && num <= rangeMax;
+        }
+        if (searchFields.size === 0) return false;
+        let hit = false;
+        if (!hit && searchFields.has("number")) {
+          if (
+            no.toLowerCase().includes(needle) ||
+            (p.customNo ?? "").toLowerCase().includes(needle) ||
+            p.id.toLowerCase().includes(needle)
+          ) hit = true;
+        }
+        if (!hit && searchFields.has("name")) {
+          if (p.name.toLowerCase().includes(needle)) hit = true;
+        }
+        if (!hit && searchFields.has("platform")) {
+          if ((p.platform ?? "").toLowerCase().includes(needle)) hit = true;
+        }
+        if (!hit && searchFields.has("tags")) {
+          if ((p.tags ?? []).some((tag) => tag.toLowerCase().includes(needle))) hit = true;
+        }
+        if (!hit && searchFields.has("proxy")) {
+          const proxyHaystack = [
+            p.proxy ?? "",
+            p.proxyCheck?.ip ?? "",
+            p.proxyCheck?.country ?? "",
+            p.proxyCheck?.region ?? "",
+            p.proxyCheck?.city ?? "",
+            p.proxyError ?? "",
+          ].join(" ").toLowerCase();
+          if (proxyHaystack.includes(needle)) hit = true;
+        }
+        if (!hit && searchFields.has("notes")) {
+          if ((p.notes ?? "").toLowerCase().includes(needle)) hit = true;
+        }
+        if (!hit && searchFields.has("group")) {
+          if ((p.group ?? "").toLowerCase().includes(needle)) hit = true;
+        }
+        if (!hit) return false;
       }
       return true;
     });
@@ -2945,7 +3420,7 @@ function App() {
       if (left > right) return sort.dir;
       return a.id.localeCompare(b.id);
     });
-  }, [profiles, group, sharedOnly, sharedProfiles, selectedScope, q, sort, numbering]);
+  }, [profiles, group, sharedOnly, sharedProfiles, selectedScope, q, searchFields, sort, numbering]);
 
   const profilePageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const visibleProfilePage = Math.min(profilePage, profilePageCount - 1);
@@ -2970,8 +3445,9 @@ function App() {
   const moveMenuRef = useDismiss<HTMLDivElement>(moveMenuOpen, () => setMoveMenuOpen(false));
 
 
-  const columnVisible = (key: ColumnKey) => !hiddenCols.has(key);
+  const columnVisible = (key: ColumnKey) => key === "action" || !hiddenCols.has(key);
   const toggleColumn = (key: ColumnKey) => {
+    if (key === "action") return;
     hiddenColsTouchedRef.current = true;
     setHiddenCols((current) => {
       const next = new Set(current);
@@ -3466,6 +3942,7 @@ function App() {
   const bulkExit = useExitTransition(showBulk ? true : null);
   const updateExit = useExitTransition(showUpdate ? true : null);
   const batchProxyExit = useExitTransition(batchProxyModifyOpen ? true : null);
+  const proxyEditExit = useExitTransition(proxyEditProfile);
   const folderMenuExit = useExitTransition(folderMenu);
   const nodesExit = useExitTransition(nodesOpen ? true : null);
   const colsExit = useExitTransition(colsOpen ? true : null);
@@ -3488,6 +3965,12 @@ function App() {
   const shownProxyHelp = batchProxyHelpTip ?? proxyHelpExit.snapshot;
   const shownExport = exportProgress ?? exportNoticeExit.snapshot;
   const shownEditId = editId ?? editExit.snapshot;
+  const shownProxyEditProfile = proxyEditProfile ?? proxyEditExit.snapshot;
+  const savedTags = useMemo(
+    () => [...new Set(profiles.flatMap((profile) => profile.tags ?? []).map((tag) => tag.trim()).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b)),
+    [profiles],
+  );
   const editableDefaultGroups = groupExtensionDefaults.filter((item) => item.permission === "edit");
   const installedExtensionIds = new Set(extensions.map((item) => item.id));
   const storedGroupDefaultExts = groupExtensionDefaults.find((item) => item.name === groupDefaultName)?.extensions ?? [];
@@ -4419,6 +4902,179 @@ function App() {
     }
   };
 
+  /** Clear all inline cell editors when switching to another cell. */
+  const closeInlineCellEditors = () => {
+    setEditingNameId(null);
+    setEditingNoteId(null);
+    setEditingTagsId(null);
+    setEditingGroupId(null);
+    setPlatformPicker(null);
+  };
+
+  /** Save inline profile name edit triggered by the `名称` hover pencil. */
+  const saveInlineName = async (profile: UiProfile, nextVal: string) => {
+    const trimmed = nextVal.trim();
+    setEditingNameId(null);
+    if (!trimmed || trimmed === profile.name) return;
+    try {
+      const r = await updateProfile(profile.id, { name: trimmed }, isCloudMode && !profile.running ? profile.version : undefined);
+      if (r?.ok === false) setActionErr(r.error || "save name failed");
+      else await load();
+    } catch (err) {
+      setActionErr(String(err));
+    }
+  };
+
+  /** Save inline platform change triggered by the `平台` hover pencil. */
+  const saveInlinePlatform = async (profile: UiProfile, nextVal: string) => {
+    const trimmed = nextVal.trim();
+    setPlatformPicker(null);
+    if (trimmed === (profile.platform ?? "")) return;
+    try {
+      const r = await updateProfile(profile.id, { platform: trimmed }, isCloudMode && !profile.running ? profile.version : undefined);
+      if (r?.ok === false) setActionErr(r.error || "save platform failed");
+      else await load();
+    } catch (err) {
+      setActionErr(String(err));
+    }
+  };
+
+  /** Save inline tags list change triggered by the `标签` hover pencil. */
+  const saveInlineTags = async (profile: UiProfile, nextTags: string[]) => {
+    const normalized = [...new Set(nextTags.map((tag) => tag.trim()).filter(Boolean))];
+    const prev = (profile.tags ?? []).map((tag) => tag.trim()).filter(Boolean);
+    if (normalized.length === prev.length && normalized.every((tag, i) => tag === prev[i])) return;
+    try {
+      const r = await updateProfile(profile.id, { tags: normalized.join(", ") }, isCloudMode && !profile.running ? profile.version : undefined);
+      if (r?.ok === false) setActionErr(r.error || "save tags failed");
+      else await load();
+    } catch (err) {
+      setActionErr(String(err));
+    }
+  };
+
+  /** Save inline group assignment (and register new local group if needed). */
+  const saveInlineGroup = async (profile: UiProfile, nextGroup: string) => {
+    const trimmed = nextGroup.trim();
+    setEditingGroupId(null);
+    if (trimmed === (profile.group ?? "")) return;
+    try {
+      if (trimmed && !isCloudMode && !existingGroups.includes(trimmed)) {
+        await createGroup(trimmed).catch(() => null);
+      }
+      const r = await updateProfile(profile.id, { group: trimmed }, isCloudMode && !profile.running ? profile.version : undefined);
+      if (r?.ok === false) setActionErr(r.error || "save group failed");
+      else await load();
+    } catch (err) {
+      setActionErr(String(err));
+    }
+  };
+
+  /** Open single-profile proxy edit dialog from the `代理` column hover pencil. */
+  const openQuickProxyEdit = async (profile: UiProfile) => {
+    closeInlineCellEditors();
+    proxyEditCheckGenRef.current += 1;
+    const fetchGen = ++proxyEditFetchGenRef.current;
+    setProxyEditProfile(profile);
+    setProxyEditType("http");
+    setProxyEditVal(profile.proxy || "");
+    setProxyEditChannel("");
+    setProxyEditLoading(true);
+    setProxyEditCheck(EMPTY_PROXY_CHECK);
+    setProxyEditErr(null);
+    setProxyEditSaving(false);
+    try {
+      const detail = await fetchProfileEdit(profile.id);
+      if (fetchGen !== proxyEditFetchGenRef.current) return;
+      setProxyEditType(detail.proxyType || "http");
+      setProxyEditVal(detail.proxy || "");
+      setProxyEditChannel(detail.ipChannel || "");
+    } catch (err) {
+      if (fetchGen !== proxyEditFetchGenRef.current) return;
+      setProxyEditErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (fetchGen === proxyEditFetchGenRef.current) setProxyEditLoading(false);
+    }
+  };
+
+  /** Test the proxy currently typed inside the single-profile proxy dialog. */
+  const checkQuickProxy = async () => {
+    if (!proxyEditProfile) return;
+    const generation = ++proxyEditCheckGenRef.current;
+    const value = proxyEditVal.trim();
+    if (proxyEditType === "https" || /^\s*https:\/\//i.test(value)) {
+      setProxyEditCheck({ checking: false, result: null, error: "unavailable" });
+      return;
+    }
+    setProxyEditCheck({ checking: true, result: null, error: null });
+    let proxy: ProxyCheckInput;
+    try {
+      proxy = parsePastedProxy(value, proxyEditType === "socks5" ? "socks5" : "http");
+    } catch {
+      if (generation === proxyEditCheckGenRef.current) {
+        setProxyEditCheck({ checking: false, result: null, error: "invalid" });
+      }
+      return;
+    }
+    try {
+      const result = await checkProxy(proxy, normalizeIpLookupChannel(proxyEditChannel || ipChannelSettings.channel));
+      if (generation === proxyEditCheckGenRef.current) {
+        setProxyEditCheck({ checking: false, result, error: null });
+      }
+    } catch (error) {
+      if (generation === proxyEditCheckGenRef.current) {
+        setProxyEditCheck({
+          checking: false,
+          result: null,
+          error: error instanceof ProxyCheckError ? error.kind : "unavailable",
+        });
+      }
+    }
+  };
+
+  /** Persist single-profile proxy changes from the quick edit modal. */
+  const saveQuickProxy = async () => {
+    if (!proxyEditProfile || proxyEditSaving || proxyEditLoading) return;
+    const target = proxyEditProfile;
+    let nextProxy = proxyEditVal.trim();
+    let nextType = proxyEditType;
+    if (nextProxy && /^[a-z][a-z0-9+.-]*:\/\//i.test(nextProxy)) {
+      try {
+        const parsed = parseMoreLoginProxy(nextProxy, nextType === "socks5" ? "socks5" : "http");
+        nextProxy = parsed.legacyString;
+        nextType = parsed.type;
+      } catch (err) {
+        setProxyEditErr(err instanceof Error ? err.message : String(err));
+        return;
+      }
+    }
+    setProxyEditSaving(true);
+    setProxyEditErr(null);
+    try {
+      const r = await updateProfile(
+        target.id,
+        { proxy: nextProxy, proxyType: nextType },
+        isCloudMode && !target.running ? target.version : undefined,
+      );
+      if (r?.ok) {
+        setRowProxyChecks((prev) => {
+          const next = { ...prev };
+          delete next[target.id];
+          return next;
+        });
+        setProxyEditProfile(null);
+        await load();
+        if (r.restartRequired) flash(t("Saved. The open browser keeps its current proxy and fingerprint until it restarts."));
+      } else {
+        setProxyEditErr(r?.error || "save failed");
+      }
+    } catch (err) {
+      setProxyEditErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProxyEditSaving(false);
+    }
+  };
+
   /** One-click single-row proxy check triggered from the icon at the start of the Proxy column. */
   const checkSingleRowProxy = async (target: UiProfile) => {
     if (!target.proxy || target.proxyError) return;
@@ -4889,7 +5545,7 @@ function App() {
   };
 
   // ---- Transient success banner ----
-  const flash = (m: string) => { setNotice(m); setTimeout(() => setNotice((cur) => (cur === m ? null : cur)), 3500); };
+  const flash = (m: string) => { setNotice(m); };
 
   // ---- File-based bulk update (export → edit → re-upload, matched by id) ----
   const openUpdate = () => { setShowUpdate(true); setUpdateFile(null); setUpdateErr(null); setUpdateResult(null); };
@@ -5173,7 +5829,7 @@ function App() {
   const diagWhen = diag ? new Date(diag.generatedAt).toLocaleTimeString() : null;
   const shownColumns = COLUMNS
     .filter((column) => columnVisible(column.key))
-    .map((column) => (columnWidths[column.key] ? { ...column, width: columnWidths[column.key]! } : column));
+    .map((column) => (columnWidths[column.key] ? { ...column, width: clampColumnWidth(column.key, columnWidths[column.key]!) } : column));
   const visibleColumnCount = 1 + shownColumns.length;
   // Sum of what is actually on screen: below this the wrapper scrolls rather
   // than letting the browser crush Name down to "mia.h…".
@@ -5182,10 +5838,13 @@ function App() {
     columnResizing.current = { key: columnKey, startX, startWidth };
     const onMouseMove = (e: MouseEvent) => {
       if (!columnResizing.current) return;
+      const key = columnResizing.current.key;
       const delta = e.clientX - columnResizing.current.startX;
-      const newWidth = Math.max(60, Math.round(columnResizing.current.startWidth + delta));
+      const newWidth = clampColumnWidth(key, columnResizing.current.startWidth + delta);
       setColumnWidths((prev) => {
-        const updated = { ...prev, [columnResizing.current!.key]: newWidth };
+        const current = prev[key] ?? COLUMN_DEFAULT_WIDTHS[key] ?? newWidth;
+        if (current === newWidth) return prev;
+        const updated = { ...prev, [key]: newWidth };
         saveColumnWidths(updated);
         return updated;
       });
@@ -5210,14 +5869,14 @@ function App() {
       return updated;
     });
   };
-  const columnHead = (column: { key: ColumnKey; label: string; sort: boolean; width: number }) => {
+  const columnHead = (column: { key: ColumnKey; label: string; sort: boolean; width: number; minWidth: number }) => {
     // The Action column carries no header text: its buttons explain themselves,
     // and a floating "ACTION" label over a right-aligned cluster read as an
     // empty column. The column chooser still lists it by its registry label.
     const label = column.key === "action" ? "" : column.key === "group" && isCloudMode ? t("Folder") : t(column.label);
     // Every column declares its width, so a wide window's extra space spreads
     // proportionally across all of them — an even layout, no dead gap.
-    const style = { width: column.width } as CSSProperties;
+    const style = { width: column.width, minWidth: column.minWidth } as CSSProperties;
     const resizeHandle = (
       <div
         className="col-resize-handle"
@@ -5504,7 +6163,7 @@ function App() {
             {colsExit.shouldRender && (
               <div className={colsExit.isExiting ? "popover below-right is-exiting" : "popover below-right"}>
                 <div className="pop-head">{t("Visible columns")}</div>
-                {COLUMNS.map((column) => (
+                {COLUMNS.filter((column) => column.key !== "action").map((column) => (
                   <label className="pop-item" key={column.key}>
                     <input type="checkbox" checked={columnVisible(column.key)} onChange={() => toggleColumn(column.key)} />
                     {t(column.label)}
@@ -5712,10 +6371,98 @@ function App() {
               className="input search"
               placeholder={t("Search by No., id, name or tag…")}
               aria-label={t("Search profiles")}
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  setQ(searchInput.trim());
+                }
+              }}
             />
-            {q && <button type="button" className="clear" aria-label={t("Clear search")} onClick={() => setQ("")}><Icon name="close" className="sm" /></button>}
+            {(searchInput || q) && (
+              <button
+                type="button"
+                className="clear"
+                aria-label={t("Clear search")}
+                onClick={() => { setSearchInput(""); setQ(""); }}
+              >
+                <Icon name="close" className="sm" />
+              </button>
+            )}
+          </div>
+          <div className="menuwrap search-filter-wrap" ref={searchFilterRef}>
+            <button
+              type="button"
+              className={`iconbtn search-filter-btn${searchFilterOpen ? " on" : ""}${searchFields.size < ALL_SEARCH_FIELDS.length ? " filtered" : ""}`}
+              aria-label="筛选搜索类型"
+              aria-expanded={searchFilterOpen}
+              onClick={() => setSearchFilterOpen((o) => !o)}
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 4.5C3 3.67 3.67 3 4.5 3h15c.83 0 1.5.67 1.5 1.5v1.3c0 .44-.19.86-.52 1.15L14.5 12.6v6.05c0 .58-.34 1.11-.87 1.35l-2.6 1.17c-.96.43-2.03-.27-2.03-1.32V12.6L3.52 6.95A1.5 1.5 0 0 1 3 5.8V4.5Z" />
+              </svg>
+            </button>
+            {searchFilterExit.shouldRender && (
+              <div className={`popover below-left search-filter-pop${searchFilterExit.isExiting ? " is-exiting" : ""}`}>
+                <div className="pop-head search-filter-head">
+                  <span>搜索类型</span>
+                  <button
+                    type="button"
+                    className="search-filter-reset"
+                    aria-label="重置为全选"
+                    disabled={searchFields.size === ALL_SEARCH_FIELDS.length}
+                    onClick={() => setSearchFields(new Set(ALL_SEARCH_FIELDS))}
+                  >
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+                      <path d="M22 21H7" />
+                      <path d="m5 11 9 9" />
+                    </svg>
+                  </button>
+                </div>
+                {SEARCH_FILTER_OPTIONS.map((opt) => {
+                  const checked = searchFields.has(opt.key);
+                  return (
+                    <label className="pop-item search-filter-item" key={opt.key}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          setSearchFields((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(opt.key)) next.delete(opt.key);
+                            else next.add(opt.key);
+                            return next;
+                          });
+                        }}
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
           </div>
           {runtimeDownloads.length > 0 && <RuntimeDownloadProgressView downloads={runtimeDownloads} />}
           {activeCookieBotRun && (activeCookieBotRun.status === "running" || activeCookieBotRun.status === "stopping") && (
@@ -6057,7 +6804,40 @@ function App() {
                   {columnVisible("name") && (
                     <td className="col-name" title={`${p.name}\n${p.id}`}>
                       <span className="name-cell">
-                        <span className="n">{p.name}<FingerprintBadge p={p} /></span>
+                        {editingNameId === p.id ? (
+                          <input
+                            className="roster-inline-input"
+                            autoFocus
+                            value={editingNameVal}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => setEditingNameVal(e.target.value)}
+                            onBlur={() => void saveInlineName(p, editingNameVal)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") { e.preventDefault(); void saveInlineName(p, editingNameVal); }
+                              else if (e.key === "Escape") { e.preventDefault(); setEditingNameId(null); }
+                            }}
+                          />
+                        ) : (
+                          <span className="name-head-row">
+                            <span className="n">{p.name}<FingerprintBadge p={p} /></span>
+                            {canEditRow && (
+                              <button
+                                type="button"
+                                className="cell-edit-pencil"
+                                aria-label={t("Edit name")}
+                                title={t("Edit name")}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  closeInlineCellEditors();
+                                  setEditingNameId(p.id);
+                                  setEditingNameVal(p.name);
+                                }}
+                              >
+                                <Icon name="edit" className="sm" />
+                              </button>
+                            )}
+                          </span>
+                        )}
                         {(p.running || (!p.running && archivingIds[p.id]) || p.lockedBy || p.cloudUnsavedSince) && (
                           <span className="sub">
                             {p.running && <span className="live"><StatusDot running />{t("running")}</span>}
@@ -6222,65 +7002,148 @@ function App() {
                       </span>
                     </td>
                   )}
-                  {columnVisible("platform") && <td className="col-platform"><PlatformPill platform={p.platform} /></td>}
+                  {columnVisible("platform") && (
+                    <td className="col-platform">
+                      <span className="roster-edit-cell">
+                        <PlatformPill platform={p.platform} />
+                        {canEditRow && (
+                          <button
+                            type="button"
+                            className="cell-edit-pencil"
+                            aria-label={t("Edit platform")}
+                            title={t("Edit platform")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const td = (e.currentTarget.closest("td") ?? e.currentTarget) as HTMLElement;
+                              const rect = td.getBoundingClientRect();
+                              closeInlineCellEditors();
+                              setPlatformPicker({
+                                profile: p,
+                                rect: { left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width },
+                              });
+                            }}
+                          >
+                            <Icon name="edit" className="sm" />
+                          </button>
+                        )}
+                      </span>
+                    </td>
+                  )}
                   {columnVisible("tags") && (
                     <td className="col-tags" title={p.tags?.length ? p.tags.join(", ") : t("No tags")}>
-                      {p.tags?.length ? p.tags.map((t) => <span key={t} className="chip">{t}</span>) : <span className="muted">—</span>}
+                      {editingTagsId === p.id ? (
+                        <RosterComboEditor
+                          placeholder={t("Enter or select tag")}
+                          options={savedTags}
+                          selectedValues={p.tags ?? []}
+                          multi
+                          onSelectExisting={async (tag) => {
+                            const current = p.tags ?? [];
+                            const nextTags = current.includes(tag)
+                              ? current.filter((item) => item !== tag)
+                              : [...current, tag];
+                            await saveInlineTags(p, nextTags);
+                          }}
+                          onCreateNew={async (tag) => {
+                            const current = p.tags ?? [];
+                            await saveInlineTags(p, current.includes(tag) ? current : [...current, tag]);
+                            setEditingTagsId(null);
+                          }}
+                          onClose={() => setEditingTagsId(null)}
+                        />
+                      ) : (
+                        <span className="roster-edit-cell">
+                          <span className="roster-cell-content">
+                            {p.tags?.length ? p.tags.map((tag) => <span key={tag} className="chip">{tag}</span>) : <span className="muted">—</span>}
+                          </span>
+                          {canEditRow && (
+                            <button
+                              type="button"
+                              className="cell-edit-pencil"
+                              aria-label={t("Edit tags")}
+                              title={t("Edit tags")}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                closeInlineCellEditors();
+                                setEditingTagsId(p.id);
+                              }}
+                            >
+                              <Icon name="edit" className="sm" />
+                            </button>
+                          )}
+                        </span>
+                      )}
                     </td>
                   )}
                   {columnVisible("proxy") && (
                     <td className="col-proxy" title={p.proxyError || p.proxy || t("No proxy")}>
-                      {p.proxyError
-                        ? <span className="proxy-cell bad"><Icon name="warning" className="sm" />{t("Invalid — edit")}</span>
-                        : p.proxy
-                          ? (() => {
-                              const liveCheck = rowProxyChecks[p.id];
-                              const savedCheck = p.proxyCheck;
-                              const effStatus = liveCheck?.status ?? savedCheck?.status;
-                              const effIp = liveCheck?.ip ?? savedCheck?.ip;
-                              const effCountry = liveCheck?.country ?? savedCheck?.country;
-                              const effCity = liveCheck?.city ?? savedCheck?.city ?? liveCheck?.region ?? savedCheck?.region;
-                              const geoLine = [effCountry, effCity, effIp].filter(Boolean).join(",");
-                              const iconState = effStatus ?? "idle";
-                              return (
-                                <span className="proxy-cell-wrap">
-                                  <button
-                                    type="button"
-                                    className={`morelogin-proxy-status-icon ${iconState}`}
-                                    aria-label={t("Click to check proxy")}
-                                    disabled={effStatus === "checking"}
-                                    onClick={(ev) => {
-                                      ev.stopPropagation();
-                                      void checkSingleRowProxy(p);
-                                    }}
-                                    onMouseEnter={(ev) => {
-                                      const r = ev.currentTarget.getBoundingClientRect();
-                                      setProxyHoverTip({ id: p.id, x: r.left + r.width / 2, y: r.top - 8 });
-                                    }}
-                                    onMouseLeave={() => setProxyHoverTip((cur) => (cur?.id === p.id ? null : cur))}
-                                  >
-                                    {iconState !== "checking" && <MoreLoginProxyStatusSvg status={iconState} />}
-                                  </button>
-                                  <span className="morelogin-proxy-lines">
-                                    <span className="morelogin-proxy-host proxy-cell">{p.proxy}</span>
-                                    {effStatus === "checking" ? (
-                                      <span className="morelogin-proxy-geo checking">{t("Checking…")}</span>
-                                    ) : (effStatus === "working" || effStatus === "unstable") && geoLine ? (
-                                      <span className="morelogin-proxy-geo">
-                                        <CountryFlagBadge country={effCountry} />
-                                        <span>{geoLine}</span>
-                                      </span>
-                                    ) : effStatus === "failed" || effStatus === "unavailable" ? (
-                                      <span className="morelogin-proxy-geo failed">{t("Connection failed")}</span>
-                                    ) : null}
+                      <span className="roster-edit-cell proxy-edit-cell">
+                        {p.proxyError
+                          ? <span className="proxy-cell bad"><Icon name="warning" className="sm" />{t("Invalid — edit")}</span>
+                          : p.proxy
+                            ? (() => {
+                                const liveCheck = rowProxyChecks[p.id];
+                                const savedCheck = p.proxyCheck;
+                                const effStatus = liveCheck?.status ?? savedCheck?.status;
+                                const effIp = liveCheck?.ip ?? savedCheck?.ip;
+                                const effCountry = liveCheck?.country ?? savedCheck?.country;
+                                const effCity = liveCheck?.city ?? savedCheck?.city ?? liveCheck?.region ?? savedCheck?.region;
+                                const geoLine = [effCountry, effCity, effIp].filter(Boolean).join(",");
+                                const iconState = effStatus ?? "idle";
+                                return (
+                                  <span className="proxy-cell-wrap">
+                                    <button
+                                      type="button"
+                                      className={`morelogin-proxy-status-icon ${iconState}`}
+                                      aria-label={t("Click to check proxy")}
+                                      disabled={effStatus === "checking"}
+                                      onClick={(ev) => {
+                                        ev.stopPropagation();
+                                        void checkSingleRowProxy(p);
+                                      }}
+                                      onMouseEnter={(ev) => {
+                                        const r = ev.currentTarget.getBoundingClientRect();
+                                        setProxyHoverTip({ id: p.id, x: r.left + r.width / 2, y: r.top - 8 });
+                                      }}
+                                      onMouseLeave={() => setProxyHoverTip((cur) => (cur?.id === p.id ? null : cur))}
+                                    >
+                                      {iconState !== "checking" && <MoreLoginProxyStatusSvg status={iconState} />}
+                                    </button>
+                                    <span className="morelogin-proxy-lines">
+                                      <span className="morelogin-proxy-host proxy-cell">{p.proxy}</span>
+                                      {effStatus === "checking" ? (
+                                        <span className="morelogin-proxy-geo checking">{t("Checking…")}</span>
+                                      ) : (effStatus === "working" || effStatus === "unstable") && geoLine ? (
+                                        <span className="morelogin-proxy-geo">
+                                          <CountryFlagBadge country={effCountry} />
+                                          <span>{geoLine}</span>
+                                        </span>
+                                      ) : effStatus === "failed" || effStatus === "unavailable" ? (
+                                        <span className="morelogin-proxy-geo failed">{t("Connection failed")}</span>
+                                      ) : null}
+                                    </span>
                                   </span>
-                                </span>
-                              );
-                            })()
-                          : <span className="muted">—</span>}
+                                );
+                              })()
+                            : <span className="muted">—</span>}
+                        {canEditRow && (
+                          <button
+                            type="button"
+                            className="cell-edit-pencil"
+                            aria-label={t("Edit proxy")}
+                            title={t("Edit proxy")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void openQuickProxyEdit(p);
+                            }}
+                          >
+                            <Icon name="edit" className="sm" />
+                          </button>
+                        )}
+                      </span>
                     </td>
                   )}
-                  {/* F3: Notes column — click to edit inline */}
+                  {/* F3: Notes column — click text or hover pencil to edit inline */}
                   {columnVisible("notes") && (
                     <td className="col-notes" title={p.notes || t("Click to edit notes")}>
                       {editingNoteId === p.id ? (
@@ -6297,26 +7160,99 @@ function App() {
                             else if (e.key === "Escape") { e.preventDefault(); setEditingNoteId(null); }
                           }}
                         />
-                      ) : p.notes ? (
-                        <span
-                          className="notes-cell"
-                          onClick={() => { if (canEditRow) { setEditingNoteId(p.id); setEditingNoteVal(p.notes ?? ""); } }}
-                        >
-                          {p.notes}
-                        </span>
                       ) : (
-                        <span
-                          className="notes-empty"
-                          onClick={() => { if (canEditRow) { setEditingNoteId(p.id); setEditingNoteVal(""); } }}
-                        >
-                          —
+                        <span className="roster-edit-cell">
+                          {p.notes ? (
+                            <span
+                              className="notes-cell"
+                              onClick={() => {
+                                if (canEditRow) {
+                                  closeInlineCellEditors();
+                                  setEditingNoteId(p.id);
+                                  setEditingNoteVal(p.notes ?? "");
+                                }
+                              }}
+                            >
+                              {p.notes}
+                            </span>
+                          ) : (
+                            <span
+                              className="notes-empty"
+                              onClick={() => {
+                                if (canEditRow) {
+                                  closeInlineCellEditors();
+                                  setEditingNoteId(p.id);
+                                  setEditingNoteVal("");
+                                }
+                              }}
+                            >
+                              —
+                            </span>
+                          )}
+                          {canEditRow && (
+                            <button
+                              type="button"
+                              className="cell-edit-pencil"
+                              aria-label={t("Edit notes")}
+                              title={t("Edit notes")}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                closeInlineCellEditors();
+                                setEditingNoteId(p.id);
+                                setEditingNoteVal(p.notes ?? "");
+                              }}
+                            >
+                              <Icon name="edit" className="sm" />
+                            </button>
+                          )}
                         </span>
                       )}
                     </td>
                   )}
                   {columnVisible("group") && (
                     <td className="col-group" title={p.group}>
-                      {p.group ? <span className="chip">{p.group}</span> : <span className="muted">—</span>}
+                      {editingGroupId === p.id ? (
+                        <RosterComboEditor
+                          placeholder={t("Enter or select group")}
+                          options={editableGroups}
+                          selectedValues={p.group ? [p.group] : []}
+                          multi={false}
+                          allowCreate={!isCloudMode}
+                          allowClear={!isCloudMode}
+                          clearLabel={t("(ungrouped)")}
+                          onSelectExisting={async (chosen) => {
+                            await saveInlineGroup(p, chosen);
+                          }}
+                          onCreateNew={async (newName) => {
+                            await saveInlineGroup(p, newName);
+                          }}
+                          onClear={async () => {
+                            await saveInlineGroup(p, "");
+                          }}
+                          onClose={() => setEditingGroupId(null)}
+                        />
+                      ) : (
+                        <span className="roster-edit-cell">
+                          <span className="roster-cell-content">
+                            {p.group ? <span className="chip">{p.group}</span> : <span className="muted">—</span>}
+                          </span>
+                          {canEditRow && (
+                            <button
+                              type="button"
+                              className="cell-edit-pencil"
+                              aria-label={t("Edit group")}
+                              title={t("Edit group")}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                closeInlineCellEditors();
+                                setEditingGroupId(p.id);
+                              }}
+                            >
+                              <Icon name="edit" className="sm" />
+                            </button>
+                          )}
+                        </span>
+                      )}
                     </td>
                   )}
                 </tr>
@@ -6340,7 +7276,7 @@ function App() {
                         <>
                           <b>{t("No matches")}</b>
                           <p>{t("No profiles match the current filters.")}</p>
-                          <button className="btn" onClick={() => { setQ(""); setGroup("all"); }}>{t("Clear filters")}</button>
+                          <button className="btn" onClick={() => { setSearchInput(""); setQ(""); setGroup("all"); }}>{t("Clear filters")}</button>
                         </>
                       )}
                     </div>
@@ -8523,6 +9459,91 @@ function App() {
           flash(message);
         }}
       />
+      {platformPicker && (
+        <PlatformQuickPopover
+          anchorRect={platformPicker.rect}
+          currentPlatform={platformPicker.profile.platform}
+          onSelect={(value) => saveInlinePlatform(platformPicker.profile, value)}
+          onClose={() => setPlatformPicker(null)}
+        />
+      )}
+      {proxyEditExit.shouldRender && shownProxyEditProfile && (
+        <div
+          className={proxyEditExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"}
+          onClick={() => { if (!proxyEditSaving) setProxyEditProfile(null); }}
+        >
+          <div className="modal single-proxy-modal" role="dialog" aria-modal="true" aria-labelledby="single-proxy-title" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head" id="single-proxy-title">
+              <Icon name="edit" />
+              <span>{t("Edit proxy")}</span>
+              <span className="mono">{shownProxyEditProfile.name}</span>
+              <button
+                type="button"
+                className="modal-close"
+                aria-label={t("Close")}
+                disabled={proxyEditSaving}
+                onClick={() => setProxyEditProfile(null)}
+              ><Icon name="close" className="sm" /></button>
+            </div>
+            <div className="modal-body">
+              <div className="fld-row">
+                <label className="fld type">
+                  <span>{t("Proxy type")}</span>
+                  <select
+                    disabled={proxyEditLoading || proxyEditSaving}
+                    value={proxyEditType}
+                    onChange={(e) => {
+                      proxyEditCheckGenRef.current += 1;
+                      setProxyEditType(e.target.value);
+                      setProxyEditCheck(EMPTY_PROXY_CHECK);
+                    }}
+                  >
+                    <option value="http">http</option>
+                    <option value="https">https</option>
+                    <option value="socks5">socks5</option>
+                  </select>
+                </label>
+                <label className="fld grow">
+                  <span>{t("Proxy")}</span>
+                  <input
+                    autoFocus
+                    disabled={proxyEditLoading || proxyEditSaving}
+                    value={proxyEditVal}
+                    placeholder="host:port:username:password"
+                    onChange={(e) => {
+                      proxyEditCheckGenRef.current += 1;
+                      setProxyEditVal(e.target.value);
+                      setProxyEditCheck(EMPTY_PROXY_CHECK);
+                      setProxyEditErr(null);
+                    }}
+                  />
+                  <small>{t("Leave blank to launch on a direct connection.")}</small>
+                </label>
+              </div>
+              <div className="proxy-check-actions">
+                <button
+                  type="button"
+                  className="btn proxy-check-btn"
+                  disabled={proxyEditLoading || proxyEditCheck.checking || proxyEditSaving || !proxyEditVal.trim()}
+                  aria-busy={proxyEditCheck.checking}
+                  onClick={() => void checkQuickProxy()}
+                >
+                  <Icon name="activity" className="sm" />
+                  {proxyEditCheck.checking ? t("Checking…") : t("Check proxy")}
+                </button>
+              </div>
+              <ProxyCheckFeedback hasProxy={!!proxyEditVal.trim()} state={proxyEditCheck} />
+              {proxyEditErr && <div className="modal-err" role="alert">{proxyEditErr}</div>}
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn" onClick={() => setProxyEditProfile(null)} disabled={proxyEditSaving}>{t("Cancel")}</button>
+              <button type="button" className="btn primary" onClick={() => void saveQuickProxy()} disabled={proxyEditLoading || proxyEditSaving}>
+                {proxyEditSaving ? t("Saving…") : t("Save")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {batchProxyExit.shouldRender && (
         <div className={batchProxyExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"}>
           <div className="modal" role="dialog" aria-modal="true" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>

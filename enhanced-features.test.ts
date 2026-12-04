@@ -535,3 +535,50 @@ describe("F2: Staggered Batch Launch Toolbar & Server-Side UI Preferences", () =
   });
 });
 
+describe("F8: Roster quick edit, Columns cleanup, Unified font, Clear Cache confirmation", () => {
+  test("verifies 6-column hover pencils, removal of action from menus, Microsoft YaHei 13.5px fonts, eraser icon and delete confirm dialog", () => {
+    const appSrc = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8");
+    const clearModalSrc = readFileSync(join(import.meta.dir, "web", "clear-cache-modal.tsx"), "utf8");
+    const cssSrc = readFileSync(join(import.meta.dir, "web", "styles.css"), "utf8");
+    const zhSrc = readFileSync(join(import.meta.dir, "web", "locales", "zh-CN.json"), "utf8");
+
+    // 1. 6 columns have hover edit pencil & specialized editors
+    for (const label of ["Edit name", "Edit platform", "Edit tags", "Edit proxy", "Edit notes", "Edit group"]) {
+      expect(appSrc).toContain(`t("${label}")`);
+    }
+    expect(appSrc).toContain("RosterComboEditor");
+    expect(appSrc).toContain("PlatformQuickPopover");
+    expect(appSrc).toContain("single-proxy-modal");
+    expect(zhSrc).toContain('"Enter or select tag": "输入或选择标签"');
+    expect(zhSrc).toContain('"Enter or select group": "输入或选择分组"');
+
+    // 2. Action removed from Visible columns & Search filter options, and cannot be hidden
+    expect(appSrc).toContain('COLUMNS.filter((column) => column.key !== "action")');
+    expect(appSrc).toContain('key !== "action"');
+    expect(appSrc).toContain('key === "action" || !hiddenCols.has(key)');
+    const searchOptsBlock = appSrc.slice(appSrc.indexOf("SEARCH_FILTER_OPTIONS"), appSrc.indexOf("ALL_SEARCH_FIELDS"));
+    expect(searchOptsBlock).not.toContain('"action"');
+    expect(searchOptsBlock).not.toContain('"操作"');
+
+    // 3. Roster fonts unified against 编号 column
+    expect(cssSrc).toContain("td.col-no, td.col-name, td.col-platform, td.col-tags, td.col-proxy, td.col-notes, td.col-group");
+    expect(cssSrc).not.toContain("font-family: var(--mono); font-size: 13px;");
+
+    // 4. Clear cache eraser icon & secondary confirm prompt
+    expect(appSrc).toContain('clearCache: <><path d="m7 21-4.3-4.3');
+    expect(clearModalSrc).toContain("confirmOpen");
+    expect(clearModalSrc).toContain('btn solid-danger');
+    expect(zhSrc).toContain("删除后历史数据将无法找回，是否确定删除？");
+
+    // 5. Row height +10% (54px -> 60px), per-column minWidth, and overflow protection
+    expect(cssSrc).toContain("height: 60px;");
+    expect(cssSrc).toContain("contain-intrinsic-size: auto 60px;");
+    expect(cssSrc).toContain("td.col-action { overflow: hidden; }");
+    expect(appSrc).toContain("clampColumnWidth");
+    expect(appSrc).not.toContain("Math.max(60, Math.round(");
+    const colsBlock = appSrc.slice(appSrc.indexOf("const COLUMNS = ["), appSrc.indexOf("const COLUMN_MIN_WIDTHS"));
+    expect(colsBlock.match(/minWidth:/g)?.length).toBe(8);
+  });
+});
+
+
