@@ -180,7 +180,7 @@ test("portable profile codec rejects unsupported schema versions", () => {
 });
 
 test("portable Chromium 155 profiles carry their pinned display scale, and other engines carry none", () => {
-  const chromium155: Profile = { ...profile(), chromiumRuntime: "aliasmode", displayScale: 1.25 };
+  const chromium155: Profile = { ...profile(), chromiumRuntime: "mlionix", displayScale: 1.25 };
   const encoded = encodePortableProfile(chromium155);
   expect(encoded).toMatchObject({ schemaVersion: 3, profile: { displayScale: 1.25 } });
   expect(decodePortableProfile(encoded).profile.displayScale).toBe(1.25);

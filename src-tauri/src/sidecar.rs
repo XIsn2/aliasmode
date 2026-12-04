@@ -19,7 +19,7 @@ use tauri_plugin_shell::{
 use tokio::{sync::watch, time::timeout};
 use zeroize::Zeroize;
 
-const PROTOCOL: &str = "aliasmode-desktop-v1";
+const PROTOCOL: &str = "mlionix-desktop-v1";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(180);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8 * 60);
@@ -168,7 +168,7 @@ impl SidecarSupervisor {
             .map_err(|_| "sidecar handle lock failed".to_owned())?;
         child
             .as_mut()
-            .ok_or_else(|| "AliasMode sidecar is not running".to_owned())?
+            .ok_or_else(|| "MlioNix sidecar is not running".to_owned())?
             .write(format!("{value}\n").as_bytes())
             .map_err(|_| "could not write to the owned sidecar".to_owned())
     }
@@ -189,7 +189,7 @@ impl SidecarSupervisor {
             .map_err(|_| "sidecar handle lock failed".to_owned())?;
         child
             .as_mut()
-            .ok_or_else(|| "AliasMode sidecar is not running".to_owned())?
+            .ok_or_else(|| "MlioNix sidecar is not running".to_owned())?
             .write(format!("{command}\n").as_bytes())
             .map_err(|_| "could not request graceful sidecar shutdown".to_owned())
     }
@@ -341,13 +341,13 @@ async fn wait_for_health(port: u16, nonce: &str, root: &Path) -> Result<(), Stri
 fn scrubbed_sidecar_command(app: &AppHandle) -> Result<Command, String> {
     let mut cmd = app
         .shell()
-        .sidecar("aliasmode-sidecar")
+        .sidecar("mlionix-sidecar")
         .map_err(|error| error.to_string())?
         .env("CLOAKBROWSER_DOWNLOAD_URL", "")
-        .env("ALIASMODE_ACCESS_TOKEN", "")
-        .env("ALIASMODE_REFRESH_TOKEN", "")
-        .env("ALIASMODE_DEVICE_CREDENTIAL", "")
-        .env("ALIASMODE_QUEUE_ENCRYPTION_KEY", "")
+        .env("MLIONIX_ACCESS_TOKEN", "")
+        .env("MLIONIX_REFRESH_TOKEN", "")
+        .env("MLIONIX_DEVICE_CREDENTIAL", "")
+        .env("MLIONIX_QUEUE_ENCRYPTION_KEY", "")
         .env("HUB_URL", "")
         .env("HUB_PASSWORD", "");
     if let Ok(exe) = std::env::current_exe() {
@@ -464,13 +464,13 @@ pub async fn launch_and_verify(
     let mut command = scrubbed_sidecar_command(app)?
         .args(command_args(data_dir))
         .current_dir(data_dir)
-        .env("ALIASMODE_DESKTOP_NONCE", nonce)
-        .env("ALIASMODE_AGENT_NONCE", agent_nonce)
-        .env("ALIASMODE_BACKGROUND", if background { "1" } else { "0" })
-        .env("ALIASMODE_DESKTOP_VERSION", VERSION)
-        .env("ALIASMODE_PLAYWRIGHT_RUNTIME", playwright_runtime)
-        .env("ALIASMODE_FIREFOX_BINARY_PATH", &firefox.executable)
-        .env("ALIASMODE_FIREFOX_BINARY_SHA256", &firefox.sha256);
+        .env("MLIONIX_DESKTOP_NONCE", nonce)
+        .env("MLIONIX_AGENT_NONCE", agent_nonce)
+        .env("MLIONIX_BACKGROUND", if background { "1" } else { "0" })
+        .env("MLIONIX_DESKTOP_VERSION", VERSION)
+        .env("MLIONIX_PLAYWRIGHT_RUNTIME", playwright_runtime)
+        .env("MLIONIX_FIREFOX_BINARY_PATH", &firefox.executable)
+        .env("MLIONIX_FIREFOX_BINARY_SHA256", &firefox.sha256);
     // Chromium 155 on Windows draws pages at the primary display's scale, as Chrome does there.
     // New profiles get a screen no smaller than that display; Firefox profiles get the display.
     // A Firefox window opens inside its available area (without the taskbar, or menu bar and Dock).
@@ -478,13 +478,13 @@ pub async fn launch_and_verify(
         let size = monitor.size();
         let avail = monitor.work_area().size;
         command = command
-            .env("ALIASMODE_HOST_SCALE", monitor.scale_factor().to_string())
+            .env("MLIONIX_HOST_SCALE", monitor.scale_factor().to_string())
             .env(
-                "ALIASMODE_HOST_SCREEN",
+                "MLIONIX_HOST_SCREEN",
                 format!("{}x{}", size.width, size.height),
             )
             .env(
-                "ALIASMODE_HOST_AVAIL",
+                "MLIONIX_HOST_AVAIL",
                 format!("{}x{}", avail.width, avail.height),
             );
     }
@@ -501,7 +501,7 @@ pub async fn launch_and_verify(
                     }
                 }
                 Some(CommandEvent::Stderr(_)) => {
-                    eprintln!("AliasMode sidecar startup emitted stderr");
+                    eprintln!("MlioNix sidecar startup emitted stderr");
                 }
                 Some(CommandEvent::Error(_)) => {
                     return Err("sidecar output channel failed during startup".to_owned())
@@ -570,7 +570,7 @@ pub async fn launch_and_verify(
                             "ok": ok,
                         });
                         if control.write_control(&response).is_err() {
-                            eprintln!("AliasMode credential acknowledgement failed");
+                            eprintln!("MlioNix credential acknowledgement failed");
                         }
                         continue;
                     }
@@ -585,7 +585,7 @@ pub async fn launch_and_verify(
                             "ok": ok,
                         });
                         if control.write_control(&response).is_err() {
-                            eprintln!("AliasMode credential acknowledgement failed");
+                            eprintln!("MlioNix credential acknowledgement failed");
                         }
                         continue;
                     }
@@ -605,7 +605,7 @@ pub async fn launch_and_verify(
                     line.zeroize();
                 }
                 CommandEvent::Stderr(_) => {
-                    eprintln!("AliasMode sidecar emitted stderr");
+                    eprintln!("MlioNix sidecar emitted stderr");
                 }
                     CommandEvent::Error(ref err) => {
                     crate::record_rust_error_log("sidecar.event_error", err);
@@ -622,10 +622,10 @@ pub async fn launch_and_verify(
                     if should_present_unexpected_exit(shutting_down.load(Ordering::Acquire)) {
                         crate::record_rust_error_log(
                             "sidecar.unexpected_exit",
-                            &format!("AliasMode sidecar exited unexpectedly (code {:?})", exit.code),
+                            &format!("MlioNix sidecar exited unexpectedly (code {:?})", exit.code),
                         );
                         eprintln!(
-                            "AliasMode sidecar exited unexpectedly (code {:?})",
+                            "MlioNix sidecar exited unexpectedly (code {:?})",
                             exit.code
                         );
                         present_unexpected_exit(&app, exit.code);
@@ -723,12 +723,12 @@ mod tests {
         let record = HealthRecord {
             ok: true,
             version: VERSION.to_owned(),
-            root: "C:\\AliasMode".to_owned(),
+            root: "C:\\MlioNix".to_owned(),
             instance: NONCE.to_owned(),
         };
-        assert!(verify_health_record(&record, NONCE, Path::new("C:\\AliasMode")).is_ok());
+        assert!(verify_health_record(&record, NONCE, Path::new("C:\\MlioNix")).is_ok());
         assert!(
-            verify_health_record(&record, &"cd".repeat(32), Path::new("C:\\AliasMode")).is_err()
+            verify_health_record(&record, &"cd".repeat(32), Path::new("C:\\MlioNix")).is_err()
         );
         assert!(verify_health_record(&record, NONCE, Path::new("C:\\Other")).is_err());
     }
@@ -737,14 +737,14 @@ mod tests {
     fn import_sidecar_receives_only_migration_arguments() {
         assert_eq!(
             import_command_args(
-                Path::new(r"C:\Users\Alias\AppData\Roaming\com.aliasmode.desktop"),
+                Path::new(r"C:\Users\Alias\AppData\Roaming\com.mlionix.desktop"),
                 Some(Path::new(r"C:\Cloakpit")),
                 Some(Path::new(r"D:\Legacy\profiles")),
             ),
             [
                 "__import-cloakpit",
                 "--state-root",
-                r"C:\Users\Alias\AppData\Roaming\com.aliasmode.desktop",
+                r"C:\Users\Alias\AppData\Roaming\com.mlionix.desktop",
                 "--source",
                 r"C:\Cloakpit",
                 "--cloakpit-profile-root",

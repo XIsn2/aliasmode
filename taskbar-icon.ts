@@ -385,7 +385,7 @@ export function ensureNumberedIconFile(
   const badgeText = formatBadgeNumber(displayNo);
   const safeTag = badgeText.replace(/[^A-Za-z0-9_-]/g, "_");
   mkdirSync(cacheDir, { recursive: true });
-  const icoPath = join(cacheDir, `aliasmode-taskbar-${engine}-${safeTag}-v5.ico`);
+  const icoPath = join(cacheDir, `mlionix-taskbar-${engine}-${safeTag}-v5.ico`);
   if (!existsSync(icoPath)) {
     writeFileSync(icoPath, buildNumberedIcoBuffer(badgeText, engine));
   }
@@ -394,7 +394,7 @@ export function ensureNumberedIconFile(
 
 /**
  * Native C# Win32 single-instance resident helper compiled once by Windows' built-in
- * Framework64 csc.exe into a zero-window GUI executable (`aliasmode-taskbar-helper-v6.exe`).
+ * Framework64 csc.exe into a zero-window GUI executable (`mlionix-taskbar-helper-v6.exe`).
  *
  * Why a single-instance resident daemon is required on Windows 11:
  * - HICON handles created via LoadImage(..., LR_LOADFROMFILE) are owned by the creating
@@ -547,7 +547,7 @@ internal static class Program {
     return string.Equals(name, "chrome.exe", StringComparison.OrdinalIgnoreCase)
       || string.Equals(name, "chromium.exe", StringComparison.OrdinalIgnoreCase)
       || string.Equals(name, "firefox.exe", StringComparison.OrdinalIgnoreCase)
-      || string.Equals(name, "aliasmode.exe", StringComparison.OrdinalIgnoreCase)
+      || string.Equals(name, "mlionix.exe", StringComparison.OrdinalIgnoreCase)
       || string.Equals(name, "cloakbrowser.exe", StringComparison.OrdinalIgnoreCase);
   }
 
@@ -1164,7 +1164,7 @@ internal static class Program {
 
 let helperCompilePromise: Promise<string | null> | null = null;
 
-/** Compile `aliasmode-taskbar-helper-v6.exe` once into `cacheDir` using Windows' built-in Framework64 csc.exe. */
+/** Compile `mlionix-taskbar-helper-v6.exe` once into `cacheDir` using Windows' built-in Framework64 csc.exe. */
 export async function ensureTaskbarHelperExe(cacheDir: string): Promise<string | null> {
   if (process.platform !== "win32") return null;
   mkdirSync(cacheDir, { recursive: true });
@@ -1176,7 +1176,7 @@ export async function ensureTaskbarHelperExe(cacheDir: string): Promise<string |
   ]) {
     try { rmSync(join(cacheDir, stale), { force: true }); } catch {}
   }
-  const exePath = join(cacheDir, "aliasmode-taskbar-helper-v6.exe");
+  const exePath = join(cacheDir, "mlionix-taskbar-helper-v6.exe");
   if (existsSync(exePath)) return exePath;
 
   if (helperCompilePromise) return helperCompilePromise;
@@ -1190,7 +1190,7 @@ export async function ensureTaskbarHelperExe(cacheDir: string): Promise<string |
       const csc = candidates.find((p) => existsSync(p));
       if (!csc) return null;
 
-      const csPath = join(cacheDir, "aliasmode-taskbar-helper-v6.cs");
+      const csPath = join(cacheDir, "mlionix-taskbar-helper-v6.cs");
       writeFileSync(csPath, HELPER_CS_SOURCE, "utf8");
       const proc = Bun.spawn(
         [csc, "/nologo", "/target:winexe", "/optimize+", "/r:System.Core.dll", `/out:${exePath}`, csPath],
@@ -1228,7 +1228,7 @@ export function expectedWindowClassForEngine(engine: "chromium" | "firefox"): st
 
 export function buildTaskbarHelperArgs(req: TaskbarIconRequest, icoPath: string): string[] {
   const badge = formatBadgeNumber(req.displayNo);
-  const appId = `AliasMode.Profile.${req.profileId}.${badge}.v6`;
+  const appId = `MlioNix.Profile.${req.profileId}.${badge}.v6`;
   const pidArg = Number.isInteger(req.pid) && req.pid > 0 ? req.pid : 0;
   return [
     String(pidArg),
@@ -1254,9 +1254,9 @@ function isRealPidAlive(pid: number): boolean {
 export function removeWindowsTaskbarIcon(cacheDir: string, profileId: string): void {
   if (process.platform !== "win32") return;
   try {
-    const helperExe = join(cacheDir, "aliasmode-taskbar-helper-v6.exe");
+    const helperExe = join(cacheDir, "mlionix-taskbar-helper-v6.exe");
     if (!existsSync(helperExe)) return;
-    const child = spawn(helperExe, ["--remove", `AliasMode.Profile.${profileId}.`], {
+    const child = spawn(helperExe, ["--remove", `MlioNix.Profile.${profileId}.`], {
       detached: true,
       stdio: "ignore",
       windowsHide: true,

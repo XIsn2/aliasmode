@@ -8,7 +8,7 @@ use std::{
 
 const ATTEMPT_FILE: &str = "update-attempt.json";
 const ATTEMPT_TEMP_FILE: &str = "update-attempt.tmp";
-const ATTEMPT_ARGUMENT: &str = "--aliasmode-update-attempt=";
+const ATTEMPT_ARGUMENT: &str = "--mlionix-update-attempt=";
 const ATTEMPT_SCHEMA: u8 = 1;
 const MANUFACTURER_KEY: &str = r"Software\MlioNix\MlioNix";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MlioNix";
@@ -57,7 +57,7 @@ impl InstallerHandoff {
     }
 }
 
-/// The `.app` bundle that holds this executable (`AliasMode.app/Contents/MacOS/aliasmode`).
+/// The `.app` bundle that holds this executable (`MlioNix.app/Contents/MacOS/mlionix`).
 /// A copy that macOS runs from a read-only translocated path cannot be replaced.
 #[cfg(target_os = "macos")]
 fn macos_bundle(executable: &Path) -> Option<PathBuf> {
@@ -74,7 +74,7 @@ fn install_root(executable: &Path) -> Option<PathBuf> {
     macos_bundle(executable)
 }
 
-/// The Linux app folder that holds this executable: `bin/aliasmode`, with resources in `lib`.
+/// The Linux app folder that holds this executable: `bin/mlionix`, with resources in `lib`.
 #[cfg(target_os = "linux")]
 fn install_root(executable: &Path) -> Option<PathBuf> {
     let bin = executable.parent()?;
@@ -112,7 +112,7 @@ pub fn spawn_relaunch_after_exit(
     #[cfg(target_os = "linux")]
     let (start, target) = (
         r#"exec "$2" "$3""#,
-        handoff.canonical_root.join("bin").join("aliasmode"),
+        handoff.canonical_root.join("bin").join("mlionix"),
     );
     Command::new("/bin/sh")
         .args([
@@ -689,7 +689,7 @@ fn replace_file(source: &Path, destination: &Path) -> Result<(), UpdateAttemptEr
 }
 
 /// Replaces the Linux app folder with the one in a verified `.tar.gz` update archive, whose
-/// single top folder holds `bin/aliasmode`. The new folder is unpacked beside the old one,
+/// single top folder holds `bin/mlionix`. The new folder is unpacked beside the old one,
 /// so both renames stay on one file system, and a failed step leaves the old folder in place.
 #[cfg(target_os = "linux")]
 pub fn replace_linux_install(root: &Path, archive: &[u8]) -> std::io::Result<()> {
@@ -744,10 +744,10 @@ pub fn replace_linux_install(root: &Path, archive: &[u8]) -> std::io::Result<()>
             }
             entry.unpack(&target)?;
         }
-        if !staging.join("bin").join("aliasmode").is_file() {
+        if !staging.join("bin").join("mlionix").is_file() {
             return Err(Error::new(
                 ErrorKind::InvalidData,
-                "update has no AliasMode program",
+                "update has no MlioNix program",
             ));
         }
         Ok(())
@@ -776,9 +776,9 @@ mod tests {
 
     fn create_registered_install() -> (tempfile::TempDir, PathBuf, RegistrationSnapshot) {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().join("AliasMode install");
+        let root = directory.path().join("MlioNix install");
         fs::create_dir(&root).unwrap();
-        let executable = root.join("AliasMode.exe");
+        let executable = root.join("MlioNix.exe");
         let uninstall = root.join("uninstall.exe");
         fs::write(&executable, b"app").unwrap();
         fs::write(&uninstall, b"uninstall").unwrap();
@@ -787,7 +787,7 @@ mod tests {
             manufacturer_root: Some(root.display().to_string()),
             install_location: Some(quoted_root),
             uninstall_string: Some(format!("\"{}\"", uninstall.display())),
-            main_binary_name: Some("AliasMode.exe".to_owned()),
+            main_binary_name: Some("MlioNix.exe".to_owned()),
             display_version: Some("0.1.0-beta.47".to_owned()),
         };
         (directory, executable, registration)
@@ -815,7 +815,7 @@ mod tests {
 
     #[test]
     fn accepts_only_one_lowercase_attempt_argument() {
-        let valid = "--aliasmode-update-attempt=0123456789abcdef0123456789abcdef";
+        let valid = "--mlionix-update-attempt=0123456789abcdef0123456789abcdef";
         assert_eq!(
             parse_relaunch_argument([valid]),
             RelaunchArgument::Valid("0123456789abcdef0123456789abcdef".to_owned())
@@ -830,7 +830,7 @@ mod tests {
         );
         assert_eq!(
             parse_relaunch_argument([
-                "--aliasmode-update-attempt=0123456789ABCDEF0123456789ABCDEF"
+                "--mlionix-update-attempt=0123456789ABCDEF0123456789ABCDEF"
             ]),
             RelaunchArgument::Invalid
         );
@@ -839,16 +839,16 @@ mod tests {
     #[test]
     fn converts_namespaced_paths_and_keeps_nsis_directory_last_ready() {
         assert_eq!(
-            normal_windows_path(Path::new(r"\\?\C:\Program Files\AliasMode")),
-            PathBuf::from(r"C:\Program Files\AliasMode")
+            normal_windows_path(Path::new(r"\\?\C:\Program Files\MlioNix")),
+            PathBuf::from(r"C:\Program Files\MlioNix")
         );
         assert_eq!(
-            normal_windows_path(Path::new(r"\\?\UNC\server\share\AliasMode")),
-            PathBuf::from(r"\\server\share\AliasMode")
+            normal_windows_path(Path::new(r"\\?\UNC\server\share\MlioNix")),
+            PathBuf::from(r"\\server\share\MlioNix")
         );
         assert_eq!(
-            nsis_directory_argument(Path::new(r"C:\Program Files\AliasMode")),
-            OsString::from(r"/D=C:\Program Files\AliasMode")
+            nsis_directory_argument(Path::new(r"C:\Program Files\MlioNix")),
+            OsString::from(r"/D=C:\Program Files\MlioNix")
         );
     }
 
@@ -1052,11 +1052,11 @@ mod linux_tests {
     }
 
     fn installed(directory: &Path) -> PathBuf {
-        let root = directory.join("aliasmode");
+        let root = directory.join("mlionix");
         fs::create_dir_all(root.join("bin")).unwrap();
-        fs::create_dir_all(root.join("lib").join("AliasMode")).unwrap();
-        fs::write(root.join("bin").join("aliasmode"), "old").unwrap();
-        fs::write(root.join("lib").join("AliasMode").join("old-only"), "old").unwrap();
+        fs::create_dir_all(root.join("lib").join("MlioNix")).unwrap();
+        fs::write(root.join("bin").join("mlionix"), "old").unwrap();
+        fs::write(root.join("lib").join("MlioNix").join("old-only"), "old").unwrap();
         root
     }
 
@@ -1068,17 +1068,17 @@ mod linux_tests {
         replace_linux_install(
             &root,
             &archive(&[
-                ("AliasMode/bin/aliasmode", b"new"),
-                ("AliasMode/lib/AliasMode/firefox/aliasmode", b"engine"),
+                ("MlioNix/bin/mlionix", b"new"),
+                ("MlioNix/lib/MlioNix/firefox/mlionix", b"engine"),
             ]),
         )
         .unwrap();
         assert_eq!(
-            fs::read_to_string(root.join("bin").join("aliasmode")).unwrap(),
+            fs::read_to_string(root.join("bin").join("mlionix")).unwrap(),
             "new"
         );
-        assert!(!root.join("lib").join("AliasMode").join("old-only").exists());
-        let mode = fs::metadata(root.join("lib/AliasMode/firefox/aliasmode"))
+        assert!(!root.join("lib").join("MlioNix").join("old-only").exists());
+        let mode = fs::metadata(root.join("lib/MlioNix/firefox/mlionix"))
             .unwrap()
             .permissions()
             .mode();
@@ -1087,7 +1087,7 @@ mod linux_tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
-        assert_eq!(names, vec![OsString::from("aliasmode")]);
+        assert_eq!(names, vec![OsString::from("mlionix")]);
     }
 
     #[test]
@@ -1095,16 +1095,16 @@ mod linux_tests {
         let directory = tempfile::tempdir().unwrap();
         let root = installed(directory.path());
         for bytes in [
-            archive(&[("AliasMode/lib/AliasMode/only-resources", b"x")]),
+            archive(&[("MlioNix/lib/MlioNix/only-resources", b"x")]),
             archive(&[
-                ("AliasMode/bin/aliasmode", b"new"),
-                ("AliasMode/../../escape", b"x"),
+                ("MlioNix/bin/mlionix", b"new"),
+                ("MlioNix/../../escape", b"x"),
             ]),
             b"not an archive".to_vec(),
         ] {
             assert!(replace_linux_install(&root, &bytes).is_err());
             assert_eq!(
-                fs::read_to_string(root.join("bin").join("aliasmode")).unwrap(),
+                fs::read_to_string(root.join("bin").join("mlionix")).unwrap(),
                 "old"
             );
             assert!(!directory.path().join("escape").exists());
@@ -1117,10 +1117,10 @@ mod linux_tests {
         let directory = tempfile::tempdir().unwrap();
         let root = installed(directory.path());
         assert_eq!(
-            install_root(&root.join("bin").join("aliasmode")),
+            install_root(&root.join("bin").join("mlionix")),
             Some(root.clone())
         );
-        assert_eq!(install_root(&root.join("aliasmode")), None);
+        assert_eq!(install_root(&root.join("mlionix")), None);
         assert!(ensure_replaceable(&root).is_ok());
     }
 }

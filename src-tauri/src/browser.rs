@@ -135,9 +135,9 @@ mod tests {
 
     #[test]
     fn reads_firefox_metadata() {
-        let firefox = r#""firefox":{"executable":"aliasmode","sha256":"aa","version":"1","archiveSha256":"bb"}"#;
+        let firefox = r#""firefox":{"executable":"mlionix","sha256":"aa","version":"1","archiveSha256":"bb"}"#;
         let metadata: BrowserMetadata = serde_json::from_str(&format!("{{{firefox}}}")).unwrap();
-        assert_eq!(metadata.firefox.executable, "aliasmode");
+        assert_eq!(metadata.firefox.executable, "mlionix");
     }
 
     #[test]

@@ -3,7 +3,7 @@
   "basePath": "/v1",
   "authorization": {
     "accessToken": "Authorization: Bearer <supabase-access-token>",
-    "deviceCredential": "X-AliasMode-Device: <device-credential>",
+    "deviceCredential": "X-MlioNix-Device: <device-credential>",
     "mcpConnector": "Authorization: Bearer <device-scoped-connector-token>",
     "requirements": [
       "verified_email",

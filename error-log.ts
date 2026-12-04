@@ -36,7 +36,7 @@ function redactSensitiveText(text: string): string {
 function defaultInstallRoot(): string {
   const envDir = process.env.MLIONIX_INSTALL_DIR?.trim();
   if (envDir) return envDir;
-  const compiled = typeof ALIASMODE_COMPILED !== "undefined" && ALIASMODE_COMPILED === true;
+  const compiled = typeof MLIONIX_COMPILED !== "undefined" && MLIONIX_COMPILED === true;
   if (compiled) return dirname(process.execPath);
   return process.cwd();
 }

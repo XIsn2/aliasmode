@@ -327,7 +327,7 @@ describe("F6: Numbered Windows Taskbar Icon Generator", () => {
       if (process.platform === "win32") {
         const helperExe = await ensureTaskbarHelperExe(dir);
         expect(helperExe).toBeTruthy();
-        expect(helperExe!).toContain("aliasmode-taskbar-helper-v6.exe");
+        expect(helperExe!).toContain("mlionix-taskbar-helper-v6.exe");
         expect(existsSync(helperExe!)).toBe(true);
       }
     } finally {
@@ -354,7 +354,7 @@ describe("F6: Numbered Windows Taskbar Icon Generator", () => {
     expect(args).toEqual([
       "4321",
       "E:\\cache\\icon.ico",
-      "AliasMode.Profile.prof12.12.v6",
+      "MlioNix.Profile.prof12.12.v6",
       "Account 12 · #12",
       "E:\\MlioNix\\chrome.exe",
       "Chrome_WidgetWin_1",

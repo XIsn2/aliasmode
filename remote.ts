@@ -1,5 +1,5 @@
 /**
- * Remote-mode coordinator — what an operator's AliasMode runs against the hub.
+ * Remote-mode coordinator — what an operator's MlioNix runs against the hub.
  *
  * Wraps Open/Close with the team contract:
  *   Open  → try to claim the session-writer lease → fetch the full profile +

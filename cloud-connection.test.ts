@@ -25,7 +25,7 @@ const bootstrapResponse = {
 test("Cloud connection bootstraps an installation before sending device credentials", async () => {
   const headers: Array<string | null> = [];
   const connection = new CloudConnectionRuntime({
-    baseUrl: "https://cloud.aliasmode.test",
+    baseUrl: "https://cloud.mlionix.test",
     accessToken: () => "access-token",
     installation: {
       installationId: "installation1",
@@ -34,7 +34,7 @@ test("Cloud connection bootstraps an installation before sending device credenti
       appVersion: "0.1.0",
     },
     fetchFn: async (_url, init) => {
-      headers.push(new Headers(init?.headers).get("x-aliasmode-device"));
+      headers.push(new Headers(init?.headers).get("x-mlionix-device"));
       return Response.json(headers.length === 1 ? bootstrapResponse : bootstrapResponse);
     },
   });
@@ -49,7 +49,7 @@ test("Cloud connection bootstraps an installation before sending device credenti
 test("Cloud connection restores a credential from secure desktop storage", async () => {
   let deviceHeader = "";
   const connection = new CloudConnectionRuntime({
-    baseUrl: "https://cloud.aliasmode.test",
+    baseUrl: "https://cloud.mlionix.test",
     accessToken: () => "access-token",
     installation: {
       installationId: "installation1",
@@ -58,7 +58,7 @@ test("Cloud connection restores a credential from secure desktop storage", async
       appVersion: "0.1.0",
     },
     fetchFn: async (_url, init) => {
-      deviceHeader = new Headers(init?.headers).get("x-aliasmode-device") ?? "";
+      deviceHeader = new Headers(init?.headers).get("x-mlionix-device") ?? "";
       return Response.json(bootstrapResponse);
     },
   });

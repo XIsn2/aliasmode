@@ -9,9 +9,9 @@ test("setup uses each client's supported MCP registration command", async () => 
     inputs.push([command, args, input]);
     return { found: true, code: 0 };
   };
-  const helper = "C:\\Program Files\\AliasMode\\aliasmode-mcp.exe";
-  const command = "C:\\Program Files\\AliasMode\\playwright\\node\\node.exe";
-  const host = "C:\\Program Files\\AliasMode\\playwright\\agent\\mcp-host.mjs";
+  const helper = "C:\\Program Files\\MlioNix\\mlionix-mcp.exe";
+  const command = "C:\\Program Files\\MlioNix\\playwright\\node\\node.exe";
+  const host = "C:\\Program Files\\MlioNix\\playwright\\agent\\mcp-host.mjs";
   const result = await configureClients({ helper, command, args: [host], run });
 
   expect(result.clients).toEqual([
@@ -22,39 +22,39 @@ test("setup uses each client's supported MCP registration command", async () => 
   ]);
   expect(calls).toContainEqual([
     "claude",
-    ["mcp", "remove", "aliasmode", "--scope", "user"],
+    ["mcp", "remove", "mlionix", "--scope", "user"],
   ]);
-  expect(calls).toContainEqual(["codex", ["mcp", "remove", "aliasmode"]]);
-  expect(calls).toContainEqual(["openclaw", ["mcp", "unset", "aliasmode"]]);
-  expect(calls).toContainEqual(["hermes", ["mcp", "remove", "aliasmode"]]);
+  expect(calls).toContainEqual(["codex", ["mcp", "remove", "mlionix"]]);
+  expect(calls).toContainEqual(["openclaw", ["mcp", "unset", "mlionix"]]);
+  expect(calls).toContainEqual(["hermes", ["mcp", "remove", "mlionix"]]);
   expect(calls).toContainEqual([
     "claude",
-    ["mcp", "add", "--scope", "user", "aliasmode", "--", command, host],
+    ["mcp", "add", "--scope", "user", "mlionix", "--", command, host],
   ]);
   expect(calls).toContainEqual([
     "codex",
-    ["mcp", "add", "aliasmode", "--", command, host],
+    ["mcp", "add", "mlionix", "--", command, host],
   ]);
   expect(calls).toContainEqual([
     "openclaw",
-    ["mcp", "add", "aliasmode", "--command", command, "--arg", host],
+    ["mcp", "add", "mlionix", "--command", command, "--arg", host],
   ]);
   expect(calls).toContainEqual([
     "hermes",
-    ["mcp", "add", "aliasmode", "--command", command, "--args", host],
+    ["mcp", "add", "mlionix", "--command", command, "--args", host],
   ]);
   expect(inputs).toContainEqual([
     "hermes",
-    ["mcp", "remove", "aliasmode"],
+    ["mcp", "remove", "mlionix"],
     "y\n",
   ]);
   expect(inputs).toContainEqual([
     "hermes",
-    ["mcp", "add", "aliasmode", "--command", command, "--args", host],
+    ["mcp", "add", "mlionix", "--command", command, "--args", host],
     "y\n",
   ]);
   expect(inputs.filter(([client]) => client !== "hermes").every(([, , input]) => input === undefined)).toBe(true);
-  expect(result.generic.mcpServers.aliasmode).toEqual({ command, args: [host] });
+  expect(result.generic.mcpServers.mlionix).toEqual({ command, args: [host] });
 });
 
 test("setup reports a detected client registration failure", async () => {
@@ -63,7 +63,7 @@ test("setup reports a detected client registration failure", async () => {
     code: args[1] === "add" ? 1 : 0,
   });
   const result = await configureClients({
-    helper: "C:\\AliasMode\\aliasmode-mcp.exe",
+    helper: "C:\\MlioNix\\mlionix-mcp.exe",
     clients: ["claude"],
     run,
   });
@@ -83,7 +83,7 @@ test("setup is repeatable and reports clients that are not installed", async () 
     return { found: true, code: 0 };
   };
   const options = {
-    helper: "C:\\AliasMode\\aliasmode-mcp.exe",
+    helper: "C:\\MlioNix\\mlionix-mcp.exe",
     clients: ["claude", "codex"] as const,
     run,
   };

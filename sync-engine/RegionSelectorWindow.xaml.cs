@@ -3,7 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace AliasModeSync;
+namespace MlioNixSync;
 
 /// <summary>
 /// Screenshot-style full-screen overlay that lets the user drag-select an exclusion rectangle

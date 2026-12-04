@@ -23,7 +23,7 @@ import type { RemoteCoordinator } from "./remote.ts";
 import { ProxyReplacementInputError, runProxyReplacements } from "./proxy-replacements.ts";
 import type { ProfileStore } from "./store.ts";
 
-export const AGENT_CONTROL_PROTOCOL = "aliasmode-agent-v1";
+export const AGENT_CONTROL_PROTOCOL = "mlionix-agent-v1";
 export const AGENT_CONTROL_PATH = "/api/agent/v1/connect";
 export const AGENT_CONTROL_MAX_MESSAGE_BYTES = 1024 * 1024;
 
@@ -142,7 +142,7 @@ function errorResponse(id: number, error: unknown): AgentControlResponse {
     ok: false,
     error: {
       code: "operation_failed",
-      message: error instanceof Error ? error.message : "AliasMode operation failed",
+      message: error instanceof Error ? error.message : "MlioNix operation failed",
     },
   };
 }
@@ -268,7 +268,7 @@ export class AgentControlSession {
     const connection = this.deps.cloudConnection;
     const deviceId = connection?.deviceId();
     if (!connection || !deviceId) {
-      throw agentError("cloud_unavailable", "Sign in to AliasMode Cloud on this device first");
+      throw agentError("cloud_unavailable", "Sign in to MlioNix Cloud on this device first");
     }
     return { connection, deviceId };
   }
@@ -302,7 +302,7 @@ export class AgentControlSession {
 
   private async replaceProfileProxies(params: Record<string, unknown>) {
     if (!this.deps.cloudBrowser) {
-      throw agentError("cloud_unavailable", "Switch to AliasMode Cloud and sign in on this device first");
+      throw agentError("cloud_unavailable", "Switch to MlioNix Cloud and sign in on this device first");
     }
     const { connection } = this.cloudMcpConnection();
     return runProxyReplacements(connection.client, params);
@@ -310,7 +310,7 @@ export class AgentControlSession {
 
   private async updateProfile(params: Record<string, unknown>) {
     if (!this.deps.cloudBrowser && this.deps.remote) {
-      throw agentError("cloud_unavailable", "Switch to AliasMode Cloud and sign in on this device first");
+      throw agentError("cloud_unavailable", "Switch to MlioNix Cloud and sign in on this device first");
     }
     const profileId = stringParam(params, "profileId");
     const set = { ...object(params.set ?? {}) };
@@ -443,7 +443,7 @@ export class AgentControlSession {
       input.proxy = proxy ? { type: proxy.type, host: proxy.host, port: String(proxy.port), user: proxy.user ?? "", pass: proxy.pass ?? "" } : null;
     }
     let id: string;
-    if (this.deps.remote && input.chromiumRuntime) throw new Error("AliasMode Chromium is unavailable in legacy Remote mode");
+    if (this.deps.remote && input.chromiumRuntime) throw new Error("MlioNix Chromium is unavailable in legacy Remote mode");
     if (this.deps.remote) {
       id = (await this.deps.remote.createProfile(input as NewProfileInput)).id;
     } else {

@@ -28,7 +28,7 @@ export type ProxyType = "http" | "https" | "socks5";
 export type ProfileEngine = "chromium" | "firefox";
 
 /** Opt-in Chromium runtime. Missing means the default CloakBrowser runtime. */
-export type ChromiumRuntime = "aliasmode";
+export type ChromiumRuntime = "mlionix";
 
 /** JSON-safe values persisted in Camoufox's normalized configuration. */
 export type JsonValue =
@@ -88,9 +88,9 @@ export interface Profile {
   id: string;
   /** Browser engine. Missing values in pre-engine profiles mean Chromium. */
   engine?: ProfileEngine;
-  /** Chromium runtime fixed at creation: "aliasmode" is the Chromium 155 beta. */
+  /** Chromium runtime fixed at creation: "mlionix" is the Chromium 155 beta. */
   chromiumRuntime?: ChromiumRuntime;
-  /** Specific pinned Chromium kernel id (e.g. '155.0.8059.85-aliasmode.5' or '156...'). Empty = latest installed. */
+  /** Specific pinned Chromium kernel id (e.g. '155.0.8059.85-mlionix.5' or '156...'). Empty = latest installed. */
   chromiumVersion?: string;
   /** Stored hardware of a CloakBrowser profile. Profiles made before it existed have none and keep the engine default. */
   hardware?: ProfileHardware;

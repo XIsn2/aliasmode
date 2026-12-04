@@ -32,7 +32,7 @@ import {
 const PACKAGED_NODE = process.platform === "win32" ? "node.exe" : "node";
 
 test("playwrightTransportAttribution reads the shared transport counters", () => {
-  const key = Symbol.for("aliasmode.playwrightTransportStats");
+  const key = Symbol.for("mlionix.playwrightTransportStats");
   const prior = (globalThis as any)[key];
   try {
     delete (globalThis as any)[key];
@@ -52,7 +52,7 @@ test("session worker command follows source and packaged runtime layouts", () =>
     join(import.meta.dir, "playwright-worker.mjs"),
   ]);
 
-  const packaged = join("AliasMode", "playwright");
+  const packaged = join("MlioNix", "playwright");
   expect(readSessionWorkerCommand("ws://browser", packaged)).toEqual([
     join(packaged, "node", PACKAGED_NODE),
     join(packaged, "worker.mjs"),
@@ -652,7 +652,7 @@ test("parseCapturedSessionBundle accepts only complete fresh-capture shapes", ()
     { cookies: [], origins: [{ origin: "https://web.telegram.org", localStorage: [], indexedDB: [{ name: "tt-passcode", version: 1, stores: [] }] }], tabs: [] },
     { cookies: [], origins: [], tabs: ["about:blank"] },
     { cookies: [], origins: [], tabs: ["https://example.com", 1] },
-    { cookies: [], origins: [], tabs: ["https://example.com/?__aliasmode_session_restore__=1"] },
+    { cookies: [], origins: [], tabs: ["https://example.com/?__mlionix_session_restore__=1"] },
     { cookies: [], origins: [], tabs: [], telegramClient: "z" },
   ]) {
     expect(() => parseCapturedSessionBundle(JSON.stringify(invalid))).toThrow("invalid captured session bundle");
@@ -702,12 +702,12 @@ test("sessionBundleSignature preserves tab order and duplicate URLs", () => {
   })));
 });
 
-test("canonicalUserPageUrl keeps normal web URLs and rejects AliasMode-owned pages", () => {
+test("canonicalUserPageUrl keeps normal web URLs and rejects MlioNix-owned pages", () => {
   expect(canonicalUserPageUrl("https://example.com/path?q=one#section")).toBe("https://example.com/path?q=one#section");
   expect(canonicalUserPageUrl("about:blank")).toBeNull();
   expect(canonicalUserPageUrl("chrome://settings/")).toBeNull();
-  expect(canonicalUserPageUrl("https://example.com/?__aliasmode_session_capture__=1")).toBeNull();
-  expect(canonicalUserPageUrl("https://example.com/?__aliasmode_session_restore__=1")).toBeNull();
+  expect(canonicalUserPageUrl("https://example.com/?__mlionix_session_capture__=1")).toBeNull();
+  expect(canonicalUserPageUrl("https://example.com/?__mlionix_session_restore__=1")).toBeNull();
   expect(canonicalUserPageUrl("http://127.0.0.1:50400/card?id=profile1")).toBeNull();
 });
 
@@ -719,7 +719,7 @@ test("bundleTabUrls tolerantly filters malformed legacy entries without deduplic
       "about:blank",
       "https://one.example/path",
       4,
-      "https://two.example/?__aliasmode_session_capture__=1",
+      "https://two.example/?__mlionix_session_capture__=1",
     ],
   }))).toEqual(["https://one.example/path", "https://one.example/path"]);
   expect(bundleTabUrls(JSON.stringify({ cookies: [] }))).toEqual([]);
@@ -796,7 +796,7 @@ test("restoreOriginStorage restores only origins present in the bundle, never wi
 });
 
 test("restoreOriginStorage never loads a Chrome Web Store origin", async () => {
-  // AliasMode Chromium 155 exits when a routed document loads on a Web Store origin.
+  // MlioNix Chromium 155 exits when a routed document loads on a Web Store origin.
   const navigated: string[] = [];
   const page = { async goto(url: string) { navigated.push(url); }, async evaluate() {}, async close() {} };
   await restoreOriginStorage({ pages: () => [page] }, [
@@ -991,7 +991,7 @@ test("collectSessionFromContext captures ordered duplicate user tabs and exclude
     { url: () => "https://one.example/path?q=1#top" },
     { url: () => "about:blank" },
     { url: () => "https://one.example/path?q=1#top" },
-    { url: () => "https://two.example/?__aliasmode_session_restore__=1" },
+    { url: () => "https://two.example/?__mlionix_session_restore__=1" },
     { url: () => "http://127.0.0.1:50400/card?id=profile1" },
     { url: () => "https://two.example/other" },
   ];

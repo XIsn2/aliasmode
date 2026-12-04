@@ -1,6 +1,6 @@
 # Contributing
 
-AliasMode is in an early beta. Open an issue before starting a large change.
+MlioNix is in an early beta. Open an issue before starting a large change.
 
 ## Development
 
@@ -21,7 +21,7 @@ Each published GitHub Release must contain one to three important user-visible c
 - Second important change.
 ```
 
-AliasMode displays only the first three plain-text dash bullets from this section in the in-app updater.
+MlioNix displays only the first three plain-text dash bullets from this section in the in-app updater.
 
 ## Pull requests
 

@@ -23,7 +23,7 @@ const generatorAssetInputs = [
 const generatorAssets = Object.fromEntries(await Promise.all(generatorAssetInputs.map(async ([name, source]) => {
   return [name, Buffer.from(await Bun.file(source).arrayBuffer())] as const;
 })));
-(globalThis as typeof globalThis & { __aliasmodeGeneratorAssets?: Record<string, Buffer> }).__aliasmodeGeneratorAssets = generatorAssets;
+(globalThis as typeof globalThis & { __mlionixGeneratorAssets?: Record<string, Buffer> }).__mlionixGeneratorAssets = generatorAssets;
 const { fromBrowserforge, generateFingerprint } = await import("camoufox-js/dist/fingerprints.js");
 
 interface GraphicsIdentity {
@@ -302,13 +302,13 @@ export function firefoxLaunchConfig(
   const config = { ...profile.firefox!.config };
   for (const key of DROPPED_LAUNCH_KEYS) delete config[key];
   // The font pack of the profile's OS, when it is not this computer's OS (firefox-fonts.ts).
-  if (fontsDir) config["aliasmode:fontsDir"] = fontsDir;
-  else delete config["aliasmode:fontsDir"];
+  if (fontsDir) config["mlionix:fontsDir"] = fontsDir;
+  else delete config["mlionix:fontsDir"];
   const seed = (key: string) => deterministicSeed(`${profile.fingerprintSeed}:${key}`);
   // Without these, profiles on one computer read back the same canvas and WebGL pixels and
   // measure the same text widths.
-  config["aliasmode:canvasSeed"] ??= seed("aliasmode:canvasSeed");
-  config["aliasmode:textSeed"] ??= seed("aliasmode:textSeed");
+  config["mlionix:canvasSeed"] ??= seed("mlionix:canvasSeed");
+  config["mlionix:textSeed"] ??= seed("mlionix:textSeed");
   const os = firefoxPersonaOs(profile, config);
   const graphics = replacedGraphics(profile, config, intelMac);
   if (graphics) {
@@ -334,7 +334,7 @@ export function firefoxLaunchConfig(
     Object.assign(config, firefoxMediaDevices(os, seed("mediaDevices")));
   }
   // The engine shows the label in the native window title only, adding its own separator.
-  if (windowLabel) config["aliasmode:windowLabel"] = windowLabel;
+  if (windowLabel) config["mlionix:windowLabel"] = windowLabel;
   // Behind a proxy the engine shows the proxy's exit IP as WebRTC's public address, as a browser
   // at that exit would, in place of no address. The current exit replaces any stored one.
   if (profile.proxy && webRtcIp) config[isIP(webRtcIp) === 6 ? "webrtc:ipv6" : "webrtc:ipv4"] = webRtcIp;
@@ -625,7 +625,7 @@ export function firefoxPersonaOs(profile: Profile, config: Record<string, JsonVa
 }
 
 /**
- * A profile saved for an older AliasMode Firefox moves to the current engine, as a normal browser
+ * A profile saved for an older MlioNix Firefox moves to the current engine, as a normal browser
  * update would: the runtime and the Firefox version in its user agent change, nothing else.
  * A newer runtime is left alone, and the launcher then refuses it.
  */
@@ -733,9 +733,10 @@ export function normalizeProfileEngine(value: unknown, firefox: unknown): {
 /** Absent, empty, or "cloakbrowser" means the CloakBrowser runtime, which is stored as no runtime. */
 export function normalizeChromiumRuntime(value: unknown, engine: ProfileEngine): ChromiumRuntime | undefined {
   if (value === undefined || value === null || value === "") return undefined;
-  if (value !== "aliasmode" && value !== "cloakbrowser") throw new Error("unsupported Chromium runtime");
+  const normalized = value === "aliasmode" ? "mlionix" : value;
+  if (normalized !== "mlionix" && normalized !== "cloakbrowser") throw new Error("unsupported Chromium runtime");
   if (engine !== "chromium") throw new Error("only Chromium profiles can choose a Chromium runtime");
-  return value === "aliasmode" ? value : undefined;
+  return normalized === "mlionix" ? normalized : undefined;
 }
 
 function normalizeJsonRecord(value: Record<string, unknown>): Record<string, JsonValue> {

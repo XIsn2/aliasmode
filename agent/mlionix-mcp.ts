@@ -4,11 +4,11 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { discoverRuntime } from "./runtime-client.mjs";
 import { configureClients, type SetupClient } from "./setup.ts";
-import { ALIASMODE_VERSION } from "../version.ts";
+import { MLIONIX_VERSION } from "../version.ts";
 
-const VERSION = ALIASMODE_VERSION;
+const VERSION = MLIONIX_VERSION;
 // Tauri keeps Linux resources in lib/<productName> beside bin.
-const LINUX_RESOURCE_DIR = "AliasMode";
+const LINUX_RESOURCE_DIR = "MlioNix";
 
 class SetupFailure extends Error {
   constructor(readonly result: unknown) {
@@ -34,7 +34,7 @@ function has(args: string[], name: string): boolean {
 }
 
 function runtimeRoot(): string {
-  if (process.env.ALIASMODE_PLAYWRIGHT_RUNTIME) return resolve(process.env.ALIASMODE_PLAYWRIGHT_RUNTIME);
+  if (process.env.MLIONIX_PLAYWRIGHT_RUNTIME) return resolve(process.env.MLIONIX_PLAYWRIGHT_RUNTIME);
   // The macOS bundle keeps resources in Contents/Resources, next to Contents/MacOS;
   // the Linux folder keeps them in lib/<app>, next to bin.
   if (process.platform === "darwin") return join(dirname(process.execPath), "..", "Resources", "playwright");
@@ -42,14 +42,14 @@ function runtimeRoot(): string {
   return join(dirname(process.execPath), "playwright");
 }
 
-/** The aliasmode-mcp launcher next to the sidecar program; client configurations keep this path. */
+/** The mlionix-mcp launcher next to the sidecar program; client configurations keep this path. */
 function helperExecutable(): string {
-  return join(dirname(process.execPath), process.platform === "win32" ? "aliasmode-mcp.exe" : "aliasmode-mcp");
+  return join(dirname(process.execPath), process.platform === "win32" ? "mlionix-mcp.exe" : "mlionix-mcp");
 }
 
 function desktopExecutable(): string {
-  return process.env.ALIASMODE_DESKTOP_EXE
-    || join(dirname(process.execPath), process.platform === "win32" ? "AliasMode.exe" : "aliasmode");
+  return process.env.MLIONIX_DESKTOP_EXE
+    || join(dirname(process.execPath), process.platform === "win32" ? "MlioNix.exe" : "mlionix");
 }
 
 function nodeExecutable(root: string): string {
@@ -58,7 +58,7 @@ function nodeExecutable(root: string): string {
 
 function childEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const keys = [
-    "ALIASMODE_MCP_DIAGNOSTICS",
+    "MLIONIX_MCP_DIAGNOSTICS",
     "APPDATA",
     "HOME",
     "HOMEDRIVE",
@@ -86,8 +86,8 @@ function childEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 }
 
 function diagnose(message: string): void {
-  if (process.env.ALIASMODE_MCP_DIAGNOSTICS === "1") {
-    process.stderr.write(`[aliasmode-mcp] ${message}\n`);
+  if (process.env.MLIONIX_MCP_DIAGNOSTICS === "1") {
+    process.stderr.write(`[mlionix-mcp] ${message}\n`);
   }
 }
 
@@ -123,10 +123,10 @@ async function serve(): Promise<never> {
   const root = runtimeRoot();
   const node = nodeExecutable(root);
   const host = join(root, "agent", "mcp-host.mjs");
-  if (!existsSync(node) || !existsSync(host)) throw new Error("packaged AliasMode MCP runtime is incomplete");
+  if (!existsSync(node) || !existsSync(host)) throw new Error("packaged MlioNix MCP runtime is incomplete");
   const code = await runProcess(node, [host], childEnvironment({
-    ALIASMODE_APP_VERSION: VERSION,
-    ALIASMODE_DESKTOP_EXE: desktopExecutable(),
+    MLIONIX_APP_VERSION: VERSION,
+    MLIONIX_DESKTOP_EXE: desktopExecutable(),
   }));
   process.exit(code);
 }
@@ -228,8 +228,8 @@ async function playwright(args: string[]): Promise<unknown> {
     try {
       // Firefox has no CDP; its owner serves a private Playwright endpoint instead.
       const env = opened.engine === "firefox"
-        ? { ALIASMODE_PLAYWRIGHT_ENDPOINT: (await client.call("firefox.playwrightEndpoint", { profileId })).endpoint }
-        : { ALIASMODE_CDP_ENDPOINT: opened.ws };
+        ? { MLIONIX_PLAYWRIGHT_ENDPOINT: (await client.call("firefox.playwrightEndpoint", { profileId })).endpoint }
+        : { MLIONIX_CDP_ENDPOINT: opened.ws };
       const output = await new Promise<string>((resolveOutput, reject) => {
         const child = spawn(node, [runner, resolve(file)], {
           windowsHide: true,
@@ -304,7 +304,7 @@ async function main(argv: string[]): Promise<void> {
   else if (command === "browser") result = await browser(args);
   else if (command === "playwright") result = await playwright(args);
   else if (command === "remote-mcp") result = await remoteMcp(args);
-  else throw new Error(`unknown AliasMode MCP command: ${command}`);
+  else throw new Error(`unknown MlioNix MCP command: ${command}`);
   process.stdout.write(`${JSON.stringify({ ok: true, result })}\n`);
 }
 
@@ -313,7 +313,7 @@ export async function runAgentHelper(argv: string[]): Promise<void> {
   try {
     await main(argv);
   } catch (error) {
-    const raw = error instanceof Error ? error.message : "AliasMode command failed";
+    const raw = error instanceof Error ? error.message : "MlioNix command failed";
     const message = raw.replace(/wss?:\/\/\S+/gi, "CDP endpoint").slice(0, 500);
     process.stdout.write(`${JSON.stringify({
       ok: false,

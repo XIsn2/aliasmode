@@ -120,14 +120,14 @@ interface PendingRow {
 
 function aad(id: string, accountId: string, profileId: string, expectedVersion: number): Buffer {
   return Buffer.from(
-    `aliasmode-pending-sync:v1:${id}:${accountId}:${profileId}:${expectedVersion}`,
+    `mlionix-pending-sync:v1:${id}:${accountId}:${profileId}:${expectedVersion}`,
     "utf8",
   );
 }
 
 function openAad(accountId: string, profileId: string, expectedVersion: number): Buffer {
   return Buffer.from(
-    `aliasmode-pending-open:v1:${accountId}:${profileId}:${expectedVersion}`,
+    `mlionix-pending-open:v1:${accountId}:${profileId}:${expectedVersion}`,
     "utf8",
   );
 }

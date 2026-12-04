@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AppConfigStore, legacyHubUrl, parseAppConfig } from "./app-config.ts";
 
-describe("AliasMode app config", () => {
+describe("MlioNix app config", () => {
   test("fresh installs remain unconfigured with Local analytics disabled", () => {
-    const root = mkdtempSync(join(tmpdir(), "aliasmode-config-"));
+    const root = mkdtempSync(join(tmpdir(), "mlionix-config-"));
     expect(new AppConfigStore(join(root, "config.json")).read()).toEqual({
       version: 1,
       mode: "unconfigured",
@@ -22,22 +22,22 @@ describe("AliasMode app config", () => {
   });
 
   test("writes normalized config atomically", () => {
-    const root = mkdtempSync(join(tmpdir(), "aliasmode-config-"));
+    const root = mkdtempSync(join(tmpdir(), "mlionix-config-"));
     const path = join(root, "config.json");
     const store = new AppConfigStore(path);
-    expect(store.setMode("cloud", "https://cloud.aliasmode.test/")).toEqual({
+    expect(store.setMode("cloud", "https://cloud.mlionix.test/")).toEqual({
       version: 1,
       mode: "cloud",
-      cloudUrl: "https://cloud.aliasmode.test",
+      cloudUrl: "https://cloud.mlionix.test",
       localAnalytics: false,
     });
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(store.read());
   });
 
   test("switching to Local removes the Cloud endpoint", () => {
-    const root = mkdtempSync(join(tmpdir(), "aliasmode-config-"));
+    const root = mkdtempSync(join(tmpdir(), "mlionix-config-"));
     const store = new AppConfigStore(join(root, "config.json"));
-    store.setMode("cloud", "https://cloud.aliasmode.test");
+    store.setMode("cloud", "https://cloud.mlionix.test");
     expect(store.setMode("local")).toEqual({ version: 1, mode: "local", localAnalytics: false });
   });
 
@@ -49,7 +49,7 @@ describe("AliasMode app config", () => {
     expect(legacyHubUrl({
       version: 1,
       mode: "cloud",
-      cloudUrl: "https://cloud.aliasmode.test",
+      cloudUrl: "https://cloud.mlionix.test",
       localAnalytics: false,
     }, env)).toBeUndefined();
   });

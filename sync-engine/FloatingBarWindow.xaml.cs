@@ -4,11 +4,11 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
-using AliasModeSync.Models;
-using AliasModeSync.Native;
-using AliasModeSync.Services;
+using MlioNixSync.Models;
+using MlioNixSync.Native;
+using MlioNixSync.Services;
 
-namespace AliasModeSync;
+namespace MlioNixSync;
 
 public interface ISyncBarHost
 {

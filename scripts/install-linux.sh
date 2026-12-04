@@ -1,18 +1,18 @@
 #!/bin/bash
-# Installs AliasMode for Linux (x64) from a GitHub Release into your home folder.
+# Installs MlioNix for Linux (x64) from a GitHub Release into your home folder.
 #   install-linux.sh [--version <version>] [--agent-setup]
 # --agent-setup also connects installed AI agent clients and prints the helper's JSON result.
 # Missing system libraries and the Chrome sandbox permission need your password once (sudo).
 set -euo pipefail
 
-repo="https://github.com/aliasmode/aliasmode"
+repo="https://github.com/mlionix/mlionix"
 # A local file:// base lets the build pipeline test an unpublished release.
-base="${ALIASMODE_RELEASE_BASE:-$repo/releases/download}"
+base="${MLIONIX_RELEASE_BASE:-$repo/releases/download}"
 version=""
 agent_setup=0
 
 fail() {
-  echo "AliasMode install failed: $1" >&2
+  echo "MlioNix install failed: $1" >&2
   exit 1
 }
 
@@ -31,8 +31,8 @@ done
 # The same folder that the app and its agent helper read (XDG data home).
 data_home="${XDG_DATA_HOME:-}"
 [[ "$data_home" == /* ]] || data_home="$HOME/.local/share"
-root="$data_home/aliasmode"
-helper="$root/bin/aliasmode-mcp"
+root="$data_home/mlionix"
+helper="$root/bin/mlionix-mcp"
 
 as_root() {
   if command -v sudo >/dev/null; then
@@ -69,7 +69,7 @@ install_system_packages() {
   done
   command -v zstd >/dev/null || missing+=(zstd)
   [[ ${#missing[@]} -gt 0 ]] || return 0
-  echo "AliasMode needs these system parts: ${missing[*]}"
+  echo "MlioNix needs these system parts: ${missing[*]}"
   if command -v apt-get >/dev/null; then
     as_root apt-get update -q
     as_root apt-get install -y -q libwebkit2gtk-4.1-0 libnss3 libgbm1 "$(apt_package libasound2t64 libasound2)" \
@@ -90,28 +90,28 @@ install_system_packages() {
 }
 
 # Ubuntu 23.10 and later let a program create the user namespace of Chrome's sandbox only
-# when an AppArmor profile allows it. The Chrome runtimes that AliasMode downloads get one.
-apparmor_profile="/etc/apparmor.d/aliasmode-chromium"
+# when an AppArmor profile allows it. The Chrome runtimes that MlioNix downloads get one.
+apparmor_profile="/etc/apparmor.d/mlionix-chromium"
 allow_chrome_sandbox() {
   [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" == 1 ]] || return 0
   [[ -f "$apparmor_profile" ]] && return 0
-  echo "AliasMode allows its Chrome runtimes to start their sandbox (AppArmor profile $apparmor_profile)."
+  echo "MlioNix allows its Chrome runtimes to start their sandbox (AppArmor profile $apparmor_profile)."
   as_root tee "$apparmor_profile" >/dev/null <<'PROFILE'
-# AliasMode: the Chrome runtimes that AliasMode downloads may create the user namespace of their sandbox.
+# MlioNix: the Chrome runtimes that MlioNix downloads may create the user namespace of their sandbox.
 abi <abi/4.0>,
 include <tunables/global>
 
-profile aliasmode-chromium @{HOME}/.local/share/com.aliasmode.desktop/runtimes/*/chrome flags=(unconfined) {
+profile mlionix-chromium @{HOME}/.local/share/com.mlionix.desktop/runtimes/*/chrome flags=(unconfined) {
   userns,
 
-  include if exists <local/aliasmode-chromium>
+  include if exists <local/mlionix-chromium>
 }
 PROFILE
   # AppArmor before version 4 (Ubuntu 22.04) has no rule that allows user namespaces.
   if ! as_root apparmor_parser -r "$apparmor_profile" \
-    || ! as_root grep -q "^aliasmode-chromium " /sys/kernel/security/apparmor/profiles; then
+    || ! as_root grep -q "^mlionix-chromium " /sys/kernel/security/apparmor/profiles; then
     as_root rm -f "$apparmor_profile"
-    echo "AliasMode warning: AppArmor on this computer cannot allow the Chrome sandbox, so Chrome profiles cannot open. Firefox profiles work." >&2
+    echo "MlioNix warning: AppArmor on this computer cannot allow the Chrome sandbox, so Chrome profiles cannot open. Firefox profiles work." >&2
   fi
 }
 
@@ -133,9 +133,9 @@ running() {
 main() {
 if [[ -z "$version" ]]; then
   # The newest release that has a Linux build; the API lists releases newest first.
-  version="$(curl -fsSL "https://api.github.com/repos/aliasmode/aliasmode/releases?per_page=20" \
-    | grep -o 'AliasMode_[^"/]*_x86_64-linux\.tar\.gz' | head -n 1 \
-    | sed -e 's/^AliasMode_//' -e 's/_x86_64-linux\.tar\.gz$//')" || true
+  version="$(curl -fsSL "https://api.github.com/repos/mlionix/mlionix/releases?per_page=20" \
+    | grep -o 'MlioNix_[^"/]*_x86_64-linux\.tar\.gz' | head -n 1 \
+    | sed -e 's/^MlioNix_//' -e 's/_x86_64-linux\.tar\.gz$//')" || true
   [[ -n "$version" ]] || fail "no Linux release was found"
 fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || fail "the version is not valid"
@@ -144,13 +144,13 @@ install_system_packages
 allow_chrome_sandbox
 
 if [[ "$(installed_version || true)" != "$version" ]]; then
-  running && fail "AliasMode is open. Quit AliasMode, then run this command again"
+  running && fail "MlioNix is open. Quit MlioNix, then run this command again"
   mkdir -p "$data_home"
   # Unpacked beside the app folder, so the swap stays on one file system.
-  work="$(mktemp -d "$data_home/.aliasmode-install.XXXXXX")"
+  work="$(mktemp -d "$data_home/.mlionix-install.XXXXXX")"
   # An interrupted swap puts the previous app back.
   trap '[[ -e "$root" || ! -e "$work/previous" ]] || mv "$work/previous" "$root"; rm -rf "$work"' EXIT
-  archive="AliasMode_${version}_x86_64-linux.tar.gz"
+  archive="MlioNix_${version}_x86_64-linux.tar.gz"
   curl -fsSL -o "$work/SHA256SUMS-linux.txt" "$base/v$version/SHA256SUMS-linux.txt" \
     || fail "version $version has no Linux build"
   curl -fL --progress-bar -o "$work/$archive" "$base/v$version/$archive" || fail "the download did not complete"
@@ -160,7 +160,7 @@ if [[ "$(installed_version || true)" != "$version" ]]; then
   mkdir "$work/new"
   tar -xzf "$work/$archive" -C "$work/new" --strip-components=1
   rm -f "$work/$archive"
-  [[ -x "$work/new/bin/aliasmode" ]] || fail "the downloaded app is damaged"
+  [[ -x "$work/new/bin/mlionix" ]] || fail "the downloaded app is damaged"
   [[ ! -e "$root" ]] || mv "$root" "$work/previous"
   if ! mv "$work/new" "$root"; then
     [[ ! -e "$work/previous" ]] || mv "$work/previous" "$root"
@@ -172,29 +172,29 @@ if [[ "$(installed_version || true)" != "$version" ]]; then
 fi
 
 # Firefox loads its own libraries from its folder, as its launcher does.
-missing="$(LD_LIBRARY_PATH="$root/lib/AliasMode/firefox" ldd "$root/bin/aliasmode" "$root/lib/AliasMode/firefox/libxul.so" 2>/dev/null \
+missing="$(LD_LIBRARY_PATH="$root/lib/MlioNix/firefox" ldd "$root/bin/mlionix" "$root/lib/MlioNix/firefox/libxul.so" 2>/dev/null \
   | awk '/not found/ { print $1 }' | sort -u | tr '\n' ' ')"
 [[ -z "$missing" ]] || fail "these system libraries are still missing: $missing"
 
 applications="$data_home/applications"
 mkdir -p "$applications"
-cat > "$applications/aliasmode.desktop" <<DESKTOP
+cat > "$applications/mlionix.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=AliasMode
+Name=MlioNix
 Comment=Browser profiles with separate identities
-Exec="$root/bin/aliasmode"
-Icon=$root/share/icons/hicolor/512x512/apps/aliasmode.png
+Exec="$root/bin/mlionix"
+Icon=$root/share/icons/hicolor/512x512/apps/mlionix.png
 Terminal=false
 Categories=Network;
-StartupWMClass=aliasmode
+StartupWMClass=mlionix
 DESKTOP
 command -v update-desktop-database >/dev/null && update-desktop-database "$applications" >/dev/null 2>&1 || true
 
 if [[ "$agent_setup" == 1 ]]; then
   exec "$helper" setup --client auto --yes --json
 fi
-echo "AliasMode $version is installed in $root. Open it from your app menu."
+echo "MlioNix $version is installed in $root. Open it from your app menu."
 }
 
 main

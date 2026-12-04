@@ -75,9 +75,9 @@ export function formatMicroUsd(micro: number, language = "en-US"): string {
   return formatUsd(Math.round(micro / 10_000), language);
 }
 
-/** "aliasmode_profiles_list" → "Profiles list", "browser_navigate" → "Navigate". */
+/** "mlionix_profiles_list" → "Profiles list", "browser_navigate" → "Navigate". */
 export function toolLabel(name: string): string {
-  const words = name.replace(/^aliasmode_/, "").replace(/^browser_/, "").split("_").filter(Boolean).join(" ");
+  const words = name.replace(/^mlionix_/, "").replace(/^browser_/, "").split("_").filter(Boolean).join(" ");
   return words ? words[0]!.toUpperCase() + words.slice(1) : name;
 }
 
@@ -103,20 +103,20 @@ export function describeStep(step: { name: string; args: string }, t: Translate)
   const text = (key: string) => typeof args[key] === "string" ? clip((args[key] as string).trim(), 48) : "";
   const element = text("element");
   switch (step.name) {
-    case "aliasmode_profiles_list": return { label: t("Listed profiles"), icon: "list" };
-    case "aliasmode_profile_create": {
+    case "mlionix_profiles_list": return { label: t("Listed profiles"), icon: "list" };
+    case "mlionix_profile_create": {
       const name = text("name");
       return { label: name ? t("Created profile {name}", { name }) : t("Created a profile"), icon: "user" };
     }
-    case "aliasmode_profile_update": return { label: t("Updated a profile"), icon: "user" };
-    case "aliasmode_profile_delete": return { label: t("Moved a profile to Trash"), icon: "trash" };
-    case "aliasmode_profiles_replace_proxies": return { label: t("Changed proxies"), icon: "shield" };
-    case "aliasmode_trash_list": return { label: t("Checked Trash"), icon: "trash" };
-    case "aliasmode_trash_restore": return { label: t("Restored from Trash"), icon: "trash" };
-    case "aliasmode_browser_open": return { label: t("Opened profile"), icon: "window" };
-    case "aliasmode_browser_select": return { label: t("Switched browser"), icon: "window" };
-    case "aliasmode_browser_status": return { label: t("Checked browser"), icon: "window" };
-    case "aliasmode_browser_close":
+    case "mlionix_profile_update": return { label: t("Updated a profile"), icon: "user" };
+    case "mlionix_profile_delete": return { label: t("Moved a profile to Trash"), icon: "trash" };
+    case "mlionix_profiles_replace_proxies": return { label: t("Changed proxies"), icon: "shield" };
+    case "mlionix_trash_list": return { label: t("Checked Trash"), icon: "trash" };
+    case "mlionix_trash_restore": return { label: t("Restored from Trash"), icon: "trash" };
+    case "mlionix_browser_open": return { label: t("Opened profile"), icon: "window" };
+    case "mlionix_browser_select": return { label: t("Switched browser"), icon: "window" };
+    case "mlionix_browser_status": return { label: t("Checked browser"), icon: "window" };
+    case "mlionix_browser_close":
     case "browser_close": return { label: t("Closed browser"), icon: "window" };
     case "browser_navigate": {
       const host = hostOf(typeof args.url === "string" ? args.url : "");
@@ -665,7 +665,7 @@ function AgentSettingsPanel({ settings, onSaved, onClose }: {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally { setBusy(false); }
   };
-  const option = (value: "aliasmode" | "own", title: string, hint: string) =>
+  const option = (value: "mlionix" | "own", title: string, hint: string) =>
     <label className={`agent-source${source === value ? " on" : ""}`}>
       <input type="radio" name="agent-source" checked={source === value} onChange={() => setSource(value)} />
       <span><strong>{title}</strong><small>{hint}</small></span>
@@ -673,7 +673,7 @@ function AgentSettingsPanel({ settings, onSaved, onClose }: {
     </label>;
   return <form className="agent-settings" onSubmit={(event) => { event.preventDefault(); void save(apiKey || undefined); }}>
     <div role="radiogroup" aria-label={t("Model")} className="agent-sources">
-      {option("aliasmode", t("MlioNix AI (recommended)"), t("Uses your free monthly credits, then your workspace balance."))}
+      {option("mlionix", t("MlioNix AI (recommended)"), t("Uses your free monthly credits, then your workspace balance."))}
       {option("own", t("Your own model (advanced)"), t("Any OpenAI-compatible server such as Ollama, LM Studio or OpenRouter."))}
     </div>
     {source === "own" && <div className="agent-own">

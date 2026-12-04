@@ -3,10 +3,10 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using AliasModeSync.Models;
-using AliasModeSync.Services;
+using MlioNixSync.Models;
+using MlioNixSync.Services;
 
-namespace AliasModeSync;
+namespace MlioNixSync;
 
 public partial class SettingsDialog : Window
 {

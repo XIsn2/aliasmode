@@ -53,7 +53,7 @@ async function connectToBrowser(endpoint) {
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
-  throw new Error("installed AliasMode debug endpoint was not ready");
+  throw new Error("installed MlioNix debug endpoint was not ready");
 }
 
 async function findDashboardPage(browser, dashboardOrigin) {
@@ -64,7 +64,7 @@ async function findDashboardPage(browser, dashboardOrigin) {
     if (page) return page;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error("installed AliasMode dashboard target was not found");
+  throw new Error("installed MlioNix dashboard target was not found");
 }
 
 async function main() {
@@ -78,13 +78,13 @@ async function main() {
         state: document.visibilityState,
       }));
       if (visibility.hidden || visibility.state !== "visible") {
-        throw new Error("updated AliasMode window was not visible");
+        throw new Error("updated MlioNix window was not visible");
       }
       const result = page.locator(".update-banner.update-result.success");
       await result.waitFor({ state: "visible", timeout: 60_000 });
       const title = (await result.locator("strong").innerText()).trim();
       const detail = (await result.locator(".update-copy span").innerText()).trim();
-      if (title !== `AliasMode ${input.candidateVersion} installed successfully.` ||
+      if (title !== `MlioNix ${input.candidateVersion} installed successfully.` ||
           detail !== `Updated from ${input.sourceVersion} and verified the installed app after restart.`) {
         throw new Error("durable updater result did not confirm the exact version handoff");
       }
@@ -97,7 +97,7 @@ async function main() {
     });
     await banner.waitFor({ state: "visible", timeout: 60_000 });
     const announcedVersion = await banner.locator('[role="status"] strong').innerText();
-    if (announcedVersion.trim() !== `AliasMode ${input.candidateVersion} is available.`) {
+    if (announcedVersion.trim() !== `MlioNix ${input.candidateVersion} is available.`) {
       throw new Error("visible update banner announced a different version");
     }
     const updateButton = banner.getByRole("button", { name: "Update now", exact: true });
@@ -118,6 +118,6 @@ async function main() {
 }
 
 main().catch(() => {
-  process.stderr.write("AliasMode updater UI probe failed\n");
+  process.stderr.write("MlioNix updater UI probe failed\n");
   process.exitCode = 1;
 });

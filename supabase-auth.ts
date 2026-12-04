@@ -39,7 +39,7 @@ export class SupabaseAuthRequestError extends Error {
 
 export class EmailVerificationRequiredError extends Error {
   constructor() {
-    super("Verify your email before signing in to AliasMode Cloud");
+    super("Verify your email before signing in to MlioNix Cloud");
     this.name = "EmailVerificationRequiredError";
   }
 }
@@ -53,8 +53,8 @@ export interface SupabaseAuthClientOptions {
 }
 
 const DEFAULT_AUTH_TIMEOUT_MS = 30_000;
-const EMAIL_CONFIRMATION_REDIRECT = "https://aliasmode.com/auth/email-confirmation";
-const PASSWORD_RESET_REDIRECT = "https://aliasmode.com/auth/password-reset";
+const EMAIL_CONFIRMATION_REDIRECT = "https://mlionix.com/auth/email-confirmation";
+const PASSWORD_RESET_REDIRECT = "https://mlionix.com/auth/password-reset";
 
 function isRetryableAuthStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || (status >= 500 && status < 600);
@@ -67,7 +67,7 @@ export class SupabaseAuthClient {
   private readonly nowMs: () => number;
 
   constructor(private readonly options: SupabaseAuthClientOptions) {
-    this.baseUrl = normalizeSecureServiceUrl(options.baseUrl, "AliasMode Auth");
+    this.baseUrl = normalizeSecureServiceUrl(options.baseUrl, "MlioNix Auth");
     this.fetchFn = options.fetchFn ?? ((url, init) => fetch(url, init));
     this.requestTimeoutMs = Math.max(1, options.requestTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS);
     this.nowMs = options.nowMs ?? (() => Date.now());
@@ -77,10 +77,10 @@ export class SupabaseAuthClient {
     const body = await this.call(`/signup?redirect_to=${encodeURIComponent(EMAIL_CONFIRMATION_REDIRECT)}`, {
       method: "POST",
       // The confirmation email shows a code only to app sign-ups; the website gets a link.
-      body: JSON.stringify({ email, password, data: { aliasmode_app: true } }),
+      body: JSON.stringify({ email, password, data: { mlionix_app: true } }),
     });
     const user = body.user ?? body;
-    if (!user?.id) throw new Error("AliasMode Auth signup response is missing a user");
+    if (!user?.id) throw new Error("MlioNix Auth signup response is missing a user");
     return { user, verificationRequired: !user.email_confirmed_at };
   }
 
@@ -140,7 +140,7 @@ export class SupabaseAuthClient {
   private session(body: any): SupabaseAuthSession {
     if (!body?.user?.email_confirmed_at) throw new EmailVerificationRequiredError();
     if (!body.access_token || !body.refresh_token || !Number.isFinite(body.expires_in)) {
-      throw new Error("AliasMode Auth returned an incomplete session");
+      throw new Error("MlioNix Auth returned an incomplete session");
     }
     return {
       accessToken: body.access_token,
@@ -160,7 +160,7 @@ export class SupabaseAuthClient {
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const error = new SupabaseAuthRequestError(
-          `AliasMode Auth request timed out after ${this.requestTimeoutMs}ms`,
+          `MlioNix Auth request timed out after ${this.requestTimeoutMs}ms`,
           { kind: "timeout", retryable: true },
         );
         controller.abort(error);
@@ -179,7 +179,7 @@ export class SupabaseAuthClient {
           });
         } catch (error) {
           throw new SupabaseAuthRequestError(
-            "AliasMode Auth could not be reached",
+            "MlioNix Auth could not be reached",
             { kind: "transport", retryable: true },
             { cause: error },
           );
@@ -190,7 +190,7 @@ export class SupabaseAuthClient {
           text = await response.text();
         } catch (error) {
           throw new SupabaseAuthRequestError(
-            "AliasMode Auth response could not be read",
+            "MlioNix Auth response could not be read",
             { kind: "transport", retryable: true },
             { cause: error },
           );
@@ -200,12 +200,12 @@ export class SupabaseAuthClient {
           try {
             body = JSON.parse(text);
           } catch {
-            if (response.ok) throw new Error(`AliasMode Auth returned non-JSON (${response.status})`);
+            if (response.ok) throw new Error(`MlioNix Auth returned non-JSON (${response.status})`);
           }
         }
         if (!response.ok) {
           throw new SupabaseAuthRequestError(
-            body?.msg ?? body?.message ?? body?.error_description ?? `AliasMode Auth failed (${response.status})`,
+            body?.msg ?? body?.message ?? body?.error_description ?? `MlioNix Auth failed (${response.status})`,
             {
               kind: "http",
               status: response.status,

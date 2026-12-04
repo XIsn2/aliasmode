@@ -12,11 +12,11 @@ import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } fr
 import { cp, readdir, rename, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import {
-  ALIASMODE_CHROMIUM_ARCHIVE_SHA256,
-  ALIASMODE_CHROMIUM_ARCHIVE_URL,
-  ALIASMODE_CHROMIUM_EXECUTABLE_SHA256,
-  aliasmodeChromiumExecutable,
-} from "./aliasmode-chromium.ts";
+  MLIONIX_CHROMIUM_ARCHIVE_SHA256,
+  MLIONIX_CHROMIUM_ARCHIVE_URL,
+  MLIONIX_CHROMIUM_EXECUTABLE_SHA256,
+  mlionixChromiumExecutable,
+} from "./mlionix-chromium.ts";
 import { sha256File, windowsSystemTool } from "./browser-install.ts";
 import { trackRuntimeDownload } from "./runtime-download.ts";
 import type { ProfileStore } from "./store.ts";
@@ -137,11 +137,11 @@ export function builtinKernelEntry(platform: NodeJS.Platform = process.platform)
     version: BUILTIN_VERSION,
     label: "Chromium 155",
     dir,
-    root: `aliasmode-chromium-${BUILTIN_VERSION}-${platform === "darwin" ? "macos-arm64" : platform === "linux" ? "linux-x64" : "windows-x64"}`,
+    root: `mlionix-chromium-${BUILTIN_VERSION}-${platform === "darwin" ? "macos-arm64" : platform === "linux" ? "linux-x64" : "windows-x64"}`,
     executable: defaultExecutableForPlatform(platform),
-    url: ALIASMODE_CHROMIUM_ARCHIVE_URL,
-    archiveSha256: ALIASMODE_CHROMIUM_ARCHIVE_SHA256,
-    executableSha256: ALIASMODE_CHROMIUM_EXECUTABLE_SHA256,
+    url: MLIONIX_CHROMIUM_ARCHIVE_URL,
+    archiveSha256: MLIONIX_CHROMIUM_ARCHIVE_SHA256,
+    executableSha256: MLIONIX_CHROMIUM_EXECUTABLE_SHA256,
     size: 203517665,
     releasedAt: "2026-11-30",
     notes: "MlioNix 内置定制内核（含原生工具栏编号与 WebRTC 补丁）",
@@ -306,7 +306,7 @@ export function listChromiumKernels(
 
   // 1. Builtin baseline (Chromium 155)
   const builtin = builtinKernelEntry(platform);
-  const builtinExePath = aliasmodeChromiumExecutable(runtimeRoot, platform);
+  const builtinExePath = mlionixChromiumExecutable(runtimeRoot, platform);
   if (existsSync(builtinExePath)) {
     builtin.installed = true;
     builtin.executablePath = builtinExePath;
@@ -370,7 +370,7 @@ export function listChromiumKernels(
   };
 }
 
-/** Find a kernel entry by exact id (e.g. "155.0.8059.85-aliasmode.5") or major string (e.g. "155"). */
+/** Find a kernel entry by exact id (e.g. "155.0.8059.85-mlionix.5") or major string (e.g. "155"). */
 export function resolveChromiumKernel(
   store: ProfileStore,
   runtimeRoot: string,
@@ -379,7 +379,7 @@ export function resolveChromiumKernel(
 ): ChromiumKernelEntry {
   const snapshot = listChromiumKernels(store, runtimeRoot, platform);
   const rawQuery = (versionOrId ?? "").trim();
-  const query = rawQuery === "155.0.8059.85-aliasmode.5" ? BUILTIN_CHROMIUM_KERNEL_ID : rawQuery;
+  const query = rawQuery === "155.0.8059.85-mlionix.5" ? BUILTIN_CHROMIUM_KERNEL_ID : rawQuery;
   if (query) {
     const exact = snapshot.kernels.find((k) => k.id === query || k.version === query);
     if (exact) return exact;
@@ -425,7 +425,7 @@ export async function installChromiumKernel(
 
   try {
     await trackRuntimeDownload(
-      "aliasmode",
+      "mlionix",
       partial,
       entry.size,
       async () => {

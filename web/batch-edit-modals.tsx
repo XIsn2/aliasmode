@@ -166,7 +166,7 @@ export function BatchEditModals({
             ? {
                 kind: "kernel",
                 engine: "chromium",
-                chromiumRuntime: "aliasmode",
+                chromiumRuntime: "mlionix",
                 ...(selectedKernelId ? { chromiumVersion: selectedKernelId } : {}),
               }
             : { kind: "kernel", engine: "chromium", chromiumRuntime: "" };

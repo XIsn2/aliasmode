@@ -9,9 +9,9 @@ import { statePaths } from "./paths.ts";
 import { ProfileStore } from "./store.ts";
 
 function roots() {
-  const parent = mkdtempSync(join(tmpdir(), "aliasmode-migration-"));
+  const parent = mkdtempSync(join(tmpdir(), "mlionix-migration-"));
   const source = join(parent, "cloakpit");
-  const destination = statePaths(join(parent, "AliasMode"));
+  const destination = statePaths(join(parent, "MlioNix"));
   mkdirSync(source);
   return { parent, source, destination };
 }
@@ -119,7 +119,7 @@ test("the migration sidecar command is not mistaken for a running source process
   sourceDb(source).close();
   addBrowserState(join(source, "profiles"), "legacy1");
   const scanProcesses = async () => ({
-    records: [{ pid: process.pid, executablePath: "C:\\AliasMode\\aliasmode-sidecar.exe", commandLine: `__import-cloakpit --source \"${source}\"` }],
+    records: [{ pid: process.pid, executablePath: "C:\\MlioNix\\mlionix-sidecar.exe", commandLine: `__import-cloakpit --source \"${source}\"` }],
     incomplete: false,
   });
   await expect(migrateLegacyState(source, destination, { scanProcesses, validateDpapi: async () => {} })).resolves.toMatchObject({ status: "migrated" });
@@ -191,7 +191,7 @@ test("a Cloud-mode destination without Cloud state imports as Local", async () =
   sourceDb(source).close();
   addBrowserState(join(source, "profiles"), "legacy1");
   mkdirSync(destination.root);
-  writeFileSync(destination.config, '{"version":1,"mode":"cloud","cloudUrl":"https://cloud.aliasmode.com","localAnalytics":false}');
+  writeFileSync(destination.config, '{"version":1,"mode":"cloud","cloudUrl":"https://cloud.mlionix.com","localAnalytics":false}');
 
   expect(await migrateLegacyState(source, destination, stopped)).toEqual({ status: "migrated", profileCount: 1 });
   expect(JSON.parse(readFileSync(destination.config, "utf8"))).toEqual({ version: 1, mode: "local", localAnalytics: false });

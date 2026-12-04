@@ -16,14 +16,14 @@ import {
 } from "./generate-public-docs.mjs";
 
 const RELEASED_CATALOG_PATH = "mcp-tools/0.1.0-beta.42.json";
-const BETA42_ALIASMODE_TOOLS = [
-  "aliasmode_profiles_list",
-  "aliasmode_profile_create",
-  "aliasmode_profile_delete",
-  "aliasmode_browser_open",
-  "aliasmode_browser_select",
-  "aliasmode_browser_status",
-  "aliasmode_browser_close",
+const BETA42_MLIONIX_TOOLS = [
+  "mlionix_profiles_list",
+  "mlionix_profile_create",
+  "mlionix_profile_delete",
+  "mlionix_browser_open",
+  "mlionix_browser_select",
+  "mlionix_browser_status",
+  "mlionix_browser_close",
   "browser_close",
 ];
 const DOCUMENTED_ROUTES = [
@@ -74,7 +74,7 @@ test("OpenAPI document is 3.1 and lists exactly the 13 public loopback routes", 
   expect(new Set(ops.map((o) => o.op.operationId)).size).toBe(13);
   for (const { path, op } of ops) {
     expect(path).not.toMatch(/\/ui\/api|\/api\/agent\/|\/api\/xactions\//);
-    expect(op["x-aliasmode-version-introduced"]).toBe("0.1.0-beta.42");
+    expect(op["x-mlionix-version-introduced"]).toBe("0.1.0-beta.42");
   }
 });
 
@@ -97,7 +97,7 @@ function fakes() {
     certifiedActive: async () => true,
     clearCache: async () => {},
     removeUserDataDir: () => true,
-    userDataDir: (id: string) => `/tmp/aliasmode-public-docs-test/${id}`,
+    userDataDir: (id: string) => `/tmp/mlionix-public-docs-test/${id}`,
   } as unknown as Launcher;
   return { store, launcher };
 }
@@ -159,14 +159,14 @@ test("MCP catalogs list the expected tools", () => {
   expect(released.status).toBe("released");
   expect(released.sourceRef).toBe("v0.1.0-beta.42");
   expect(released.playwrightToolAvailability).toBe("after-browser-selection");
-  expect(released.aliasModeTools.map((tool: any) => tool.name)).toEqual(BETA42_ALIASMODE_TOOLS);
+  expect(released.mlioNixTools.map((tool: any) => tool.name)).toEqual(BETA42_MLIONIX_TOOLS);
   expect(current.status).toBe("source");
   expect(current.playwrightToolAvailability).toBe("listed-before-selection");
-  expect(current.aliasModeTools.length).toBe(10);
-  expect(current.aliasModeTools.map((tool: any) => tool.name)).toContain("aliasmode_profiles_replace_proxies");
-  expect(current.aliasModeTools.map((tool: any) => tool.name)).toContain("aliasmode_profile_update");
+  expect(current.mlioNixTools.length).toBe(10);
+  expect(current.mlioNixTools.map((tool: any) => tool.name)).toContain("mlionix_profiles_replace_proxies");
+  expect(current.mlioNixTools.map((tool: any) => tool.name)).toContain("mlionix_profile_update");
   for (const catalog of [current, released]) {
-    const names = [...catalog.aliasModeTools, ...catalog.playwrightTools].map((tool: any) => tool.name);
+    const names = [...catalog.mlioNixTools, ...catalog.playwrightTools].map((tool: any) => tool.name);
     expect(new Set(names).size).toBe(names.length);
     expect(catalog.playwrightTools.length).toBeGreaterThan(0);
     expect(names).not.toContain("browser_install");

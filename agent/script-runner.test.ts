@@ -9,7 +9,7 @@ const pythonRunner = join(ROOT, "script-runner.py");
 const pythonExecutable = process.platform === "win32" ? "python" : "python3";
 
 function workspace(): string {
-  return mkdtempSync(join(tmpdir(), "aliasmode-script-runner-"));
+  return mkdtempSync(join(tmpdir(), "mlionix-script-runner-"));
 }
 
 function nodeRuntime(root: string): string {

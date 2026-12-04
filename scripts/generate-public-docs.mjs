@@ -7,8 +7,8 @@
  *   bun scripts/generate-public-docs.mjs --released <tag> write an immutable catalog for a git tag
  *
  * MCP tool catalogs are produced by connecting an in-memory MCP client to the
- * real `createAliasModeMcp` server with a fake browser proxy and runtime, so no
- * browser or AliasMode runtime is needed. Playwright tools come from the real
+ * real `createMlioNixMcp` server with a fake browser proxy and runtime, so no
+ * browser or MlioNix runtime is needed. Playwright tools come from the real
  * pinned @playwright/mcp package through PlaywrightToolProxy.initialize().
  */
 import { execFileSync } from "node:child_process";
@@ -69,8 +69,8 @@ function publicTool(tool) {
   };
 }
 
-function isAliasModeTool(tool) {
-  return tool.name.startsWith("aliasmode_") || tool.name === "browser_close";
+function isMlioNixTool(tool) {
+  return tool.name.startsWith("mlionix_") || tool.name === "browser_close";
 }
 
 async function listPlaywrightTools(version) {
@@ -80,13 +80,13 @@ async function listPlaywrightTools(version) {
   return proxy.listTools().map(publicTool);
 }
 
-/** List the tools the AliasMode MCP host at `mcpHostPath` serves, via an in-memory MCP client. */
+/** List the tools the MlioNix MCP host at `mcpHostPath` serves, via an in-memory MCP client. */
 async function listHostTools(mcpHostPath, playwrightTools) {
-  const { createAliasModeMcp } = await import(pathToFileURL(mcpHostPath).href);
+  const { createMlioNixMcp } = await import(pathToFileURL(mcpHostPath).href);
   const refuse = () => {
     throw new Error("the public docs generator never drives a browser");
   };
-  const host = await createAliasModeMcp({
+  const host = await createMlioNixMcp({
     playwright: {
       async initialize() {},
       listTools: () => playwrightTools,
@@ -96,7 +96,7 @@ async function listHostTools(mcpHostPath, playwrightTools) {
     },
     discovered: { client: { call: refuse, close() {} } },
   });
-  const client = new Client({ name: "aliasmode-public-docs", version: "0" }, { capabilities: {} });
+  const client = new Client({ name: "mlionix-public-docs", version: "0" }, { capabilities: {} });
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([host.server.connect(serverTransport), client.connect(clientTransport)]);
   try {
@@ -108,18 +108,18 @@ async function listHostTools(mcpHostPath, playwrightTools) {
   }
 }
 
-function catalog({ aliasModeVersion, status, sourceRef, playwrightMcpVersion, meta, tools }) {
+function catalog({ mlioNixVersion, status, sourceRef, playwrightMcpVersion, meta, tools }) {
   return {
     catalogSchemaVersion: CATALOG_SCHEMA_VERSION,
-    aliasModeVersion,
+    mlioNixVersion,
     status,
     sourceRef,
     playwrightMcpVersion,
     playwrightCapabilities: meta.capabilities,
     filteredPlaywrightTools: meta.filtered,
     playwrightToolAvailability: meta.availability,
-    aliasModeTools: tools.filter(isAliasModeTool),
-    playwrightTools: tools.filter((tool) => !isAliasModeTool(tool)),
+    mlioNixTools: tools.filter(isMlioNixTool),
+    playwrightTools: tools.filter((tool) => !isMlioNixTool(tool)),
   };
 }
 
@@ -129,7 +129,7 @@ export async function generateCurrentSourceCatalog() {
   const playwrightTools = await listPlaywrightTools(pkg.version);
   const tools = await listHostTools(join(ROOT, "agent", "mcp-host.mjs"), playwrightTools);
   return catalog({
-    aliasModeVersion: pkg.version,
+    mlioNixVersion: pkg.version,
     status: "source",
     sourceRef: "source",
     playwrightMcpVersion: pkg.dependencies["@playwright/mcp"],
@@ -165,7 +165,7 @@ export async function generateReleasedCatalog(tag) {
     for (const file of TAG_AGENT_FILES) writeFileSync(join(tmp, "agent", file), show(`agent/${file}`));
     const tools = await listHostTools(join(tmp, "agent", "mcp-host.mjs"), playwrightTools);
     return catalog({
-      aliasModeVersion: pkg.version,
+      mlioNixVersion: pkg.version,
       status: "released",
       sourceRef: tag,
       playwrightMcpVersion,

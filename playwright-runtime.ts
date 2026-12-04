@@ -85,7 +85,7 @@ export interface PlaywrightWorkerOptions {
 }
 
 // Every operation is a fresh Node process. With 60 browsers, 35-50 of them at once stalled the
-// AliasMode main thread (and so every browser's proxy relay) for minutes on Windows, while 2-18
+// MlioNix main thread (and so every browser's proxy relay) for minutes on Windows, while 2-18
 // ran without stalls. Callers queue for a worker; background captures never queue and leave two
 // workers free so browser starts and closes are not held up behind them.
 const MAX_LIVE_WORKERS = 8;
@@ -126,7 +126,7 @@ export function resolvePlaywrightRuntime(
   options: PlaywrightRuntimeResolutionOptions = {},
 ): PlaywrightRuntimeLayout {
   const env = options.env ?? process.env;
-  const packagedRoot = options.runtimeRoot?.trim() || env.ALIASMODE_PLAYWRIGHT_RUNTIME?.trim();
+  const packagedRoot = options.runtimeRoot?.trim() || env.MLIONIX_PLAYWRIGHT_RUNTIME?.trim();
   if (packagedRoot) {
     return {
       kind: "packaged",
@@ -147,7 +147,7 @@ export function resolvePlaywrightRuntime(
 export function playwrightWorkerEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   return Object.fromEntries(Object.entries(env).filter(([key, value]) =>
     value !== undefined
-    && !/^(ALIASMODE_|CLOAKBROWSER_)/i.test(key)
+    && !/^(MLIONIX_|CLOAKBROWSER_)/i.test(key)
     && !/^(NODE_OPTIONS|NODE_PATH|HUB_PASSWORD)$/i.test(key),
   )) as Record<string, string>;
 }

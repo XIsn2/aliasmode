@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createAliasModeMcp, sanitizeEnvironment } from "./mcp-host.mjs";
+import { createMlioNixMcp, sanitizeEnvironment } from "./mcp-host.mjs";
 
 class FakeRuntime {
   events: string[] = [];
@@ -124,7 +124,7 @@ test("MCP host preserves Windows environment keys case-insensitively", () => {
     APPDATA: "appdata",
     Path: "system path",
     TEMP: "temp",
-    ALIASMODE_LIVE_PROXY_PASS: "secret",
+    MLIONIX_LIVE_PROXY_PASS: "secret",
     GITHUB_TOKEN: "secret",
   };
   sanitizeEnvironment(env);
@@ -132,7 +132,7 @@ test("MCP host preserves Windows environment keys case-insensitively", () => {
 });
 
 test("MCP lifecycle tools include directory annotations", async () => {
-  const host = await createAliasModeMcp({
+  const host = await createMlioNixMcp({
     discovered: { client: new FakeRuntime() },
     playwright: new FakePlaywright(),
   });
@@ -141,30 +141,30 @@ test("MCP lifecycle tools include directory annotations", async () => {
   await Promise.all([host.server.connect(serverTransport), client.connect(clientTransport)]);
 
   const tools = (await client.listTools()).tools;
-  const annotated = tools.filter((tool) => tool.name.startsWith("aliasmode_") || tool.name === "browser_close");
+  const annotated = tools.filter((tool) => tool.name.startsWith("mlionix_") || tool.name === "browser_close");
   for (const tool of annotated) {
     expect(typeof tool.annotations?.title).toBe("string");
     expect(typeof tool.annotations?.readOnlyHint).toBe("boolean");
     expect(typeof tool.annotations?.destructiveHint).toBe("boolean");
     expect(typeof tool.annotations?.openWorldHint).toBe("boolean");
   }
-  expect(tools.find((tool) => tool.name === "aliasmode_profiles_list")?.annotations).toMatchObject({
+  expect(tools.find((tool) => tool.name === "mlionix_profiles_list")?.annotations).toMatchObject({
     readOnlyHint: false,
     destructiveHint: false,
     openWorldHint: false,
   });
-  expect(tools.find((tool) => tool.name === "aliasmode_profile_delete")?.annotations?.destructiveHint).toBe(true);
-  expect(tools.find((tool) => tool.name === "aliasmode_profiles_replace_proxies")?.annotations?.destructiveHint).toBe(true);
-  expect(tools.find((tool) => tool.name === "aliasmode_browser_open")?.annotations).toMatchObject({
+  expect(tools.find((tool) => tool.name === "mlionix_profile_delete")?.annotations?.destructiveHint).toBe(true);
+  expect(tools.find((tool) => tool.name === "mlionix_profiles_replace_proxies")?.annotations?.destructiveHint).toBe(true);
+  expect(tools.find((tool) => tool.name === "mlionix_browser_open")?.annotations).toMatchObject({
     destructiveHint: true,
     openWorldHint: true,
   });
-  expect(tools.find((tool) => tool.name === "aliasmode_browser_select")?.annotations?.destructiveHint).toBe(true);
-  expect(tools.find((tool) => tool.name === "aliasmode_browser_status")?.annotations).toMatchObject({
+  expect(tools.find((tool) => tool.name === "mlionix_browser_select")?.annotations?.destructiveHint).toBe(true);
+  expect(tools.find((tool) => tool.name === "mlionix_browser_status")?.annotations).toMatchObject({
     readOnlyHint: false,
     destructiveHint: true,
   });
-  expect(tools.find((tool) => tool.name === "aliasmode_browser_close")?.annotations?.destructiveHint).toBe(true);
+  expect(tools.find((tool) => tool.name === "mlionix_browser_close")?.annotations?.destructiveHint).toBe(true);
   expect(tools.find((tool) => tool.name === "browser_close")?.annotations?.destructiveHint).toBe(true);
 
   await client.close();
@@ -173,28 +173,28 @@ test("MCP lifecycle tools include directory annotations", async () => {
 
 test("MCP profile creation forwards the selected browser engine", async () => {
   const runtime = new FakeRuntime();
-  const host = await createAliasModeMcp({ discovered: { client: runtime }, playwright: new FakePlaywright() });
+  const host = await createMlioNixMcp({ discovered: { client: runtime }, playwright: new FakePlaywright() });
   const client = new Client({ name: "test", version: "1" }, { capabilities: {} });
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([host.server.connect(serverTransport), client.connect(clientTransport)]);
 
-  const tool = (await client.listTools()).tools.find((tool) => tool.name === "aliasmode_profile_create");
+  const tool = (await client.listTools()).tools.find((tool) => tool.name === "mlionix_profile_create");
   expect(tool?.inputSchema).toMatchObject({
     additionalProperties: false,
     properties: {
       engine: { type: "string", enum: ["chromium", "firefox"] },
-      chromiumRuntime: { type: "string", enum: ["aliasmode", "cloakbrowser"] },
+      chromiumRuntime: { type: "string", enum: ["mlionix", "cloakbrowser"] },
     },
   });
-  expect(tool?.description).toContain("Without engine, Windows creates an AliasMode Chromium profile, and macOS and Linux create an AliasMode Firefox profile.");
-  const created = await client.callTool({ name: "aliasmode_profile_create", arguments: { name: "Firefox", engine: "firefox" } });
+  expect(tool?.description).toContain("Without engine, Windows creates an MlioNix Chromium profile, and macOS and Linux create an MlioNix Firefox profile.");
+  const created = await client.callTool({ name: "mlionix_profile_create", arguments: { name: "Firefox", engine: "firefox" } });
   expect(created.isError).not.toBe(true);
   expect(runtime.calls.at(-1)).toEqual({
     method: "profiles.create",
     params: { input: { name: "Firefox", engine: "firefox" }, temporary: false },
   });
   // An explicit CloakBrowser request reaches the runtime unchanged.
-  await client.callTool({ name: "aliasmode_profile_create", arguments: { name: "Cloak", chromiumRuntime: "cloakbrowser" } });
+  await client.callTool({ name: "mlionix_profile_create", arguments: { name: "Cloak", chromiumRuntime: "cloakbrowser" } });
   expect(runtime.calls.at(-1)).toEqual({
     method: "profiles.create",
     params: { input: { name: "Cloak", chromiumRuntime: "cloakbrowser" }, temporary: false },
@@ -206,12 +206,12 @@ test("MCP profile creation forwards the selected browser engine", async () => {
 
 test("MCP profile update forwards versioned edits without returning credentials", async () => {
   const runtime = new FakeRuntime();
-  const host = await createAliasModeMcp({ discovered: { client: runtime }, playwright: new FakePlaywright() });
+  const host = await createMlioNixMcp({ discovered: { client: runtime }, playwright: new FakePlaywright() });
   const client = new Client({ name: "test", version: "1" }, { capabilities: {} });
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([host.server.connect(serverTransport), client.connect(clientTransport)]);
 
-  const tool = (await client.listTools()).tools.find((tool) => tool.name === "aliasmode_profile_update");
+  const tool = (await client.listTools()).tools.find((tool) => tool.name === "mlionix_profile_update");
   expect(tool?.annotations?.destructiveHint).toBe(true);
   expect(tool?.inputSchema).toMatchObject({
     required: ["profileId"], additionalProperties: false,
@@ -222,7 +222,7 @@ test("MCP profile update forwards versioned edits without returning credentials"
     },
   });
   const args = { profileId: "profile1", expectedVersion: 7, set: { username: "matched-user", password: "private-password", twofa: "private-totp" } };
-  const result = await client.callTool({ name: "aliasmode_profile_update", arguments: args });
+  const result = await client.callTool({ name: "mlionix_profile_update", arguments: args });
   expect(result.isError).not.toBe(true);
   expect(runtime.calls.at(-1)).toEqual({ method: "profiles.update", params: args });
   expect(result.structuredContent).toEqual({ profileId: "profile1", updated: true });
@@ -235,7 +235,7 @@ test("MCP profile update forwards versioned edits without returning credentials"
 
 test("MCP host exposes strict proxy replacement input and forwards safe results", async () => {
   const runtime = new FakeRuntime();
-  const host = await createAliasModeMcp({
+  const host = await createMlioNixMcp({
     discovered: { client: runtime },
     playwright: new FakePlaywright(),
   });
@@ -244,7 +244,7 @@ test("MCP host exposes strict proxy replacement input and forwards safe results"
   await Promise.all([host.server.connect(serverTransport), client.connect(clientTransport)]);
 
   const listed = await client.listTools();
-  const tool = listed.tools.find((candidate) => candidate.name === "aliasmode_profiles_replace_proxies");
+  const tool = listed.tools.find((candidate) => candidate.name === "mlionix_profiles_replace_proxies");
   expect(tool?.inputSchema).toMatchObject({
     type: "object",
     properties: {
@@ -261,7 +261,7 @@ test("MCP host exposes strict proxy replacement input and forwards safe results"
     proxy: { type: "socks5", host: "proxy.test", port: "1080", user: "proxy-user", pass: "private-pass" },
   };
   const structured = await client.callTool({
-    name: "aliasmode_profiles_replace_proxies",
+    name: "mlionix_profiles_replace_proxies",
     arguments: { dryRun: true, replacements: [replacement] },
   });
   expect(structured.isError).not.toBe(true);
@@ -277,7 +277,7 @@ test("MCP host exposes strict proxy replacement input and forwards safe results"
   });
 
   const csv = "username,type,host,port,user,pass\nexact-user,http,proxy.test,8080,user,private-csv-pass";
-  await client.callTool({ name: "aliasmode_profiles_replace_proxies", arguments: { csv } });
+  await client.callTool({ name: "mlionix_profiles_replace_proxies", arguments: { csv } });
   expect(runtime.calls.at(-1)).toEqual({ method: "profiles.replaceProxies", params: { csv } });
 
   await client.close();
@@ -287,7 +287,7 @@ test("MCP host exposes strict proxy replacement input and forwards safe results"
 test("MCP host exposes Playwright tools before selection and uses safe close", async () => {
   const runtime = new FakeRuntime();
   const playwright = new FakePlaywright();
-  const host = await createAliasModeMcp({
+  const host = await createMlioNixMcp({
     discovered: { client: runtime },
     playwright,
   });
@@ -304,7 +304,7 @@ test("MCP host exposes Playwright tools before selection and uses safe close", a
   expect(initial.tools.some((tool) => tool.name === "browser_close")).toBe(true);
 
   const opened = await client.callTool({
-    name: "aliasmode_browser_open",
+    name: "mlionix_browser_open",
     arguments: { profileId: "profile1", headless: true },
   });
   expect(opened.isError).not.toBe(true);
@@ -331,12 +331,12 @@ test("MCP host exposes Playwright tools before selection and uses safe close", a
 
 test("MCP host relays Firefox native tools without transport, PDF, or lifecycle tools", async () => {
   const runtime = new FirefoxRuntime();
-  const host = await createAliasModeMcp({ discovered: { client: runtime }, playwright: new FakePlaywright() });
+  const host = await createMlioNixMcp({ discovered: { client: runtime }, playwright: new FakePlaywright() });
   const client = new Client({ name: "test", version: "1" }, { capabilities: {} });
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([host.server.connect(serverTransport), client.connect(clientTransport)]);
 
-  const opened = await client.callTool({ name: "aliasmode_browser_open", arguments: { profileId: "firefox" } });
+  const opened = await client.callTool({ name: "mlionix_browser_open", arguments: { profileId: "firefox" } });
   expect(opened.isError).not.toBe(true);
   expect(JSON.stringify(opened)).toContain('"engine":"firefox"');
   expect(JSON.stringify(opened)).not.toContain('"port"');
@@ -355,7 +355,7 @@ test("MCP host relays Firefox native tools without transport, PDF, or lifecycle 
 
 test("MCP shutdown closes owned browsers but preserves pre-existing browsers", async () => {
   const runtime = new FakeRuntime();
-  const host = await createAliasModeMcp({
+  const host = await createMlioNixMcp({
     discovered: { client: runtime },
     playwright: new FakePlaywright(),
   });
@@ -364,11 +364,11 @@ test("MCP shutdown closes owned browsers but preserves pre-existing browsers", a
   await Promise.all([host.server.connect(serverTransport), client.connect(clientTransport)]);
 
   await client.callTool({
-    name: "aliasmode_browser_open",
+    name: "mlionix_browser_open",
     arguments: { profileId: "existing" },
   });
   await client.callTool({
-    name: "aliasmode_browser_open",
+    name: "mlionix_browser_open",
     arguments: { profileId: "owned" },
   });
   await client.close();
@@ -382,23 +382,23 @@ test("MCP shutdown closes owned browsers but preserves pre-existing browsers", a
 test("a failed profile switch clears the stale selection", async () => {
   const runtime = new FakeRuntime();
   const playwright = new FakePlaywright();
-  const host = await createAliasModeMcp({ discovered: { client: runtime }, playwright });
+  const host = await createMlioNixMcp({ discovered: { client: runtime }, playwright });
   const client = new Client({ name: "test", version: "1" }, { capabilities: {} });
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([host.server.connect(serverTransport), client.connect(clientTransport)]);
 
   await client.callTool({
-    name: "aliasmode_browser_open",
+    name: "mlionix_browser_open",
     arguments: { profileId: "profile1" },
   });
   playwright.failNextAttach = true;
   const switched = await client.callTool({
-    name: "aliasmode_browser_select",
+    name: "mlionix_browser_select",
     arguments: { profileId: "profile2" },
   });
   expect(switched.isError).toBe(true);
   expect((await client.listTools()).tools.some((tool) => tool.name === "browser_snapshot")).toBe(true);
-  const status = await client.callTool({ name: "aliasmode_browser_status", arguments: {} });
+  const status = await client.callTool({ name: "mlionix_browser_status", arguments: {} });
   expect(status.isError).toBe(true);
 
   await client.close();
@@ -408,14 +408,14 @@ test("a failed profile switch clears the stale selection", async () => {
 test("browser actions require one selected profile", async () => {
   const runtime = new FakeRuntime();
   const playwright = new FakePlaywright();
-  const host = await createAliasModeMcp({ discovered: { client: runtime }, playwright });
+  const host = await createMlioNixMcp({ discovered: { client: runtime }, playwright });
   const client = new Client({ name: "test", version: "1" }, { capabilities: {} });
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([host.server.connect(serverTransport), client.connect(clientTransport)]);
 
   const result = await client.callTool({ name: "browser_snapshot", arguments: {} });
   expect(result.isError).toBe(true);
-  expect((result.content as Array<{ text?: string }>)[0]).toMatchObject({ text: "select an open AliasMode browser first" });
+  expect((result.content as Array<{ text?: string }>)[0]).toMatchObject({ text: "select an open MlioNix browser first" });
 
   await client.close();
   await host.close();

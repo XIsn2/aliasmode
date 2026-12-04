@@ -286,7 +286,7 @@ export async function handleRequest(
       : fail(`browser teardown unconfirmed: ${userId}`);
   }
 
-  // Cookie harvest is an AliasMode extension to the AdsPower API. The browser
+  // Cookie harvest is an MlioNix extension to the AdsPower API. The browser
   // can reject raw CDP cookie reads, so this route uses Playwright's
   // context.cookies() and returns the result as JSON.
   //   GET /api/v1/browser/cookies?user_id=<id>&urls=https://x.com,https://twitter.com

@@ -15,7 +15,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio::sync::Mutex;
 use url::Url;
 
-const RELEASES_API: &str = "https://api.github.com/repos/XIsn2/aliasmode/releases?per_page=10";
+const RELEASES_API: &str = "https://api.github.com/repos/XIsn2/mlionix/releases?per_page=10";
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const UPDATE_MANIFEST: &str = "latest-v2.json";
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -51,7 +51,7 @@ const INSTALLATION_UNSAFE: &str = "MlioNix cannot safely update this installatio
 #[cfg(target_os = "macos")]
 const INSTALLATION_UNSAFE: &str = "MlioNix cannot update this copy. Move MlioNix to the Applications folder and open it again, or run the install command again.";
 #[cfg(target_os = "linux")]
-const INSTALLATION_UNSAFE: &str = "MlioNix cannot update this copy. Close MlioNix and run the install command from aliasmode.com/download again.";
+const INSTALLATION_UNSAFE: &str = "MlioNix cannot update this copy. Close MlioNix and run the install command from mlionix.com/download again.";
 const CLEANUP_FAILED: &str =
     "The update was not installed because MlioNix could not safely close browser services. The current version remains installed.";
 const INSTALL_FAILED: &str =
@@ -181,7 +181,7 @@ fn is_release_asset_url(url: &Url, tag: &str, name: &str) -> bool {
         && url.password().is_none()
         && url.query().is_none()
         && url.fragment().is_none()
-        && url.path() == format!("/XIsn2/aliasmode/releases/download/{tag}/{name}")
+        && url.path() == format!("/XIsn2/mlionix/releases/download/{tag}/{name}")
 }
 
 fn release_manifest_url(release: &GithubRelease) -> Option<Url> {
@@ -223,7 +223,7 @@ fn newest_release(current: &Version, releases: &[GithubRelease]) -> Option<Relea
 }
 
 fn user_agent() -> String {
-    format!("AliasMode/{} release-updater", env!("CARGO_PKG_VERSION"))
+    format!("MlioNix/{} release-updater", env!("CARGO_PKG_VERSION"))
 }
 
 /// Runs a short update request again once after a failure.
@@ -235,7 +235,7 @@ where
     match operation().await {
         Ok(value) => Ok(value),
         Err(error) => {
-            eprintln!("AliasMode update request failed, retrying once: {error}");
+            eprintln!("MlioNix update request failed, retrying once: {error}");
             tokio::time::sleep(CHECK_RETRY_DELAY).await;
             operation().await
         }
@@ -267,13 +267,13 @@ async fn fetch_releases(url: &str, timeout: Duration) -> Result<Vec<GithubReleas
 
 fn update_artifact_name(version: &Version) -> String {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        format!("AliasMode_{version}_aarch64.app.tar.gz")
+        format!("MlioNix_{version}_aarch64.app.tar.gz")
     } else if cfg!(target_os = "macos") {
-        format!("AliasMode_{version}_x64.app.tar.gz")
+        format!("MlioNix_{version}_x64.app.tar.gz")
     } else if cfg!(target_os = "linux") {
-        format!("AliasMode_{version}_x86_64-linux.tar.gz")
+        format!("MlioNix_{version}_x86_64-linux.tar.gz")
     } else {
-        format!("AliasMode_{version}_x64-setup.exe")
+        format!("MlioNix_{version}_x64-setup.exe")
     }
 }
 
@@ -295,7 +295,7 @@ fn validate_manifest_result(
         &candidate.tag,
         &update_artifact_name(&candidate.version),
     ) {
-        return Err("release manifest installer URL was not an AliasMode release asset".to_owned());
+        return Err("release manifest installer URL was not an MlioNix release asset".to_owned());
     }
 
     let raw_version = raw_json
@@ -413,7 +413,7 @@ pub async fn check_for_updates(
         }),
         Ok(None) => Ok(UpdateStatus::UpToDate { current_version }),
         Err(error) => {
-            eprintln!("AliasMode update check failed: {error}");
+            eprintln!("MlioNix update check failed: {error}");
             Err(CHECK_FAILED.to_owned())
         }
     }
@@ -430,7 +430,7 @@ pub fn last_update_result(app: AppHandle) -> Result<Option<LastUpdateResult>, St
 }
 
 fn restart_after_install_failure(app: AppHandle, error: impl std::fmt::Display) {
-    eprintln!("AliasMode update installation failed: {error}");
+    eprintln!("MlioNix update installation failed: {error}");
     app.dialog()
         .message("MlioNix 无法启动已验证的更新，即将重启当前版本。")
         .title("MlioNix 更新失败")
@@ -445,7 +445,7 @@ fn record_update_failure(
     reason: UpdateFailureReason,
 ) {
     if update_attempt::record_failure(data_dir, attempt_id, reason).is_err() {
-        eprintln!("AliasMode could not store the failed update result");
+        eprintln!("MlioNix could not store the failed update result");
     }
 }
 
@@ -469,7 +469,7 @@ fn log_update_failure(data_dir: &std::path::Path, version: &str, step: &str, err
         )
     });
     if written.is_err() {
-        eprintln!("AliasMode could not store the cause of the failed update");
+        eprintln!("MlioNix could not store the cause of the failed update");
     }
 }
 
@@ -561,18 +561,18 @@ pub async fn update_now(
         .map_err(|_| UPDATE_BUSY.to_owned())?;
     let _ = on_progress.send(UpdateProgress::Preparing);
     let handoff = InstallerHandoff::prepare().map_err(|error| {
-        eprintln!("AliasMode update install-root preparation failed: {error}");
+        eprintln!("MlioNix update install-root preparation failed: {error}");
         INSTALLATION_UNSAFE.to_owned()
     })?;
     let data_dir = app.path().app_data_dir().map_err(|_| {
-        eprintln!("AliasMode update app-data path was unavailable");
+        eprintln!("MlioNix update app-data path was unavailable");
         INSTALLATION_UNSAFE.to_owned()
     })?;
     let discovered = match discover_update(&app, cfg!(windows).then_some(&handoff)).await {
         Ok(Some(discovered)) => discovered,
         Ok(None) => return Err("MlioNix is already up to date.".to_owned()),
         Err(error) => {
-            eprintln!("AliasMode update recheck failed: {error}");
+            eprintln!("MlioNix update recheck failed: {error}");
             log_update_failure(&data_dir, "the newest release", "check", &error);
             return Err(CHECK_FAILED.to_owned());
         }
@@ -598,7 +598,7 @@ pub async fn update_now(
     match run_verified_update(
         async {
             let log = |step: &str, error: &str| {
-                eprintln!("AliasMode update {step} failed: {error}");
+                eprintln!("MlioNix update {step} failed: {error}");
                 log_update_failure(&download_data_dir, &expected_version, step, error);
             };
             let client = download_client().map_err(|error| {
@@ -684,11 +684,11 @@ pub async fn update_now(
         // The download step already logged its cause and chose the message.
         Err(UpdatePreparationError::Download(message)) => Err(message),
         Err(UpdatePreparationError::Prepare(error)) => {
-            eprintln!("AliasMode update install-root validation failed: {error}");
+            eprintln!("MlioNix update install-root validation failed: {error}");
             Err(INSTALLATION_UNSAFE.to_owned())
         }
         Err(UpdatePreparationError::Cleanup(error)) => {
-            eprintln!("AliasMode update browser cleanup failed: {error}");
+            eprintln!("MlioNix update browser cleanup failed: {error}");
             record_update_failure(&data_dir, &handoff.id, UpdateFailureReason::BrowserCleanup);
             shutdown::exit_after_update_cleanup_failure(app, &sidecar, error);
             Err(CLEANUP_FAILED.to_owned())
@@ -720,7 +720,7 @@ mod tests {
     use url::Url;
 
     fn manifest_url(tag: &str) -> String {
-        format!("https://github.com/XIsn2/aliasmode/releases/download/{tag}/{UPDATE_MANIFEST}")
+        format!("https://github.com/XIsn2/mlionix/releases/download/{tag}/{UPDATE_MANIFEST}")
     }
 
     fn release(tag: &str, draft: bool, prerelease: bool, manifest_count: usize) -> GithubRelease {
@@ -851,15 +851,15 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_exact_aliasmode_release_asset_urls() {
+    fn accepts_only_exact_mlionix_release_asset_urls() {
         let tag = "v0.1.0-beta.36";
         let valid = Url::parse(&manifest_url(tag)).unwrap();
         assert!(is_release_asset_url(&valid, tag, UPDATE_MANIFEST));
         for invalid in [
-            "http://github.com/XIsn2/aliasmode/releases/download/v0.1.0-beta.36/latest-v2.json",
-            "https://example.com/XIsn2/aliasmode/releases/download/v0.1.0-beta.36/latest-v2.json",
-            "https://github.com/aliasmode/aliasmode/releases/download/v0.1.0-beta.36/latest-v2.json",
-            "https://github.com/XIsn2/aliasmode/releases/download/v0.1.0-beta.36/latest-v2.json?raw=1",
+            "http://github.com/XIsn2/mlionix/releases/download/v0.1.0-beta.36/latest-v2.json",
+            "https://example.com/XIsn2/mlionix/releases/download/v0.1.0-beta.36/latest-v2.json",
+            "https://github.com/mlionix/mlionix/releases/download/v0.1.0-beta.36/latest-v2.json",
+            "https://github.com/XIsn2/mlionix/releases/download/v0.1.0-beta.36/latest-v2.json?raw=1",
         ] {
             assert!(!is_release_asset_url(
                 &Url::parse(invalid).unwrap(),
@@ -881,7 +881,7 @@ mod tests {
             assets: vec![GithubAsset {
                 name: "latest.json".to_owned(),
                 browser_download_url: format!(
-                    "https://github.com/XIsn2/aliasmode/releases/download/{tag}/latest.json"
+                    "https://github.com/XIsn2/mlionix/releases/download/{tag}/latest.json"
                 ),
             }],
         };
@@ -893,7 +893,7 @@ mod tests {
     fn binds_manifest_to_release_version_target_and_installer() {
         let candidate = candidate("0.1.0-beta.36");
         let installer = format!(
-            "https://github.com/XIsn2/aliasmode/releases/download/v0.1.0-beta.36/{}",
+            "https://github.com/XIsn2/mlionix/releases/download/v0.1.0-beta.36/{}",
             update_artifact_name(&candidate.version)
         );
         let installer = installer.as_str();

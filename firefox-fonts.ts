@@ -1,9 +1,9 @@
 /**
- * Font packs for AliasMode Firefox. The engine package carries no fonts of other
+ * Font packs for MlioNix Firefox. The engine package carries no fonts of other
  * operating systems; a profile whose identity is another OS needs that OS's fonts.
  * The app downloads one pinned pack per OS when a profile needs it, checks its
  * SHA-256, unpacks it in the app's data folder (which survives app updates) and
- * passes the folder to the engine in the aliasmode:fontsDir config key. All profiles
+ * passes the folder to the engine in the mlionix:fontsDir config key. All profiles
  * share one copy. The host's own OS needs no pack: the engine uses the real fonts.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -26,20 +26,20 @@ export interface FirefoxFontPack {
 
 // The packs are published with the engine release that stopped carrying them. A
 // later engine can keep these pins: a pack changes only when its fonts change.
-const FONT_PACK_RELEASE = "aliasmode-runtime-156.0.1-beta.36-r4";
-const FONT_PACK_BASE = `https://github.com/aliasmode/aliasmode-firefox/releases/download/${FONT_PACK_RELEASE}`;
+const FONT_PACK_RELEASE = "mlionix-runtime-156.0.1-beta.36-r4";
+const FONT_PACK_BASE = `https://github.com/mlionix/mlionix-firefox/releases/download/${FONT_PACK_RELEASE}`;
 
 export const FIREFOX_FONT_PACKS: Readonly<Record<FontPackOs, FirefoxFontPack>> = {
   windows: {
-    os: "windows", asset: "aliasmode-fonts-windows-1.zip", size: 189218542, files: 144,
+    os: "windows", asset: "mlionix-fonts-windows-1.zip", size: 189218542, files: 144,
     sha256: "e5ed1bea592a0bf8e43f4564c83ce418cc823d2f605454b806c1744df8215410",
   },
   macos: {
-    os: "macos", asset: "aliasmode-fonts-macos-1.zip", size: 352907600, files: 355,
+    os: "macos", asset: "mlionix-fonts-macos-1.zip", size: 352907600, files: 355,
     sha256: "7edaf42dbdf4d32f23965ca3ac4170f9c268ee73d0f715c5d4045d991fc80cfb",
   },
   linux: {
-    os: "linux", asset: "aliasmode-fonts-linux-1.zip", size: 29123241, files: 143,
+    os: "linux", asset: "mlionix-fonts-linux-1.zip", size: 29123241, files: 143,
     sha256: "09caec637ecba08ad267955db9903b0635d7c799b0c5a9157e274b6b812e1a62",
   },
 };
@@ -88,7 +88,7 @@ export function firefoxFontPackPrefs(fontsDir: string, platform: NodeJS.Platform
 }
 
 /**
- * A fontconfig file for AliasMode Chromium on Linux that adds the pack's fonts to the system's,
+ * A fontconfig file for MlioNix Chromium on Linux that adds the pack's fonts to the system's,
  * given to the browser as FONTCONFIG_FILE. Chromium reads every font through fontconfig there, and
  * its engine shows only the fonts of the profile's OS, so a Windows profile needs Windows fonts
  * installed. The system's fonts stay installed for everything else. Written once, beside the pack.

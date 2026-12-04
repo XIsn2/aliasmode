@@ -1,10 +1,10 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
-using AliasModeSync.Models;
-using AliasModeSync.Native;
+using MlioNixSync.Models;
+using MlioNixSync.Native;
 
-namespace AliasModeSync.Services;
+namespace MlioNixSync.Services;
 
 public static class LayoutEngine
 {
@@ -672,7 +672,7 @@ public static class LayoutEngine
             if (Win32.IsIconic(p.Hwnd))
                 Win32.ShowWindow(p.Hwnd, Win32.SW_RESTORE);
 
-            // Step 1: Promote to HWND_TOPMOST so Windows lifts it above ALL covering apps (Explorer, WeChat, AliasMode UI, IDE)
+            // Step 1: Promote to HWND_TOPMOST so Windows lifts it above ALL covering apps (Explorer, WeChat, MlioNix UI, IDE)
             Win32.SetWindowPos(p.Hwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0,
                 Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
             // Step 2: Drop permanent topmost flag while preserving its new top-of-screen Z-order!

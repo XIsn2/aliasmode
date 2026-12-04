@@ -21,7 +21,7 @@ def read_input() -> dict:
 
 
 def load_script(path: str):
-    spec = importlib.util.spec_from_file_location("aliasmode_user_script", path)
+    spec = importlib.util.spec_from_file_location("mlionix_user_script", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"could not load script: {path}")
     module = importlib.util.module_from_spec(spec)
@@ -44,7 +44,7 @@ async def run_script(input_value: dict) -> None:
             browser = await playwright.chromium.connect_over_cdp(input_value["endpoint"], timeout=30_000)
         context = browser.contexts[0] if browser.contexts else None
         if context is None:
-            raise RuntimeError("AliasMode browser context is unavailable")
+            raise RuntimeError("MlioNix browser context is unavailable")
         page = context.pages[0] if context.pages else await context.new_page()
         run = load_script(sys.argv[1])
         await run(

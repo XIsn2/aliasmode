@@ -28,7 +28,7 @@ export function resolveStateRoot(
   env: Record<string, string | undefined> = process.env,
   cwd = process.cwd(),
 ): string {
-  return resolve(cwd, flag(args, "state-root") ?? env.ALIASMODE_STATE_ROOT ?? ".");
+  return resolve(cwd, flag(args, "state-root") ?? env.MLIONIX_STATE_ROOT ?? ".");
 }
 
 export function statePaths(root: string): StatePaths {

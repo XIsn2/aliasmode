@@ -5,7 +5,7 @@
  * server.ts covers AdsPower's browser-control routes (the only ones automation
  * needs). This module covers the lifecycle routes a full AdsPower REST client
  * uses — e.g. the Python profile-create-login tool — so that tool migrates to
- * aliasmode by repointing its base URL alone, no client rewrite.
+ * mlionix by repointing its base URL alone, no client rewrite.
  *
  * Served in BOTH modes. Standalone: against the local store. Remote (HUB_URL set):
  * create/list/delete/group route through the hub coordinator — the same central
@@ -41,7 +41,7 @@ function fail(msg: string) {
 }
 
 /**
- * AdsPower's default/un-grouped bucket is id "0"; aliasmode stores ungrouped
+ * AdsPower's default/un-grouped bucket is id "0"; mlionix stores ungrouped
  * profiles with an empty label. Map both "0" and "" to "" on the way in/out so
  * create→list round-trips and group filtering stay symmetric.
  */
@@ -67,11 +67,11 @@ function intParam(raw: string | null, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
-/** AdsPower account/proxy/fingerprint fields → aliasmode NewProfileInput. */
+/** AdsPower account/proxy/fingerprint fields → mlionix NewProfileInput. */
 function inputFromCreateBody(body: any): NewProfileInput {
   const px = body?.user_proxy_config;
   const hasProxy = px && px.proxy_host && String(px.proxy_host).trim();
-  // AdsPower screen_resolution is "1920_1080"; aliasmode's create wants "1920x1080".
+  // AdsPower screen_resolution is "1920_1080"; mlionix's create wants "1920x1080".
   const screenRaw = body?.fingerprint_config?.screen_resolution;
   return {
     name: typeof body?.name === "string" ? body.name : "",
@@ -96,7 +96,7 @@ function inputFromCreateBody(body: any): NewProfileInput {
         }
       : null,
     screen: typeof screenRaw === "string" ? screenRaw.replace(/_/g, "x") : "",
-    // AliasMode fields. This API's contract is a CDP WebSocket, so a request that names no
+    // MlioNix fields. This API's contract is a CDP WebSocket, so a request that names no
     // engine gets Chromium on every computer.
     engine: body?.engine || "chromium",
     ...(body?.chromium_runtime ? { chromiumRuntime: body.chromium_runtime } : {}),
@@ -167,7 +167,7 @@ export async function handleUserApi(
 ): Promise<Response | null> {
   const { pathname, searchParams } = new URL(req.url);
 
-  // --- groups: id == name (aliasmode has no group ids) ---
+  // --- groups: id == name (mlionix has no group ids) ---
   if (pathname === "/api/v1/group/list" && req.method === "GET") {
     const page = intParam(searchParams.get("page"), 1);
     const pageSize = intParam(searchParams.get("page_size"), 100);
@@ -254,7 +254,7 @@ export async function handleUserApi(
     return ok({ list, page, page_size: pageSize });
   }
 
-  // --- create: AdsPower payload -> aliasmode profile (fingerprint from seed) ---
+  // --- create: AdsPower payload -> mlionix profile (fingerprint from seed) ---
   if (pathname === "/api/v1/user/create" && req.method === "POST") {
     let body: any;
     try {
@@ -264,7 +264,7 @@ export async function handleUserApi(
     }
     const input = inputFromCreateBody(body);
     try {
-      if (remote && input.chromiumRuntime) throw new Error("AliasMode Chromium is unavailable in legacy Remote mode");
+      if (remote && input.chromiumRuntime) throw new Error("MlioNix Chromium is unavailable in legacy Remote mode");
       if (remote) {
         // Hub owns id generation, fingerprint seed, and geoip timezone.
         const { id } = await remote.createProfile(input);

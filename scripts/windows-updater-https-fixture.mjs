@@ -3,7 +3,7 @@ import { createServer } from "node:https";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const RELEASES_ROUTE = "/repos/aliasmode/aliasmode/releases?per_page=10";
+export const RELEASES_ROUTE = "/repos/mlionix/mlionix/releases?per_page=10";
 
 function requireString(value, name) {
   if (typeof value !== "string" || value.length === 0) {
@@ -16,9 +16,9 @@ export function normalizeFixtureConfig(input) {
   const candidateVersion = requireString(input?.candidateVersion, "candidate version");
   const candidateTag = `v${candidateVersion}`;
   // The macOS update acceptance passes its own feed and archive names.
-  const installerName = input?.installerName ?? `AliasMode_${candidateVersion}_x64-setup.exe`;
+  const installerName = input?.installerName ?? `MlioNix_${candidateVersion}_x64-setup.exe`;
   const manifestName = input?.manifestName ?? "latest-v2.json";
-  const releaseBase = `/aliasmode/aliasmode/releases/download/${candidateTag}`;
+  const releaseBase = `/mlionix/mlionix/releases/download/${candidateTag}`;
   const manifestRoute = `${releaseBase}/${manifestName}`;
   const installerRoute = `${releaseBase}/${installerName}`;
   const manifestUrl = `https://github.com${manifestRoute}`;
@@ -183,7 +183,7 @@ async function main() {
 const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : "";
 if (invokedPath === import.meta.url) {
   main().catch(() => {
-    process.stderr.write("AliasMode updater HTTPS fixture failed\n");
+    process.stderr.write("MlioNix updater HTTPS fixture failed\n");
     process.exitCode = 1;
   });
 }

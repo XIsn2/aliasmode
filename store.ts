@@ -200,6 +200,11 @@ export class ProfileStore {
     }
     // Migration for stores created before the timezone column existed.
     try {
+      this.db.exec(`UPDATE profiles SET chromium_runtime = 'mlionix' WHERE chromium_runtime = 'aliasmode'`);
+    } catch {
+      /* ignore if database is readonly */
+    }
+    try {
       this.db.exec(`ALTER TABLE profiles ADD COLUMN timezone TEXT NOT NULL DEFAULT ''`);
     } catch {
       /* column already exists */
@@ -412,7 +417,7 @@ export class ProfileStore {
     if (existing && storedRuntime !== chromiumRuntime) {
       throw new Error("profile Chromium runtime cannot change in place");
     }
-    const chromiumVersion = browser.engine === "chromium" && chromiumRuntime === "aliasmode"
+    const chromiumVersion = browser.engine === "chromium" && chromiumRuntime === "mlionix"
       ? (p.chromiumVersion !== undefined ? p.chromiumVersion.trim() : storedVersion)
       : "";
     const hardware = normalizeProfileHardware(p.hardware);
@@ -556,7 +561,7 @@ export class ProfileStore {
   ): void {
     const browser = normalizeProfileEngine(next.engine, next.firefox);
     const runtime = normalizeChromiumRuntime(next.chromiumRuntime, browser.engine) ?? "";
-    const version = browser.engine === "chromium" && runtime === "aliasmode" ? (next.chromiumVersion ?? "").trim() : "";
+    const version = browser.engine === "chromium" && runtime === "mlionix" ? (next.chromiumVersion ?? "").trim() : "";
     const hw = next.hardware ? JSON.stringify(normalizeProfileHardware(next.hardware)) : "";
     const ff = browser.firefox ? JSON.stringify(browser.firefox) : "";
     this.db
@@ -633,7 +638,9 @@ export class ProfileStore {
       const stored = readStoredProxy(row.proxy_json, row.proxy_error);
       return [row.id, {
         engine,
-        ...(engine === "chromium" && row.chromium_runtime === "aliasmode" ? { chromiumRuntime: "aliasmode" as const } : {}),
+        ...(engine === "chromium" && (row.chromium_runtime === "mlionix" || row.chromium_runtime === "aliasmode")
+          ? { chromiumRuntime: "mlionix" as const }
+          : {}),
         proxy: stored.proxy,
         ...(stored.error ? { proxyError: stored.error } : {}),
       }];

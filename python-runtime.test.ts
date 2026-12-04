@@ -8,7 +8,7 @@ import { PYTHON_RUNTIME_PINS, PYTHON_RUNTIME_PINS_MACOS_X64, PYTHON_RUNTIME_VERS
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function runtimesRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-python-runtime-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-python-runtime-"));
   roots.push(root);
   return join(root, "runtimes");
 }
@@ -238,7 +238,7 @@ test("a runtime folder without the stamp of these pins is replaced", async () =>
   const directory = join(root, `python-${PYTHON_RUNTIME_VERSION}`);
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "python.exe"), "interrupted");
-  writeFileSync(join(directory, "aliasmode-runtime.sha256"), "other pins");
+  writeFileSync(join(directory, "mlionix-runtime.sha256"), "other pins");
   const python = runtime(root, { fetch: serve().fetch });
   expect(python.installed()).toBe(false);
   await python.ensure();

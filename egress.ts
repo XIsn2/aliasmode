@@ -18,7 +18,7 @@ export const IP_CHANNEL_ENDPOINTS: Record<IpLookupChannel, string> = {
 
 export function resolveEgressEndpointsForChannel(
   channel?: IpLookupChannel,
-  configured: string | undefined = process.env.ALIASMODE_EGRESS_ENDPOINTS,
+  configured: string | undefined = process.env.MLIONIX_EGRESS_ENDPOINTS,
 ): string[] {
   if (configured !== undefined) return resolveEgressEndpoints(configured);
   if (!channel) return [...DEFAULT_EGRESS_ENDPOINTS];
@@ -55,15 +55,15 @@ export interface EgressLookupOptions {
 
 /**
  * Resolve the lookup list. Operators whose proxy pools block the defaults may
- * set ALIASMODE_EGRESS_ENDPOINTS to a comma-separated list of HTTP(S) endpoints.
+ * set MLIONIX_EGRESS_ENDPOINTS to a comma-separated list of HTTP(S) endpoints.
  */
 export function resolveEgressEndpoints(
-  configured: string | undefined = process.env.ALIASMODE_EGRESS_ENDPOINTS,
+  configured: string | undefined = process.env.MLIONIX_EGRESS_ENDPOINTS,
 ): string[] {
   const endpoints = configured === undefined
     ? [...DEFAULT_EGRESS_ENDPOINTS]
     : configured.split(",").map((value) => value.trim()).filter(Boolean);
-  if (endpoints.length === 0) throw new Error("ALIASMODE_EGRESS_ENDPOINTS must contain at least one URL");
+  if (endpoints.length === 0) throw new Error("MLIONIX_EGRESS_ENDPOINTS must contain at least one URL");
   for (const endpoint of endpoints) {
     let url: URL;
     try {

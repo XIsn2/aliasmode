@@ -1,6 +1,6 @@
 import type { LifecycleAdmissionController } from "./lifecycle-admission.ts";
 
-export const DESKTOP_PROTOCOL = "aliasmode-desktop-v1";
+export const DESKTOP_PROTOCOL = "mlionix-desktop-v1";
 const NONCE_RE = /^[a-f0-9]{64}$/;
 
 export interface DesktopHealthMetadata {
@@ -61,10 +61,10 @@ export interface ManagedDesktopRuntimeOptions {
 export function agentControlNonce(
   env: Record<string, string | undefined>,
 ): string | null {
-  const nonce = env.ALIASMODE_AGENT_NONCE;
+  const nonce = env.MLIONIX_AGENT_NONCE;
   if (nonce === undefined) return null;
   if (!NONCE_RE.test(nonce)) {
-    throw new Error("ALIASMODE_AGENT_NONCE must be 64 lowercase hexadecimal characters");
+    throw new Error("MLIONIX_AGENT_NONCE must be 64 lowercase hexadecimal characters");
   }
   return nonce;
 }
@@ -73,12 +73,12 @@ export function desktopHealthMetadata(
   env: Record<string, string | undefined>,
   root: string | undefined,
 ): DesktopHealthMetadata | null {
-  const desktop = env.ALIASMODE_DESKTOP_NONCE !== undefined || root !== undefined;
+  const desktop = env.MLIONIX_DESKTOP_NONCE !== undefined || root !== undefined;
   if (!desktop) return null;
-  const instance = env.ALIASMODE_DESKTOP_NONCE ?? "";
-  const version = env.ALIASMODE_DESKTOP_VERSION ?? "";
-  if (!NONCE_RE.test(instance)) throw new Error("ALIASMODE_DESKTOP_NONCE must be 64 lowercase hexadecimal characters");
-  if (!version.trim()) throw new Error("ALIASMODE_DESKTOP_VERSION is required in desktop mode");
+  const instance = env.MLIONIX_DESKTOP_NONCE ?? "";
+  const version = env.MLIONIX_DESKTOP_VERSION ?? "";
+  if (!NONCE_RE.test(instance)) throw new Error("MLIONIX_DESKTOP_NONCE must be 64 lowercase hexadecimal characters");
+  if (!version.trim()) throw new Error("MLIONIX_DESKTOP_VERSION is required in desktop mode");
   if (!root) throw new Error("--desktop-root is required in desktop mode");
   return { instance, version: version.trim(), root };
 }

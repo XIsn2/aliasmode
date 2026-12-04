@@ -1,6 +1,6 @@
 {
   "catalogSchemaVersion": 1,
-  "aliasModeVersion": "0.1.0-beta.73",
+  "mlioNixVersion": "0.1.0-beta.73",
   "status": "released",
   "sourceRef": "v0.1.0-beta.73",
   "playwrightMcpVersion": "0.0.56",
@@ -17,12 +17,12 @@
     "browser_install"
   ],
   "playwrightToolAvailability": "listed-before-selection",
-  "aliasModeTools": [
+  "mlioNixTools": [
     {
-      "name": "aliasmode_profiles_list",
-      "description": "List AliasMode profiles and their current browser state. Cloud profiles include expectedVersion and permission for editing.",
+      "name": "mlionix_profiles_list",
+      "description": "List MlioNix profiles and their current browser state. Cloud profiles include expectedVersion and permission for editing.",
       "annotations": {
-        "title": "List AliasMode profiles",
+        "title": "List MlioNix profiles",
         "readOnlyHint": false,
         "destructiveHint": false,
         "openWorldHint": false
@@ -34,10 +34,10 @@
       }
     },
     {
-      "name": "aliasmode_profiles_replace_proxies",
-      "description": "Dry-run or apply bulk proxy replacements to closed AliasMode Cloud profiles. Apply always preflights first.",
+      "name": "mlionix_profiles_replace_proxies",
+      "description": "Dry-run or apply bulk proxy replacements to closed MlioNix Cloud profiles. Apply always preflights first.",
       "annotations": {
-        "title": "Replace AliasMode profile proxies",
+        "title": "Replace MlioNix profile proxies",
         "readOnlyHint": false,
         "destructiveHint": true,
         "openWorldHint": false
@@ -161,10 +161,10 @@
       }
     },
     {
-      "name": "aliasmode_profile_create",
-      "description": "Create a persistent AliasMode profile, or an explicit temporary profile. Without engine, Windows creates an AliasMode Chromium profile, and macOS and Linux create an AliasMode Firefox profile.",
+      "name": "mlionix_profile_create",
+      "description": "Create a persistent MlioNix profile, or an explicit temporary profile. Without engine, Windows creates an MlioNix Chromium profile, and macOS and Linux create an MlioNix Firefox profile.",
       "annotations": {
-        "title": "Create an AliasMode profile",
+        "title": "Create an MlioNix profile",
         "readOnlyHint": false,
         "destructiveHint": false,
         "openWorldHint": false
@@ -191,10 +191,10 @@
           "chromiumRuntime": {
             "type": "string",
             "enum": [
-              "aliasmode",
+              "mlionix",
               "cloakbrowser"
             ],
-            "description": "Chromium profiles only. aliasmode (AliasMode Chromium 155) is the default where this computer can run it. CloakBrowser profiles on one computer can be linked to each other."
+            "description": "Chromium profiles only. mlionix (MlioNix Chromium 155) is the default where this computer can run it. CloakBrowser profiles on one computer can be linked to each other."
           },
           "screen": {
             "type": "string"
@@ -241,10 +241,10 @@
       }
     },
     {
-      "name": "aliasmode_profile_update",
-      "description": "Edit a closed AliasMode Cloud profile by ID using expectedVersion from aliasmode_profiles_list. Only supplied fields change; empty strings clear fields. Sessions and cookies are preserved. Returns confirmation, not credentials.",
+      "name": "mlionix_profile_update",
+      "description": "Edit a closed MlioNix Cloud profile by ID using expectedVersion from mlionix_profiles_list. Only supplied fields change; empty strings clear fields. Sessions and cookies are preserved. Returns confirmation, not credentials.",
       "annotations": {
-        "title": "Edit an AliasMode Cloud profile",
+        "title": "Edit an MlioNix Cloud profile",
         "readOnlyHint": false,
         "destructiveHint": true,
         "openWorldHint": false
@@ -331,10 +331,10 @@
       }
     },
     {
-      "name": "aliasmode_profile_delete",
-      "description": "Delete a closed AliasMode profile.",
+      "name": "mlionix_profile_delete",
+      "description": "Delete a closed MlioNix profile.",
       "annotations": {
-        "title": "Delete an AliasMode profile",
+        "title": "Delete an MlioNix profile",
         "readOnlyHint": false,
         "destructiveHint": true,
         "openWorldHint": false
@@ -354,10 +354,10 @@
       }
     },
     {
-      "name": "aliasmode_browser_open",
-      "description": "Open an AliasMode browser and select it for Playwright actions.",
+      "name": "mlionix_browser_open",
+      "description": "Open an MlioNix browser and select it for Playwright actions.",
       "annotations": {
-        "title": "Open an AliasMode browser",
+        "title": "Open an MlioNix browser",
         "readOnlyHint": false,
         "destructiveHint": true,
         "openWorldHint": true
@@ -392,10 +392,10 @@
       }
     },
     {
-      "name": "aliasmode_browser_select",
-      "description": "Select an open AliasMode browser for subsequent Playwright actions.",
+      "name": "mlionix_browser_select",
+      "description": "Select an open MlioNix browser for subsequent Playwright actions.",
       "annotations": {
-        "title": "Select an AliasMode browser",
+        "title": "Select an MlioNix browser",
         "readOnlyHint": false,
         "destructiveHint": true,
         "openWorldHint": false
@@ -415,10 +415,10 @@
       }
     },
     {
-      "name": "aliasmode_browser_status",
+      "name": "mlionix_browser_status",
       "description": "Get the selected browser state, or the state of one profile.",
       "annotations": {
-        "title": "Get AliasMode browser status",
+        "title": "Get MlioNix browser status",
         "readOnlyHint": false,
         "destructiveHint": true,
         "openWorldHint": false
@@ -435,10 +435,10 @@
       }
     },
     {
-      "name": "aliasmode_browser_close",
-      "description": "Safely capture and close one AliasMode browser.",
+      "name": "mlionix_browser_close",
+      "description": "Safely capture and close one MlioNix browser.",
       "annotations": {
-        "title": "Close an AliasMode browser",
+        "title": "Close an MlioNix browser",
         "readOnlyHint": false,
         "destructiveHint": true,
         "openWorldHint": false
@@ -456,9 +456,9 @@
     },
     {
       "name": "browser_close",
-      "description": "Safely capture and close the selected AliasMode browser.",
+      "description": "Safely capture and close the selected MlioNix browser.",
       "annotations": {
-        "title": "Close the selected AliasMode browser",
+        "title": "Close the selected MlioNix browser",
         "readOnlyHint": false,
         "destructiveHint": true,
         "openWorldHint": false

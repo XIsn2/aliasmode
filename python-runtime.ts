@@ -112,7 +112,7 @@ export const PYTHON_RUNTIME_PINS_MACOS_X64: PythonRuntimePins = {
 };
 
 /** Holds the pins' fingerprint; written inside the runtime folder before its atomic rename. */
-const STAMP = "aliasmode-runtime.sha256";
+const STAMP = "mlionix-runtime.sha256";
 
 export type PythonRuntimeState = "missing" | "downloading" | "ready" | "failed";
 

@@ -1,7 +1,7 @@
 using System.Windows;
 using System.Windows.Input;
 
-namespace AliasModeSync;
+namespace MlioNixSync;
 
 public partial class BatchUrlDialog : Window
 {

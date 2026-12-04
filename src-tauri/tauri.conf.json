@@ -19,7 +19,7 @@
     "createUpdaterArtifacts": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
-    "externalBin": ["binaries/aliasmode-sidecar"],
+    "externalBin": ["binaries/mlionix-sidecar"],
     "resources": {
       "resources/firefox/": "firefox/",
       "resources/playwright/": "playwright/",

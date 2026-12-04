@@ -1,7 +1,7 @@
 /**
  * Local auth-injecting proxy relay.
  *
- * aliasmode launches the CloakBrowser binary as a raw process with `--proxy-server`, but Chromium
+ * mlionix launches the CloakBrowser binary as a raw process with `--proxy-server`, but Chromium
  * ignores credentials on that flag. The previous fix — a generated MV3 extension answering
  * `chrome.webRequest.onAuthRequired` — is unreliable: the service worker can't answer the proxy
  * challenge fast enough during a page-load burst, so some requests fail proxy auth

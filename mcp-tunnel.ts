@@ -58,11 +58,11 @@ export function helperEnvironment(): NodeJS.ProcessEnv {
 }
 
 function defaultHelperPath(): string {
-  return join(dirname(process.execPath), process.platform === "win32" ? "aliasmode-mcp.exe" : "aliasmode-mcp");
+  return join(dirname(process.execPath), process.platform === "win32" ? "mlionix-mcp.exe" : "mlionix-mcp");
 }
 
 function tunnelUrl(baseUrl: string): string {
-  const url = new URL("/v1/mcp/tunnel", normalizeSecureServiceUrl(baseUrl, "AliasMode Cloud"));
+  const url = new URL("/v1/mcp/tunnel", normalizeSecureServiceUrl(baseUrl, "MlioNix Cloud"));
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.toString();
 }
@@ -151,7 +151,7 @@ export class McpTunnelRuntime implements McpTunnelLifecycle {
   private async connectOnce(accessToken: string, deviceCredential: string): Promise<void> {
     const socket = (this.options.connect ?? ((url, headers) => new WebSocket(url, { headers })))(this.url, {
       Authorization: `Bearer ${accessToken}`,
-      "X-AliasMode-Device": deviceCredential,
+      "X-MlioNix-Device": deviceCredential,
     });
     this.socket = socket;
     await new Promise<void>((resolve) => {
@@ -227,7 +227,7 @@ export class McpTunnelRuntime implements McpTunnelLifecycle {
         type: "error",
         sessionId,
         code: "host_start_failed",
-        message: "The AliasMode MCP host could not start.",
+        message: "The MlioNix MCP host could not start.",
       });
       return;
     }
@@ -293,7 +293,7 @@ export class McpTunnelRuntime implements McpTunnelLifecycle {
         type: "error",
         sessionId,
         code: "host_exited",
-        message: "The AliasMode MCP host exited unexpectedly.",
+        message: "The MlioNix MCP host exited unexpectedly.",
       });
     }
   }
@@ -317,7 +317,7 @@ export class McpTunnelRuntime implements McpTunnelLifecycle {
     this.socket = undefined;
     if (!socket) return;
     try {
-      socket.close(1000, "AliasMode tunnel reset");
+      socket.close(1000, "MlioNix tunnel reset");
       socket.terminate?.();
     } catch {
       socket.terminate?.();

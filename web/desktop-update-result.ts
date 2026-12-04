@@ -34,7 +34,7 @@ function isVersion(value: unknown): value is string {
 export function parseDesktopUpdateResult(value: unknown): DesktopUpdateResult | null {
   if (value === null) return null;
   if (!value || typeof value !== "object") {
-    throw new Error("AliasMode returned an invalid update result.");
+    throw new Error("MlioNix returned an invalid update result.");
   }
   const result = value as Record<string, unknown>;
   if (
@@ -65,7 +65,7 @@ export function parseDesktopUpdateResult(value: unknown): DesktopUpdateResult | 
       reason: result.reason as DesktopUpdateFailureReason,
     };
   }
-  throw new Error("AliasMode returned an invalid update result.");
+  throw new Error("MlioNix returned an invalid update result.");
 }
 
 // The recovery hints name what each system offers: the Start menu and offline installer, or Applications and the install command.
@@ -118,7 +118,7 @@ export const NATIVE_UPDATE_ERRORS = [
   "MlioNix could not verify the downloaded update. Your browsers are still open. Try again.",
   "MlioNix cannot safely update this installation. Close MlioNix and run the full offline installer from the release page. Do not uninstall.",
   "MlioNix cannot update this copy. Move MlioNix to the Applications folder and open it again, or run the install command again.",
-  "MlioNix cannot update this copy. Close MlioNix and run the install command from aliasmode.com/download again.",
+  "MlioNix cannot update this copy. Close MlioNix and run the install command from mlionix.com/download again.",
   "The update was not installed because MlioNix could not safely close browser services. The current version remains installed.",
   "MlioNix could not start the verified update. The current version will restart.",
   "MlioNix updates are not available on this system.",

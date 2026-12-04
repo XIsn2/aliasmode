@@ -74,7 +74,7 @@ export function applySourceRuntime(root: string, env: NodeJS.ProcessEnv = proces
   } catch {
     throw new Error("Source runtime configuration is invalid; run bun cli.ts setup");
   }
-  for (const [prefix, pin] of [["CLOAKBROWSER", runtime.chromium], ["ALIASMODE_FIREFOX", runtime.firefox]] as const) {
+  for (const [prefix, pin] of [["CLOAKBROWSER", runtime.chromium], ["MLIONIX_FIREFOX", runtime.firefox]] as const) {
     const pathKey = `${prefix}_BINARY_PATH`;
     const hashKey = `${prefix}_BINARY_SHA256`;
     if (env[pathKey] !== undefined || env[hashKey] !== undefined) continue;

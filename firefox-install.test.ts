@@ -12,7 +12,7 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 
 for (const args of [["--engine", "firefox"], ["--engine", "invalid"]]) {
   test(`browser setup rejects incomplete engine options: ${args.join(" ")}`, async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "aliasmode-firefox-setup-cli-"));
+    const cwd = mkdtempSync(join(tmpdir(), "mlionix-firefox-setup-cli-"));
     roots.push(cwd);
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "cli.ts"), "install-browser", ...args], {
       cwd, stdout: "pipe", stderr: "pipe",
@@ -27,16 +27,16 @@ for (const args of [["--engine", "firefox"], ["--engine", "invalid"]]) {
 
 
 function fixture(platform: "linux" | "darwin" = "linux", writeEnv = true) {
-  const cwd = mkdtempSync(join(tmpdir(), "aliasmode-firefox-install-"));
+  const cwd = mkdtempSync(join(tmpdir(), "mlionix-firefox-install-"));
   roots.push(cwd);
   const archive = join(cwd, "owned-browser.zip");
   writeFileSync(archive, "approved archive");
   if (writeEnv) {
-    writeFileSync(join(cwd, ".env"), "CLOAKBROWSER_BINARY_PATH=existing-chromium\nALIASMODE_FIREFOX_BINARY_PATH=old-firefox\nALIASMODE_FIREFOX_BINARY_SHA256=old-hash\n");
+    writeFileSync(join(cwd, ".env"), "CLOAKBROWSER_BINARY_PATH=existing-chromium\nMLIONIX_FIREFOX_BINARY_PATH=old-firefox\nMLIONIX_FIREFOX_BINARY_SHA256=old-hash\n");
   }
   const build: FirefoxRuntimeBuild = {
     platform, arch: platform === "darwin" ? "arm64" : "x64",
-    executablePath: platform === "darwin" ? "AliasMode.app/Contents/MacOS/aliasmode" : "aliasmode",
+    executablePath: platform === "darwin" ? "AliasMode.app/Contents/MacOS/aliasmode" : "mlionix",
     archiveSha256: hash("approved archive"), executableSha256: hash("approved executable"),
   };
   const extract = async (_archive: string, destination: string) => {
@@ -94,7 +94,7 @@ test("Firefox setup downloads, verifies, and pins the host release without envir
   expect(requested).toBe("https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-156.0.1-beta.36-r14/aliasmode-156.0.1-beta.36-mac.arm64.zip");
   expect(result.sha256).toBe(f.build.executableSha256);
   expect(existsSync(join(f.cwd, ".env"))).toBe(false);
-  expect(readdirSync(f.cwd).some((entry) => entry.startsWith(".aliasmode-firefox-download-"))).toBe(false);
+  expect(readdirSync(f.cwd).some((entry) => entry.startsWith(".mlionix-firefox-download-"))).toBe(false);
 });
 
 test("Firefox setup completes a redirected streaming download before extraction", async () => {
@@ -125,7 +125,7 @@ test("Firefox setup completes a redirected streaming download before extraction"
       },
     });
     expect(result.sha256).toBe(f.build.executableSha256);
-    expect(readdirSync(f.cwd).some((entry) => entry.startsWith(".aliasmode-firefox-download-"))).toBe(false);
+    expect(readdirSync(f.cwd).some((entry) => entry.startsWith(".mlionix-firefox-download-"))).toBe(false);
   } finally {
     server.stop(true);
   }
@@ -139,15 +139,15 @@ test("Firefox setup removes its failed public release download", async () => {
     fetch: async () => new Response("missing", { status: 404 }),
   })).rejects.toThrow("download failed");
 
-  expect(readdirSync(f.cwd).some((entry) => entry.startsWith(".aliasmode-firefox-download-"))).toBe(false);
+  expect(readdirSync(f.cwd).some((entry) => entry.startsWith(".mlionix-firefox-download-"))).toBe(false);
   expect(existsSync(join(f.cwd, "browser"))).toBe(false);
 });
 
 test("Firefox configuration preserves Chromium pins and replaces only Firefox pins", () => {
-  const value = browserEnvText("CLOAKBROWSER_BINARY_PATH=chromium\nALIASMODE_FIREFOX_BINARY_PATH=old\nALIASMODE_FIREFOX_BINARY_SHA256=old\n", "/new firefox/aliasmode", "a".repeat(64), "\n", "ALIASMODE_FIREFOX");
+  const value = browserEnvText("CLOAKBROWSER_BINARY_PATH=chromium\nMLIONIX_FIREFOX_BINARY_PATH=old\nMLIONIX_FIREFOX_BINARY_SHA256=old\n", "/new firefox/mlionix", "a".repeat(64), "\n", "MLIONIX_FIREFOX");
   expect(value).toContain("CLOAKBROWSER_BINARY_PATH=chromium\n");
-  expect(value).toContain("ALIASMODE_FIREFOX_BINARY_PATH=/new firefox/aliasmode\n");
-  expect(value).toContain(`ALIASMODE_FIREFOX_BINARY_SHA256=${"a".repeat(64)}\n`);
+  expect(value).toContain("MLIONIX_FIREFOX_BINARY_PATH=/new firefox/mlionix\n");
+  expect(value).toContain(`MLIONIX_FIREFOX_BINARY_SHA256=${"a".repeat(64)}\n`);
   expect(value).not.toContain("=old");
 });
 
@@ -164,8 +164,8 @@ for (const platform of ["linux", "darwin"] as const) {
     expect(readFileSync(join(f.cwd, "browser", directories[0]!, "runtime-resource"), "utf8")).toBe("preserved");
     const config = readFileSync(join(f.cwd, ".env"), "utf8");
     expect(config).toContain("CLOAKBROWSER_BINARY_PATH=existing-chromium\n");
-    expect(config).toContain(`ALIASMODE_FIREFOX_BINARY_PATH=${result.path}`);
-    expect(config).toContain(`ALIASMODE_FIREFOX_BINARY_SHA256=${result.sha256}`);
+    expect(config).toContain(`MLIONIX_FIREFOX_BINARY_PATH=${result.path}`);
+    expect(config).toContain(`MLIONIX_FIREFOX_BINARY_SHA256=${result.sha256}`);
     const second = await installFirefox({ archive: f.archive, cwd: f.cwd, platform, arch: f.build.arch }, { builds: [f.build], extract: f.extract });
     expect(second.path).not.toBe(result.path);
     expect(readFileSync(result.path, "utf8")).toBe("approved executable");

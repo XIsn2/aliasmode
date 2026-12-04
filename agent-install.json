@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "product": "AliasMode",
+  "product": "MlioNix",
   "platforms": ["windows-x64"],
-  "wingetId": "AliasMode.AliasMode",
-  "releaseManifest": "https://github.com/aliasmode/aliasmode/releases/download/v{version}/aliasmode-agent-bootstrap.json",
+  "wingetId": "MlioNix.MlioNix",
+  "releaseManifest": "https://github.com/mlionix/mlionix/releases/download/v{version}/mlionix-agent-bootstrap.json",
   "bootstrapScript": "scripts/install-agent.ps1",
-  "installedHelper": "%LOCALAPPDATA%\\MlioNix\\aliasmode-mcp.exe",
+  "installedHelper": "%LOCALAPPDATA%\\MlioNix\\mlionix-mcp.exe",
   "mcp": {
     "transport": "stdio",
     "command": "%LOCALAPPDATA%\\MlioNix\\playwright\\node\\node.exe",

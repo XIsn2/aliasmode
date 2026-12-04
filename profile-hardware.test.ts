@@ -25,7 +25,7 @@ test("a new CloakBrowser profile stores its processor cores and reports them on 
 test("profiles made before stored hardware, Chromium 155 profiles and Firefox profiles get no cores flag", () => {
   const { hardware: _hardware, ...legacy } = cloakProfile();
   expect(deriveFingerprintFlags(legacy).some((flag) => flag.startsWith("--fingerprint-hardware-concurrency"))).toBe(false);
-  const beta = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);
+  const beta = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
   expect(beta.hardware).toBeUndefined();
   expect(deriveFingerprintFlags(beta).some((flag) => flag.startsWith("--fingerprint-hardware-concurrency"))).toBe(false);
   expect(buildNewProfile({ engine: "firefox" }, () => false).hardware).toBeUndefined();
@@ -44,7 +44,7 @@ test("stored hardware survives edits, and a typed count replaces it on every eng
   expect(store.getProfile(profile.id)!.hardware).toEqual({ cores: profile.hardware.cores + 4 });
   expect(() => store.upsertProfile({ ...cloakProfile(), hardware: { cores: 0 } })).toThrow("unsupported profile hardware");
 
-  const beta = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);
+  const beta = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
   store.upsertProfile({ ...beta, hardware: { cores: 6 } });
   expect(store.getProfile(beta.id)!.hardware).toEqual({ cores: 6 });
   store.setHardware(beta.id, undefined);
@@ -55,7 +55,7 @@ test("stored hardware survives edits, and a typed count replaces it on every eng
 test("a typed count reaches every engine, and Chromium 155 shows at most this computer's", () => {
   const cloak = { ...cloakProfile(), hardware: { cores: 32 } };
   expect(deriveFingerprintFlags(cloak, 8)).toContain("--fingerprint-hardware-concurrency=32");
-  const beta = { ...buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false), hardware: { cores: 32 } };
+  const beta = { ...buildNewProfile({ chromiumRuntime: "mlionix" }, () => false), hardware: { cores: 32 } };
   expect(deriveFingerprintFlags(beta, 8)).toContain("--fingerprint-hardware-concurrency=8");
   expect(deriveFingerprintFlags({ ...beta, hardware: { cores: 4 } }, 8)).toContain("--fingerprint-hardware-concurrency=4");
   const firefox = { ...buildNewProfile({ engine: "firefox", platformOs: "windows" }, () => false), hardware: { cores: 7 } };
@@ -68,7 +68,7 @@ test("a typed count reaches every engine, and Chromium 155 shows at most this co
 });
 
 test("Cloud carries typed cores for Firefox and Chromium 155 in their own schema versions", () => {
-  const beta = { ...buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false), hardware: { cores: 6 } };
+  const beta = { ...buildNewProfile({ chromiumRuntime: "mlionix" }, () => false), hardware: { cores: 6 } };
   const betaPayload = encodePortableProfile(beta);
   expect(betaPayload).toMatchObject({ schemaVersion: 3, profile: { hardware: { cores: 6 } } });
   expect(decodePortableProfile(betaPayload).profile.hardware).toEqual({ cores: 6 });

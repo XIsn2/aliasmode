@@ -19,7 +19,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 function fixture(fileDatabase = false) {
-  const dir = mkdtempSync(join(tmpdir(), "aliasmode-trash-"));
+  const dir = mkdtempSync(join(tmpdir(), "mlionix-trash-"));
   roots.push(dir);
   const path = join(dir, "profiles.sqlite");
   const store = new ProfileStore(fileDatabase ? path : ":memory:"); stores.push(store);

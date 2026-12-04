@@ -68,7 +68,7 @@ export function matchFirefoxProcesses(
     const holdsProfile = args.some((arg, index) => arg === "-profile"
       && args[index + 1] !== undefined
       && profilePath(args[index + 1]!) === profilePath(identity.userDataDir));
-    const ownsWorker = args.includes(`--aliasmode-firefox-owner=${identity.generation}`);
+    const ownsWorker = args.includes(`--mlionix-firefox-owner=${identity.generation}`);
     if (!holdsProfile && !ownsWorker) continue;
     if (!record.executablePath || record.executablePathExact === false) return null;
     const actual = executablePath(record.executablePath, windows);

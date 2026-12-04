@@ -38,7 +38,7 @@ export class ScriptLibrary {
   scope(): string {
     if (!this.cloudMode) return "local";
     const account = this.cloud?.accountId();
-    if (!account) throw new ScriptError("Sign in to AliasMode Cloud first", 401);
+    if (!account) throw new ScriptError("Sign in to MlioNix Cloud first", 401);
     return `account-${createHash("sha256").update(account).digest("hex")}`;
   }
 
@@ -228,12 +228,12 @@ export async function verifyScriptRuntime(language: ScriptLanguage, options: Scr
   const runtime = options.runtime ?? resolvePlaywrightRuntime();
   const resolved = resolveScriptRunner(language, runtime, options.python);
   if (!existsSync(resolved.executable) && runtime.kind === "packaged") {
-    throw new ScriptError(language === "python" ? PYTHON_NOT_READY : "The script runtime is missing; update AliasMode", 503);
+    throw new ScriptError(language === "python" ? PYTHON_NOT_READY : "The script runtime is missing; update MlioNix", 503);
   }
   if (!existsSync(resolved.runner)) {
     throw new ScriptError(runtime.kind === "source"
-      ? "The source script runner is missing; restore the AliasMode source checkout"
-      : "The script runtime is missing; update AliasMode", 503);
+      ? "The source script runner is missing; restore the MlioNix source checkout"
+      : "The script runtime is missing; update MlioNix", 503);
   }
   if (runtime.kind !== "source") return resolved;
 
@@ -324,7 +324,7 @@ export class ScriptSupervisor {
   }
 
   start(request: RunRequest): ScriptRun {
-    if (this.closing || this.pauses) throw new ScriptError("Script execution is paused while AliasMode changes accounts or shuts down", 409);
+    if (this.closing || this.pauses) throw new ScriptError("Script execution is paused while MlioNix changes accounts or shuts down", 409);
     if (this.active && this.active.view.status !== "finished") throw new ScriptError("A script is already running", 409);
     if (!request || typeof request.scriptId !== "string" || !request.scriptId
       || !Array.isArray(request.profileIds) || !request.profileIds.length || !request.profileIds.every((id) => typeof id === "string" && id)

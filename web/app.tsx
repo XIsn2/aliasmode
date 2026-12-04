@@ -18,6 +18,7 @@ import { useSegmentedPill } from "./use-segmented-pill.ts";
 import { useExitTransition } from "./use-exit-transition.ts";
 import { reconcileRoster, type RosterSnapshot } from "./roster-diff.ts";
 import { KernelManagerCard } from "./kernel-manager-card.tsx";
+import { NetworkStatusWidget } from "./network-widget.tsx";
 import { DirectBypassCard, type DirectBypassDraftHandle } from "./direct-bypass-card.tsx";
 import { ProxyProviderOffer, ProxyStoreContext } from "./proxy-offer.tsx";
 import { useCloudStore } from "./store.tsx";
@@ -364,7 +365,7 @@ function readTheme(): ThemeChoice {
   return readThemeChoice(cookies, stored);
 }
 
-const SIDEBAR_KEY = "aliasmode.shell.sidebarCollapsed";
+const SIDEBAR_KEY = "mlionix.shell.sidebarCollapsed";
 
 /**
  * Below this width the sidebar always renders as the icon rail. Hiding it
@@ -376,10 +377,10 @@ const RAIL_MEDIA = "(max-width: 760px)";
 function readRailForced(): boolean {
   try { return window.matchMedia(RAIL_MEDIA).matches; } catch { return false; }
 }
-const HIDDEN_COLUMNS_KEY = "aliasmode.roster.hiddenColumns";
-const HIDDEN_COLUMNS_COOKIE = "aliasmode_hidden_cols";
-const PAGE_SIZE_KEY = "aliasmode.roster.pageSize";
-const PAGE_SIZE_COOKIE = "aliasmode_page_size";
+const HIDDEN_COLUMNS_KEY = "mlionix.roster.hiddenColumns";
+const HIDDEN_COLUMNS_COOKIE = "mlionix_hidden_cols";
+const PAGE_SIZE_KEY = "mlionix.roster.pageSize";
+const PAGE_SIZE_COOKIE = "mlionix_page_size";
 
 /** Tags are off until an operator asks for them — most rosters do not use them. */
 const DEFAULT_HIDDEN_COLUMNS: ColumnKey[] = ["tags"];
@@ -415,12 +416,12 @@ function writeSetting(key: string, value: string): void {
   try { localStorage.setItem(key, value); } catch { /* private mode / disabled storage */ }
 }
 
-const COLUMN_WIDTHS_KEY = "aliasmode.roster.columnWidths";
-const COLUMN_WIDTHS_COOKIE = "aliasmode_col_widths";
-const LAUNCH_INTERVAL_KEY = "aliasmode.batchLaunch.interval";
-const LAUNCH_INTERVAL_COOKIE = "aliasmode_launch_interval";
-const PROFILE_LABEL_MODE_KEY = "aliasmode.profileWindow.labelMode";
-const PROFILE_LABEL_MODE_COOKIE = "aliasmode_profile_label_mode";
+const COLUMN_WIDTHS_KEY = "mlionix.roster.columnWidths";
+const COLUMN_WIDTHS_COOKIE = "mlionix_col_widths";
+const LAUNCH_INTERVAL_KEY = "mlionix.batchLaunch.interval";
+const LAUNCH_INTERVAL_COOKIE = "mlionix_launch_interval";
+const PROFILE_LABEL_MODE_KEY = "mlionix.profileWindow.labelMode";
+const PROFILE_LABEL_MODE_COOKIE = "mlionix_profile_label_mode";
 
 type ProfileLabelMode = "name" | "number";
 
@@ -1435,7 +1436,7 @@ async function storeDesktopCloudCredentials(
 }
 
 const BLANK_FORM = {
-  name: "", engine: "chromium" as "chromium" | "firefox", chromiumRuntime: "" as "" | "aliasmode", group: "", platform: "", proxyType: "http", host: "", port: "", user: "", pass: "",
+  name: "", engine: "chromium" as "chromium" | "firefox", chromiumRuntime: "" as "" | "mlionix", group: "", platform: "", proxyType: "http", host: "", port: "", user: "", pass: "",
   screen: "", platformOs: "", customNo: "", notes: "", username: "", password: "", email: "", emailPassword: "", twofa: "",
 };
 
@@ -1805,7 +1806,7 @@ function App() {
   const [editInitialFingerprint, setEditInitialFingerprint] = useState<Record<string, string>>({});
   const [editInitialProxy, setEditInitialProxy] = useState({ proxy: "", proxyType: "http" });
   const [outreachOfferDismissed, setOutreachOfferDismissed] = useState(() => {
-    try { return localStorage.getItem("aliasmode.offers.xreacherDismissed") === "1"; } catch { return false; }
+    try { return localStorage.getItem("mlionix.offers.xreacherDismissed") === "1"; } catch { return false; }
   });
   const [editProxyCheck, setEditProxyCheck] = useState<ProxyCheckUiState>(EMPTY_PROXY_CHECK);
   const editProxyCheckGeneration = useRef(0);
@@ -5042,9 +5043,9 @@ function App() {
                 <h1 id="onboarding-title">{t("Review the Cloud terms")}</h1>
                 <p>{t("Accept the terms to start using MlioNix Cloud.")}</p>
                 <div className="auth-actions">
-                  <a href="https://aliasmode.com/terms/" target="_blank" rel="noreferrer">{t("Terms")}</a>
-                  <a href="https://aliasmode.com/privacy/" target="_blank" rel="noreferrer">{t("Privacy")}</a>
-                  <a href="https://aliasmode.com/acceptable-use/" target="_blank" rel="noreferrer">{t("Acceptable Use")}</a>
+                  <a href="https://mlionix.com/terms/" target="_blank" rel="noreferrer">{t("Terms")}</a>
+                  <a href="https://mlionix.com/privacy/" target="_blank" rel="noreferrer">{t("Privacy")}</a>
+                  <a href="https://mlionix.com/acceptable-use/" target="_blank" rel="noreferrer">{t("Acceptable Use")}</a>
                 </div>
                 {authErr && <div className="mode-error" role="alert">{authErr}</div>}
                 <button
@@ -5270,8 +5271,7 @@ function App() {
         {!railForced && (
           <button
             type="button"
-            className="rail-toggle tip"
-            data-tip={sidebarCollapsed ? t("Expand sidebar") : t("Collapse sidebar")}
+            className="rail-toggle"
             aria-label={sidebarCollapsed ? t("Expand sidebar") : t("Collapse sidebar")}
             aria-expanded={!sidebarCollapsed}
             onClick={toggleSidebar}
@@ -5289,23 +5289,19 @@ function App() {
           </div>
         </div>
         <div className="newrow">
-          <button className="btn primary newbtn" data-tip={t("New profile")} title={t("New profile")} disabled={!canEditCloud} onClick={openCreate}>
+          <button className="btn primary newbtn" disabled={!canEditCloud} onClick={openCreate}>
             <Icon name="plus" /><span className="navlabel">{t("New Profile")}</span>
           </button>
           <button
-            className="btn importbtn tip"
-            data-tip={t("Batch create")}
+            className="btn importbtn"
             aria-label={t("Batch create")}
             disabled={!canEditCloud}
-            title={t("Batch create")}
             onClick={() => openBatchCreate()}
           ><Icon name="copy" /><span className="navlabel">{t("Batch create")}</span></button>
           <button
-            className="btn importbtn tip"
-            data-tip={t("Import profiles")}
+            className="btn importbtn"
             aria-label={t("Import profiles")}
             disabled={!canEditCloud}
-            title={t("Import profiles from AdsPower, GoLogin, Multilogin, Donut, and other readable exports")}
             onClick={openBulk}
           ><Icon name="fileImport" /><span className="navlabel">{t("Import profiles")}</span></button>
         </div>
@@ -5314,23 +5310,19 @@ function App() {
           <button
             type="button"
             className={`navitem${view === "profiles" && group === "all" && !sharedOnly ? " active" : ""}`}
-            data-tip={t("All profiles")}
-            title={t("All profiles")}
             onClick={() => selectFolder("all")}
           >
             <Icon name="profiles" /><span className="navlabel">{t("All profiles")}</span>
             <span className="cnt">{profiles.length}</span>
           </button>
           {!appMode?.legacyRemote && (
-            <button type="button" className={`navitem${view === "proxies" ? " active" : ""}`} data-tip={t("Proxies")} title={t("Proxies")} onClick={() => guardedSettingsNavigate(() => setView("proxies"))}>
+            <button type="button" className={`navitem${view === "proxies" ? " active" : ""}`} onClick={() => guardedSettingsNavigate(() => setView("proxies"))}>
               <Icon name="activity" /><span className="navlabel">{t("Proxies")}</span>
             </button>
           )}
           <button
             type="button"
             className="navitem"
-            data-tip={t("Window Synchronizer")}
-            title={t("Window Synchronizer")}
             onClick={() => void openWindowSync([])}
           >
             <Icon name="synchronizerAlt" /><span className="navlabel">{t("Window Synchronizer")}</span>
@@ -5338,28 +5330,24 @@ function App() {
           <button
             type="button"
             className={`navitem${view === "rpa" ? " active" : ""}`}
-            data-tip={t("RPA Automation")}
-            title={t("RPA Automation")}
             onClick={() => guardedSettingsNavigate(() => setView("rpa"))}
           >
             <Icon name="rpa" /><span className="navlabel">{t("RPA Automation")}</span>
           </button>
-          <button type="button" className={`navitem${view === "agent" ? " active" : ""}`} data-tip={t("Agent")} title={t("Agent")} onClick={() => guardedSettingsNavigate(() => setView("agent"))}>
+          <button type="button" className={`navitem${view === "agent" ? " active" : ""}`} onClick={() => guardedSettingsNavigate(() => setView("agent"))}>
             <Icon name="agent" /><span className="navlabel">{t("Agent")}</span>
           </button>
-          {isCloudMode && sharedProfiles.length > 0 && <button type="button" className={`navitem${view === "profiles" && sharedOnly ? " active" : ""}`} title={t("Shared with me")} onClick={() => guardedSettingsNavigate(() => { setGroup("all"); setSharedOnly(true); setView("profiles"); })}>
+          {isCloudMode && sharedProfiles.length > 0 && <button type="button" className={`navitem${view === "profiles" && sharedOnly ? " active" : ""}`} onClick={() => guardedSettingsNavigate(() => { setGroup("all"); setSharedOnly(true); setView("profiles"); })}>
             <Icon name="user" /><span className="navlabel">{t("Shared with me")}</span><span className="cnt">{sharedProfiles.length}</span>
           </button>}
           {!appMode?.legacyRemote && (
-            <button type="button" className={`navitem${view === "trash" ? " active" : ""}`} data-tip={t("Trash")} title={t("Trash")} onClick={() => guardedSettingsNavigate(() => setView("trash"))}>
+            <button type="button" className={`navitem${view === "trash" ? " active" : ""}`} onClick={() => guardedSettingsNavigate(() => setView("trash"))}>
               <Icon name="trash" /><span className="navlabel">{t("Trash")}</span>
             </button>
           )}
           <button
             type="button"
             className={`navitem${view === "extensions" ? " active" : ""}`}
-            data-tip={t("Manage extensions")}
-            title={t("Manage extensions")}
             onClick={() => guardedSettingsNavigate(() => { setExtErr(null); setView("extensions"); })}
           >
             <Icon name="puzzle" /><span className="navlabel">{t("Manage extensions")}</span>
@@ -5368,13 +5356,11 @@ function App() {
           <button
             type="button"
             className={`navitem${view === "scripts" ? " active" : ""}`}
-            data-tip={t("Scripts")}
-            title={t("Scripts")}
             onClick={() => guardedSettingsNavigate(() => setView("scripts"))}
           >
             <Icon name="file" /><span className="navlabel">{t("Scripts")}</span>
           </button>
-          {!appMode?.servicesHidden && <button type="button" className={`navitem${view === "services" ? " active" : ""}`} data-tip={t("Services")} title={t("Services")} onClick={() => guardedSettingsNavigate(() => setView("services"))}>
+          {!appMode?.servicesHidden && <button type="button" className={`navitem${view === "services" ? " active" : ""}`} onClick={() => guardedSettingsNavigate(() => setView("services"))}>
             <Icon name="services" /><span className="navlabel">{t("Services")}</span>
           </button>}
         </nav>
@@ -5459,7 +5445,7 @@ function App() {
         </div>
 
         <div className="sidefoot">
-          <button type="button" className={`navitem${view === "settings" ? " active" : ""}`} data-tip={t("Settings")} title={t("Settings")} onClick={openAccountSettings}>
+          <button type="button" className={`navitem${view === "settings" ? " active" : ""}`} onClick={openAccountSettings}>
             <Icon name="settings" /><span className="navlabel">{t("Settings")}</span>
           </button>
         </div>
@@ -5476,6 +5462,7 @@ function App() {
         )}
         <span className="spacer" />
         <div className="headactions">
+          <NetworkStatusWidget />
           {view === "profiles" && <>
           {/* Health snapshots are pushed by automation workers through the hub, so
               in Local mode this list is always empty (see ui.ts: the local roster
@@ -5764,8 +5751,7 @@ function App() {
             {t("{count} selected", { count: selected.size > 0 ? selected.size : (toolbarExit.snapshot?.size ?? 0) })}
           </span>
           <button
-            className={`btn ${batchLaunchProgress ? "warn" : "primary"} tip`}
-            data-tip={t("Open selected browsers")}
+            className={`btn ${batchLaunchProgress ? "warn" : "primary"}`}
             disabled={!selected.size && !batchLaunchProgress}
             onClick={openSelected}
           >
@@ -5777,7 +5763,7 @@ function App() {
                 : t("Open")}
           </button>
           {selected.size >= 2 && (
-            <div className="launch-interval-ctl" title={t("Set the delay after each profile opens before launching the next one. 0 launches concurrently.")}>
+            <div className="launch-interval-ctl">
               <span className="launch-interval-lbl">{t("Launch interval:")}</span>
               <input
                 className="launch-interval-input"
@@ -5796,14 +5782,13 @@ function App() {
               <span className="launch-interval-unit">{t("s / profile")}</span>
             </div>
           )}
-          <button className="btn solid-danger tip" data-tip={t("Close selected browsers")} disabled={!selected.size} onClick={closeSelected}>
+          <button className="btn solid-danger" disabled={!selected.size} onClick={closeSelected}>
             <Icon name="power" className="sm" />{t("Close")}
           </button>
           {/* F4: Batch proxy check button (checks up to 5 concurrently with sliding window; click again to stop) */}
           <button
-            className={`btn tip${batchProxyChecking ? " warn" : ""}`}
+            className={`btn${batchProxyChecking ? " warn" : ""}`}
             type="button"
-            data-tip={t("Check proxies for selected profiles")}
             disabled={!selected.size && !batchProxyChecking}
             onClick={() => void batchCheckProxies()}
           >
@@ -5818,9 +5803,8 @@ function App() {
           {(!isCloudMode || selectedEditable) && (
             <div className="menuwrap" ref={batchEditMenuRef}>
               <button
-                className={`btn tip${batchEditMenuOpen ? " active" : ""}`}
+                className={`btn${batchEditMenuOpen ? " active" : ""}`}
                 type="button"
-                data-tip={t("Batch edit selected profiles")}
                 disabled={!selected.size}
                 aria-expanded={batchEditMenuOpen}
                 onClick={() => setBatchEditMenuOpen((o) => !o)}
@@ -5858,26 +5842,23 @@ function App() {
             </div>
           )}
           <button
-            className="btn tip"
+            className="btn"
             type="button"
-            data-tip={t("Open selected profiles in Window Synchronizer")}
             onClick={() => void openWindowSync(selectedProfilesInOrder.map((profile) => profile.id))}
           >
             <Icon name="synchronizer" className="sm" />{t("Window Sync")}
           </button>
           <button
-            className="btn tip"
+            className="btn"
             type="button"
-            data-tip={t("Warm selected profiles with Cookie Robot")}
             disabled={!selected.size}
             onClick={() => openCookieBot(selectedProfilesInOrder)}
           >
             <Icon name="robot" className="sm" />{t("Cookie Robot")}
           </button>
           <button
-            className="btn tip"
+            className="btn"
             type="button"
-            data-tip={t("Clear cache for selected profiles")}
             disabled={!selected.size}
             onClick={() => openClearCache(profiles.filter((profile) => selected.has(profile.id)))}
           >
@@ -5900,9 +5881,8 @@ function App() {
               selection grows. */}
           <div className="toolbar-tail">
           <button
-            className="btn tip"
+            className="btn"
             type="button"
-            data-tip={t("Open browsers get the cookies now; closed profiles at their next start")}
             onClick={() => openCookie(profiles.filter((profile) => selected.has(profile.id)))}
           ><Icon name="cookie" className="sm" />{t("Add cookies")}</button>
           <span className="vsep" />
@@ -5913,7 +5893,7 @@ function App() {
           )}
           {/* Export and file edits work in Cloud; mobile conversion remains Local-only. */}
           <div className="menuwrap" ref={exportRef}>
-            <button className="btn tip" data-tip={t("Export selected profiles")} disabled={!selected.size || !!exportProgress} onClick={() => setExportOpen((o) => !o)}>
+            <button className="btn" disabled={!selected.size || !!exportProgress} onClick={() => setExportOpen((o) => !o)}>
               <Icon name="export" className="sm" />{t("Export")}<Icon name="chevronDown" className="sm" />
             </button>
             {exportMenuExit.shouldRender && (
@@ -5924,7 +5904,7 @@ function App() {
               </div>
             )}
           </div>
-          <button className="btn tip" data-tip={t("Export → edit → re-upload")} disabled={!selected.size || !!exportProgress} onClick={openUpdate} title={t("Export → edit → re-upload to change credentials in bulk")}>
+          <button className="btn" disabled={!selected.size || !!exportProgress} onClick={openUpdate}>
             <Icon name="edit" className="sm" />{t("Edit from file")}
           </button>
           <span className="vsep" />
@@ -5939,7 +5919,6 @@ function App() {
                   aria-label={t("Move to group")}
                   aria-haspopup="listbox"
                   aria-expanded={moveMenuOpen}
-                  title={moveTarget || t("Move to…")}
                   disabled={!selected.size || !selectedMovable}
                   onClick={() => setMoveMenuOpen((o) => !o)}
                 >
@@ -6007,8 +5986,7 @@ function App() {
             <>
               <span className="vsep" />
               <button
-                className="btn danger tip"
-                data-tip={appMode?.legacyRemote ? t("Delete selected profiles") : t("Move selected profiles to Trash")}
+                className="btn danger"
                 disabled={!selected.size || deleting}
                 onClick={deleteSelected}
               >
@@ -7957,10 +7935,10 @@ function App() {
               {form.engine === "chromium" && !appMode?.legacyRemote && !appMode?.chromiumRuntime && (
                 <label className="fld">
                   <span>{t("Chrome version")}</span>
-                  <select value={form.chromiumRuntime} onChange={(e) => setF("chromiumRuntime", e.target.value as "" | "aliasmode")}>
+                  <select value={form.chromiumRuntime} onChange={(e) => setF("chromiumRuntime", e.target.value as "" | "mlionix")}>
                     {appMode?.defaultChromiumRuntime
-                      ? <><option value="aliasmode">{t("MlioNix Chromium 155 (default)")}</option><option value="">{t("CloakBrowser 146")}</option></>
-                      : <><option value="">{t("CloakBrowser 146 (default)")}</option><option value="aliasmode">{t("MlioNix Chromium 155")}</option></>}
+                      ? <><option value="mlionix">{t("MlioNix Chromium 155 (default)")}</option><option value="">{t("CloakBrowser 146")}</option></>
+                      : <><option value="">{t("CloakBrowser 146 (default)")}</option><option value="mlionix">{t("MlioNix Chromium 155")}</option></>}
                   </select>
                   <small>{!form.chromiumRuntime
                     ? t(CLOAKBROWSER_NOTE)
@@ -8111,10 +8089,10 @@ function App() {
                   {!outreachOfferDismissed && ["x.com", "linkedin.com", "telegram.org"].includes(editForm.platform ?? "") && (
                     <div className="outreach-offer hint">
                       <span>{t("Need outreach campaigns?")}</span>
-                      <a href="https://xreacher.com/?utm_source=aliasmode&utm_medium=app&utm_campaign=outreach&utm_content=profile-editor" target="_blank" rel="noreferrer">{t("Run outreach with Xreacher ↗")}</a>
+                      <a href="https://xreacher.com/?utm_source=mlionix&utm_medium=app&utm_campaign=outreach&utm_content=profile-editor" target="_blank" rel="noreferrer">{t("Run outreach with Xreacher ↗")}</a>
                       <button type="button" className="btn xs ghost" aria-label={t("Dismiss Xreacher offer")} onClick={() => {
                         setOutreachOfferDismissed(true);
-                        writeSetting("aliasmode.offers.xreacherDismissed", "1");
+                        writeSetting("mlionix.offers.xreacherDismissed", "1");
                       }}><Icon name="close" className="sm" /></button>
                     </div>
                   )}
@@ -8230,7 +8208,7 @@ function App() {
                       </button>
                     </div>
                   )}
-                  {editEngine === "chromium" && editChromiumRuntime === "aliasmode" && editKernels.length > 0 && !isCloudMode && (
+                  {editEngine === "chromium" && editChromiumRuntime === "mlionix" && editKernels.length > 0 && !isCloudMode && (
                     <div className="fld" style={{ marginBottom: 12 }}>
                       <span>浏览器内核版本（新的在上，老的在下 · 自动匹配 UA）</span>
                       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -8258,7 +8236,7 @@ function App() {
                               await batchUpdateProfiles([editId], {
                                 kind: "kernel",
                                 engine: "chromium",
-                                chromiumRuntime: "aliasmode",
+                                chromiumRuntime: "mlionix",
                                 chromiumVersion: targetVer,
                               });
                               await load();
@@ -8433,10 +8411,10 @@ function App() {
               </p>
             </div>
             <div className="modal-foot">
-              <button className="tlink" onClick={() => downloadText("aliasmode-template.csv", CSV_TEMPLATE, "text/csv")}>
+              <button className="tlink" onClick={() => downloadText("mlionix-template.csv", CSV_TEMPLATE, "text/csv")}>
                 <Icon name="export" className="sm" />{t("CSV template")}
               </button>
-              <button className="tlink" onClick={() => downloadText("aliasmode-example.txt", TXT_EXAMPLE, "text/plain")}>
+              <button className="tlink" onClick={() => downloadText("mlionix-example.txt", TXT_EXAMPLE, "text/plain")}>
                 <Icon name="export" className="sm" />{t(".txt example")}
               </button>
               <span className="spacer" />
@@ -8479,7 +8457,7 @@ function App() {
                   <span className="hint">{t("Tip: select profiles first, then export here to get an editable file.")}</span>
                 )}
                 <span className="grow" />
-                <button className="tlink" onClick={() => downloadText("aliasmode-update-template.csv", UPDATE_TEMPLATE_CSV, "text/csv")}><Icon name="export" className="sm" />{t("example sheet")}</button>
+                <button className="tlink" onClick={() => downloadText("mlionix-update-template.csv", UPDATE_TEMPLATE_CSV, "text/csv")}><Icon name="export" className="sm" />{t("example sheet")}</button>
               </div>
               <div
                 className={`bulkdrop${updateOver ? " over" : ""}`}

@@ -57,7 +57,7 @@ export function isStripeCheckoutUrl(url: unknown): url is string {
 
 /** The NobleProxy sign-in link from Cloud: exactly this form, with no other parameter or fragment. */
 export function isNobleProxyHandoffUrl(url: unknown): url is string {
-  return typeof url === "string" && /^https:\/\/nobleproxy\.com\/continue\/aliasmode\?h=[A-Za-z0-9_-]{20,}$/.test(url);
+  return typeof url === "string" && /^https:\/\/nobleproxy\.com\/continue\/mlionix\?h=[A-Za-z0-9_-]{20,}$/.test(url);
 }
 
 /** Which request failed, so a NobleProxy refusal gets the text for that request. */
@@ -289,7 +289,7 @@ export function payPlan(totalCents: number, balanceCents: number): PayPlan {
 /** An order waiting for its top-up. The purchase key and `src` are fixed when the user clicks Pay. */
 export interface PendingOrder extends ProxyOrder { totalCents: number; idempotencyKey: string; depositId: string }
 
-const PENDING_ORDER_KEY = "aliasmode.store.pending-order";
+const PENDING_ORDER_KEY = "mlionix.store.pending-order";
 
 function browserStorage(): Storage | null {
   try { return globalThis.localStorage ?? null; } catch { return null; }

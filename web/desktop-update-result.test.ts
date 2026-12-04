@@ -54,7 +54,7 @@ test("rejects malformed or unknown durable update results", () => {
       reason: "privateDiagnostic",
     },
   ]) {
-    expect(() => parseDesktopUpdateResult(value)).toThrow("AliasMode returned an invalid update result.");
+    expect(() => parseDesktopUpdateResult(value)).toThrow("MlioNix returned an invalid update result.");
   }
 });
 

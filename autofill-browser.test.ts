@@ -8,7 +8,7 @@ import { generateTotp } from "./totp.ts";
 import type { Profile } from "./types.ts";
 
 // Opt-in like proxy-live.test.ts. Uses only synthetic accounts and intercepted pages.
-const browserPath = process.env.ALIASMODE_AUTOFILL_BROWSER;
+const browserPath = process.env.MLIONIX_AUTOFILL_BROWSER;
 const browserTest = browserPath ? test : test.skip;
 
 // Records what page scripts could see: every DOM change outside the app and every input event.
@@ -52,7 +52,7 @@ async function expectOnlyTyping(page: Page, typed: string) {
 }
 
 browserTest("profile extension fills multi-step React forms, new tabs and surviving browsers", async () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-autofill-browser-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-autofill-browser-"));
   const db = join(root, "profiles.sqlite");
   writeFileSync(join(root, "config.json"), JSON.stringify({ version: 1, mode: "local", localAnalytics: false }));
   const store = new ProfileStore(db);
@@ -73,7 +73,7 @@ browserTest("profile extension fills multi-step React forms, new tabs and surviv
       "--data-root", join(root, "profiles"), "--port", "0", "--no-sandbox", "--unsafe-disable-identity-gates",
     ], {
       cwd: import.meta.dir,
-      env: { ...process.env, CLOAKBROWSER_BINARY_PATH: browserPath!, ALIASMODE_PLAYWRIGHT_RUNTIME: "" },
+      env: { ...process.env, CLOAKBROWSER_BINARY_PATH: browserPath!, MLIONIX_PLAYWRIGHT_RUNTIME: "" },
       stdout: "pipe", stderr: "pipe",
     });
     child = app;
@@ -125,7 +125,7 @@ browserTest("profile extension fills multi-step React forms, new tabs and surviv
             ];
             const field = fields[step];
             return <main style={{ margin: '100px auto', maxWidth: 420, fontFamily: 'system-ui' }}>
-              <h1>Sign in</h1><p>AliasMode autofill test · synthetic account</p>
+              <h1>Sign in</h1><p>MlioNix autofill test · synthetic account</p>
               <form onSubmit={e => { e.preventDefault(); setSubmits(submits + 1); }}>
                 <label htmlFor="credential">{field.label}</label><br/>
                 <input key={step} id="credential" name={field.name} type={field.type} autoComplete={field.auto}

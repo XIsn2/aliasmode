@@ -149,7 +149,7 @@ function cloudAutomationError(req: Request, opts: DashboardServerOptions): Respo
     return null;
   }
   return Response.json(
-    { ok: false, error: "AliasMode Cloud does not expose this local API route" },
+    { ok: false, error: "MlioNix Cloud does not expose this local API route" },
     { status: 503 },
   );
 }
@@ -239,7 +239,7 @@ async function handleAutomationRequest(
 export function serveAutomationApi(opts: Omit<DashboardServerOptions, "hostname">) {
   const { port = 50400 } = opts;
   const hostname = "127.0.0.1";
-  const log = opts.log ?? ((m) => console.log(`[aliasmode] ${m}`));
+  const log = opts.log ?? ((m) => console.log(`[mlionix] ${m}`));
   const admission = opts.lifecycleAdmission ?? new LifecycleAdmissionController(opts.lifecycleAdmissionOptions);
   const lifecycle = { admission };
   try {
@@ -279,7 +279,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
   const { launcher, store, port = 50400, hostname = "127.0.0.1" } = opts;
   store.clearAllProxyCheckStatuses();
   const runtimeMode = opts.appConfig?.read().mode;
-  const log = opts.log ?? ((m) => console.log(`[aliasmode] ${m}`));
+  const log = opts.log ?? ((m) => console.log(`[mlionix] ${m}`));
   const sync = opts.sync ?? new WindowSyncController({ store, log, apiBaseUrl: `http://127.0.0.1:${port}` });
   const admission = opts.lifecycleAdmission ?? new LifecycleAdmissionController(opts.lifecycleAdmissionOptions);
   const lifecycle = { admission };
@@ -306,7 +306,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
       remote: opts.remote, cloudBrowser: opts.cloudBrowser, cloudConnection: opts.cloudConnection, log,
     }),
   } : undefined;
-  // The desktop app drives browsers through its packaged `aliasmode-mcp` helper; a source checkout
+  // The desktop app drives browsers through its packaged `mlionix-mcp` helper; a source checkout
   // runs the same MCP host inside this server.
   const packaged = resolvePlaywrightRuntime().kind === "packaged";
   const agentControl = agentHub ?? new AgentControlHub(agentControlDeps);
@@ -315,7 +315,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
     scope: () => runtimeMode === "cloud" ? opts.cloudConnection?.accountId() : "local",
     openTools: packaged
       ? (filesDir) => new McpHelperSession(() => spawnMcpHelper(
-        join(dirname(process.execPath), process.platform === "win32" ? "aliasmode-mcp.exe" : "aliasmode-mcp"),
+        join(dirname(process.execPath), process.platform === "win32" ? "mlionix-mcp.exe" : "mlionix-mcp"),
         helperEnvironment(),
         filesDir,
       ))
@@ -433,7 +433,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
     },
   });
   if (server.port) {
-    process.env.ALIASMODE_DASHBOARD_PORT = String(server.port);
+    process.env.MLIONIX_DASHBOARD_PORT = String(server.port);
     sync.setApiBaseUrl(`http://${hostname}:${server.port}`);
   }
   void agentHub?.cleanupTemporaryProfiles();

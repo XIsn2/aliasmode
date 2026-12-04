@@ -17,7 +17,7 @@ type CloudProfileEditorStore = Pick<ProfileStore, "getLaunch">;
 export interface CloudProfileEditView {
   id: string;
   engine?: "chromium" | "firefox";
-  chromiumRuntime?: "aliasmode";
+  chromiumRuntime?: "mlionix";
   name: string;
   group: string;
   platform: string;

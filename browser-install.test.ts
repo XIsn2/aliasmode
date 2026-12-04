@@ -50,7 +50,7 @@ test("browserEnvText preserves unrelated config and replaces old browser pins", 
 });
 
 test("installCloakBrowser records the readable binary reported by the official installer", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "aliasmode-browser-install-"));
+  const dir = mkdtempSync(join(tmpdir(), "mlionix-browser-install-"));
   dirs.push(dir);
   const binary = join(dir, "cache", "chrome.exe");
   writeFileSync(join(dir, ".env"), "HUB_PASSWORD=keep-me\n");
@@ -70,7 +70,7 @@ test("installCloakBrowser records the readable binary reported by the official i
 });
 
 test("installCloakBrowser writes nothing when the official installer fails", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "aliasmode-browser-install-fail-"));
+  const dir = mkdtempSync(join(tmpdir(), "mlionix-browser-install-fail-"));
   dirs.push(dir);
   const envPath = join(dir, ".env");
   writeFileSync(envPath, "HUB_PASSWORD=unchanged\n");
@@ -82,7 +82,7 @@ test("installCloakBrowser writes nothing when the official installer fails", asy
 });
 
 test("installCloakBrowser can return a verified binary without writing environment pins", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "aliasmode-browser-install-no-env-"));
+  const dir = mkdtempSync(join(tmpdir(), "mlionix-browser-install-no-env-"));
   dirs.push(dir);
   const binary = join(dir, "cache", "chrome");
   const sha256 = process.platform === "win32" ? CLOAKBROWSER_WINDOWS_X64_EXECUTABLE_SHA256 : "b".repeat(64);

@@ -11,7 +11,7 @@ import { PYTHON_RUNTIME_FAILED, PythonRuntime } from "./python-runtime.ts";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
-function root() { const dir = mkdtempSync(join(tmpdir(), "aliasmode-scripts-")); roots.push(dir); return dir; }
+function root() { const dir = mkdtempSync(join(tmpdir(), "mlionix-scripts-")); roots.push(dir); return dir; }
 const input = { name: "Visit", description: "Example", language: "javascript" as const, source: "export default async () => {};" };
 
 function harness(execute: ScriptExecution = async () => {}, options: { active?: string[]; profileIds?: string[]; admission?: LifecycleAdmissionController; close?: (id: string) => Promise<void>; cloud?: any; firefoxOwner?: any; realExecute?: boolean; python?: PythonRuntime } = {}) {
@@ -67,8 +67,8 @@ test("source script prerequisite errors are clear", async () => {
 });
 
 test("a missing runtime fails before a script opens a profile", async () => {
-  const previous = process.env.ALIASMODE_PLAYWRIGHT_RUNTIME;
-  process.env.ALIASMODE_PLAYWRIGHT_RUNTIME = root();
+  const previous = process.env.MLIONIX_PLAYWRIGHT_RUNTIME;
+  process.env.MLIONIX_PLAYWRIGHT_RUNTIME = root();
   try {
     const h = harness(undefined, { realExecute: true });
     const script = await h.library.save(input);
@@ -77,8 +77,8 @@ test("a missing runtime fails before a script opens a profile", async () => {
     expect(h.events).toEqual([]);
     expect(h.supervisor.status()?.profiles[0]?.error).toContain("script runtime is missing");
   } finally {
-    if (previous === undefined) delete process.env.ALIASMODE_PLAYWRIGHT_RUNTIME;
-    else process.env.ALIASMODE_PLAYWRIGHT_RUNTIME = previous;
+    if (previous === undefined) delete process.env.MLIONIX_PLAYWRIGHT_RUNTIME;
+    else process.env.MLIONIX_PLAYWRIGHT_RUNTIME = previous;
   }
 });
 
@@ -571,7 +571,7 @@ test("private Cloud methods use existing auth and revision contract", async () =
     baseUrl: "https://cloud.example.test", accessToken: () => "test-token", deviceCredential: () => "test-device",
     fetchFn: async (url, init) => {
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-token");
-      expect(new Headers(init?.headers).get("x-aliasmode-device")).toBe("test-device");
+      expect(new Headers(init?.headers).get("x-mlionix-device")).toBe("test-device");
       calls.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined });
       return Response.json({ ok: true, scripts: [], script: { ...input, id: "id", revision: 1 }, deleted: true });
     },
@@ -597,7 +597,7 @@ test("public catalog requests are anonymous even with a signed-in client", async
     deviceCredential: () => { throw new Error("Public browsing must not read device credentials"); },
     fetchFn: async (url, init) => {
       expect(new Headers(init?.headers).has("authorization")).toBe(false);
-      expect(new Headers(init?.headers).has("x-aliasmode-device")).toBe(false);
+      expect(new Headers(init?.headers).has("x-mlionix-device")).toBe(false);
       expect(init?.cache).toBe("no-store");
       calls.push(url);
       return Response.json({ ok: true, scripts: [], nextOffset: null, script: publication });

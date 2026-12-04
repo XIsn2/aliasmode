@@ -38,7 +38,7 @@ test("Firefox and Chromium captures distinguish a closed window from a live blan
 });
 
 test("uses packaged Node bootstrap and keeps requests off argv", () => {
-  const runtime = "C:\\AliasMode\\playwright";
+  const runtime = "C:\\MlioNix\\playwright";
   const command = playwrightWorkerCommand(runtime);
   expect(command[0]).toBe(join(runtime, "node", PACKAGED_NODE));
   expect(command.slice(1, 3)).toEqual(["--input-type=module", "--eval"]);
@@ -47,7 +47,7 @@ test("uses packaged Node bootstrap and keeps requests off argv", () => {
 });
 
 test("resolves source workers beside the Bun entrypoint under Node from PATH", () => {
-  const sourceRoot = join("source", "aliasmode");
+  const sourceRoot = join("source", "mlionix");
   expect(resolvePlaywrightRuntime({ env: {}, sourceRoot })).toEqual({
     kind: "source",
     root: sourceRoot,
@@ -71,7 +71,7 @@ test("worker inherits normal environment without Node hooks or app secrets", () 
     PATH: "C:\\Windows\\System32",
     Node_Options: "--require injected.js",
     NODE_PATH: "C:\\untrusted",
-    ALIASMODE_DESKTOP_NONCE: "private",
+    MLIONIX_DESKTOP_NONCE: "private",
     cloakbrowser_license_key: "private",
     HUB_PASSWORD: "private",
   })).toEqual({
@@ -309,7 +309,7 @@ test("worker distinguishes success output with a nonzero exit", async () => {
 });
 
 bunAsNodeTest("bootstrap returns a structured error when the worker cannot load", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-bootstrap-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-bootstrap-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await fakePackagedNode(root);
@@ -688,7 +688,7 @@ test("native restore applies an explicit empty localStorage capture", async () =
 });
 
 test("a Chromium restore never loads a Chrome Web Store origin and still restores the cookies", async () => {
-  // AliasMode Chromium 155 exits when a routed document loads on a Web Store origin.
+  // MlioNix Chromium 155 exits when a routed document loads on a Web Store origin.
   let handler: ((route: { fulfill: () => Promise<void> }) => Promise<void>) | undefined;
   const visited: string[] = [];
   let cookies: unknown[] = [];
@@ -820,7 +820,7 @@ test("a Chromium capture reads a site tab's storage in an isolated world, not in
           calls.push(method);
           if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
           if (method === "Page.createIsolatedWorld") {
-            expect(params).toEqual({ frameId: "main", worldName: "aliasmode-session-capture" });
+            expect(params).toEqual({ frameId: "main", worldName: "mlionix-session-capture" });
             return { executionContextId: 7 };
           }
           if (method === "Runtime.evaluate") {
@@ -842,7 +842,7 @@ test("a Chromium capture reads a site tab's storage in an isolated world, not in
 });
 
 bunAsNodeTest("worker imports all sites without replacing existing cookies and restores complete Cloud jars", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-cookie-import-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-cookie-import-"));
   const existing = { name: "session", value: "rotated", domain: "example.org", path: "/", secure: true };
   const partitioned = { ...existing, domain: "example.net", partitionKey: "https://example.org", _crHasCrossSiteAncestor: true };
   const imported = [
@@ -907,7 +907,7 @@ bunAsNodeTest("worker imports all sites without replacing existing cookies and r
 });
 
 bunAsNodeTest("worker adds exactly one cookie without clearing the live jar", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-cookie-add-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-cookie-add-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -973,7 +973,7 @@ test("installed Playwright storage source uses the supported direct export shape
 });
 
 bunAsNodeTest("installed worker loads its packaged ESM dependency", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-layout-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-layout-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -994,7 +994,7 @@ bunAsNodeTest("installed worker loads its packaged ESM dependency", async () => 
 });
 
 bunAsNodeTest("worker retries until the persistent context appears without creating an incognito context", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-delayed-context-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-delayed-context-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -1026,7 +1026,7 @@ bunAsNodeTest("worker retries until the persistent context appears without creat
 });
 
 bunAsNodeTest("search provider uses the managed browser and closes only its temporary settings page", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-search-provider-managed-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-search-provider-managed-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -1130,7 +1130,7 @@ bunAsNodeTest("search provider uses the managed browser and closes only its temp
 });
 
 bunAsNodeTest("profile card setup preserves a minimized browser window", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-profile-card-window-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-profile-card-window-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -1264,7 +1264,7 @@ bunAsNodeTest("profile card setup preserves a minimized browser window", async (
 });
 
 bunAsNodeTest("worker restore failures preserve operation and outcome details", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-error-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-error-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -1299,7 +1299,7 @@ bunAsNodeTest("worker restore failures preserve operation and outcome details", 
 });
 
 bunAsNodeTest("capture failures identify connection, context, cookies, and detach without raw errors", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-capture-stages-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-capture-stages-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -1340,7 +1340,7 @@ bunAsNodeTest("capture failures identify connection, context, cookies, and detac
 });
 
 bunAsNodeTest("worker captures arbitrary web sessions, rejects malformed captures, and restores safely", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-web-session-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-web-session-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -1364,8 +1364,8 @@ bunAsNodeTest("worker captures arbitrary web sessions, rejects malformed capture
       };
       const extraPages = [
         { url: () => "https://example.com/dashboard" },
-        { url: () => "https://example.com/?__aliasmode_session_capture__=7" },
-        { url: () => "https://example.com/?__aliasmode_session_restore__=8" },
+        { url: () => "https://example.com/?__mlionix_session_capture__=7" },
+        { url: () => "https://example.com/?__mlionix_session_restore__=8" },
         { url: () => "http://127.0.0.1:50400/card?id=profile1" },
         { url: () => "about:blank" },
       ];
@@ -1409,7 +1409,7 @@ bunAsNodeTest("worker captures arbitrary web sessions, rejects malformed capture
           };
         },
         async route(url, handler) {
-          if (!url.startsWith("https://example.com/?__aliasmode_session_")) throw new Error("wrong session URL");
+          if (!url.startsWith("https://example.com/?__mlionix_session_")) throw new Error("wrong session URL");
           routes.set(url, handler);
         },
         async unroute(url) { routes.delete(url); },
@@ -1484,7 +1484,7 @@ bunAsNodeTest("worker captures arbitrary web sessions, rejects malformed capture
 });
 
 bunAsNodeTest("worker replaces stale pages and attempts every restored tab after a failure", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-tabs-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-tabs-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -1555,7 +1555,7 @@ bunAsNodeTest("worker replaces stale pages and attempts every restored tab after
 });
 
 bunAsNodeTest("worker reuses startup pages and removes only the exact first-run page", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-first-run-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-first-run-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -1656,7 +1656,7 @@ bunAsNodeTest("worker reuses startup pages and removes only the exact first-run 
 });
 
 bunAsNodeTest("worker leaves Telegram unread when its IndexedDB read fails and applies empty tombstones", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-telegram-tombstone-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-telegram-tombstone-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -1748,7 +1748,7 @@ bunAsNodeTest("worker leaves Telegram unread when its IndexedDB read fails and a
 });
 
 bunAsNodeTest("worker captures current localStorage for a closed known origin", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-closed-origin-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-closed-origin-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -1799,10 +1799,10 @@ bunAsNodeTest("worker captures current localStorage for a closed known origin", 
       const browserCdp = {
         async send(method, params) {
           if (method === "Browser.getVersion") return { product: "Chrome/146.0.7680.153" };
-          if (method === "Target.getTargetInfo") return { targetInfo: { targetId: params.targetId, type: "other", url: "about:blank#__aliasmode_hidden_capture__" } };
+          if (method === "Target.getTargetInfo") return { targetInfo: { targetId: params.targetId, type: "other", url: "about:blank#__mlionix_hidden_capture__" } };
           if (method === "Browser.getWindowForTarget") throw new Error("Protocol error (Browser.getWindowForTarget): Browser window not found");
           if (method === "Target.closeTarget") { hiddenPage = undefined; return { success: true }; }
-          if (method !== "Target.createTarget" || params.url !== "about:blank#__aliasmode_hidden_capture__"
+          if (method !== "Target.createTarget" || params.url !== "about:blank#__mlionix_hidden_capture__"
             || params.browserContextId !== undefined || params.background !== true || params.hidden !== true
             || process.env.PW_CHROMIUM_ATTACH_TO_OTHER !== "1") {
             throw new Error("wrong hidden target command");
@@ -1853,7 +1853,7 @@ bunAsNodeTest("worker captures current localStorage for a closed known origin", 
 });
 
 bunAsNodeTest("worker proves hidden target identity through marker collisions and cleans independently", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-hidden-proof-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-hidden-proof-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -1941,7 +1941,7 @@ bunAsNodeTest("worker proves hidden target identity through marker collisions an
             creates++;
             await note("create");
             if (commands.slice(0, 2).join(",") !== "Browser.getVersion,Target.createTarget"
-              || params?.url !== "about:blank#__aliasmode_hidden_capture__"
+              || params?.url !== "about:blank#__mlionix_hidden_capture__"
               || params?.background !== true || params?.hidden !== true || params?.browserContextId !== undefined) {
               throw new Error("wrong hidden target command");
             }
@@ -1976,7 +1976,7 @@ bunAsNodeTest("worker proves hidden target identity through marker collisions an
             return { targetInfo: {
               targetId: mode === "wrong-id" ? "other-target" : params.targetId,
               type: mode === "wrong-type" ? "page" : "other",
-              url: mode === "wrong-url" ? "about:blank#other" : "about:blank#__aliasmode_hidden_capture__",
+              url: mode === "wrong-url" ? "about:blank#other" : "about:blank#__mlionix_hidden_capture__",
             } };
           }
           if (method === "Browser.getWindowForTarget") {
@@ -2019,7 +2019,7 @@ bunAsNodeTest("worker proves hidden target identity through marker collisions an
               if (creates !== 1 || navigations !== expectedNavigations || fulfillments !== expectedNavigations
                 || !bypassed || routeHandler || hiddenPage || !targetDetached || !pageClosed || !targetClosed || !browserDetached
                 || (mode === "supported" && (!collisionDetached || collisionNavigated || collisionClosed
-                  || collisionPage?.url() !== "about:blank#__aliasmode_hidden_capture__"))) {
+                  || collisionPage?.url() !== "about:blank#__mlionix_hidden_capture__"))) {
                 throw new Error("hidden capture target lifecycle was incomplete");
               }
             }
@@ -2088,7 +2088,7 @@ bunAsNodeTest("worker proves hidden target identity through marker collisions an
 });
 
 bunAsNodeTest("worker preserves Telegram direct-CDP allowlists through a hidden target", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-closed-telegram-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-closed-telegram-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -2148,11 +2148,11 @@ bunAsNodeTest("worker preserves Telegram direct-CDP allowlists through a hidden 
       const browserCdp = {
         async send(method, params) {
           if (method === "Browser.getVersion") return { product: "Chrome/146.0.7680.153" };
-          if (method === "Target.getTargetInfo") return { targetInfo: { targetId: params.targetId, type: "other", url: "about:blank#__aliasmode_hidden_capture__" } };
+          if (method === "Target.getTargetInfo") return { targetInfo: { targetId: params.targetId, type: "other", url: "about:blank#__mlionix_hidden_capture__" } };
           if (method === "Browser.getWindowForTarget") throw new Error("Protocol error (Browser.getWindowForTarget): Browser window not found");
           if (method === "Target.closeTarget") { hiddenPage = undefined; return { success: true }; }
           if (openTabsOnly) throw new Error("an open-tab capture created a temporary page");
-          if (method !== "Target.createTarget" || params.url !== "about:blank#__aliasmode_hidden_capture__"
+          if (method !== "Target.createTarget" || params.url !== "about:blank#__mlionix_hidden_capture__"
             || params.browserContextId !== undefined || params.background !== true || params.hidden !== true
             || process.env.PW_CHROMIUM_ATTACH_TO_OTHER !== "1") {
             throw new Error("wrong hidden target command");
@@ -2234,7 +2234,7 @@ bunAsNodeTest("worker preserves Telegram direct-CDP allowlists through a hidden 
 });
 
 bunAsNodeTest("worker falls back safely when a live page changes origin during capture", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-origin-race-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-origin-race-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -2282,7 +2282,7 @@ bunAsNodeTest("worker falls back safely when a live page changes origin during c
       const browserCdp = {
         async send(method, params) {
           if (method === "Browser.getVersion") return { product: "Chrome/146.0.7680.153" };
-          if (method === "Target.getTargetInfo") return { targetInfo: { targetId: params.targetId, type: "other", url: "about:blank#__aliasmode_hidden_capture__" } };
+          if (method === "Target.getTargetInfo") return { targetInfo: { targetId: params.targetId, type: "other", url: "about:blank#__mlionix_hidden_capture__" } };
           if (method === "Browser.getWindowForTarget") throw new Error("Protocol error (Browser.getWindowForTarget): Browser window not found");
           if (method === "Target.closeTarget") { hiddenPage = undefined; return { success: true }; }
           if (method !== "Target.createTarget" || params.browserContextId !== undefined
@@ -2329,7 +2329,7 @@ bunAsNodeTest("worker falls back safely when a live page changes origin during c
 });
 
 bunAsNodeTest("worker leaves an attached Telegram page unread when it cannot be read", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-telegram-capture-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-worker-telegram-capture-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
     await mkdir(join(root, "node_modules", "playwright-core"), { recursive: true });
@@ -2362,7 +2362,7 @@ test("verifies the source Playwright runtime and Node version", async () => {
 });
 
 test("loads the installed Playwright ESM entrypoint", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-playwright-runtime-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-playwright-runtime-"));
   try {
     const packageRoot = join(root, "node_modules", "playwright-core");
     const wsRoot = join(root, "node_modules", "ws");
@@ -2388,7 +2388,7 @@ test("loads the installed Playwright ESM entrypoint", async () => {
 });
 
 test("rejects an installed runtime without its ESM entrypoint", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-playwright-runtime-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-playwright-runtime-"));
   try {
     const packageRoot = join(root, "node_modules", "playwright-core");
     const wsRoot = join(root, "node_modules", "ws");
@@ -2463,10 +2463,10 @@ test("Firefox opens a page beside the open tabs and shows it, leaving them untou
     async newPage() { windowsOpened++; return makePage("window", "about:blank"); },
     waitForEvent: () => new Promise((resolve) => { resolveTab = resolve; }),
   };
-  await operatePersistentContext({}, context, "navigate", { urls: ["https://aliasmode.com/check/"], replacePages: false });
+  await operatePersistentContext({}, context, "navigate", { urls: ["https://mlionix.com/check/"], replacePages: false });
   expect(windowsOpened).toBe(0);
   expect(closed).toEqual([]);
   expect(openers).toEqual(["second"]);
-  expect(visits).toEqual(["tab1 https://aliasmode.com/check/"]);
+  expect(visits).toEqual(["tab1 https://mlionix.com/check/"]);
   expect(front).toBe("tab1");
 });

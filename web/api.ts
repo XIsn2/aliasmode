@@ -65,8 +65,8 @@ export interface UiProfile {
   name: string;
   /** Browser family. Legacy profiles without a value are Chromium. */
   engine: "chromium" | "firefox";
-  /** "aliasmode" is the opt-in Chromium 155 beta; absent is CloakBrowser. */
-  chromiumRuntime?: "aliasmode";
+  /** "mlionix" is the opt-in Chromium 155 beta; absent is CloakBrowser. */
+  chromiumRuntime?: "mlionix";
   group: string;
   /** Canonical account platform domain, or "" (none). */
   platform: string;
@@ -161,9 +161,9 @@ export interface AppModeConfig {
   restartRequired?: boolean;
   legacyRemote?: boolean;
   /** Set when this host runs every Chromium profile on one runtime, so there is no version to choose. */
-  chromiumRuntime?: "aliasmode";
+  chromiumRuntime?: "mlionix";
   /** Set when this computer can run Chromium 155: the New profile dialog then starts on it. */
-  defaultChromiumRuntime?: "aliasmode";
+  defaultChromiumRuntime?: "mlionix";
   /** The engine of new profiles on this computer: Chromium on Windows, Firefox on macOS and Linux. Absent in legacy Remote mode. */
   defaultEngine?: "chromium" | "firefox";
 }
@@ -678,7 +678,7 @@ async function apiJson(response: Response, path: string): Promise<any> {
   } catch {
     const contentType = response.headers.get("content-type") || "unknown content type";
     const guidance = response.status >= 500
-      ? "The local server failed before it could return JSON; check aliasmode.log, restart MlioNix, then reload this page."
+      ? "The local server failed before it could return JSON; check mlionix.log, restart MlioNix, then reload this page."
       : "The dashboard and local server may be on different versions; stop MlioNix, update it, restart it, then reload this page.";
     throw new Error(
       `MlioNix API ${path} returned non-JSON (${response.status}, ${contentType}). ` +
@@ -984,7 +984,7 @@ export interface NewProfileInput {
   /** Browser family selected for a new Local profile. */
   engine?: "chromium" | "firefox";
   /** Chromium runtime of a new Chromium profile: Chromium 155 or CloakBrowser. */
-  chromiumRuntime?: "aliasmode" | "cloakbrowser";
+  chromiumRuntime?: "mlionix" | "cloakbrowser";
   group?: string;
   platform?: string;
   proxy?: ProxyCheckInput | null;
@@ -1049,7 +1049,7 @@ export interface EditProfile {
   id: string;
   name: string;
   engine: "chromium" | "firefox";
-  chromiumRuntime?: "aliasmode";
+  chromiumRuntime?: "mlionix";
   /** Hardware the profile is set to report on every computer. Absent values are chosen by the engine. */
   hardware?: { gpu?: string; cores?: number };
   group: string;
@@ -1428,7 +1428,7 @@ export async function fetchAgentUsage(): Promise<AiUsageResponse | null> {
   return (await agentRequest("/ui/api/agent/usage")).usage ?? null;
 }
 
-export async function saveAgentSettings(input: { source: "aliasmode" | "own"; baseUrl?: string; model?: string; apiKey?: string }): Promise<AgentSettingsView> {
+export async function saveAgentSettings(input: { source: "mlionix" | "own"; baseUrl?: string; model?: string; apiKey?: string }): Promise<AgentSettingsView> {
   return (await agentRequest("/ui/api/agent/settings", { method: "POST", body: JSON.stringify(input) })).settings;
 }
 
@@ -1981,7 +1981,7 @@ export async function openSyncPopupWindow(ids?: string[]): Promise<void> {
 }
 
 export type BatchUpdateAction =
-  | { kind: "kernel"; engine: "chromium" | "firefox"; chromiumRuntime?: "aliasmode" | ""; chromiumVersion?: string }
+  | { kind: "kernel"; engine: "chromium" | "firefox"; chromiumRuntime?: "mlionix" | ""; chromiumVersion?: string }
   | { kind: "startup"; startupMode: "last" | "urls"; startupUrls?: string[] }
   | { kind: "fingerprint_random" }
   | {
@@ -2396,4 +2396,70 @@ export async function rerunFailedRpaRun(runId: string, allowNoProxy = true): Pro
 export async function clearRpaHistory(): Promise<RpaStateSnapshot> {
   const { state } = await postRpaMutation("/ui/api/rpa/history/clear", {}, "Could not clear RPA history");
   return state;
+}
+
+export type LocalProxyConfigMode = "auto" | "http" | "socks5";
+
+export interface NetworkProxySettings {
+  useLocalProxy: boolean;
+  mode: LocalProxyConfigMode;
+  host: string;
+  port: number;
+}
+
+export interface NetworkCheckResult {
+  ok: boolean;
+  ip?: string;
+  location?: string;
+  country?: string;
+  region?: string;
+  city?: string;
+  latencyMs?: number;
+  tunDetected: boolean;
+  tunName?: string;
+  detectedProxy?: { type: "http" | "socks5"; host: string; port: number };
+  proxyInfoShort: string;
+  proxyInfoDetail: string;
+  error?: string;
+  checkedAt: string;
+  log: string;
+}
+
+export async function fetchNetworkSettings(): Promise<{
+  ok: boolean;
+  settings: NetworkProxySettings;
+  tunDetected: boolean;
+  tunName?: string;
+  lastCheck?: NetworkCheckResult;
+}> {
+  const path = "/ui/api/network/settings";
+  return apiJson(await fetch(path), path);
+}
+
+export async function saveNetworkSettings(
+  settings: NetworkProxySettings,
+): Promise<{ ok: boolean; settings: NetworkProxySettings; error?: string }> {
+  const path = "/ui/api/network/settings";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(settings),
+    }),
+    path,
+  );
+}
+
+export async function checkNetworkConnection(
+  settings?: NetworkProxySettings,
+): Promise<{ ok: boolean; result?: NetworkCheckResult; error?: string }> {
+  const path = "/ui/api/network/check";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(settings ?? {}),
+    }),
+    path,
+  );
 }

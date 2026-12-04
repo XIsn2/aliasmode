@@ -91,7 +91,7 @@ export function parseResolution(res: string): { width: number; height: number } 
   return { width: Number(m[1]), height: Number(m[2]) };
 }
 
-/** Mobile UAs cannot be represented coherently by AliasMode's desktop browser. */
+/** Mobile UAs cannot be represented coherently by MlioNix's desktop browser. */
 export function isMobileUserAgent(ua: string): boolean {
   return /\b(?:android|iphone|ipad|ipod|windows phone|mobile)\b/i.test(ua ?? "");
 }
@@ -152,7 +152,7 @@ function mobilePersonaDesktopPlatform(ua: string): DesktopPersonaPlatform {
 }
 
 function sourceChromiumMajor(ua: string): string {
-  // Preserve the imported major when one exists. Current AliasMode does not
+  // Preserve the imported major when one exists. Current MlioNix does not
   // force it at launch; this only keeps the persisted/exported desktop UA
   // meaningful and remains compatible with older managers.
   return ua.match(/\b(?:Chrome|CriOS)\/(\d+)/i)?.[1] ?? "146";

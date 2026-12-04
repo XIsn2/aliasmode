@@ -121,7 +121,7 @@ function normalizeInput(input: unknown): { dryRun: boolean; replacements: ProxyR
 }
 
 function invalidCloudResponse(): never {
-  throw new Error("AliasMode Cloud returned an invalid proxy replacement response");
+  throw new Error("MlioNix Cloud returned an invalid proxy replacement response");
 }
 
 function orderedResults(

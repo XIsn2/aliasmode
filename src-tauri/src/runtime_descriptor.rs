@@ -10,7 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const RUNTIME_PROTOCOL: &str = "aliasmode-runtime-v1";
+pub const RUNTIME_PROTOCOL: &str = "mlionix-runtime-v1";
 const RUNTIME_FILE: &str = "agent-runtime.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -8,7 +8,7 @@ import { BrowserLaunchError, Launcher, launchPersona } from "./launcher.ts";
 import { parseExport } from "./parse.ts";
 import { deriveFingerprintFlags, editedProfileHardware } from "./fingerprint.ts";
 import { listUiProfiles, handleUiRequest, LOW_DISK_SPACE_BYTES } from "./ui.ts";
-import { supportsChromium155Host } from "./aliasmode-chromium.ts";
+import { supportsChromium155Host } from "./mlionix-chromium.ts";
 import { trackRuntimeDownload } from "./runtime-download.ts";
 import { readXlsx, writeXlsx } from "./xlsx.ts";
 import { AppConfigStore } from "./app-config.ts";
@@ -148,9 +148,9 @@ test("a quarantined legacy proxy stays visible and repairable without exposing c
 test("proxy check route works in Cloud mode without storing proxy data", async () => {
   const s = store();
   const before = structuredClone(s.getProfile("k1d0cd11"));
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-proxy-check-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-proxy-check-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const checked: ProxySpec[] = [];
   const results: ProxyCheckResult[] = [
     { status: "working", attempts: 3, successes: 3, ip: "203.0.113.10", country: "US", rotating: false },
@@ -342,8 +342,8 @@ test("cookie route adds one persistent cookie to an active Cloud browser without
   const s = store();
   const importedCookies = structuredClone(s.getProfile("k1d0cd11")!.cookies);
   s.recordLaunch({ profileId: "k1d0cd11", pid: 1, debugPort: 9412, ws: "ws://live-browser", startedAt: 123 });
-  const appConfig = new AppConfigStore(join(mkdtempSync(join(tmpdir(), "aliasmode-ui-cookie-")), "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  const appConfig = new AppConfigStore(join(mkdtempSync(join(tmpdir(), "mlionix-ui-cookie-")), "config.json"));
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const calls: Array<{ ws: string; cookie: any }> = [];
   const startedAt = Math.floor(Date.now() / 1_000);
 
@@ -505,8 +505,8 @@ test("bulk cookie route sets open browsers now and keeps cookies for closed prof
 
 test("cookies for a closed Cloud profile join its Cloud session unless this device owes Cloud a newer one", async () => {
   const s = store();
-  const appConfig = new AppConfigStore(join(mkdtempSync(join(tmpdir(), "aliasmode-ui-cookie-")), "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  const appConfig = new AppConfigStore(join(mkdtempSync(join(tmpdir(), "mlionix-ui-cookie-")), "config.json"));
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const updates: any[] = [];
   const client = {
     getProfile: async () => ({ ok: true, profile: { id: "k1d0cd11", version: 3, activeOpens: [] }, payload: encodePortableProfile(s.getProfile("k1d0cd11")!) }),
@@ -569,9 +569,9 @@ test("raise route brings Local and Cloud browsers to the front", async () => {
   expect(local!.status).toBe(200);
   expect(await local!.json()).toEqual({ ok: true });
 
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-raise-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-raise-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const cloud = await handleUiRequest(
     new Request("http://x/ui/api/profiles/cloud1/raise", { method: "POST" }),
     launcher,
@@ -651,7 +651,7 @@ test("GET /ui/api/health is independent of launcher and hub state", async () => 
 
 test("GET /ui/api/health uses desktop parent metadata when supplied", async () => {
   const s = store();
-  const health = { version: "0.1.0-beta.1", root: "C:\\AliasMode", instance: "ab".repeat(32) };
+  const health = { version: "0.1.0-beta.1", root: "C:\\MlioNix", instance: "ab".repeat(32) };
   const res = await handleUiRequest(
     new Request("http://x/ui/api/health"),
     {} as any,
@@ -1027,8 +1027,8 @@ test("upload route imports JSON and XLSX provider files in Local mode", async ()
 
 test("upload route sends one parsed batch to Cloud without writing the Local store", async () => {
   const s = new ProfileStore(":memory:");
-  const appConfig = new AppConfigStore(join(mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-import-")), "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  const appConfig = new AppConfigStore(join(mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-import-")), "config.json"));
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const batches: Array<{ destination: string; profiles: any[] }> = [];
   const cloudBrowser = {
     async importProfiles(destination: string, profiles: any[]) {
@@ -1081,8 +1081,8 @@ test("upload route sends one parsed batch to Cloud without writing the Local sto
 
 test("Cloud upload requires an explicit destination before parsing files", async () => {
   const s = new ProfileStore(":memory:");
-  const appConfig = new AppConfigStore(join(mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-import-group-")), "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  const appConfig = new AppConfigStore(join(mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-import-group-")), "config.json"));
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const form = new FormData();
   form.append("files", new File(["not parsed"], "export.txt", { type: "text/plain" }));
   const res = await handleUiRequest(
@@ -1192,9 +1192,9 @@ test("upload route reports an open-profile import conflict as 409", async () => 
 
 function cloudFileHarness() {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-update-file-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-update-file-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const profiles = new Map(Array.from({ length: 4 }, (_, index) => {
     const id = `cloud000${index + 1}`;
     return [id, {
@@ -1842,7 +1842,7 @@ test("an IPv6 proxy round-trips through the edit view without losing its identit
 
 test("Chrome Web Store endpoint installs once and reuses the registered extension", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-web-store-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-web-store-"));
   const id = extensionId(extensionPublicKey);
   const assignmentsBefore = s.listProfiles().map((profile) => profile.extensions ?? []);
   let fetches = 0;
@@ -1874,7 +1874,7 @@ test("Chrome Web Store endpoint installs once and reuses the registered extensio
 
 test("Chrome Web Store endpoint leaves no registry or files after identity failure", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-web-store-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-web-store-"));
   const requestedId = "a".repeat(32);
   expect(requestedId).not.toBe(extensionId(extensionPublicKey));
   const response = await handleUiRequest(
@@ -2476,7 +2476,7 @@ test("export in remote mode pulls every selected profile from the hub, not the l
     remote,
   );
   expect(res!.status).toBe(200);
-  expect(res!.headers.get("content-disposition")).toContain("aliasmode-export.csv");
+  expect(res!.headers.get("content-disposition")).toContain("mlionix-export.csv");
   const text = await res!.text();
   expect(fetched).toEqual(["hub0001", "hub0002"]); // resolved against the hub, not the local store
   const rows = text.trim().split("\n");
@@ -2489,9 +2489,9 @@ test("export in remote mode pulls every selected profile from the hub, not the l
 
 test("Cloud export uses the authoritative portable profile", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-export-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-export-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const local = s.getProfile("k1d0cd11")!;
   local.fpObserved = { canvas: "local-canvas-attestation" };
   s.upsertProfile(local);
@@ -2567,9 +2567,9 @@ test("Cloud export uses the authoritative portable profile", async () => {
 
 test("Cloud export preserves selection order in every format", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-export-formats-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-export-formats-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const base = s.getProfile("k1d0cd11")!;
   const profiles: Record<string, Profile> = {
     cloud0001: { ...base, id: "cloud0001", name: "First Cloud" },
@@ -2612,9 +2612,9 @@ test("Cloud export preserves selection order in every format", async () => {
 
 test("Cloud export fails the whole download when one profile cannot be fetched", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-export-failure-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-export-failure-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const cloudConnection = {
     client: {
       async getProfile(id: string) {
@@ -2642,9 +2642,9 @@ test("Cloud export fails the whole download when one profile cannot be fetched",
 
 test("streamed export reports progress in 16-wide Cloud batches and streams the identical file", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-export-stream-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-export-stream-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const base = s.getProfile("k1d0cd11")!;
   const ids = Array.from({ length: 34 }, (_, i) => `cloud${String(i).padStart(4, "0")}`);
   let inFlight = 0;
@@ -2702,9 +2702,9 @@ test("streamed export reports progress in 16-wide Cloud batches and streams the 
 
 test("streamed export turns a failed Cloud fetch into an error record without a file", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-export-stream-error-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-export-stream-error-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const cloudConnection = {
     client: {
       async getProfile(id: string) {
@@ -2735,9 +2735,9 @@ test("streamed export turns a failed Cloud fetch into an error record without a 
 
 test("a disconnected streamed export stops scheduling further Cloud batches", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-export-stream-cancel-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-export-stream-cancel-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const base = s.getProfile("k1d0cd11")!;
   const ids = Array.from({ length: 40 }, (_, i) => `cloud${String(i).padStart(4, "0")}`);
   const fetched: string[] = [];
@@ -2839,7 +2839,7 @@ test("export as xlsx returns a workbook carrying the full identity", async () =>
     null as any,
   );
   expect(res!.status).toBe(200);
-  expect(res!.headers.get("content-disposition")).toContain("aliasmode-export.xlsx");
+  expect(res!.headers.get("content-disposition")).toContain("mlionix-export.xlsx");
   expect(res!.headers.get("content-type")).toContain("spreadsheetml.sheet");
 
   const rows = await readXlsx(new Uint8Array(await res!.arrayBuffer()));
@@ -3043,7 +3043,7 @@ test("handleUiRequest returns null for non-ui paths (falls through to the AdsPow
 
 test("app mode API exposes unconfigured first launch and persists Local selection", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-config-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-config-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
 
   const initial = await handleUiRequest(
@@ -3056,8 +3056,8 @@ test("app mode API exposes unconfigured first launch and persists Local selectio
   const { chromiumRuntime: _forcedRuntime, defaultChromiumRuntime, defaultEngine, ...config } = await initial!.json();
   expect(config).toEqual({ version: 1, mode: "unconfigured", localAnalytics: false });
   // The dashboard starts new Chrome profiles on Chromium 155 only where this computer can run it.
-  expect(defaultChromiumRuntime).toBe(supportsChromium155Host(process.platform, process.arch) ? "aliasmode" : undefined);
-  // New profiles start on AliasMode Chromium on Windows and AliasMode Firefox on macOS and Linux.
+  expect(defaultChromiumRuntime).toBe(supportsChromium155Host(process.platform, process.arch) ? "mlionix" : undefined);
+  // New profiles start on MlioNix Chromium on Windows and MlioNix Firefox on macOS and Linux.
   expect(defaultEngine).toBe(process.platform === "win32" ? "chromium" : "firefox");
 
   const selected = await handleUiRequest(
@@ -3082,7 +3082,7 @@ test("app mode API exposes unconfigured first launch and persists Local selectio
 
 test("Services API serves the list and remembers when the user hides the page", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-config-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-config-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
   appConfig.setMode("local");
   resetServicesCache();
@@ -3115,9 +3115,9 @@ test("Services API serves the list and remembers when the user hides the page", 
 
 test("app mode API keeps restart-required state across dashboard reloads", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-config-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-config-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  const options = { appConfig, runtimeMode: "local" as const, defaultCloudUrl: "https://cloud.aliasmode.test" };
+  const options = { appConfig, runtimeMode: "local" as const, defaultCloudUrl: "https://cloud.mlionix.test" };
 
   const selected = await handleUiRequest(
     new Request("http://x/ui/api/app-mode", {
@@ -3145,7 +3145,7 @@ test("app mode API keeps restart-required state across dashboard reloads", async
 
 test("app mode API switches persisted Local mode to Cloud without touching Cloud runtimes", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-config-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-config-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
   appConfig.setMode("local");
   let cloudRuntimeReads = 0;
@@ -3167,7 +3167,7 @@ test("app mode API switches persisted Local mode to Cloud without touching Cloud
     null,
     {
       appConfig,
-      defaultCloudUrl: "https://cloud.aliasmode.test",
+      defaultCloudUrl: "https://cloud.mlionix.test",
       cloudAuth: unavailableRuntime as any,
       cloudConnection: unavailableRuntime as any,
     },
@@ -3178,7 +3178,7 @@ test("app mode API switches persisted Local mode to Cloud without touching Cloud
     config: {
       version: 1,
       mode: "cloud",
-      cloudUrl: "https://cloud.aliasmode.test",
+      cloudUrl: "https://cloud.mlionix.test",
       localAnalytics: false,
     },
     restartRequired: true,
@@ -3190,7 +3190,7 @@ test("app mode API switches persisted Local mode to Cloud without touching Cloud
 
 test("app mode API uses the packaged Cloud endpoint", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-config-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-config-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
   const response = await handleUiRequest(
     new Request("http://x/ui/api/app-mode", {
@@ -3201,14 +3201,14 @@ test("app mode API uses the packaged Cloud endpoint", async () => {
     {} as any,
     s,
     null,
-    { appConfig, defaultCloudUrl: "https://cloud.aliasmode.test" },
+    { appConfig, defaultCloudUrl: "https://cloud.mlionix.test" },
   );
   expect(await response!.json()).toEqual({
     ok: true,
     config: {
       version: 1,
       mode: "cloud",
-      cloudUrl: "https://cloud.aliasmode.test",
+      cloudUrl: "https://cloud.mlionix.test",
       localAnalytics: false,
     },
     restartRequired: true,
@@ -3229,12 +3229,12 @@ test("Cloud connector API creates, checks, and revokes only the selected connect
   const s = store();
   const revoked: string[] = [];
   const connectors = [
-    { id: "settings-connector", deviceId: "device-1", label: "AliasMode Settings", revokedAt: null },
+    { id: "settings-connector", deviceId: "device-1", label: "MlioNix Settings", revokedAt: null },
     { id: "cli-connector", deviceId: "device-1", label: "Linux Claude", revokedAt: null },
   ];
   const client = {
     async createMcpConnector(label: string) {
-      expect(label).toBe("AliasMode Settings");
+      expect(label).toBe("MlioNix Settings");
       return {
         ok: true,
         connector: connectors[0],
@@ -3243,7 +3243,7 @@ test("Cloud connector API creates, checks, and revokes only the selected connect
     },
     async listMcpConnectors() { return { ok: true, connectors }; },
     async revokeMcpConnector(id: string) { revoked.push(id); return { ok: true }; },
-    remoteMcpUrl(deviceId: string) { return `https://cloud.aliasmode.test/v1/mcp/devices/${deviceId}`; },
+    remoteMcpUrl(deviceId: string) { return `https://cloud.mlionix.test/v1/mcp/devices/${deviceId}`; },
   };
   const options = {
     cloudConnection: {
@@ -3265,7 +3265,7 @@ test("Cloud connector API creates, checks, and revokes only the selected connect
     state: "active",
     connectorId: "settings-connector",
     deviceId: "device-1",
-    url: "https://cloud.aliasmode.test/v1/mcp/devices/device-1",
+    url: "https://cloud.mlionix.test/v1/mcp/devices/device-1",
     token: "test-connector-secret",
   });
 
@@ -3275,7 +3275,7 @@ test("Cloud connector API creates, checks, and revokes only the selected connect
   expect(await active!.json()).toEqual({
     ok: true,
     state: "active",
-    url: "https://cloud.aliasmode.test/v1/mcp/devices/device-1",
+    url: "https://cloud.mlionix.test/v1/mcp/devices/device-1",
   });
 
   const missing = await handleUiRequest(request({
@@ -3579,7 +3579,7 @@ for (const action of ["signin", "restore"] as const) {
   for (const sameAccount of [true, false]) {
     test(`Cloud ${action} retains unverified browsers without bypassing account isolation (sameAccount=${sameAccount})`, async () => {
       const s = store();
-      const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-retained-auth-"));
+      const root = mkdtempSync(join(tmpdir(), "mlionix-ui-retained-auth-"));
       const pendingSync = new PendingSyncRuntime(join(root, "pending.sqlite"));
       const { queue, createdKey: queueKey } = pendingSync.initialize();
       const profileId = "k1d0cd11";
@@ -3592,7 +3592,7 @@ for (const action of ["signin", "restore"] as const) {
       const legal = { terms: "1", privacy: "1", acceptableUse: "1" };
       const requests: string[] = [];
       const cloudConnection = new CloudConnectionRuntime({
-        baseUrl: "https://cloud.aliasmode.test", accessToken: () => cloudAuth.accessToken(),
+        baseUrl: "https://cloud.mlionix.test", accessToken: () => cloudAuth.accessToken(),
         installation: { installationId: "test-installation", label: "test", platform: "windows", appVersion: "test" },
         fetchFn: async (url) => {
           requests.push(new URL(url).pathname);
@@ -3717,7 +3717,7 @@ test("Cloud auth API accepts verified sign-in without exposing extra user metada
     async resumeAfterAuthentication() { resumes++; },
   } as any;
   const pendingSync = new PendingSyncRuntime(
-    join(mkdtempSync(join(tmpdir(), "aliasmode-ui-pending-")), "pending.sqlite"),
+    join(mkdtempSync(join(tmpdir(), "mlionix-ui-pending-")), "pending.sqlite"),
   );
   const queueKey = Buffer.alloc(32, 7).toString("base64");
   const response = await handleUiRequest(
@@ -3825,7 +3825,7 @@ test("Cloud auth routes cannot replace an active account session", async () => {
 test("Cloud sign-out cancels a stale bootstrap without delaying the next account", async () => {
   const s = store();
   const pendingSync = new PendingSyncRuntime(
-    join(mkdtempSync(join(tmpdir(), "aliasmode-ui-auth-transition-")), "pending.sqlite"),
+    join(mkdtempSync(join(tmpdir(), "mlionix-ui-auth-transition-")), "pending.sqlite"),
   );
   const queueKey = Buffer.alloc(32, 7).toString("base64");
   const legal = { terms: "1", privacy: "1", acceptableUse: "1" };
@@ -3929,7 +3929,7 @@ test("Cloud auth API creates a pending-sync key only for a new queue", async () 
     clearDevice() {},
   } as unknown as CloudConnectionRuntime;
   const pendingSync = new PendingSyncRuntime(
-    join(mkdtempSync(join(tmpdir(), "aliasmode-ui-pending-")), "pending.sqlite"),
+    join(mkdtempSync(join(tmpdir(), "mlionix-ui-pending-")), "pending.sqlite"),
   );
   const response = await handleUiRequest(
     new Request("http://x/ui/api/cloud-auth/signin", {
@@ -3972,7 +3972,7 @@ test("Cloud auth API reports a server-persisted queue key without returning it",
     },
     clearDevice() {},
   } as unknown as CloudConnectionRuntime;
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-persisted-key-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-persisted-key-"));
   const pendingSync = new PendingSyncRuntime(
     join(root, "pending.sqlite"),
     join(root, "pending.key"),
@@ -3998,7 +3998,7 @@ test("Cloud auth API reports a server-persisted queue key without returning it",
 
 test("Cloud auth API does not replace an existing queue when its key is missing", async () => {
   const s = store();
-  const path = join(mkdtempSync(join(tmpdir(), "aliasmode-ui-pending-")), "pending.sqlite");
+  const path = join(mkdtempSync(join(tmpdir(), "mlionix-ui-pending-")), "pending.sqlite");
   const pendingSync = new PendingSyncRuntime(path);
   pendingSync.initialize().queue.recordOpen({
     accountId: "account1",
@@ -4046,7 +4046,7 @@ test("Cloud auth API does not replace an existing queue when its key is missing"
 
 test("Cloud auth API restores rotated credentials with the stored queue key", async () => {
   const s = store();
-  const path = join(mkdtempSync(join(tmpdir(), "aliasmode-ui-pending-")), "pending.sqlite");
+  const path = join(mkdtempSync(join(tmpdir(), "mlionix-ui-pending-")), "pending.sqlite");
   const created = new PendingSyncRuntime(path);
   const queueKey = created.initialize().createdKey!;
   created.close();
@@ -4112,7 +4112,7 @@ test("Cloud auth API restores rotated credentials with the stored queue key", as
 
 test("Cloud restore retains rotated auth, device, and queue state after a retryable status failure", async () => {
   const s = store();
-  const path = join(mkdtempSync(join(tmpdir(), "aliasmode-ui-retryable-restore-")), "pending.sqlite");
+  const path = join(mkdtempSync(join(tmpdir(), "mlionix-ui-retryable-restore-")), "pending.sqlite");
   const pendingSync = new PendingSyncRuntime(path);
   const queueKey = pendingSync.initialize().createdKey!;
   const persisted: string[] = [];
@@ -4207,7 +4207,7 @@ test("Cloud restore retains rotated auth, device, and queue state after a retrya
 
 test("Cloud restore clears only invalid session state after an unstructured 401 status failure", async () => {
   const s = store();
-  const path = join(mkdtempSync(join(tmpdir(), "aliasmode-ui-unauthorized-restore-")), "pending.sqlite");
+  const path = join(mkdtempSync(join(tmpdir(), "mlionix-ui-unauthorized-restore-")), "pending.sqlite");
   const pendingSync = new PendingSyncRuntime(path);
   const queueKey = pendingSync.initialize().createdKey!;
   let durableSessionClears = 0;
@@ -4230,7 +4230,7 @@ test("Cloud restore clears only invalid session state after an unstructured 401 
     restoreCredential() {},
     client: {
       async status() {
-        throw new CloudApiError("AliasMode Cloud /status returned non-JSON (401, text/html)", "internal_error", 401);
+        throw new CloudApiError("MlioNix Cloud /status returned non-JSON (401, text/html)", "internal_error", 401);
       },
     },
     clearDevice() { deviceClears++; },
@@ -4270,7 +4270,7 @@ test("Cloud restore clears only invalid session state after an unstructured 401 
 
 test("Cloud restore clears only invalid session state after a permanent refresh failure", async () => {
   const s = store();
-  const path = join(mkdtempSync(join(tmpdir(), "aliasmode-ui-permanent-restore-")), "pending.sqlite");
+  const path = join(mkdtempSync(join(tmpdir(), "mlionix-ui-permanent-restore-")), "pending.sqlite");
   const pendingSync = new PendingSyncRuntime(path);
   const queueKey = pendingSync.initialize().createdKey!;
   let durableSessionClears = 0;
@@ -4460,12 +4460,12 @@ test("runtime downloads route lists each download in progress with the bytes of 
   };
   expect(await read()).toEqual({ downloads: [] });
 
-  const dir = mkdtempSync(join(tmpdir(), "aliasmode-runtime-download-"));
+  const dir = mkdtempSync(join(tmpdir(), "mlionix-runtime-download-"));
   const partial = join(dir, "runtime.part");
   writeFileSync(partial, "x".repeat(42));
   let finish!: () => void;
-  const download = trackRuntimeDownload("aliasmode", partial, 100, () => new Promise<void>((resolve) => { finish = resolve; }));
-  expect(await read()).toEqual({ downloads: [{ runtime: "aliasmode", receivedBytes: 42, totalBytes: 100 }] });
+  const download = trackRuntimeDownload("mlionix", partial, 100, () => new Promise<void>((resolve) => { finish = resolve; }));
+  expect(await read()).toEqual({ downloads: [{ runtime: "mlionix", receivedBytes: 42, totalBytes: 100 }] });
 
   finish();
   await download;
@@ -4598,9 +4598,9 @@ test("Cloud sign-out returns success after a remote logout failure", async () =>
 
 test("Cloud profile routes use the Cloud browser coordinator without local fallback", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-browser-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-browser-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const calls: string[] = [];
   let createdProfile: Profile | undefined;
   const cloudBrowser = {
@@ -4684,9 +4684,9 @@ test("Cloud Firefox open responses do not expose the internal port", async () =>
 
 test("Cloud close route separates teardown from Cloud sync outcomes", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-close-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-close-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   let result: any = { closed: true, sync: "pending" };
   const cloudBrowser = { async close() { return result; } } as any;
   const request = () => handleUiRequest(
@@ -4735,7 +4735,7 @@ test("Cloud close route separates teardown from Cloud sync outcomes", async () =
 
 test("app mode API reports when Cloud is unavailable in the build", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-config-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-config-"));
   const response = await handleUiRequest(
     new Request("http://x/ui/api/app-mode", {
       method: "POST",
@@ -4754,7 +4754,7 @@ test("app mode API reports when Cloud is unavailable in the build", async () => 
 
 test("app mode API rejects cross-origin JSON requests", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-config-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-config-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
   const response = await handleUiRequest(
     new Request("http://x/ui/api/app-mode", {
@@ -4774,7 +4774,7 @@ test("app mode API rejects cross-origin JSON requests", async () => {
 
 test("app mode API rejects cross-site simple requests", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-config-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-config-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
   const response = await handleUiRequest(
     new Request("http://x/ui/api/app-mode", {
@@ -4794,9 +4794,9 @@ test("app mode API rejects cross-site simple requests", async () => {
 
 test("Cloud bulk delete keeps closed profiles, rejects opens, and continues after errors", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-delete-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-delete-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const deleted: string[] = [];
   const cloudConnection = {
     accountId: () => "account",
@@ -4832,9 +4832,9 @@ test("Cloud bulk delete keeps closed profiles, rejects opens, and continues afte
 
 test("Cloud profile editor routes return no session data and forward expectedVersion", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-editor-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-editor-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const localName = s.getProfile("k1d0cd11")!.name;
   const payload = encodePortableProfile({
     ...s.getProfile("k1d0cd11")!,
@@ -4915,9 +4915,9 @@ test("Cloud profile editor routes return no session data and forward expectedVer
 
 test("Cloud profile open on this device is edited live through the local cache", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-live-edit-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-live-edit-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   // The running session's checkpoint/close sync owns the Cloud version, so the
   // editor must never be consulted — the local cached copy is the truth.
   const cloudConnection = {
@@ -5024,9 +5024,9 @@ test("Cloud live proxy edits leave a legacy locale absent until confirmed close"
 
 test("Cloud live edit rejects a save that loses the close race", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-live-edit-close-race-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-live-edit-close-race-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const originalName = s.getProfile("k1d0cd11")!.name;
   s.recordLaunch({ profileId: "k1d0cd11", pid: 1, debugPort: 9412, ws: "ws://x", startedAt: 123 });
   let live = true;
@@ -5071,9 +5071,9 @@ test("Cloud live edit rejects a save that loses the close race", async () => {
 
 test("Cloud profile save rejects untrusted JSON before calling Cloud", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-cloud-editor-trust-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-cloud-editor-trust-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const cloudConnection = {
     client: new Proxy({}, {
       get() { throw new Error("Cloud must not be called"); },
@@ -5185,9 +5185,9 @@ test("a profile that has never been probed carries no verdict", () => {
 
 test("Cloud restore-session route reports the restored version and refusals", async () => {
   const s = store();
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-ui-restore-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ui-restore-"));
   const appConfig = new AppConfigStore(join(root, "config.json"));
-  appConfig.setMode("cloud", "https://cloud.aliasmode.test");
+  appConfig.setMode("cloud", "https://cloud.mlionix.test");
   const asked: string[] = [];
   const cloudBrowser = {
     restoreParkedSession: async (profileId: string) => {
@@ -5256,7 +5256,7 @@ test("shell-language round-trips through the server and rejects invalid tags", a
   rmSync(root, { recursive: true, force: true });
 });
 
-test("fingerprint check route opens only the AliasMode test page in a running profile", async () => {
+test("fingerprint check route opens only the MlioNix test page in a running profile", async () => {
   const s = store();
   s.recordLaunch({ profileId: "k1d0cd11", pid: 1, debugPort: 9412, ws: "ws://live-browser", startedAt: 123 });
   const opened: Array<{ ws: string; urls: string[]; replace: boolean }> = [];
@@ -5274,8 +5274,8 @@ test("fingerprint check route opens only the AliasMode test page in a running pr
   expect((await request("ru"))!.status).toBe(200);
   expect((await request("https://evil.invalid/"))!.status).toBe(200);
   expect(opened).toEqual([
-    { ws: "ws://live-browser", urls: ["https://aliasmode.com/ru/fingerprint-test/"], replace: false },
-    { ws: "ws://live-browser", urls: ["https://aliasmode.com/check/"], replace: false },
+    { ws: "ws://live-browser", urls: ["https://mlionix.com/ru/fingerprint-test/"], replace: false },
+    { ws: "ws://live-browser", urls: ["https://mlionix.com/check/"], replace: false },
   ]);
 
   active = false;

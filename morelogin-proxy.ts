@@ -6,7 +6,7 @@ export interface ParsedMoreLoginProxy extends ProxySpec {
   refreshUrl?: string;
   proxyGroup?: string;
   proxyName?: string;
-  /** Canonical "host:port[:user[:pass]]" accepted by AliasMode's parseStrictProxy. */
+  /** Canonical "host:port[:user[:pass]]" accepted by MlioNix's parseStrictProxy. */
   legacyString: string;
   /** Redacted "type://host:port" for safe UI display. */
   displayString: string;
@@ -136,7 +136,7 @@ function extractMoreLoginTrailingMeta(input: string): {
 }
 
 /**
- * Parse a single proxy line in ANY MoreLogin or AliasMode format:
+ * Parse a single proxy line in ANY MoreLogin or MlioNix format:
  *   【IPv4】
  *     - 代理类型://代理host:代理端口:代理账号:代理密码[刷新URL]{分组}(代理名称)
  *     - 代理类型://代理账号:代理密码@代理host:代理端口[刷新URL]{分组}(代理名称)

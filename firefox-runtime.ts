@@ -241,7 +241,7 @@ export async function startFirefoxOwner(
     : join(runtime.root, "firefox-worker.mjs");
   let child: ChildProcess;
   try {
-    child = spawn(runtime.nodeExecutable, [workerPath, `--aliasmode-firefox-owner=${reservation.generation}`], {
+    child = spawn(runtime.nodeExecutable, [workerPath, `--mlionix-firefox-owner=${reservation.generation}`], {
       detached: true,
       windowsHide: true,
       stdio: ["pipe", "pipe", "ignore"],

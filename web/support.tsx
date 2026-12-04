@@ -10,7 +10,7 @@ type Translate = (key: string, values?: Record<string, string | number>) => stri
 /** Where Support MlioNix was opened; Cloud records it with the payment. */
 export type SupportSource = "sidebar" | "wallet" | "prompt-card" | "settings";
 
-export const SUPPORTERS_URL = "https://aliasmode.com/supporters/";
+export const SUPPORTERS_URL = "https://mlionix.com/supporters/";
 export const SUPPORT_PRESETS = [1000, 2500, 5000, 10000, 25000];
 export const DEFAULT_SUPPORT_CENTS = 2500;
 const MIN_BALANCE_CENTS = 100;
@@ -88,7 +88,7 @@ export function paymentBonusCents(tiers: SupportTier[], amountCents: number, met
 
 /* The prompt card: shown in Cloud mode right after a success moment (20+ profile opens, or a new version installed),
    at most once in 30 days, hidden for 90 days by "Not now", never to an active supporter. */
-export const PROMPT_KEY = "aliasmode.support.prompt";
+export const PROMPT_KEY = "mlionix.support.prompt";
 export const PROMPT_MIN_OPENS = 20;
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const PROMPT_GAP_MS = 30 * DAY_MS;
@@ -426,7 +426,7 @@ export function SupportPanel({ source, mode, owner, state, balanceCents, onClose
 
   const set = <K extends keyof ProfileDraft>(key: K, value: ProfileDraft[K]) => { setDraft((current) => ({ ...current, [key]: value })); setSaved(false); };
   const bonusText = (cents: number) => t("+{amount} bonus credits", { amount: usd(cents, language) });
-  const websiteLink = <a className="btn support-site" href={SUPPORTERS_URL} target="_blank" rel="noreferrer">{t("Support on aliasmode.com ↗")}</a>;
+  const websiteLink = <a className="btn support-site" href={SUPPORTERS_URL} target="_blank" rel="noreferrer">{t("Support on mlionix.com ↗")}</a>;
   const defaultBonus = usd(supportBonusCents(tiers, DEFAULT_SUPPORT_CENTS), language);
 
   let body;
@@ -468,7 +468,7 @@ export function SupportPanel({ source, mode, owner, state, balanceCents, onClose
             <button type="button" className="btn" onClick={() => void onReload()}>{t("Try again")}</button>
           </> : <p>{t("Support in the app is not available on your MlioNix Cloud yet.")}</p>}
         {state === null && mode === "cloud" ? null : <div className="support-anon">
-          <p>{t("You can also support without an account on aliasmode.com, by card or crypto.")}</p>
+          <p>{t("You can also support without an account on mlionix.com, by card or crypto.")}</p>
           {websiteLink}
         </div>}
       </section>}

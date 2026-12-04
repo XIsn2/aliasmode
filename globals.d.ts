@@ -9,7 +9,7 @@ declare module "*.svg" {
   export default url;
 }
 
-declare const ALIASMODE_COMPILED: boolean;
+declare const MLIONIX_COMPILED: boolean;
 
 declare module "*playwright-core/lib/generated/storageScriptSource.js" {
   export const source: string;

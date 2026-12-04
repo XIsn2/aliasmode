@@ -29,7 +29,7 @@ const payload: PortableProfileV1 = {
 
 function client(fetchFn: CloudFetch, timeout = 1_000) {
   return new CloudClient({
-    baseUrl: "https://cloud.aliasmode.test/",
+    baseUrl: "https://cloud.mlionix.test/",
     accessToken: () => "access-token",
     deviceCredential: () => "device-token",
     fetchFn,
@@ -41,7 +41,7 @@ test("Cloud client rejects insecure non-loopback service URLs", () => {
   expect(() => new CloudClient({
     baseUrl: "http://cloud.example",
     accessToken: () => "token",
-  })).toThrow("AliasMode Cloud URL must use HTTPS");
+  })).toThrow("MlioNix Cloud URL must use HTTPS");
 });
 
 test("Cloud client sends bearer and device credentials to versioned endpoints", async () => {
@@ -60,10 +60,10 @@ test("Cloud client sends bearer and device credentials to versioned endpoints", 
   });
 
   await cloud.openProfile("profile/1", { deviceId: "device-1" });
-  expect(url).toBe("https://cloud.aliasmode.test/v1/profiles/profile%2F1/open");
+  expect(url).toBe("https://cloud.mlionix.test/v1/profiles/profile%2F1/open");
   const headers = new Headers(request?.headers);
   expect(headers.get("authorization")).toBe("Bearer access-token");
-  expect(headers.get("x-aliasmode-device")).toBe("device-token");
+  expect(headers.get("x-mlionix-device")).toBe("device-token");
   expect(headers.get("content-type")).toBe("application/json");
   expect(request?.method).toBe("POST");
   expect(JSON.parse(String(request?.body))).toEqual({ deviceId: "device-1" });
@@ -80,8 +80,8 @@ test("Cloud client encodes folder and account path segments", async () => {
   await cloud.renameFolder("Sales / US", "Sales");
   await cloud.setFolderGrant("Sales / US", "account/1", "view");
   expect(calls.map((call) => call.url)).toEqual([
-    "https://cloud.aliasmode.test/v1/workspace/folders/Sales%20%2F%20US",
-    "https://cloud.aliasmode.test/v1/workspace/folders/Sales%20%2F%20US/grants/account%2F1",
+    "https://cloud.mlionix.test/v1/workspace/folders/Sales%20%2F%20US",
+    "https://cloud.mlionix.test/v1/workspace/folders/Sales%20%2F%20US/grants/account%2F1",
   ]);
   expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ name: "Sales" });
   expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ permission: "view" });
@@ -98,7 +98,7 @@ test("Cloud client sends explicit folder parents and encoded profile grants", as
   await cloud.moveFolder("Facebook/Fitness", null);
   await cloud.setProfileGrant("profile/1", "account/1", "edit");
   await cloud.removeProfileGrant("profile/1", "account/1");
-  expect(calls.map(({ url, init }) => [url.replace("https://cloud.aliasmode.test/v1", ""), init?.method, init?.body ? JSON.parse(String(init.body)) : null])).toEqual([
+  expect(calls.map(({ url, init }) => [url.replace("https://cloud.mlionix.test/v1", ""), init?.method, init?.body ? JSON.parse(String(init.body)) : null])).toEqual([
     ["/workspace/folders", "POST", { name: "Fitness", parentName: "Facebook" }],
     ["/workspace/folders", "POST", { name: "Literal/Root" }],
     ["/workspace/folders/Facebook%2FFitness/move", "POST", { parentName: null }],
@@ -117,9 +117,9 @@ test("Cloud client uses invitation and move request shapes", async () => {
   await cloud.acceptInvitation("pasted-code");
   await cloud.moveProfile("profile/1", { destination: "Sales", expectedVersion: 4 });
   expect(calls.map((call) => [call.url, call.init?.method, JSON.parse(String(call.init?.body))])).toEqual([
-    ["https://cloud.aliasmode.test/v1/workspace/invitations", "POST", { email: "person@example.com", role: "member" }],
-    ["https://cloud.aliasmode.test/v1/invitations/accept", "POST", { code: "pasted-code" }],
-    ["https://cloud.aliasmode.test/v1/profiles/profile%2F1/move", "POST", { destination: "Sales", expectedVersion: 4 }],
+    ["https://cloud.mlionix.test/v1/workspace/invitations", "POST", { email: "person@example.com", role: "member" }],
+    ["https://cloud.mlionix.test/v1/invitations/accept", "POST", { code: "pasted-code" }],
+    ["https://cloud.mlionix.test/v1/profiles/profile%2F1/move", "POST", { destination: "Sales", expectedVersion: 4 }],
   ]);
 });
 
@@ -136,11 +136,11 @@ test("Cloud client manages device-scoped MCP connectors", async () => {
   await cloud.createMcpConnector("Linux Claude");
   await cloud.listMcpConnectors();
   await cloud.revokeMcpConnector("connector/1");
-  expect(cloud.remoteMcpUrl("device/1")).toBe("https://cloud.aliasmode.test/v1/mcp/devices/device%2F1");
+  expect(cloud.remoteMcpUrl("device/1")).toBe("https://cloud.mlionix.test/v1/mcp/devices/device%2F1");
   expect(calls.map((call) => [call.url, call.init?.method ?? "GET"])).toEqual([
-    ["https://cloud.aliasmode.test/v1/mcp/connectors", "POST"],
-    ["https://cloud.aliasmode.test/v1/mcp/connectors", "GET"],
-    ["https://cloud.aliasmode.test/v1/mcp/connectors/connector%2F1", "DELETE"],
+    ["https://cloud.mlionix.test/v1/mcp/connectors", "POST"],
+    ["https://cloud.mlionix.test/v1/mcp/connectors", "GET"],
+    ["https://cloud.mlionix.test/v1/mcp/connectors/connector%2F1", "DELETE"],
   ]);
   expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({ label: "Linux Claude" });
 });
@@ -165,7 +165,7 @@ test("Cloud client updates folder extension defaults and invalidates its roster 
   expect(await cloud.setFolderExtensionDefaults("Sales / US", ["e1"])).toMatchObject({ updatedCount: 2 });
   await cloud.listProfiles();
 
-  expect(calls[1]!.url).toBe("https://cloud.aliasmode.test/v1/workspace/folders/Sales%20%2F%20US/extensions");
+  expect(calls[1]!.url).toBe("https://cloud.mlionix.test/v1/workspace/folders/Sales%20%2F%20US/extensions");
   expect(calls[1]!.init?.method).toBe("PUT");
   expect(JSON.parse(String(calls[1]!.init?.body))).toEqual({ extensionDefaults: ["e1"] });
   expect(rosterRequests).toEqual([null, null]);
@@ -173,7 +173,7 @@ test("Cloud client updates folder extension defaults and invalidates its roster 
 
 test("Cloud client rejects calls without an in-memory access token", async () => {
   const cloud = new CloudClient({
-    baseUrl: "https://cloud.aliasmode.test",
+    baseUrl: "https://cloud.mlionix.test",
     accessToken: () => undefined,
     fetchFn: async () => { throw new Error("must not fetch"); },
   });
@@ -275,7 +275,7 @@ test("Cloud client imports one profile batch and invalidates its roster cache", 
   });
   await cloud.listProfiles();
 
-  expect(calls[1]!.url).toBe("https://cloud.aliasmode.test/v1/profiles/import");
+  expect(calls[1]!.url).toBe("https://cloud.mlionix.test/v1/profiles/import");
   expect(calls[1]!.init?.method).toBe("POST");
   expect(JSON.parse(String(calls[1]!.init?.body))).toEqual({ destination: "Sales", profiles: [first, second] });
   expect(rosterRequests).toEqual([null, null]);
@@ -340,7 +340,7 @@ test("Cloud proxy inventory bypasses roster caching and propagates cancellation"
   await cloud.listProfiles();
   expect(await cloud.listProfileProxies(controller.signal)).toEqual({ ok: true, profiles: [] });
   await cloud.listProfileProxies(controller.signal);
-  expect(calls.slice(1).map((c) => c.url)).toEqual(Array(2).fill("https://cloud.aliasmode.test/v1/profiles/proxies"));
+  expect(calls.slice(1).map((c) => c.url)).toEqual(Array(2).fill("https://cloud.mlionix.test/v1/profiles/proxies"));
   for (const call of calls.slice(1)) {
     expect(call.init?.cache).toBe("no-store");
     expect(new Headers(call.init?.headers).get("if-none-match")).toBeNull();
@@ -375,7 +375,7 @@ test("Cloud client preserves HTTP status for non-JSON failures", async () => {
     name: "CloudApiError",
     code: "internal_error",
     status: 502,
-    message: "AliasMode Cloud /profiles returned non-JSON (502, text/html)",
+    message: "MlioNix Cloud /profiles returned non-JSON (502, text/html)",
   });
 });
 
@@ -441,7 +441,7 @@ test("Cloud checkpoint saves an open session and surfaces an older service's 404
   expect(await cloud.checkpointOpen("registration/1", { expectedVersion: 4, payload }))
     .toEqual({ ok: true, status: "saved", version: 5 });
   expect(seen).toEqual([{
-    url: "https://cloud.aliasmode.test/v1/open-sessions/registration%2F1/checkpoint",
+    url: "https://cloud.mlionix.test/v1/open-sessions/registration%2F1/checkpoint",
     method: "PUT",
     body: { expectedVersion: 4, payload },
   }]);
@@ -462,10 +462,10 @@ test("Cloud client reads, creates and edits support with the contract shapes", a
   await cloud.createSupport({ amountCents: 2500, method: "card", source: "prompt-card", monthly: true });
   await cloud.cancelSupportMonthly();
   expect(calls).toEqual([
-    { url: "https://cloud.aliasmode.test/v1/support", method: undefined, body: undefined },
-    { url: "https://cloud.aliasmode.test/v1/support", method: "POST", body: { amountCents: 1000, method: "balance", source: "sidebar", displayName: "Dana", public: true } },
-    { url: "https://cloud.aliasmode.test/v1/support/profile", method: "PATCH", body: { telegram: "@dana", logoUrl: "https://example.com/logo.svg", directory: { name: "Acme", description: "Growth", url: "https://acme.example" } } },
-    { url: "https://cloud.aliasmode.test/v1/support", method: "POST", body: { amountCents: 2500, method: "card", source: "prompt-card", monthly: true } },
-    { url: "https://cloud.aliasmode.test/v1/support/monthly", method: "DELETE", body: undefined },
+    { url: "https://cloud.mlionix.test/v1/support", method: undefined, body: undefined },
+    { url: "https://cloud.mlionix.test/v1/support", method: "POST", body: { amountCents: 1000, method: "balance", source: "sidebar", displayName: "Dana", public: true } },
+    { url: "https://cloud.mlionix.test/v1/support/profile", method: "PATCH", body: { telegram: "@dana", logoUrl: "https://example.com/logo.svg", directory: { name: "Acme", description: "Growth", url: "https://acme.example" } } },
+    { url: "https://cloud.mlionix.test/v1/support", method: "POST", body: { amountCents: 2500, method: "card", source: "prompt-card", monthly: true } },
+    { url: "https://cloud.mlionix.test/v1/support/monthly", method: "DELETE", body: undefined },
   ]);
 });

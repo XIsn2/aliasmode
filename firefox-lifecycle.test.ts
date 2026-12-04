@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { matchFirefoxProcesses } from "./firefox-lifecycle.ts";
 
 const identity = {
-  binaryPath: "/opt/aliasmode/firefox",
+  binaryPath: "/opt/mlionix/firefox",
   userDataDir: "/profiles/profile one",
-  ownerBinaryPath: "/opt/aliasmode/node",
+  ownerBinaryPath: "/opt/mlionix/node",
   generation: "generation-one",
 };
 
@@ -15,8 +15,8 @@ test("Firefox ownership matches executable and exact profile argument without CD
       { pid: 10, executablePath: identity.binaryPath, argv: [identity.binaryPath, "-profile", identity.userDataDir, "-juggler-pipe"] },
       { pid: 11, executablePath: identity.binaryPath, argv: [identity.binaryPath, "-profile", identity.userDataDir + "2"] },
       { pid: 12, executablePath: identity.binaryPath, argv: [identity.binaryPath, "-contentproc"] },
-      { pid: 13, executablePath: identity.ownerBinaryPath, argv: [identity.ownerBinaryPath, "firefox-worker.mjs", "--aliasmode-firefox-owner=generation-one"] },
-      { pid: 14, executablePath: identity.ownerBinaryPath, argv: [identity.ownerBinaryPath, "firefox-worker.mjs", "--aliasmode-firefox-owner=generation-one-extra"] },
+      { pid: 13, executablePath: identity.ownerBinaryPath, argv: [identity.ownerBinaryPath, "firefox-worker.mjs", "--mlionix-firefox-owner=generation-one"] },
+      { pid: 14, executablePath: identity.ownerBinaryPath, argv: [identity.ownerBinaryPath, "firefox-worker.mjs", "--mlionix-firefox-owner=generation-one-extra"] },
     ],
   })).toEqual({ browsers: [10], owners: [13] });
 });
@@ -24,23 +24,23 @@ test("Firefox ownership matches executable and exact profile argument without CD
 test("Darwin Firefox accepts only a verified primary browser's exact helper", () => {
   const darwin = {
     ...identity,
-    helperBinaryPaths: ["/opt/aliasmode/plugin-container.app/Contents/MacOS/plugin-container"],
+    helperBinaryPaths: ["/opt/mlionix/plugin-container.app/Contents/MacOS/plugin-container"],
   };
   const primary = { pid: 40, executablePath: darwin.binaryPath, argv: [darwin.binaryPath, "-profile", darwin.userDataDir] };
   const helper = {
     pid: 41, parentPid: primary.pid, executablePath: darwin.helperBinaryPaths[0]!,
     argv: [darwin.helperBinaryPaths[0]!, "-profile", darwin.userDataDir],
   };
-  const owner = { pid: 42, executablePath: darwin.ownerBinaryPath, argv: [darwin.ownerBinaryPath, `--aliasmode-firefox-owner=${darwin.generation}`] };
+  const owner = { pid: 42, executablePath: darwin.ownerBinaryPath, argv: [darwin.ownerBinaryPath, `--mlionix-firefox-owner=${darwin.generation}`] };
   expect(matchFirefoxProcesses(darwin, { incomplete: false, records: [helper, primary, owner] }, false))
     .toEqual({ browsers: [primary.pid], owners: [owner.pid] });
 });
 
 test("Darwin headed Firefox accepts its exact GPU and media helper apps", () => {
   const helpers = [
-    "/opt/aliasmode/plugin-container.app/Contents/MacOS/plugin-container",
-    "/opt/aliasmode/gpu-helper.app/Contents/MacOS/AliasMode GPU Helper",
-    "/opt/aliasmode/media-plugin-helper.app/Contents/MacOS/AliasMode Media Plugin Helper",
+    "/opt/mlionix/plugin-container.app/Contents/MacOS/plugin-container",
+    "/opt/mlionix/gpu-helper.app/Contents/MacOS/MlioNix GPU Helper",
+    "/opt/mlionix/media-plugin-helper.app/Contents/MacOS/MlioNix Media Plugin Helper",
   ];
   const darwin = { ...identity, helperBinaryPaths: helpers };
   const primary = { pid: 60, executablePath: darwin.binaryPath, argv: [darwin.binaryPath, "-profile", darwin.userDataDir] };
@@ -58,7 +58,7 @@ test("Darwin headed Firefox accepts its exact GPU and media helper apps", () => 
 test("Darwin Firefox keeps unverified helpers ambiguous", () => {
   const darwin = {
     ...identity,
-    helperBinaryPaths: ["/opt/aliasmode/plugin-container.app/Contents/MacOS/plugin-container"],
+    helperBinaryPaths: ["/opt/mlionix/plugin-container.app/Contents/MacOS/plugin-container"],
   };
   const primary = { pid: 50, executablePath: darwin.binaryPath, argv: [darwin.binaryPath, "-profile", darwin.userDataDir] };
   const helper = (overrides: Record<string, unknown> = {}) => ({

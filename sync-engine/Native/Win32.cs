@@ -1,7 +1,7 @@
 ﻿using System.Runtime.InteropServices;
 using System.Text;
 
-namespace AliasModeSync.Native;
+namespace MlioNixSync.Native;
 
 public static class Win32
 {

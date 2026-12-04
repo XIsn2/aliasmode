@@ -1,9 +1,9 @@
-/** Stages the Linux x64 bundle inputs: sidecar, AliasMode Firefox and the agent runtime. */
+/** Stages the Linux x64 bundle inputs: sidecar, MlioNix Firefox and the agent runtime. */
 import { cpSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { FIREFOX_RUNTIME_VERSION, firefoxBuildForHost, installFirefox } from "../firefox-install.ts";
 import { installSourceNode } from "../source-runtime.ts";
-import { ALIASMODE_VERSION } from "../version.ts";
+import { MLIONIX_VERSION } from "../version.ts";
 import { compileSidecar, stageAgentRuntime } from "./prepare-windows-bundle.ts";
 
 const BUN_TARGET = "bun-linux-x64-baseline";
@@ -22,7 +22,7 @@ export async function prepareLinuxBundle(cwd = process.cwd()): Promise<void> {
     mkdirSync(path, { recursive: true });
   }
 
-  await compileSidecar(cwd, join(tauri, "binaries", `aliasmode-sidecar-${RUST_TARGET}`), BUN_TARGET);
+  await compileSidecar(cwd, join(tauri, "binaries", `mlionix-sidecar-${RUST_TARGET}`), BUN_TARGET);
 
   const build = firefoxBuildForHost();
   const firefox = await installFirefox({ cwd: staging, writeEnv: false });
@@ -40,13 +40,13 @@ export async function prepareLinuxBundle(cwd = process.cwd()): Promise<void> {
     },
   };
   writeFileSync(join(tauri, "generated", "browser.json"), `${JSON.stringify(metadata, null, 2)}\n`, "utf8");
-  writeFileSync(join(tauri, "generated", "VERSION.txt"), `${ALIASMODE_VERSION}\n`, "utf8");
+  writeFileSync(join(tauri, "generated", "VERSION.txt"), `${MLIONIX_VERSION}\n`, "utf8");
 }
 
 if (import.meta.main) {
   try {
     await prepareLinuxBundle();
-    console.log("prepared AliasMode Linux bundle");
+    console.log("prepared MlioNix Linux bundle");
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

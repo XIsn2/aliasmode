@@ -20,7 +20,7 @@ afterEach(() => {
 type Typed = { ws: string; target: string; page: string; text: string };
 
 function fixture(typeText = async (_ws: string, _target: string, _page: string, _text: string) => {}) {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-autofill-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-autofill-"));
   roots.push(root);
   const store = new ProfileStore(":memory:");
   stores.push(store);
@@ -239,11 +239,11 @@ test("background builds a browser context menu and sends the clicked tab's targe
   const background = new Function("chrome", "fetch", AUTOFILL_BACKGROUND + "\nreturn { refresh, fill };")(chrome, fetcher);
   await background.refresh();
   expect(menus.map((item) => [item.id, item.parentId, item.title])).toEqual([
-    ["aliasmode", undefined, "MlioNix · Test account"],
-    ["username", "aliasmode", "Fill username"],
-    ["email", "aliasmode", "Fill email"],
-    ["password", "aliasmode", "Fill password"],
-    ["totp", "aliasmode", "Fill 2FA code"],
+    ["mlionix", undefined, "MlioNix · Test account"],
+    ["username", "mlionix", "Fill username"],
+    ["email", "mlionix", "Fill email"],
+    ["password", "mlionix", "Fill password"],
+    ["totp", "mlionix", "Fill 2FA code"],
   ]);
   for (const item of menus) {
     expect(item.contexts).toEqual(["editable"]);

@@ -156,7 +156,7 @@ test("rowsToUpdates ignores identity columns, matching the .txt and .csv rules",
 // ---- Groups: rename + delete ----
 
 test("existing group registries gain empty extension defaults", () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-group-defaults-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-group-defaults-"));
   const path = join(root, "profiles.sqlite");
   const legacy = new Database(path, { create: true });
   legacy.exec(`CREATE TABLE groups (name TEXT PRIMARY KEY); INSERT INTO groups (name) VALUES ('Legacy')`);

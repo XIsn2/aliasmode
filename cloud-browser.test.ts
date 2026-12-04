@@ -100,7 +100,7 @@ function setup(options: {
   const startOptionsSeen: any[] = [];
   let cloudSessionSignature: string | null = null;
   const store = new ProfileStore(":memory:");
-  const queuePath = join(mkdtempSync(join(tmpdir(), "aliasmode-cloud-browser-")), "pending.sqlite");
+  const queuePath = join(mkdtempSync(join(tmpdir(), "mlionix-cloud-browser-")), "pending.sqlite");
   const queue = new PendingSyncQueue(queuePath, new Uint8Array(32).fill(5));
   let closeCalls = 0;
   let abandonCalls = 0;
@@ -371,7 +371,7 @@ function productionCloudPayload(engine: CloudTestEngine, profileId: string): Ope
   base.profile.ua = VALID_DESKTOP_UA;
   if (engine === "chromium") return base;
   if (engine === "chromium155") {
-    return { schemaVersion: 3, profile: { ...base.profile, chromiumRuntime: "aliasmode" }, session: base.session };
+    return { schemaVersion: 3, profile: { ...base.profile, chromiumRuntime: "mlionix" }, session: base.session };
   }
   return {
     schemaVersion: 2,
@@ -392,7 +392,7 @@ async function runProductionCloudPreflight(
   engine: CloudTestEngine,
   pin: string,
   profileId = "profile1",
-  root = mkdtempSync(join(tmpdir(), "aliasmode-cloud-production-launch-")),
+  root = mkdtempSync(join(tmpdir(), "mlionix-cloud-production-launch-")),
 ): Promise<{ result: Awaited<ReturnType<CloudBrowserCoordinator["open"]>>; status: number; boundaryCalls: number; cleanup(removeRoot?: boolean): void }> {
   const binary = join(root, "approved-browser");
   writeFileSync(binary, TEST_BINARY);
@@ -508,7 +508,7 @@ test("Cloud opens a Chromium 155 beta payload on the beta runtime, never CloakBr
 });
 
 test("legacy Chromium and native Firefox Cloud profiles preflight independently", async () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-cloud-two-engine-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-cloud-two-engine-"));
   try {
     const legacyChromium = await runProductionCloudPreflight(
       "chromium", TEST_BINARY_SHA256, "legacy-chromium", root,
@@ -4635,7 +4635,7 @@ test("Cloud releaseAll closes several profiles at once", async () => {
 });
 
 test("Chromium's own network state files do not mark a Cloud profile dirty; cookies and site storage do", async () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-storage-watch-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-storage-watch-"));
   const network = join(root, "Default", "Network");
   const localStorage = join(root, "Default", "Local Storage", "leveldb");
   const changes: string[] = [];

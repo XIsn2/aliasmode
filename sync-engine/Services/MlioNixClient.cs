@@ -1,15 +1,15 @@
 using System.Net.Http;
 using System.Text.Json;
-using AliasModeSync.Models;
+using MlioNixSync.Models;
 
-namespace AliasModeSync.Services;
+namespace MlioNixSync.Services;
 
-public class AliasModeClient
+public class MlioNixClient
 {
     private readonly HttpClient _http;
     public string BaseUrl { get; set; } = "http://127.0.0.1:50400";
 
-    public AliasModeClient()
+    public MlioNixClient()
     {
         var handler = new SocketsHttpHandler
         {

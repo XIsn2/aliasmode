@@ -19,7 +19,7 @@ export type ProxySrc = (typeof PROXY_SRC)[number];
  */
 export const ProxyStoreContext = createContext<((quantity: number, src: ProxySrc) => void) | null>(null);
 
-const PROXY_PROVIDER_URL = "https://nobleproxy.com/t/aliasmode";
+const PROXY_PROVIDER_URL = "https://nobleproxy.com/t/mlionix";
 
 /**
  * Offer link for one placement. `src` tells NobleProxy which button was

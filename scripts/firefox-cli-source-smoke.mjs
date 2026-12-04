@@ -53,14 +53,14 @@ const child = Bun.spawn([
   env: {
     ...process.env,
     HUB_URL: "",
-    ALIASMODE_CLOUD_URL: "http://127.0.0.1:1",
-    ALIASMODE_SUPABASE_URL: "http://127.0.0.1:1",
-    ALIASMODE_SUPABASE_ANON_KEY: "firefox-cli-source-smoke",
-    ALIASMODE_AGENT_NONCE: agentNonce,
-    ALIASMODE_DESKTOP_NONCE: desktopNonce,
-    ALIASMODE_DESKTOP_VERSION: "source-smoke",
-    ALIASMODE_FIREFOX_BINARY_PATH: binary,
-    ALIASMODE_FIREFOX_BINARY_SHA256: expectedSha256,
+    MLIONIX_CLOUD_URL: "http://127.0.0.1:1",
+    MLIONIX_SUPABASE_URL: "http://127.0.0.1:1",
+    MLIONIX_SUPABASE_ANON_KEY: "firefox-cli-source-smoke",
+    MLIONIX_AGENT_NONCE: agentNonce,
+    MLIONIX_DESKTOP_NONCE: desktopNonce,
+    MLIONIX_DESKTOP_VERSION: "source-smoke",
+    MLIONIX_FIREFOX_BINARY_PATH: binary,
+    MLIONIX_FIREFOX_BINARY_SHA256: expectedSha256,
     CLOAKBROWSER_BINARY_PATH: process.execPath,
     CLOAKBROWSER_BINARY_SHA256: "0".repeat(64),
   },
@@ -174,7 +174,7 @@ try {
     await fetch(`${baseUrl}/ui/api/profiles/${encodeURIComponent(profileId)}/close`, { method: "POST" }).catch(() => {});
   }
   try {
-    child.stdin.write(`${JSON.stringify({ protocol: "aliasmode-desktop-v1", command: "shutdown", nonce: desktopNonce })}\n`);
+    child.stdin.write(`${JSON.stringify({ protocol: "mlionix-desktop-v1", command: "shutdown", nonce: desktopNonce })}\n`);
     child.stdin.end();
   } catch {}
   const exited = await Promise.race([child.exited.then(() => true), Bun.sleep(30_000).then(() => false)]);

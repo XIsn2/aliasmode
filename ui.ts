@@ -41,11 +41,20 @@ import { parseMoreLoginProxy, type ProxyProtocolChoice } from "./morelogin-proxy
 import { handleProxyToolsRequest } from "./proxy-tools.ts";
 import { handleTrashRequest } from "./trash.ts";
 import { importInbox, importBuffers, prepareImportBuffers, ProfileImportError, type ImportOverrides } from "./inbox.ts";
-import { hostChromiumRuntime, supportsChromium155Host } from "./aliasmode-chromium.ts";
+import { hostChromiumRuntime, supportsChromium155Host } from "./mlionix-chromium.ts";
 import { deleteInstalledChromiumKernel, installChromiumKernel, listChromiumKernels, refreshKernelManifest, resolveChromiumKernel, setKernelManifestUrl, syncUaChromiumMajor } from "./chromium-kernels.ts";
 import { buildNewProfile, defaultProfileEngine, defaultScreen, expandBatchProfiles, hostScreenFloor, type BatchProfileRequest, type NewProfileInput } from "./create.ts";
 import { createFirefoxProfileConfig, firefoxGraphicsRenderer, normalizeChromiumRuntime } from "./firefox-config.ts";
 import { attachTimezones, lookupExitLocation, type FetchLike } from "./geoip.ts";
+import {
+  detectTunInterface,
+  parseNetworkProxySettings,
+  runNetworkCheck,
+  type NetworkCheckResult,
+} from "./network-settings.ts";
+
+let lastNetworkCheckResult: NetworkCheckResult | undefined;
+
 import { localeForCountry, localeForTimezone, normalizeProfileLocale } from "./profile-locale.ts";
 import {
   accessControlFromPreset,
@@ -1310,7 +1319,7 @@ export async function handleUiRequest(
     if (!options.paths) return Response.json({ ok: false, error: "logs are unavailable" }, { status: 503 });
     try {
       const dir = join(options.paths.root, "logs");
-      const name = readdirSync(dir).filter((f) => /^(?:mlionix|aliasmode)-\d{4}-\d{2}-\d{2}\.log$/.test(f)).sort().pop();
+      const name = readdirSync(dir).filter((f) => /^(?:mlionix|mlionix)-\d{4}-\d{2}-\d{2}\.log$/.test(f)).sort().pop();
       if (!name) return Response.json({ ok: false, error: "no log file yet" });
       const content = readFileSync(join(dir, name), "utf8");
       return Response.json({ ok: true, file: name, content: content.slice(-64 * 1024) });
@@ -1372,7 +1381,7 @@ export async function handleUiRequest(
       ...(remote ? { legacyRemote: true } : {}),
       ...(options.runtimeMode ? { restartRequired: config.mode !== options.runtimeMode } : {}),
       ...(hostChromiumRuntime() ? { chromiumRuntime: hostChromiumRuntime() } : {}),
-      ...(!remote && supportsChromium155Host(process.platform, process.arch) ? { defaultChromiumRuntime: "aliasmode" } : {}),
+      ...(!remote && supportsChromium155Host(process.platform, process.arch) ? { defaultChromiumRuntime: "mlionix" } : {}),
       ...(!remote ? { defaultEngine: defaultProfileEngine() } : {}),
     });
   }
@@ -1540,6 +1549,53 @@ export async function handleUiRequest(
     }
   }
 
+  if (pathname === "/ui/api/network/settings" && req.method === "GET") {
+    const settings = parseNetworkProxySettings(store.getUiPreference("networkProxySettings"));
+    const tun = detectTunInterface();
+    return noStoreJson({
+      ok: true,
+      settings,
+      tunDetected: tun.detected,
+      ...(tun.name ? { tunName: tun.name } : {}),
+      ...(lastNetworkCheckResult ? { lastCheck: lastNetworkCheckResult } : {}),
+    });
+  }
+
+  if (pathname === "/ui/api/network/settings" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) {
+      rejected.headers.set("Cache-Control", "no-store");
+      return rejected;
+    }
+    try {
+      const body = await req.json();
+      const normalized = parseNetworkProxySettings(body);
+      store.setUiPreference("networkProxySettings", JSON.stringify(normalized));
+      return noStoreJson({ ok: true, settings: normalized });
+    } catch {
+      return noStoreJson({ ok: false, error: "Invalid network settings" }, 400);
+    }
+  }
+
+  if (pathname === "/ui/api/network/check" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) {
+      rejected.headers.set("Cache-Control", "no-store");
+      return rejected;
+    }
+    try {
+      const raw = await req.json().catch(() => null);
+      const saved = parseNetworkProxySettings(store.getUiPreference("networkProxySettings"));
+      const settings = raw && typeof raw === "object" ? parseNetworkProxySettings(raw) : saved;
+      const channel = resolveEffectiveIpChannel(store, undefined, undefined);
+      const result = await runNetworkCheck(settings, channel);
+      lastNetworkCheckResult = result;
+      return noStoreJson({ ok: true, result });
+    } catch {
+      return noStoreJson({ ok: false, error: "Network check failed" }, 500);
+    }
+  }
+
   if (pathname === "/ui/api/proxy/check" && req.method === "POST") {
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) {
@@ -1590,7 +1646,7 @@ export async function handleUiRequest(
       const cloudUrl = options.defaultCloudUrl;
       if (body.mode === "cloud" && !cloudUrl) {
         return Response.json(
-          { ok: false, error: "AliasMode Cloud is not configured in this build" },
+          { ok: false, error: "MlioNix Cloud is not configured in this build" },
           { status: 503 },
         );
       }
@@ -1607,7 +1663,7 @@ export async function handleUiRequest(
 
   if (pathname === "/ui/api/cloud-auth" && req.method === "GET") {
     if (!options.cloudAuth) {
-      return Response.json({ ok: false, error: "AliasMode Cloud authentication is unavailable" }, { status: 503 });
+      return Response.json({ ok: false, error: "MlioNix Cloud authentication is unavailable" }, { status: 503 });
     }
     const state = options.cloudAuth.state();
     if (!state.authenticated || !options.cloudConnection?.accountId()) {
@@ -1623,7 +1679,7 @@ export async function handleUiRequest(
 
   if (pathname.startsWith("/ui/api/cloud-auth/") && req.method === "POST") {
     if (!options.cloudAuth) {
-      return Response.json({ ok: false, error: "AliasMode Cloud authentication is unavailable" }, { status: 503 });
+      return Response.json({ ok: false, error: "MlioNix Cloud authentication is unavailable" }, { status: 503 });
     }
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) return rejected;
@@ -1700,7 +1756,7 @@ export async function handleUiRequest(
           return Response.json({ ok: false, error: "email and password are required" }, { status: 400 });
         }
         if (!options.cloudConnection || !options.pendingSync) {
-          return Response.json({ ok: false, error: "AliasMode Cloud connection is unavailable" }, { status: 503 });
+          return Response.json({ ok: false, error: "MlioNix Cloud connection is unavailable" }, { status: 503 });
         }
         if (!options.cloudAuth.canSignIn()) {
           return Response.json(
@@ -1841,7 +1897,7 @@ export async function handleUiRequest(
       }
       if (pathname === "/ui/api/cloud-auth/accept-legal") {
         if (!options.cloudConnection) {
-          return Response.json({ ok: false, error: "AliasMode Cloud connection is unavailable" }, { status: 503 });
+          return Response.json({ ok: false, error: "MlioNix Cloud connection is unavailable" }, { status: 503 });
         }
         const status = await options.cloudConnection.client.status();
         if (!transitionCurrent()) {
@@ -1906,10 +1962,10 @@ export async function handleUiRequest(
 
   if (pathname === "/ui/api/cloud-connector" && req.method === "POST") {
     if (!options.cloudConnection) {
-      return noStoreJson({ ok: false, error: "AliasMode Cloud connection is unavailable" }, 503);
+      return noStoreJson({ ok: false, error: "MlioNix Cloud connection is unavailable" }, 503);
     }
     if (!options.cloudConnection.accountId() || !options.cloudConnection.deviceId()) {
-      return noStoreJson({ ok: false, error: "AliasMode Cloud authentication is required" }, 401);
+      return noStoreJson({ ok: false, error: "MlioNix Cloud authentication is required" }, 401);
     }
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) {
@@ -1920,7 +1976,7 @@ export async function handleUiRequest(
       const body = await req.json() as { action?: unknown; connectorId?: unknown };
       const cloud = options.cloudConnection.client;
       if (body.action === "create") {
-        const created = await cloud.createMcpConnector("AliasMode Settings");
+        const created = await cloud.createMcpConnector("MlioNix Settings");
         return noStoreJson({
           ok: true,
           state: "active",
@@ -1958,7 +2014,7 @@ export async function handleUiRequest(
   }
 
   if (pathname === "/ui/api/cloud-workspace" && (req.method === "GET" || req.method === "POST")) {
-    if (!options.cloudConnection) return Response.json({ ok: false, error: "AliasMode Cloud connection is unavailable" }, { status: 503 });
+    if (!options.cloudConnection) return Response.json({ ok: false, error: "MlioNix Cloud connection is unavailable" }, { status: 503 });
     try {
       const cloud = options.cloudConnection.client;
       if (req.method === "GET") {
@@ -1997,7 +2053,7 @@ export async function handleUiRequest(
   }
 
   if (pathname === "/ui/api/cloud-store" && (req.method === "GET" || req.method === "POST")) {
-    if (!options.cloudConnection) return noStoreJson({ ok: false, error: "AliasMode Cloud connection is unavailable" }, 503);
+    if (!options.cloudConnection) return noStoreJson({ ok: false, error: "MlioNix Cloud connection is unavailable" }, 503);
     const cloud = options.cloudConnection.client;
     try {
       if (req.method === "GET") {
@@ -2067,7 +2123,7 @@ export async function handleUiRequest(
   const supportProfileRoute = pathname === "/ui/api/cloud-support/profile" && req.method === "PATCH";
   const supportMonthlyRoute = pathname === "/ui/api/cloud-support/monthly" && req.method === "DELETE";
   if (supportProfileRoute || supportMonthlyRoute || (pathname === "/ui/api/cloud-support" && (req.method === "GET" || req.method === "POST"))) {
-    if (!options.cloudConnection) return noStoreJson({ ok: false, error: "AliasMode Cloud connection is unavailable" }, 503);
+    if (!options.cloudConnection) return noStoreJson({ ok: false, error: "MlioNix Cloud connection is unavailable" }, 503);
     const cloud = options.cloudConnection.client;
     try {
       if (req.method === "GET") return noStoreJson({ ...await cloud.getSupport(), available: true });
@@ -2095,7 +2151,7 @@ export async function handleUiRequest(
       if (!amountCents || !method || !source) return noStoreJson({ ok: false, error: "Enter an amount, a payment method and a source" }, 400);
       return noStoreJson(await cloud.createSupport({ amountCents, method, source, ...profile, ...(body.monthly === true ? { monthly: true } : {}) }));
     } catch (error) {
-      // An older Cloud has no support yet: the app links to aliasmode.com/supporters/ instead.
+      // An older Cloud has no support yet: the app links to mlionix.com/supporters/ instead.
       if (req.method === "GET" && error instanceof CloudApiError && error.status === 404) return noStoreJson({ ok: true, available: false });
       const status = error instanceof CloudApiError
         ? error.status
@@ -2106,7 +2162,7 @@ export async function handleUiRequest(
 
   if (options.appConfig?.read().mode === "cloud" && !remote && !options.cloudBrowser) {
     return Response.json(
-      { ok: false, error: "AliasMode Cloud authentication is required" },
+      { ok: false, error: "MlioNix Cloud authentication is required" },
       { status: 503 },
     );
   }
@@ -2549,7 +2605,7 @@ export async function handleUiRequest(
               continue;
             }
             if (!options.cloudConnection) {
-              errors.push({ id, error: "AliasMode Cloud connection is unavailable" });
+              errors.push({ id, error: "MlioNix Cloud connection is unavailable" });
               continue;
             }
             const editor = new CloudProfileEditor(options.cloudConnection.client, store, options.timezoneFetch);
@@ -2626,9 +2682,9 @@ export async function handleUiRequest(
         if (!targets.length) return noStoreJson({ ok: false, error: "no profiles selected" }, 400);
         const engine = action.engine === "firefox" ? "firefox" : "chromium";
         const runtimeRaw = typeof action.chromiumRuntime === "string" ? action.chromiumRuntime.trim() : "";
-        const chromiumRuntime = engine === "chromium" && runtimeRaw === "aliasmode" ? ("aliasmode" as const) : undefined;
+        const chromiumRuntime = engine === "chromium" && runtimeRaw === "mlionix" ? ("mlionix" as const) : undefined;
         const versionRaw = typeof action.chromiumVersion === "string" ? action.chromiumVersion.trim() : "";
-        const resolvedKernel = chromiumRuntime === "aliasmode"
+        const resolvedKernel = chromiumRuntime === "mlionix"
           ? resolveChromiumKernel(store, launcher.getChromiumRuntimeRoot(), versionRaw)
           : null;
         let updated = 0;
@@ -2642,11 +2698,11 @@ export async function handleUiRequest(
               const temp: Profile = { ...p, engine: "firefox", firefox: ff, platformOs: os, ua: ffUa };
               syncFirefoxTimezone(temp);
               store.setProfileKernel(p.id, { engine: "firefox", firefox: temp.firefox, ua: temp.ua });
-            } else if (chromiumRuntime === "aliasmode") {
+            } else if (chromiumRuntime === "mlionix") {
               const syncedUa = resolvedKernel ? syncUaChromiumMajor(p.ua, resolvedKernel.major, resolvedKernel.version) : "";
               store.setProfileKernel(p.id, {
                 engine: "chromium",
-                chromiumRuntime: "aliasmode",
+                chromiumRuntime: "mlionix",
                 chromiumVersion: resolvedKernel?.id ?? versionRaw,
                 ua: syncedUa,
               });
@@ -3000,7 +3056,7 @@ export async function handleUiRequest(
       const inputs = expandBatchProfiles((await req.json()) as BatchProfileRequest);
       if (remote) {
         if (inputs.some((input) => input.chromiumRuntime)) {
-          throw new Error("AliasMode Chromium is unavailable in legacy Remote mode");
+          throw new Error("MlioNix Chromium is unavailable in legacy Remote mode");
         }
         for (const input of inputs) ids.push((await remote.createProfile(input)).id);
         return Response.json({ ok: true, created: ids.length, ids });
@@ -3053,7 +3109,7 @@ export async function handleUiRequest(
     // Create a new profile: unique id → unique seed → unique fingerprint/UA.
     try {
       const input = (await req.json()) as NewProfileInput;
-      if (remote && input.chromiumRuntime) throw new Error("AliasMode Chromium is unavailable in legacy Remote mode");
+      if (remote && input.chromiumRuntime) throw new Error("MlioNix Chromium is unavailable in legacy Remote mode");
       if (remote) {
         const { id } = await remote.createProfile(input);
         return Response.json({ ok: true, id });
@@ -3270,7 +3326,7 @@ export async function handleUiRequest(
     const full = format !== "csv";
     if (options.cloudBrowser && !options.cloudConnection && !remote) {
       return Response.json(
-        { ok: false, error: "AliasMode Cloud connection is unavailable" },
+        { ok: false, error: "MlioNix Cloud connection is unavailable" },
         { status: 503 },
       );
     }
@@ -3341,7 +3397,7 @@ export async function handleUiRequest(
         return new Response(bytes as unknown as BodyInit, {
           headers: {
             "content-type": mime,
-            "content-disposition": `attachment; filename=aliasmode-export.${format}`,
+            "content-disposition": `attachment; filename=mlionix-export.${format}`,
             "cache-control": "no-store",
           },
         });
@@ -3452,7 +3508,7 @@ export async function handleUiRequest(
       }
       if (options.cloudBrowser) {
         if (!options.cloudConnection) {
-          return Response.json({ ok: false, error: "AliasMode Cloud connection is unavailable" }, { status: 503 });
+          return Response.json({ ok: false, error: "MlioNix Cloud connection is unavailable" }, { status: 503 });
         }
         const editor = new CloudProfileEditor(options.cloudConnection.client, store, options.timezoneFetch);
         // Cloud writes are separate versioned requests, not a Local transaction.
@@ -3823,7 +3879,7 @@ export async function handleUiRequest(
           live++;
         } else if (options.cloudBrowser) {
           if (!options.cloudConnection) {
-            errors.push({ id, error: "AliasMode Cloud connection is unavailable", status: 503 });
+            errors.push({ id, error: "MlioNix Cloud connection is unavailable", status: 503 });
             continue;
           }
           // A newer session this device still has to upload would be replaced by the Cloud copy.
@@ -3943,15 +3999,15 @@ export async function handleUiRequest(
     }
   }
 
-  // Open the AliasMode fingerprint test in a new tab of a running profile. Only these pages can be opened.
+  // Open the MlioNix fingerprint test in a new tab of a running profile. Only these pages can be opened.
   const fingerprintCheck = pathname.match(/^\/ui\/api\/profiles\/([^/]+)\/check-fingerprint$/);
   if (fingerprintCheck && req.method === "POST") {
     const id = decodeURIComponent(fingerprintCheck[1]!);
     const body = await req.json().catch(() => ({})) as { page?: unknown };
     const pages: Record<string, string> = {
-      en: "https://aliasmode.com/check/",
-      ru: "https://aliasmode.com/ru/fingerprint-test/",
-      "zh-cn": "https://aliasmode.com/zh-cn/fingerprint-test/",
+      en: "https://mlionix.com/check/",
+      ru: "https://mlionix.com/ru/fingerprint-test/",
+      "zh-cn": "https://mlionix.com/zh-cn/fingerprint-test/",
     };
     const url = pages[typeof body.page === "string" ? body.page : "en"] ?? pages.en!;
     if (!await launcher.certifiedActive(id).catch(() => false)) {
@@ -4009,7 +4065,7 @@ export async function handleUiRequest(
         return Response.json({ ok: true, profile: { ...profileEditView(live), ...(localNote ? { notes: localNote } : {}), liveEdit: true } });
       }
       if (!options.cloudConnection) {
-        return Response.json({ ok: false, error: "AliasMode Cloud connection is unavailable" }, { status: 503 });
+        return Response.json({ ok: false, error: "MlioNix Cloud connection is unavailable" }, { status: 503 });
       }
       try {
         const editor = new CloudProfileEditor(options.cloudConnection.client, store, options.timezoneFetch);
@@ -4088,7 +4144,7 @@ export async function handleUiRequest(
           );
         }
         if (!options.cloudConnection) {
-          return Response.json({ ok: false, error: "AliasMode Cloud connection is unavailable" }, { status: 503 });
+          return Response.json({ ok: false, error: "MlioNix Cloud connection is unavailable" }, { status: 503 });
         }
         const editor = new CloudProfileEditor(options.cloudConnection.client, store, options.timezoneFetch);
         await editor.save(id, body.expectedVersion as number, set);
@@ -4132,7 +4188,7 @@ export async function handleUiRequest(
     }
   }
 
-  // Explicit one-time migration for imported mobile personas. AliasMode cannot
+  // Explicit one-time migration for imported mobile personas. MlioNix cannot
   // reproduce a phone/tablet coherently with its desktop kernel, but the
   // account/session data remains useful. Preserve it while replacing only the
   // impossible device claim with the closest stable desktop persona.

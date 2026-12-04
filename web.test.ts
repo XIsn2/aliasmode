@@ -24,7 +24,7 @@ test("identity cards load stored Chromium and Firefox metadata without egress lo
   const store = new ProfileStore(":memory:");
   const chromium = buildNewProfile({ chromiumRuntime: "cloakbrowser", name: "Chromium card" }, () => false);
   const firefox = buildNewProfile({ engine: "firefox", name: "Firefox card" }, (id) => id === chromium.id);
-  const chromium155 = buildNewProfile({ chromiumRuntime: "aliasmode", name: "Chromium 155 card" }, (id) => id === chromium.id || id === firefox.id);
+  const chromium155 = buildNewProfile({ chromiumRuntime: "mlionix", name: "Chromium 155 card" }, (id) => id === chromium.id || id === firefox.id);
   store.upsertProfiles([chromium, firefox, chromium155]);
   const server = serveDashboard({ port: 0, launcher: {} as any, store, log: () => {} });
 

@@ -7,7 +7,7 @@
  * Layer 2: Restores bounds over browser-level CDP (`Browser.setWindowBounds`)
  *          immediately on startup (and after `--restore-last-session`), and
  *          continuously watches window movements every 500ms.
- * Layer 3: Harvests final bounds on both AliasMode `stop()` and native window
+ * Layer 3: Harvests final bounds on both MlioNix `stop()` and native window
  *          close (`onBrowserClosed` / orphan reconciliation), with multi-monitor
  *          visibility fallback if a secondary monitor was unplugged.
  */

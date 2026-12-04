@@ -15,7 +15,7 @@ const ERROR_MESSAGES = {
 // Playwright emulates focus in every tab it attaches to, so the user's open tabs would read
 // document.hasFocus() as true and get focus and blur events each time a helper connects.
 // The patched Playwright leaves focus alone while this is false.
-globalThis[Symbol.for("aliasmode.playwrightFocusEmulation")] = false;
+globalThis[Symbol.for("mlionix.playwrightFocusEmulation")] = false;
 
 async function readStdin() {
   const chunks = [];
@@ -163,7 +163,7 @@ function canonicalWebOrigin(value) {
   }
 }
 
-// AliasMode Chromium 155 exits when a document from a route loads on a Chrome Web Store origin, as
+// MlioNix Chromium 155 exits when a document from a route loads on a Chrome Web Store origin, as
 // the storage reads and restores below do. The Web Store keeps no login, so its storage is skipped.
 const WEB_STORE_ORIGINS = new Set(["https://chromewebstore.google.com", "https://chrome.google.com"]);
 
@@ -172,9 +172,9 @@ function canonicalUserPageUrl(value) {
   try {
     const parsed = new URL(value);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
-    if (parsed.searchParams.has("__aliasmode_session_capture__")
-      || parsed.searchParams.has("__aliasmode_fingerprint__")
-      || parsed.searchParams.has("__aliasmode_session_restore__")) return undefined;
+    if (parsed.searchParams.has("__mlionix_session_capture__")
+      || parsed.searchParams.has("__mlionix_fingerprint__")
+      || parsed.searchParams.has("__mlionix_session_restore__")) return undefined;
     if (parsed.hostname === "127.0.0.1"
       && parsed.pathname === "/card"
       && parsed.searchParams.has("id")) return undefined;
@@ -368,7 +368,7 @@ async function readLiveLocalStorage(context, page, origin, isFirefox) {
       const { frameTree } = await cdp.send("Page.getFrameTree");
       const { executionContextId } = await cdp.send("Page.createIsolatedWorld", {
         frameId: frameTree.frame.id,
-        worldName: "aliasmode-session-capture",
+        worldName: "mlionix-session-capture",
       });
       const { result, exceptionDetails } = await cdp.send("Runtime.evaluate", {
         expression: `(${readOwnLocalStorage})(${JSON.stringify(origin)})`,
@@ -390,7 +390,7 @@ async function captureLiveOrigin(context, origin, isFirefox = false) {
       try {
         const url = new URL(candidate.url());
         return canonicalWebOrigin(url.origin) === origin
-          && !url.searchParams.has("__aliasmode_session_capture__");
+          && !url.searchParams.has("__mlionix_session_capture__");
       } catch {
         return false;
       }
@@ -640,7 +640,7 @@ async function createReadOnlyStorageReader(browser, context) {
   const { page, cdp, close } = await createHiddenPage(
     browser,
     context,
-    "about:blank#__aliasmode_hidden_capture__",
+    "about:blank#__mlionix_hidden_capture__",
   );
   try {
     await cdp.send("Network.enable");
@@ -654,7 +654,7 @@ async function createReadOnlyStorageReader(browser, context) {
   let ordinal = 0;
   return {
     async read(origin) {
-      const url = `${origin}/?__aliasmode_session_capture__=${++ordinal}`;
+      const url = `${origin}/?__mlionix_session_capture__=${++ordinal}`;
       let intercepted = false;
       const handler = (route) => {
         intercepted = true;
@@ -985,7 +985,7 @@ export async function restoreSession(browser, context, payload, options = {}) {
         sharedIsFirstWindow = !!empty;
       }
       const page = shared ?? await context.newPage();
-      const restoreUrl = `${target.origin}/?__aliasmode_session_restore__=${Date.now()}`;
+      const restoreUrl = `${target.origin}/?__mlionix_session_restore__=${Date.now()}`;
       let intercepted = false;
       const handler = (route) => {
         intercepted = true;
@@ -1286,7 +1286,7 @@ export async function operatePersistentContext(browser, context, operation, payl
       try { return candidate.url() === "about:blank"; } catch { return false; }
     });
     const page = empty ?? await context.newPage();
-    const url = "https://fingerprint.aliasmode.invalid/?__aliasmode_fingerprint__=1";
+    const url = "https://fingerprint.mlionix.invalid/?__mlionix_fingerprint__=1";
     let intercepted = false;
     const handler = async (route) => {
       if (route.request().url() !== url) return route.abort();
@@ -1312,7 +1312,7 @@ export async function operatePersistentContext(browser, context, operation, payl
       if (payload.kind === "user-agent") return page.evaluate(() => navigator.userAgent);
       if (payload.kind === "scripts") {
         const values = [];
-        for (const source of payload.scripts) values.push(await page.evaluate(source).catch((error) => ({ __aliasmodeError: String(error) })));
+        for (const source of payload.scripts) values.push(await page.evaluate(source).catch((error) => ({ __mlionixError: String(error) })));
         return values;
       }
       if (payload.kind === "egress") {
@@ -1375,7 +1375,7 @@ async function openCdp(endpoint, timeout) {
   };
 }
 
-const FINGERPRINT_URL = "https://fingerprint.aliasmode.invalid/?__aliasmode_fingerprint__=1";
+const FINGERPRINT_URL = "https://fingerprint.mlionix.invalid/?__mlionix_fingerprint__=1";
 
 /**
  * The launch-time fingerprint capture of a Chromium browser, in its own background tab. Playwright's
@@ -1558,7 +1558,7 @@ async function operate(chromium, operation, payload) {
         if (payload.kind === "user-agent") return page.evaluate(() => navigator.userAgent);
         if (payload.kind === "scripts") {
           const values = [];
-          for (const source of payload.scripts) values.push(await page.evaluate(source).catch((error) => ({ __aliasmodeError: String(error) })));
+          for (const source of payload.scripts) values.push(await page.evaluate(source).catch((error) => ({ __mlionixError: String(error) })));
           return values;
         }
         if (payload.kind === "egress") {

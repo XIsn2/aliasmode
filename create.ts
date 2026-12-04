@@ -12,7 +12,7 @@
 
 import type { Profile, ProfileEngine, ProxySpec } from "./types.ts";
 import { completeProfileFingerprint, createFirefoxProfileConfig, normalizeChromiumRuntime, syncFirefoxTimezone } from "./firefox-config.ts";
-import { chromiumDeviceScale, defaultChromiumRuntime, hostDisplayScale, hostDisplaySize } from "./aliasmode-chromium.ts";
+import { chromiumDeviceScale, defaultChromiumRuntime, hostDisplayScale, hostDisplaySize } from "./mlionix-chromium.ts";
 import { deterministicSeed, generateProfileHardware, hostPlatformOs } from "./fingerprint.ts";
 import { normalizeProxySpec } from "./proxy.ts";
 import { isFirefoxAddonId } from "./extensions.ts";
@@ -46,7 +46,7 @@ export function incrementedCustomNo(start: string | undefined, index: number): s
 export interface NewProfileInput {
   /** Browser identity engine. Omitted means this computer's default engine. */
   engine?: ProfileEngine;
-  /** "aliasmode" (Chromium 155) or "cloakbrowser". Omitted means Chromium 155 where this computer can run it. */
+  /** "mlionix" (Chromium 155) or "cloakbrowser". Omitted means Chromium 155 where this computer can run it. */
   chromiumRuntime?: string;
   name?: string;
   group?: string;
@@ -170,7 +170,7 @@ export function defaultScreen(floor: { width: number; height: number } | null, r
 }
 
 /**
- * The engine of a new profile that names none: AliasMode Chromium on Windows and AliasMode
+ * The engine of a new profile that names none: MlioNix Chromium on Windows and MlioNix
  * Firefox on macOS and Linux. CloakBrowser profiles on one computer can be linked to each other.
  */
 export function defaultProfileEngine(platform: NodeJS.Platform = process.platform): ProfileEngine {

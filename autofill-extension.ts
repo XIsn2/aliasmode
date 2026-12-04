@@ -52,14 +52,14 @@ function create(item) {
 
 async function rebuild() {
   const menu = await call("menu", {});
-  // Keep the last good menu while AliasMode restarts.
+  // Keep the last good menu while MlioNix restarts.
   if (!menu?.ok) return;
   await chrome.contextMenus.removeAll();
   if (!menu.fields.length || !menu.sites.length) return;
   const scope = { contexts: ["editable"], documentUrlPatterns: menu.sites };
-  await create({ id: "aliasmode", title: "MlioNix · " + menu.name, ...scope });
-  if (failure) await create({ id: "failure", parentId: "aliasmode", title: failure, enabled: false, ...scope });
-  for (const field of menu.fields) if (titles[field]) await create({ id: field, parentId: "aliasmode", title: titles[field], ...scope });
+  await create({ id: "mlionix", title: "MlioNix · " + menu.name, ...scope });
+  if (failure) await create({ id: "failure", parentId: "mlionix", title: failure, enabled: false, ...scope });
+  for (const field of menu.fields) if (titles[field]) await create({ id: field, parentId: "mlionix", title: titles[field], ...scope });
 }
 
 function refresh() {

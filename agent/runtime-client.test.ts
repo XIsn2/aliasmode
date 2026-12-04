@@ -77,6 +77,6 @@ test("runtime descriptor path uses the Tauri application data directory", () => 
   expect(defaultRuntimeDescriptorPath({ HOME: "/home/me", XDG_DATA_HOME: "relative" } as any, "linux"))
     .toBe("/home/me/.local/share/com.mlionix/agent-runtime.json");
   expect(defaultRuntimeDescriptorPath({
-    ALIASMODE_RUNTIME_DESCRIPTOR: "C:\\fixture\\runtime.json",
+    MLIONIX_RUNTIME_DESCRIPTOR: "C:\\fixture\\runtime.json",
   } as any)).toBe("C:\\fixture\\runtime.json");
 });

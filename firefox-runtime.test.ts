@@ -107,8 +107,8 @@ test("Firefox owner sends the config and ASCII-only startup preferences in chunk
 });
 
 test("Firefox owner excludes its temporary fingerprint page from capture history", () => {
-  expect(observedFirefoxCaptureUrl("https://fingerprint.aliasmode.invalid/?__aliasmode_fingerprint__=1")).toBeUndefined();
-  expect(observedFirefoxCaptureUrl("http://aliasmode-fixture.test:8080/first")?.origin).toBe("http://aliasmode-fixture.test:8080");
+  expect(observedFirefoxCaptureUrl("https://fingerprint.mlionix.invalid/?__mlionix_fingerprint__=1")).toBeUndefined();
+  expect(observedFirefoxCaptureUrl("http://mlionix-fixture.test:8080/first")?.origin).toBe("http://mlionix-fixture.test:8080");
   expect(observedFirefoxCaptureUrl("about:blank")).toBeUndefined();
 });
 

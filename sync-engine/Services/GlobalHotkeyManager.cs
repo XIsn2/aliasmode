@@ -2,9 +2,9 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Input;
 using System.Windows.Interop;
-using AliasModeSync.Native;
+using MlioNixSync.Native;
 
-namespace AliasModeSync.Services;
+namespace MlioNixSync.Services;
 
 public enum SyncHotkeyAction
 {

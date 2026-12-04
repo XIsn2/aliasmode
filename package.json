@@ -1,5 +1,5 @@
 {
-  "name": "aliasmode",
+  "name": "mlionix",
   "version": "0.1.0-beta.75",
   "description": "Local-first browser profile manager with optional cloud synchronization",
   "module": "cli.ts",

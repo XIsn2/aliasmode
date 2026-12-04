@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ALIASMODE_VERSION } from "./version.ts";
+import { MLIONIX_VERSION } from "./version.ts";
 
 const root = import.meta.dir;
 
@@ -46,7 +46,7 @@ test("release version and updater trust stay aligned across the desktop bundle",
   const updaterUiProbe = readFileSync(join(root, "scripts", "windows-updater-ui-probe.mjs"), "utf8");
   const updaterSource = readFileSync(join(root, "vendor", "tauri-plugin-updater", "src", "updater.rs"), "utf8");
   const cargoVersion = cargoToml.match(/^version = "([^"]+)"$/m)?.[1];
-  const lockedVersion = cargoLock.match(/\[\[package\]\]\r?\nname = "aliasmode-desktop"\r?\nversion = "([^"]+)"/)?.[1];
+  const lockedVersion = cargoLock.match(/\[\[package\]\]\r?\nname = "mlionix-desktop"\r?\nversion = "([^"]+)"/)?.[1];
   const windowsGateNeeds = ciWorkflow.match(
     /\n  windows:\n    name: Windows NSIS installer\n    needs:\n((?:      - [a-z_]+\n)+)/,
   )?.[1]?.trim().split("\n").map((line) => line.trim().slice(2));
@@ -124,12 +124,12 @@ test("release version and updater trust stay aligned across the desktop bundle",
     job.indexOf(nextStep),
   );
 
-  expect(ALIASMODE_VERSION).toBe("0.1.0-beta.75");
-  expect(packageJson.version).toBe(ALIASMODE_VERSION);
+  expect(MLIONIX_VERSION).toBe("0.1.0-beta.75");
+  expect(packageJson.version).toBe(MLIONIX_VERSION);
   expect(packageJson.scripts["desktop:build:nsis"]).toBe("bun run desktop:prepare && tauri build --bundles nsis --no-sign");
-  expect(tauriConfig.version).toBe(ALIASMODE_VERSION);
-  expect(cargoVersion).toBe(ALIASMODE_VERSION);
-  expect(lockedVersion).toBe(ALIASMODE_VERSION);
+  expect(tauriConfig.version).toBe(MLIONIX_VERSION);
+  expect(cargoVersion).toBe(MLIONIX_VERSION);
+  expect(lockedVersion).toBe(MLIONIX_VERSION);
   expect(tauriConfig.bundle.windows.webviewInstallMode.type).toBe("offlineInstaller");
   expect(tauriConfig.bundle.windows.nsis.compression).toBe("zlib");
   expect(tauriConfig.bundle.windows.nsis.installMode).toBe("currentUser");
@@ -188,7 +188,7 @@ test("release version and updater trust stay aligned across the desktop bundle",
   expect(ciSuccessorJob).toContain("& git checkout -- .");
   expect(ciSuccessorJob).toContain("git rev-parse HEAD");
   expect(ciSuccessorJob).toContain("git status --porcelain --untracked-files=all");
-  expect(ciSuccessorJob).toContain("name: aliasmode-windows-unsigned-synthetic-successor");
+  expect(ciSuccessorJob).toContain("name: mlionix-windows-unsigned-synthetic-successor");
   expect(ciSuccessorJob).toContain("retention-days: 7");
   expect(ciSuccessorJob).toContain("compression-level: 0");
   expect(ciSuccessorJob).not.toContain("TAURI_SIGNING_PRIVATE_KEY");
@@ -196,11 +196,11 @@ test("release version and updater trust stay aligned across the desktop bundle",
   expect(ciSuccessorJob).not.toContain("tauri signer sign");
 
   expect(provenanceJob).toContain("successor_version: ${{ steps.successor.outputs.version }}");
-  expect(provenanceJob).toContain("name: aliasmode-windows-unsigned-synthetic-successor");
+  expect(provenanceJob).toContain("name: mlionix-windows-unsigned-synthetic-successor");
   expect(provenanceJob).toContain("run-id: ${{ inputs.run_id }}");
   expect(provenanceJob).toContain('"$($env:WINDOWS_VERSION).acceptance.1"');
   expect(provenanceJob).toContain('$($sourceSemantic.Patch + 1)-acceptance.1');
-  expect(provenanceJob).toContain('$name = "AliasMode_${successorVersion}_x64-setup.exe"');
+  expect(provenanceJob).toContain('$name = "MlioNix_${successorVersion}_x64-setup.exe"');
   expect(provenanceJob).toContain('$requiredNames = @($name, "artifact-manifest.json")');
   expect(provenanceJob).toContain("$entries.Count -ne 2");
   expect(provenanceJob).toContain('$manifest.role -cne "unsigned-synthetic-successor"');
@@ -217,7 +217,7 @@ test("release version and updater trust stay aligned across the desktop bundle",
   expect(releaseWorkflow).toContain("sign_current:\n    name: Sign current release assets\n    needs: provenance");
   expect(releaseWorkflow).toContain("sign_successor:\n    name: Sign synthetic successor\n    needs: provenance");
   expect(signSuccessorJob).toContain("environment: windows-release");
-  expect(signSuccessorJob).toContain("name: aliasmode-windows-unsigned-synthetic-successor");
+  expect(signSuccessorJob).toContain("name: mlionix-windows-unsigned-synthetic-successor");
   expect(signSuccessorJob).toContain("run-id: ${{ inputs.run_id }}");
   expect(signSuccessorInputStep).toContain("--role unsigned-synthetic-successor");
   expect(signSuccessorInputStep).toContain("$entries.Count -ne 2");
@@ -234,22 +234,22 @@ test("release version and updater trust stay aligned across the desktop bundle",
   expect(releaseWorkflow).toContain(
     "previous_upgrade_acceptance:\n    name: Previous-version upgrade acceptance\n    needs: provenance",
   );
-  expect(previousUpgradeJob).toContain("name: aliasmode-release-provenance");
+  expect(previousUpgradeJob).toContain("name: mlionix-release-provenance");
   expect(previousUpgradeJob).toContain('"--role", "candidate"');
-  expect(previousUpgradeJob).toContain('-FullInstallerPath ".\\candidate\\AliasMode_');
+  expect(previousUpgradeJob).toContain('-FullInstallerPath ".\\candidate\\MlioNix_');
   expect(previousUpgradeJob).not.toContain("sign_current");
-  expect(previousUpgradeJob).not.toContain("aliasmode-signed-current");
+  expect(previousUpgradeJob).not.toContain("mlionix-signed-current");
   expect(releaseWorkflow).toContain(
     "exact_updater_acceptance:\n    name: Exact in-app updater acceptance\n    needs: [provenance, sign_successor]",
   );
   expect(exactUpdaterJob).toContain("bun install --frozen-lockfile");
-  expect(exactUpdaterJob).toContain("name: aliasmode-release-provenance");
-  expect(exactUpdaterJob).toContain("name: aliasmode-synthetic-successor");
-  expect(exactUpdaterJob).toContain('-SourceInstallerPath ".\\candidate\\AliasMode_');
+  expect(exactUpdaterJob).toContain("name: mlionix-release-provenance");
+  expect(exactUpdaterJob).toContain("name: mlionix-synthetic-successor");
+  expect(exactUpdaterJob).toContain('-SourceInstallerPath ".\\candidate\\MlioNix_');
   expect(exactUpdaterJob).not.toContain("dtolnay/rust-toolchain");
   expect(exactUpdaterJob).not.toContain("Swatinem/rust-cache");
   expect(exactUpdaterJob).not.toContain("cargo run");
-  expect(exactUpdaterJob).not.toContain("aliasmode-signed-current");
+  expect(exactUpdaterJob).not.toContain("mlionix-signed-current");
   expect(releaseWorkflow).toContain(
     "publish_release:\n    name: Publish verified prerelease\n    needs: [provenance, sign_current, previous_upgrade_acceptance, exact_updater_acceptance]",
   );
@@ -261,13 +261,13 @@ test("release version and updater trust stay aligned across the desktop bundle",
     '            "$slim_name"',
     '            "$slim_name.sig"',
     '            "latest-v2.json"',
-    '            "aliasmode-agent-bootstrap.json"',
+    '            "mlionix-agent-bootstrap.json"',
     '            "SHA256SUMS.txt"',
     "          )",
     "",
   ].join("\n"));
-  expect(releaseWorkflow).toContain("name: aliasmode-signed-current");
-  expect(releaseWorkflow).toContain("name: aliasmode-synthetic-successor");
+  expect(releaseWorkflow).toContain("name: mlionix-signed-current");
+  expect(releaseWorkflow).toContain("name: mlionix-synthetic-successor");
   expect(releaseWorkflow.match(/TAURI_SIGNING_PRIVATE_KEY: \$\{\{ secrets\.TAURI_SIGNING_PRIVATE_KEY \}\}/g)).toHaveLength(2);
   expect(releaseWorkflow.match(/Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY\b/g)).toHaveLength(2);
   expect(releaseWorkflow.match(/bunx tauri signer sign/g)).toHaveLength(2);
@@ -278,8 +278,8 @@ test("release version and updater trust stay aligned across the desktop bundle",
     expect(signer).toContain("$bytes[$middle] = $bytes[$middle] -bxor 1");
     expect(signer).toContain("if ($LASTEXITCODE -eq 0)");
   }
-  expect(releaseWorkflow).toContain("aliasmode-windows-in-app-update-diagnostics-${{ github.run_attempt }}");
-  expect(releaseWorkflow).toContain("aliasmode-windows-previous-upgrade-diagnostics-${{ github.run_attempt }}");
+  expect(releaseWorkflow).toContain("mlionix-windows-in-app-update-diagnostics-${{ github.run_attempt }}");
+  expect(releaseWorkflow).toContain("mlionix-windows-previous-upgrade-diagnostics-${{ github.run_attempt }}");
   expect(releaseWorkflow).toContain('if [[ "$asset_state" == starter ]]');
   expect(releaseWorkflow).toContain('if [[ "$already_published" == true ]]');
   expect(releaseWorkflow).toContain("release producer must contain exactly six regular assets");
@@ -310,8 +310,8 @@ test("release version and updater trust stay aligned across the desktop bundle",
   expect(fullBaselineStep).toContain("& $baselineBun scripts/prepare-windows-bundle.ts");
   const fullArtifactDownloads = [...windowsFullJob.matchAll(/uses: actions\/download-artifact@v4\s+with:\s+name: ([^\r\n]+)/g)]
     .map((match) => match[1]!.trim());
-  expect(fullArtifactDownloads).toEqual(["aliasmode-firefox-windows-x64"]);
-  expect(windowsFullJob).not.toContain("aliasmode-windows-prepared");
+  expect(fullArtifactDownloads).toEqual(["mlionix-firefox-windows-x64"]);
+  expect(windowsFullJob).not.toContain("mlionix-windows-prepared");
   expect(windowsFullJob).not.toContain("prepared-input manifest");
   expect(windowsFullJob).not.toContain("tar.exe -xf");
   expect(windowsPrepareJob).not.toContain("if: needs.windows_cache.outputs.cache_hit == 'false'");
@@ -319,7 +319,7 @@ test("release version and updater trust stay aligned across the desktop bundle",
     "name: Windows source tests and checks\n    needs: [windows_cache, windows_prepare]\n    runs-on: windows-latest",
   );
   expect(windowsSourceJob).not.toContain("if: needs.windows_cache.outputs.cache_hit == 'false'");
-  expect(windowsSourceJob).toContain("name: aliasmode-windows-prepared");
+  expect(windowsSourceJob).toContain("name: mlionix-windows-prepared");
   expect(windowsSourceJob).toContain("Smoke-test compiled sidecar CDP runtime");
   expect(windowsRuntimeJob).toContain("name: Windows installed ${{ matrix.shard }} acceptance");
   expect(windowsRuntimeJob).toContain("fail-fast: false");
@@ -329,7 +329,7 @@ test("release version and updater trust stay aligned across the desktop bundle",
   expect(windowsRuntimeJob).toContain("-Shard ${{ matrix.shard }}");
   expect(windowsRuntimeJob).toContain('DiagnosticsPath ".\\diagnostics\\${{ matrix.shard }}.json"');
   expect(windowsRuntimeJob).toContain(
-    "name: aliasmode-windows-${{ matrix.shard }}-diagnostics-${{ github.run_attempt }}",
+    "name: mlionix-windows-${{ matrix.shard }}-diagnostics-${{ github.run_attempt }}",
   );
   expect(windowsGateNeeds).toEqual([
     "windows_firefox",
@@ -344,7 +344,7 @@ test("release version and updater trust stay aligned across the desktop bundle",
     "windows_accept_browser",
     "windows_accept_cloud",
   ]);
-  expect(ciWorkflow).toContain("name: aliasmode-windows-candidate");
+  expect(ciWorkflow).toContain("name: mlionix-windows-candidate");
   expect(ciWorkflow).toContain('"--role", "candidate"');
   expect(ciWorkflow).toContain("windows_cache_save:");
   expect(ciWorkflow).toContain("name: Save accepted Windows candidate cache");
@@ -357,10 +357,10 @@ test("release version and updater trust stay aligned across the desktop bundle",
   expect(ciWorkflow).toContain("- windows_accept_runtime");
   expect(ciWorkflow).toContain("- windows_accept_browser");
   expect(ciWorkflow).toContain("- windows_accept_cloud");
-  expect(ciWorkflow).toContain("name: aliasmode-windows-unsigned-synthetic-successor");
+  expect(ciWorkflow).toContain("name: mlionix-windows-unsigned-synthetic-successor");
   expect(ciWorkflow).not.toContain("macos-latest");
   expect(ciWorkflow).not.toContain("nsis-updater");
-  expect(compatibilityWorkflow).toContain("name: aliasmode-windows-candidate");
+  expect(compatibilityWorkflow).toContain("name: mlionix-windows-candidate");
   expect(compatibilityWorkflow).toContain('role -cne "candidate"');
   // Pushes and pull requests run only the Ubuntu job. The Windows pipeline runs
   // on a manual dispatch from main, and the release workflows accept only that run.
@@ -369,13 +369,13 @@ test("release version and updater trust stay aligned across the desktop bundle",
   expect(compatibilityWorkflow).not.toContain('event -cne "push"');
   expect(releaseWorkflow).not.toContain('event -cne "push"');
   expect(ciWorkflow).toContain(
-    "  windows_firefox:\n    name: Pinned AliasMode Firefox runtime\n    if: github.event_name == 'workflow_dispatch' || inputs.client_ci_reusable_call == true\n",
+    "  windows_firefox:\n    name: Pinned MlioNix Firefox runtime\n    if: github.event_name == 'workflow_dispatch' || inputs.client_ci_reusable_call == true\n",
   );
   expect(ciWorkflow).toContain('require_result "Windows pipeline job" "$result" skipped');
   expect(windowsCacheSaveJob).toContain("github.event_name == 'workflow_dispatch' &&");
   expect(windowsCacheSaveJob).not.toContain("github.event_name == 'push'");
   expect(compatibilityWorkflow).toContain("scripts/windows-artifact-manifest.ts verify");
-  expect(compatibilityWorkflow).not.toContain("aliasmode-windows-unsigned");
+  expect(compatibilityWorkflow).not.toContain("mlionix-windows-unsigned");
   expect(ciWorkflow).not.toContain("-cjoin");
   expect(releaseWorkflow).not.toContain("-cjoin");
   expect(compatibilityWorkflow).not.toContain("-cjoin");
@@ -396,8 +396,8 @@ test("release version and updater trust stay aligned across the desktop bundle",
     "installed MCP host did not expose $name",
     "installed MCP tool $($tool.name) has no $hint annotation",
     "Read-ValidRuntimeDescriptor $descriptorPath $bundleVersion",
-    "MCP host did not launch AliasMode in background mode",
-    "background AliasMode exposed its main window",
+    "MCP host did not launch MlioNix in background mode",
+    "background MlioNix exposed its main window",
     "installed MCP tool schemas changed after browser selection",
     "installed MCP tool schemas changed after browser close",
     "installed helper could not reopen the pre-existing browser",
@@ -410,8 +410,8 @@ test("release version and updater trust stay aligned across the desktop bundle",
     "runtime-ownership-preexisting",
     "New-OpenPersistentProfile $helper",
     "Select-McpBrowser $mcp $preexistingProfileId",
-    'name = "aliasmode_profile_create"',
-    'name = "aliasmode_browser_open"',
+    'name = "mlionix_profile_create"',
+    'name = "mlionix_browser_open"',
     "Disconnect-McpHost $mcp",
     "background desktop did not survive MCP disconnect",
     "runtime descriptor did not survive MCP disconnect",
@@ -425,8 +425,8 @@ test("release version and updater trust stay aligned across the desktop bundle",
   expect(runtimeOwnershipShard).not.toContain("Remove-PersistentProfile $helper $preexistingProfileId");
   for (const contract of [
     '$metadata.firefox.version -ne "156.0.1-beta.36"',
-    '"ALIASMODE_FIREFOX_BINARY_PATH"',
-    '"ALIASMODE_FIREFOX_BINARY_SHA256"',
+    '"MLIONIX_FIREFOX_BINARY_PATH"',
+    '"MLIONIX_FIREFOX_BINARY_SHA256"',
     "candidate Firefox metadata is invalid",
   ]) {
     expect(installedAcceptance).toContain(contract);
@@ -439,7 +439,7 @@ test("release version and updater trust stay aligned across the desktop bundle",
     "installed JSON CLI did not close and delete its temporary profile",
     "runtime-desktop-firefox-cli",
     'profiles create --name ci-firefox --temporary --engine firefox',
-    "installed AliasMode Firefox SHA-256 does not match browser metadata",
+    "installed MlioNix Firefox SHA-256 does not match browser metadata",
     "installed JSON CLI could not open a headless Firefox browser",
     "installed JSON CLI did not report its Firefox browser as running",
     "installed Firefox owner is not a sidecar child under the packaged Node runtime",
@@ -494,9 +494,9 @@ test("release version and updater trust stay aligned across the desktop bundle",
     updaterAcceptance.indexOf("$observations.publicDesktopReady = $true"),
   );
   expect(updaterAcceptance).toContain(
-    '$userEnvironmentNames = @(\n  "ALIASMODE_ACCEPTANCE_WEBVIEW_DEBUG",\n  "ALIASMODE_ACCEPTANCE_WEBVIEW_DEBUG_PORT"\n)',
+    '$userEnvironmentNames = @(\n  "MLIONIX_ACCEPTANCE_WEBVIEW_DEBUG",\n  "MLIONIX_ACCEPTANCE_WEBVIEW_DEBUG_PORT"\n)',
   );
-  expect(updaterAcceptance).toContain('ALIASMODE_ACCEPTANCE_WEBVIEW_DEBUG_PORT = "0"');
+  expect(updaterAcceptance).toContain('MLIONIX_ACCEPTANCE_WEBVIEW_DEBUG_PORT = "0"');
   expect(updaterAcceptance).toContain("Get-WebViewDebugPort $WebViewRoot $ExpectedDebugPort");
   expect(updaterAcceptance).toContain("$candidateDebugPortProbe.Server.ExclusiveAddressUse = $true");
   expect(updaterAcceptance).toContain('[void]$browserProcess.Handle');

@@ -13,7 +13,7 @@ import {
 } from "./browser-install.ts";
 import { trackRuntimeDownload } from "./runtime-download.ts";
 
-// AliasMode's own Windows, Linux and macOS arm64 builds of the patch series. The Windows package includes
+// MlioNix's own Windows, Linux and macOS arm64 builds of the patch series. The Windows package includes
 // Chromium's version manifest, which upstream's Windows archive omits. Each build gets its
 // own directory, so a browser still running from an earlier build keeps its files.
 // A new build changes the version, the release tag, and each target's two SHA-256 values and archive size.
@@ -68,28 +68,28 @@ const LINUX_BUILD = {
   webRtcIp: true,
   keepAlive: true,
 };
-// Windows, Linux and Apple Silicon macOS get AliasMode's own builds.
+// Windows, Linux and Apple Silicon macOS get MlioNix's own builds.
 function chromiumBuild(platform: NodeJS.Platform): typeof WINDOWS_BUILD {
   return platform === "darwin" ? MACOS_BUILD : platform === "linux" ? LINUX_BUILD : WINDOWS_BUILD;
 }
 const BUILD = chromiumBuild(process.platform);
-export const ALIASMODE_CHROMIUM_ARCHIVE_URL = BUILD.url;
-export const ALIASMODE_CHROMIUM_ARCHIVE_SHA256 = BUILD.archiveSha256;
-export const ALIASMODE_CHROMIUM_EXECUTABLE_SHA256 = BUILD.executableSha256;
+export const MLIONIX_CHROMIUM_ARCHIVE_URL = BUILD.url;
+export const MLIONIX_CHROMIUM_ARCHIVE_SHA256 = BUILD.archiveSha256;
+export const MLIONIX_CHROMIUM_EXECUTABLE_SHA256 = BUILD.executableSha256;
 /** The pinned Windows build can draw pages at the display's own scale; an earlier build must get scale 1. */
-export const ALIASMODE_CHROMIUM_HOST_SCALE = WINDOWS_BUILD.hostScale;
+export const MLIONIX_CHROMIUM_HOST_SCALE = WINDOWS_BUILD.hostScale;
 /** The pinned builds take --aliasmode-window-label. */
-export const ALIASMODE_CHROMIUM_WINDOW_LABEL = WINDOWS_BUILD.windowLabel;
+export const MLIONIX_CHROMIUM_WINDOW_LABEL = WINDOWS_BUILD.windowLabel;
 /** The pinned builds show --fingerprint-webrtc-ip behind an HTTP proxy, where WebRTC has no UDP. */
-export const ALIASMODE_CHROMIUM_WEBRTC_IP = WINDOWS_BUILD.webRtcIp;
+export const MLIONIX_CHROMIUM_WEBRTC_IP = WINDOWS_BUILD.webRtcIp;
 /** The pinned builds take --aliasmode-keep-alive. */
-export const ALIASMODE_CHROMIUM_KEEP_ALIVE = WINDOWS_BUILD.keepAlive;
+export const MLIONIX_CHROMIUM_KEEP_ALIVE = WINDOWS_BUILD.keepAlive;
 
 /** One downloadable, hash-pinned browser runtime under the runtimes root. */
 interface PinnedRuntime {
   label: string;
   /** The profiles that wait for it, as the dashboard matches a download to its rows. */
-  runtime: "aliasmode" | "cloakbrowser";
+  runtime: "mlionix" | "cloakbrowser";
   dir: string;
   url: string;
   archiveSha256: string;
@@ -104,8 +104,8 @@ interface PinnedRuntime {
 function chromium155(platform: NodeJS.Platform): PinnedRuntime {
   const build = chromiumBuild(platform);
   return {
-    label: "AliasMode Chromium 155",
-    runtime: "aliasmode",
+    label: "MlioNix Chromium 155",
+    runtime: "mlionix",
     dir: build.dir,
     url: build.url,
     archiveSha256: build.archiveSha256,
@@ -186,7 +186,7 @@ export function supportsChromium155Host(platform: NodeJS.Platform, arch: string)
 }
 
 /** The AppArmor profile that the Linux install command adds for the downloaded Chrome runtimes. */
-export const LINUX_CHROMIUM_APPARMOR_PROFILE = "/etc/apparmor.d/aliasmode-chromium";
+export const LINUX_CHROMIUM_APPARMOR_PROFILE = "/etc/apparmor.d/mlionix-chromium";
 
 /**
  * Ubuntu 23.10 and later let a program create the user namespace of Chrome's sandbox only when
@@ -205,22 +205,22 @@ export function linuxChromiumSandboxBlocked(
 }
 
 /** New Chromium profiles made on an Apple Silicon Mac use this runtime, unless a CloakBrowser binary is configured. */
-export function hostChromiumRuntime(platform = process.platform, env = process.env, arch: string = process.arch): "aliasmode" | undefined {
-  return platform === "darwin" && arch === "arm64" && !env.CLOAKBROWSER_BINARY_PATH ? "aliasmode" : undefined;
+export function hostChromiumRuntime(platform = process.platform, env = process.env, arch: string = process.arch): "mlionix" | undefined {
+  return platform === "darwin" && arch === "arm64" && !env.CLOAKBROWSER_BINARY_PATH ? "mlionix" : undefined;
 }
 
 /** New Chromium profiles that name no runtime use Chromium 155 wherever this computer can run it. */
-export function defaultChromiumRuntime(platform = process.platform, arch: string = process.arch, env = process.env): "aliasmode" | undefined {
+export function defaultChromiumRuntime(platform = process.platform, arch: string = process.arch, env = process.env): "mlionix" | undefined {
   if (platform === "darwin") return hostChromiumRuntime(platform, env, arch);
-  return supportsChromium155Host(platform, arch) ? "aliasmode" : undefined;
+  return supportsChromium155Host(platform, arch) ? "mlionix" : undefined;
 }
 
 /**
- * The primary display's scale, which the desktop app passes in ALIASMODE_HOST_SCALE
+ * The primary display's scale, which the desktop app passes in MLIONIX_HOST_SCALE
  * (1.25 at 125%). 1 when it is missing or is not a display scale.
  */
 export function hostDisplayScale(env: NodeJS.ProcessEnv = process.env): number {
-  const scale = Number(env.ALIASMODE_HOST_SCALE);
+  const scale = Number(env.MLIONIX_HOST_SCALE);
   return Number.isFinite(scale) && scale >= 1 ? scale : 1;
 }
 
@@ -229,28 +229,28 @@ function displaySize(value: string | undefined): { width: number; height: number
   return match ? { width: Number(match[1]), height: Number(match[2]) } : null;
 }
 
-/** The primary display's size in physical pixels, which the desktop app passes in ALIASMODE_HOST_SCREEN. */
+/** The primary display's size in physical pixels, which the desktop app passes in MLIONIX_HOST_SCREEN. */
 export function hostDisplaySize(env: NodeJS.ProcessEnv = process.env): { width: number; height: number } | null {
-  return displaySize(env.ALIASMODE_HOST_SCREEN);
+  return displaySize(env.MLIONIX_HOST_SCREEN);
 }
 
 /**
  * The primary display's available area (without the taskbar, or the menu bar and Dock) as Firefox
- * pages measure it: ALIASMODE_HOST_AVAIL, which the desktop app passes in physical pixels, divided
+ * pages measure it: MLIONIX_HOST_AVAIL, which the desktop app passes in physical pixels, divided
  * by the display scale.
  */
 export function hostDisplayAvail(env: NodeJS.ProcessEnv = process.env): { width: number; height: number } | null {
-  const avail = displaySize(env.ALIASMODE_HOST_AVAIL);
+  const avail = displaySize(env.MLIONIX_HOST_AVAIL);
   const scale = hostDisplayScale(env);
   return avail && { width: Math.floor(avail.width / scale), height: Math.floor(avail.height / scale) };
 }
 
 /** Chromium 155 on Windows draws pages at the display's scale; every other launch at 1. */
 export function chromiumDeviceScale(hostPlatform: NodeJS.Platform, chromiumRuntime: string | undefined, hostScale: number): number {
-  return hostPlatform === "win32" && chromiumRuntime && ALIASMODE_CHROMIUM_HOST_SCALE ? hostScale : 1;
+  return hostPlatform === "win32" && chromiumRuntime && MLIONIX_CHROMIUM_HOST_SCALE ? hostScale : 1;
 }
 
-export interface AliasmodeChromiumDeps {
+export interface MlionixChromiumDeps {
   /** One download attempt. It continues the partial file that an earlier attempt or app run left. */
   download?: (url: string, output: string) => Promise<void>;
   extract?: (archive: string, directory: string) => Promise<void>;
@@ -307,7 +307,7 @@ async function downloadWithRetry(
   }
 }
 
-export function aliasmodeChromiumExecutable(root: string, platform = process.platform): string {
+export function mlionixChromiumExecutable(root: string, platform = process.platform): string {
   const build = chromiumBuild(platform);
   return join(root, build.dir, build.executable);
 }
@@ -372,7 +372,7 @@ export async function shareChromiumComponents(userDataDir: string, componentsDir
 }
 
 /** The pinned 155 archive of one system. */
-export function aliasmodeChromiumArchive(platform: NodeJS.Platform): { url: string; archiveSha256: string; executableSha256: string } {
+export function mlionixChromiumArchive(platform: NodeJS.Platform): { url: string; archiveSha256: string; executableSha256: string } {
   const { url, archiveSha256, executableSha256 } = chromiumBuild(platform);
   return { url, archiveSha256, executableSha256 };
 }
@@ -393,7 +393,7 @@ function partialName(spec: PinnedRuntime): string {
 // process, but prepare it again after a reinstall replaces the directory at the same path.
 const windowsAccessPrepared = new Map<string, string>();
 
-async function prepareWindowsAccess(target: string, deps: AliasmodeChromiumDeps, platform: NodeJS.Platform): Promise<void> {
+async function prepareWindowsAccess(target: string, deps: MlionixChromiumDeps, platform: NodeJS.Platform): Promise<void> {
   if (platform !== "win32") return;
   const directory = realpathSync(target);
   const stat = statSync(directory);
@@ -406,13 +406,13 @@ async function prepareWindowsAccess(target: string, deps: AliasmodeChromiumDeps,
     await (deps.run ?? run)([windowsSystemTool("icacls.exe"), directory, "/grant", "*S-1-15-2-1:(OI)(CI)(RX)", "*S-1-15-2-2:(OI)(CI)(RX)", "/T", "/Q"]);
   } catch (error) {
     // Most computers launch without the grant, so a failure must not block the browser. The next launch retries.
-    console.warn(`[aliasmode] could not prepare Windows sandbox read/execute access for ${directory}: ${error instanceof Error ? error.message : String(error)}`);
+    console.warn(`[mlionix] could not prepare Windows sandbox read/execute access for ${directory}: ${error instanceof Error ? error.message : String(error)}`);
     return;
   }
   windowsAccessPrepared.set(directory, identity);
 }
 
-async function install(spec: PinnedRuntime, root: string, deps: AliasmodeChromiumDeps, platform: NodeJS.Platform): Promise<string> {
+async function install(spec: PinnedRuntime, root: string, deps: MlionixChromiumDeps, platform: NodeJS.Platform): Promise<string> {
   const hashFile = deps.hashFile ?? sha256File;
   const target = join(root, spec.dir);
   const executable = join(target, spec.executable);
@@ -466,7 +466,7 @@ async function install(spec: PinnedRuntime, root: string, deps: AliasmodeChromiu
 const installing = new Map<string, Promise<string>>();
 
 /** Install a pinned runtime once at a time and return its executable. */
-function ensure(spec: PinnedRuntime, root: string, deps: AliasmodeChromiumDeps, platform: NodeJS.Platform): Promise<string> {
+function ensure(spec: PinnedRuntime, root: string, deps: MlionixChromiumDeps, platform: NodeJS.Platform): Promise<string> {
   const key = `${root}\0${spec.dir}`;
   let pending = installing.get(key);
   if (!pending) {
@@ -495,9 +495,9 @@ export function customChromiumOverride(env: NodeJS.ProcessEnv = process.env): Cu
 }
 
 /** Install the pinned Chromium 155 runtime and return its executable. */
-export async function ensureAliasmodeChromium(
+export async function ensureMlionixChromium(
   root: string,
-  deps: AliasmodeChromiumDeps = {},
+  deps: MlionixChromiumDeps = {},
   platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {
@@ -510,7 +510,7 @@ export async function ensureAliasmodeChromium(
 }
 
 /** Install the pinned CloakBrowser build of this computer and return its executable. */
-export function ensureCloakBrowser(root: string, platform = process.platform, arch: string = process.arch, deps: AliasmodeChromiumDeps = {}): Promise<string> {
+export function ensureCloakBrowser(root: string, platform = process.platform, arch: string = process.arch, deps: MlionixChromiumDeps = {}): Promise<string> {
   const spec = cloakBrowser(platform, arch);
   if (!spec) return Promise.reject(new Error(`CloakBrowser does not run on ${platform} ${arch}`));
   return ensure(spec, root, deps, platform);

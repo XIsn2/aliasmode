@@ -10,7 +10,7 @@ import {
 import { discoverRuntime } from "./runtime-client.mjs";
 import { PlaywrightToolProxy } from "./playwright-proxy.mjs";
 
-const VERSION = process.env.ALIASMODE_APP_VERSION || "0.1.0-beta.32";
+const VERSION = process.env.MLIONIX_APP_VERSION || "0.1.0-beta.32";
 const EMPTY_SCHEMA = { type: "object", properties: {}, additionalProperties: false };
 const FIREFOX_FILTERED_TOOLS = new Set(["browser_close", "browser_install", "browser_pdf_save"]);
 
@@ -70,8 +70,8 @@ const PROXY_REPLACEMENT_ROW = {
 };
 
 function diagnose(message) {
-  if (process.env.ALIASMODE_MCP_DIAGNOSTICS === "1") {
-    process.stderr.write(`[aliasmode-mcp-host] ${message}\n`);
+  if (process.env.MLIONIX_MCP_DIAGNOSTICS === "1") {
+    process.stderr.write(`[mlionix-mcp-host] ${message}\n`);
   }
 }
 
@@ -86,15 +86,15 @@ function toolAnnotations(title, { readOnly = false, destructive = false, openWor
 
 const ALIAS_TOOLS = [
   {
-    name: "aliasmode_profiles_list",
-    description: "List AliasMode profiles, their proxy host:port (never credentials) and current browser state. Cloud profiles include expectedVersion and permission for editing.",
-    annotations: toolAnnotations("List AliasMode profiles"),
+    name: "mlionix_profiles_list",
+    description: "List MlioNix profiles, their proxy host:port (never credentials) and current browser state. Cloud profiles include expectedVersion and permission for editing.",
+    annotations: toolAnnotations("List MlioNix profiles"),
     inputSchema: EMPTY_SCHEMA,
   },
   {
-    name: "aliasmode_profiles_replace_proxies",
-    description: "Dry-run or apply bulk proxy replacements to closed AliasMode Cloud profiles. Apply always preflights first.",
-    annotations: toolAnnotations("Replace AliasMode profile proxies", { destructive: true }),
+    name: "mlionix_profiles_replace_proxies",
+    description: "Dry-run or apply bulk proxy replacements to closed MlioNix Cloud profiles. Apply always preflights first.",
+    annotations: toolAnnotations("Replace MlioNix profile proxies", { destructive: true }),
     inputSchema: {
       type: "object",
       properties: {
@@ -114,9 +114,9 @@ const ALIAS_TOOLS = [
     },
   },
   {
-    name: "aliasmode_profile_create",
-    description: "Create a persistent AliasMode profile, or an explicit temporary profile. Without engine, Windows creates an AliasMode Chromium profile, and macOS and Linux create an AliasMode Firefox profile.",
-    annotations: toolAnnotations("Create an AliasMode profile"),
+    name: "mlionix_profile_create",
+    description: "Create a persistent MlioNix profile, or an explicit temporary profile. Without engine, Windows creates an MlioNix Chromium profile, and macOS and Linux create an MlioNix Firefox profile.",
+    annotations: toolAnnotations("Create an MlioNix profile"),
     inputSchema: {
       type: "object",
       properties: {
@@ -126,8 +126,8 @@ const ALIAS_TOOLS = [
         engine: { type: "string", enum: ["chromium", "firefox"] },
         chromiumRuntime: {
           type: "string",
-          enum: ["aliasmode", "cloakbrowser"],
-          description: "Chromium profiles only. aliasmode (AliasMode Chromium 155) is the default where this computer can run it. CloakBrowser profiles on one computer can be linked to each other.",
+          enum: ["mlionix", "cloakbrowser"],
+          description: "Chromium profiles only. mlionix (MlioNix Chromium 155) is the default where this computer can run it. CloakBrowser profiles on one computer can be linked to each other.",
         },
         screen: { type: "string" },
         proxy: {
@@ -153,9 +153,9 @@ const ALIAS_TOOLS = [
     },
   },
   {
-    name: "aliasmode_profile_update",
-    description: "Edit a closed AliasMode profile by ID. Cloud profiles need expectedVersion from aliasmode_profiles_list. Only supplied fields change; empty strings clear fields. Sessions and cookies are preserved. Returns confirmation, not credentials.",
-    annotations: toolAnnotations("Edit an AliasMode profile", { destructive: true }),
+    name: "mlionix_profile_update",
+    description: "Edit a closed MlioNix profile by ID. Cloud profiles need expectedVersion from mlionix_profiles_list. Only supplied fields change; empty strings clear fields. Sessions and cookies are preserved. Returns confirmation, not credentials.",
+    annotations: toolAnnotations("Edit an MlioNix profile", { destructive: true }),
     inputSchema: {
       type: "object",
       properties: {
@@ -187,9 +187,9 @@ const ALIAS_TOOLS = [
     },
   },
   {
-    name: "aliasmode_profile_delete",
-    description: "Move a closed AliasMode profile to Trash. Only the user can empty Trash.",
-    annotations: toolAnnotations("Delete an AliasMode profile", { destructive: true }),
+    name: "mlionix_profile_delete",
+    description: "Move a closed MlioNix profile to Trash. Only the user can empty Trash.",
+    annotations: toolAnnotations("Delete an MlioNix profile", { destructive: true }),
     inputSchema: {
       type: "object",
       properties: { profileId: PROFILE_ID },
@@ -198,9 +198,9 @@ const ALIAS_TOOLS = [
     },
   },
   {
-    name: "aliasmode_browser_open",
-    description: "Open an AliasMode browser and select it for Playwright actions.",
-    annotations: toolAnnotations("Open an AliasMode browser", { destructive: true, openWorld: true }),
+    name: "mlionix_browser_open",
+    description: "Open an MlioNix browser and select it for Playwright actions.",
+    annotations: toolAnnotations("Open an MlioNix browser", { destructive: true, openWorld: true }),
     inputSchema: {
       type: "object",
       properties: {
@@ -217,9 +217,9 @@ const ALIAS_TOOLS = [
     },
   },
   {
-    name: "aliasmode_browser_select",
-    description: "Select an open AliasMode browser for subsequent Playwright actions.",
-    annotations: toolAnnotations("Select an AliasMode browser", { destructive: true }),
+    name: "mlionix_browser_select",
+    description: "Select an open MlioNix browser for subsequent Playwright actions.",
+    annotations: toolAnnotations("Select an MlioNix browser", { destructive: true }),
     inputSchema: {
       type: "object",
       properties: { profileId: PROFILE_ID },
@@ -228,9 +228,9 @@ const ALIAS_TOOLS = [
     },
   },
   {
-    name: "aliasmode_browser_status",
+    name: "mlionix_browser_status",
     description: "Get the selected browser state, or the state of one profile.",
-    annotations: toolAnnotations("Get AliasMode browser status", { destructive: true }),
+    annotations: toolAnnotations("Get MlioNix browser status", { destructive: true }),
     inputSchema: {
       type: "object",
       properties: { profileId: PROFILE_ID },
@@ -238,9 +238,9 @@ const ALIAS_TOOLS = [
     },
   },
   {
-    name: "aliasmode_browser_close",
-    description: "Safely capture and close one AliasMode browser.",
-    annotations: toolAnnotations("Close an AliasMode browser", { destructive: true }),
+    name: "mlionix_browser_close",
+    description: "Safely capture and close one MlioNix browser.",
+    annotations: toolAnnotations("Close an MlioNix browser", { destructive: true }),
     inputSchema: {
       type: "object",
       properties: { profileId: PROFILE_ID },
@@ -249,8 +249,8 @@ const ALIAS_TOOLS = [
   },
   {
     name: "browser_close",
-    description: "Safely capture and close the selected AliasMode browser.",
-    annotations: toolAnnotations("Close the selected AliasMode browser", { destructive: true }),
+    description: "Safely capture and close the selected MlioNix browser.",
+    annotations: toolAnnotations("Close the selected MlioNix browser", { destructive: true }),
     inputSchema: EMPTY_SCHEMA,
   },
 ];
@@ -263,7 +263,7 @@ function toolResult(value) {
 }
 
 function safeError(error) {
-  const message = error instanceof Error ? error.message : "AliasMode operation failed";
+  const message = error instanceof Error ? error.message : "MlioNix operation failed";
   return message.replace(/wss?:\/\/\S+/gi, "CDP endpoint").slice(0, 500);
 }
 
@@ -279,13 +279,13 @@ function profileInput(args) {
   return { input, temporary, ...(proxyFrom === undefined ? {} : { proxyFrom }) };
 }
 
-export async function createAliasModeMcp(options = {}) {
+export async function createMlioNixMcp(options = {}) {
   const playwright = options.playwright ?? new PlaywrightToolProxy(VERSION);
   await playwright.initialize();
   const discovered = options.discovered ?? await discoverRuntime(options.runtime);
   const runtime = discovered.client;
   const server = new Server(
-    { name: "aliasmode", version: VERSION },
+    { name: "mlionix", version: VERSION },
     { capabilities: { tools: {} } },
   );
   let selectedProfileId;
@@ -298,7 +298,7 @@ export async function createAliasModeMcp(options = {}) {
 
   const selectBrowser = async (profileId, knownStatus) => {
     const status = knownStatus ?? await runtime.call("browser.status", { profileId });
-    if (!status.running) throw new Error("open this AliasMode profile before selecting it");
+    if (!status.running) throw new Error("open this MlioNix profile before selecting it");
     const wasChromium = selectedEngine === "chromium";
     selectedProfileId = undefined;
     selectedEngine = undefined;
@@ -311,7 +311,7 @@ export async function createAliasModeMcp(options = {}) {
       selectedEngine = "firefox";
       return safeBrowserResult({ ...status, selected: true });
     }
-    if (!status.ws) throw new Error("open this AliasMode profile before selecting it");
+    if (!status.ws) throw new Error("open this MlioNix profile before selecting it");
     await playwright.attach(status.ws);
     selectedProfileId = profileId;
     selectedEngine = "chromium";
@@ -326,7 +326,7 @@ export async function createAliasModeMcp(options = {}) {
 
   const closeBrowser = async (profileId) => {
     const target = profileId || selectedProfileId;
-    if (!target) throw new Error("select an open AliasMode browser first");
+    if (!target) throw new Error("select an open MlioNix browser first");
     const selected = target === selectedProfileId;
     const engine = selectedEngine;
     if (selected) await playwright.detach();
@@ -359,22 +359,22 @@ export async function createAliasModeMcp(options = {}) {
     const name = request.params.name;
     const args = request.params.arguments ?? {};
     try {
-      if (name === "aliasmode_profiles_list") {
+      if (name === "mlionix_profiles_list") {
         return toolResult(await runtime.call("profiles.list"));
       }
-      if (name === "aliasmode_profiles_replace_proxies") {
+      if (name === "mlionix_profiles_replace_proxies") {
         return toolResult(await runtime.call("profiles.replaceProxies", args));
       }
-      if (name === "aliasmode_profile_create") {
+      if (name === "mlionix_profile_create") {
         return toolResult(await runtime.call("profiles.create", profileInput(args)));
       }
-      if (name === "aliasmode_profile_update") {
+      if (name === "mlionix_profile_update") {
         return toolResult(await runtime.call("profiles.update", args));
       }
-      if (name === "aliasmode_profile_delete") {
+      if (name === "mlionix_profile_delete") {
         return toolResult(await runtime.call("profiles.delete", { profileId: args.profileId }));
       }
-      if (name === "aliasmode_browser_open") {
+      if (name === "mlionix_browser_open") {
         const opened = await runtime.call("browser.open", {
           profileId: args.profileId,
           ...(args.headless !== undefined ? { headless: args.headless } : {}),
@@ -408,22 +408,22 @@ export async function createAliasModeMcp(options = {}) {
           selected: args.select !== false,
         }));
       }
-      if (name === "aliasmode_browser_select") {
+      if (name === "mlionix_browser_select") {
         return toolResult(await selectBrowser(args.profileId));
       }
-      if (name === "aliasmode_browser_status") {
+      if (name === "mlionix_browser_status") {
         const profileId = args.profileId || selectedProfileId;
-        if (!profileId) throw new Error("select an open AliasMode browser first");
+        if (!profileId) throw new Error("select an open MlioNix browser first");
         const status = await runtime.call("browser.status", { profileId });
         const { ws: _ws, firefoxOwner: _firefoxOwner, ...safeStatus } = safeBrowserResult(status);
         return toolResult({ ...safeStatus, selected: profileId === selectedProfileId });
       }
-      if (name === "aliasmode_browser_close" || name === "browser_close") {
+      if (name === "mlionix_browser_close" || name === "browser_close") {
         return toolResult(await closeBrowser(args.profileId));
       }
-      if (!selectedProfileId) throw new Error("select an open AliasMode browser first");
+      if (!selectedProfileId) throw new Error("select an open MlioNix browser first");
       if (!selectedTools().some((tool) => tool.name === name)) {
-        throw new Error(`unknown AliasMode tool: ${name}`);
+        throw new Error(`unknown MlioNix tool: ${name}`);
       }
       if (selectedEngine === "firefox") {
         return await runtime.call("firefox.tools.call", {
@@ -463,8 +463,8 @@ export async function createAliasModeMcp(options = {}) {
 export function sanitizeEnvironment(env = process.env) {
   const allowed = new Set([
     "APPDATA", "HOME", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH",
-    "ALIASMODE_APP_VERSION", "ALIASMODE_DESKTOP_EXE", "ALIASMODE_MCP_DIAGNOSTICS",
-    "ALIASMODE_RUNTIME_DESCRIPTOR",
+    "MLIONIX_APP_VERSION", "MLIONIX_DESKTOP_EXE", "MLIONIX_MCP_DIAGNOSTICS",
+    "MLIONIX_RUNTIME_DESCRIPTOR",
     "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE",
     // Linux: the app that the host may start needs the desktop session, and the data folder.
     "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
@@ -481,10 +481,10 @@ async function main() {
     "..",
     "..",
     // macOS: Contents/Resources -> Contents/MacOS; Linux: lib/<app> -> bin.
-    ...(process.platform === "darwin" ? ["..", "MacOS", "aliasmode"]
-      : process.platform === "linux" ? ["..", "..", "bin", "aliasmode"] : ["AliasMode.exe"]),
+    ...(process.platform === "darwin" ? ["..", "MacOS", "mlionix"]
+      : process.platform === "linux" ? ["..", "..", "bin", "mlionix"] : ["MlioNix.exe"]),
   );
-  const host = await createAliasModeMcp({ runtime: { desktopExecutable } });
+  const host = await createMlioNixMcp({ runtime: { desktopExecutable } });
   let shuttingDown = false;
   const shutdown = (event = "signal") => {
     if (shuttingDown) return;
@@ -504,8 +504,8 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
-    console.error(`AliasMode MCP could not start: ${safeError(error)}`);
-    console.error("Run AliasMode setup again or open the app once.");
+    console.error(`MlioNix MCP could not start: ${safeError(error)}`);
+    console.error("Run MlioNix setup again or open the app once.");
     process.exit(1);
   });
 }

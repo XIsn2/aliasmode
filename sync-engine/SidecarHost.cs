@@ -8,11 +8,11 @@ using System.Text.Json.Serialization;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
-using AliasModeSync.Models;
-using AliasModeSync.Native;
-using AliasModeSync.Services;
+using MlioNixSync.Models;
+using MlioNixSync.Native;
+using MlioNixSync.Services;
 
-namespace AliasModeSync;
+namespace MlioNixSync;
 
 public sealed class SidecarWireConfig
 {

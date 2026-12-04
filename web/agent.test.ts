@@ -13,8 +13,8 @@ test("micro-USD shows dollars and cents, and a tiny charge as <$0.01", () => {
 
 test("tool names read as short words, and long step text is cut", () => {
   expect(toolLabel("browser_navigate")).toBe("Navigate");
-  expect(toolLabel("aliasmode_profiles_list")).toBe("Profiles list");
-  expect(toolLabel("aliasmode_browser_open")).toBe("Open");
+  expect(toolLabel("mlionix_profiles_list")).toBe("Profiles list");
+  expect(toolLabel("mlionix_browser_open")).toBe("Open");
   expect(clip("x".repeat(2100)).length).toBe(2001);
   expect(clip("short")).toBe("short");
 });
@@ -36,13 +36,13 @@ test("each user message is followed by one agent turn holding its steps, results
 
 test("tool steps read as friendly past-tense lines with an icon", () => {
   const t = (source: string, values?: Record<string, string | number>) => translate({ "en-US": {} }, "en-US", source, values);
-  expect(describeStep({ name: "aliasmode_profiles_list", args: "{}" }, t)).toEqual({ label: "Listed profiles", icon: "list" });
-  expect(describeStep({ name: "aliasmode_browser_open", args: "{\"profileId\":\"x\"}" }, t).label).toBe("Opened profile");
+  expect(describeStep({ name: "mlionix_profiles_list", args: "{}" }, t)).toEqual({ label: "Listed profiles", icon: "list" });
+  expect(describeStep({ name: "mlionix_browser_open", args: "{\"profileId\":\"x\"}" }, t).label).toBe("Opened profile");
   expect(describeStep({ name: "browser_navigate", args: "{\"url\":\"https://www.example.com/a?b\"}" }, t)).toEqual({ label: "Opened example.com", icon: "globe" });
   expect(describeStep({ name: "browser_navigate", args: "{\"url\":\"not a url\"}" }, t).label).toBe("Opened a page");
   expect(describeStep({ name: "browser_snapshot", args: "" }, t).label).toBe("Read the page");
   expect(describeStep({ name: "browser_click", args: "{\"element\":\"Post button\"}" }, t).label).toBe("Clicked Post button");
-  expect(describeStep({ name: "aliasmode_profile_create", args: "{\"name\":\"Shop 3\"}" }, t).label).toBe("Created profile Shop 3");
+  expect(describeStep({ name: "mlionix_profile_create", args: "{\"name\":\"Shop 3\"}" }, t).label).toBe("Created profile Shop 3");
   expect(describeStep({ name: "browser_type", args: "{broken" }, t).label).toBe("Typed");
   expect(describeStep({ name: "custom_tool_thing", args: "{}" }, t)).toEqual({ label: "Custom tool thing", icon: "tool" });
 });
@@ -72,8 +72,8 @@ test("markdown: paragraphs, headings, emphasis, inline code and line breaks", ()
     ] },
   ]);
   // Snake case and stray asterisks stay text.
-  expect(parseMarkdown("call aliasmode_browser_open with 2 * 3")).toEqual([
-    { type: "p", children: [{ type: "text", text: "call aliasmode_browser_open with 2 * 3" }] },
+  expect(parseMarkdown("call mlionix_browser_open with 2 * 3")).toEqual([
+    { type: "p", children: [{ type: "text", text: "call mlionix_browser_open with 2 * 3" }] },
   ]);
 });
 

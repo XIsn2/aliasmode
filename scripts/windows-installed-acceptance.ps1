@@ -31,7 +31,7 @@ function Resolve-InputFile([string]$Path, [string]$Description) {
 
 function Set-AcceptanceStage([string]$NextStage) {
   $script:stage = $NextStage
-  Write-Host "AliasMode installed $Shard acceptance stage: $NextStage"
+  Write-Host "MlioNix installed $Shard acceptance stage: $NextStage"
 }
 
 function Test-ProcessExited([Diagnostics.Process]$Process) {
@@ -80,7 +80,7 @@ function Install-AcceptanceArtifact(
   $installerName = Split-Path $ResolvedInstallerPath -Leaf
   $nameMatch = [Text.RegularExpressions.Regex]::Match(
     $installerName,
-    '^AliasMode_(?<version>[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)_x64(?:-offline)?-setup\.exe$'
+    '^MlioNix_(?<version>[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)_x64(?:-offline)?-setup\.exe$'
   )
   if (-not $nameMatch.Success) { throw "installer name is invalid" }
   $version = $nameMatch.Groups["version"].Value
@@ -107,7 +107,7 @@ function Install-AcceptanceArtifact(
   }
   if (
     $metadata.firefox.version -ne "156.0.1-beta.36" -or
-    [string]$metadata.firefox.executable -notmatch '(?i)(?:^|[\\/])aliasmode\.exe$' -or
+    [string]$metadata.firefox.executable -notmatch '(?i)(?:^|[\\/])mlionix\.exe$' -or
     [string]$metadata.firefox.sha256 -notmatch '^[a-f0-9]{64}$'
   ) {
     throw "candidate Firefox metadata is invalid"
@@ -125,14 +125,14 @@ function Install-AcceptanceArtifact(
   }
   if ($install.ExitCode -ne 0) { throw "silent NSIS install exited with code $($install.ExitCode)" }
 
-  $appPath = Join-Path $Destination "AliasMode.exe"
+  $appPath = Join-Path $Destination "MlioNix.exe"
   if (-not (Test-Path -LiteralPath $appPath -PathType Leaf)) {
-    throw "installed AliasMode executable is missing"
+    throw "installed MlioNix executable is missing"
   }
   if (Test-Path -LiteralPath (Join-Path $Destination "cloakbrowser")) {
     throw "installer still carries CloakBrowser"
   }
-  $sidecars = @(Get-ChildItem $Destination -Recurse -File -Filter "aliasmode-sidecar*.exe")
+  $sidecars = @(Get-ChildItem $Destination -Recurse -File -Filter "mlionix-sidecar*.exe")
   if ($sidecars.Count -ne 1) { throw "expected exactly one installed sidecar, found $($sidecars.Count)" }
 
   return [pscustomobject]@{
@@ -173,10 +173,10 @@ function Get-PinnedCloakBrowser([string]$Root) {
 function Set-BrowserRuntimeEnvironment([string]$InstallRoot, [string]$BrowserRoot) {
   $runtime = Join-Path $InstallRoot "playwright"
   $browser = Get-PinnedCloakBrowser $BrowserRoot
-  [Environment]::SetEnvironmentVariable("ALIASMODE_PLAYWRIGHT_RUNTIME", $runtime, "Process")
+  [Environment]::SetEnvironmentVariable("MLIONIX_PLAYWRIGHT_RUNTIME", $runtime, "Process")
   [Environment]::SetEnvironmentVariable("CLOAKBROWSER_BINARY_PATH", $browser, "Process")
   [Environment]::SetEnvironmentVariable("CLOAKBROWSER_BINARY_SHA256", $cloakBrowserExecutableSha256, "Process")
-  [Environment]::SetEnvironmentVariable("ALIASMODE_SESSION_LAUNCH", "0", "Process")
+  [Environment]::SetEnvironmentVariable("MLIONIX_SESSION_LAUNCH", "0", "Process")
   return [pscustomobject]@{ PlaywrightRuntime = $runtime; BrowserPath = $browser }
 }
 
@@ -393,7 +393,7 @@ function Start-McpHost([string]$Helper, [string]$WorkingDirectory) {
   $start.CreateNoWindow = $true
   $start.RedirectStandardInput = $true
   $start.RedirectStandardOutput = $true
-  $start.Environment["ALIASMODE_MCP_DIAGNOSTICS"] = "1"
+  $start.Environment["MLIONIX_MCP_DIAGNOSTICS"] = "1"
   $process = [Diagnostics.Process]::new()
   $process.StartInfo = $start
   if (-not $process.Start()) { throw "installed MCP host did not start" }
@@ -401,7 +401,7 @@ function Start-McpHost([string]$Helper, [string]$WorkingDirectory) {
 }
 
 function Initialize-McpHost([Diagnostics.Process]$Process, [switch]$ValidateResponse) {
-  $Process.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"aliasmode-ci","version":"1"}}}')
+  $Process.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"mlionix-ci","version":"1"}}}')
   $initialize = $Process.StandardOutput.ReadLine() | ConvertFrom-Json
   if ($ValidateResponse -and ($initialize.id -ne 1 -or -not $initialize.result.serverInfo)) {
     throw "installed MCP host returned an invalid initialize response"
@@ -428,7 +428,7 @@ function Select-McpBrowser([Diagnostics.Process]$Process, [string]$ProfileId, [i
     id = $Id
     method = "tools/call"
     params = @{
-      name = "aliasmode_browser_select"
+      name = "mlionix_browser_select"
       arguments = @{ profileId = $ProfileId }
     }
   } | ConvertTo-Json -Compress -Depth 8
@@ -552,7 +552,7 @@ function Read-ValidRuntimeDescriptor([string]$Path, [string]$BundleVersion) {
   }
   $descriptor = Get-Content $Path | ConvertFrom-Json
   if (
-    $descriptor.protocol -ne "aliasmode-runtime-v1" -or
+    $descriptor.protocol -ne "mlionix-runtime-v1" -or
     $descriptor.appVersion -ne $BundleVersion -or
     $descriptor.readiness -ne "local" -or
     $descriptor.generation -notmatch '^[a-f0-9]{64}$' -or
@@ -571,35 +571,35 @@ if (-not $IsWindows) { throw "Windows installed acceptance requires Windows" }
 
 $DiagnosticsPath = [IO.Path]::GetFullPath($DiagnosticsPath)
 $runId = [Guid]::NewGuid().ToString("N")
-$runRoot = Join-Path $env:RUNNER_TEMP "aliasmode-installed-$Shard-$runId"
-$installRoot = Join-Path $runRoot "aliasmode installed"
-$appDataRoot = Join-Path $env:APPDATA "com.aliasmode.desktop"
+$runRoot = Join-Path $env:RUNNER_TEMP "mlionix-installed-$Shard-$runId"
+$installRoot = Join-Path $runRoot "mlionix installed"
+$appDataRoot = Join-Path $env:APPDATA "com.mlionix.desktop"
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $workspaceRoot = if ([string]::IsNullOrWhiteSpace($env:GITHUB_WORKSPACE)) { $repoRoot } else { $env:GITHUB_WORKSPACE }
 $registrationKeys = @(
-  "Registry::HKEY_CURRENT_USER\Software\aliasmode\AliasMode",
-  "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\AliasMode"
+  "Registry::HKEY_CURRENT_USER\Software\mlionix\MlioNix",
+  "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\MlioNix"
 )
 $liveProxyEnvironmentNames = @(
-  "ALIASMODE_LIVE_PROXY_HOST",
-  "ALIASMODE_LIVE_PROXY_PORT",
-  "ALIASMODE_LIVE_PROXY_USER",
-  "ALIASMODE_LIVE_PROXY_PASS",
-  "ALIASMODE_LIVE_PROXY_IP"
+  "MLIONIX_LIVE_PROXY_HOST",
+  "MLIONIX_LIVE_PROXY_PORT",
+  "MLIONIX_LIVE_PROXY_USER",
+  "MLIONIX_LIVE_PROXY_PASS",
+  "MLIONIX_LIVE_PROXY_IP"
 )
 $changedEnvironmentNames = @(
   $liveProxyEnvironmentNames
-  "ALIASMODE_PLAYWRIGHT_RUNTIME"
+  "MLIONIX_PLAYWRIGHT_RUNTIME"
   "CLOAKBROWSER_BINARY_PATH"
   "CLOAKBROWSER_BINARY_SHA256"
-  "ALIASMODE_FIREFOX_BINARY_PATH"
-  "ALIASMODE_FIREFOX_BINARY_SHA256"
-  "ALIASMODE_SESSION_LAUNCH"
-  "ALIASMODE_ACCEPTANCE_WEBVIEW_DEBUG"
+  "MLIONIX_FIREFOX_BINARY_PATH"
+  "MLIONIX_FIREFOX_BINARY_SHA256"
+  "MLIONIX_SESSION_LAUNCH"
+  "MLIONIX_ACCEPTANCE_WEBVIEW_DEBUG"
   "WEBVIEW2_USER_DATA_FOLDER"
-  "ALIASMODE_CLOUD_URL"
-  "ALIASMODE_SUPABASE_URL"
-  "ALIASMODE_SUPABASE_ANON_KEY"
+  "MLIONIX_CLOUD_URL"
+  "MLIONIX_SUPABASE_URL"
+  "MLIONIX_SUPABASE_ANON_KEY"
 )
 $savedProcessEnvironment = @{}
 foreach ($name in $changedEnvironmentNames) {
@@ -608,7 +608,7 @@ foreach ($name in $changedEnvironmentNames) {
 foreach ($name in $liveProxyEnvironmentNames) {
   [Environment]::SetEnvironmentVariable($name, $null, "Process")
 }
-foreach ($name in @("ALIASMODE_FIREFOX_BINARY_PATH", "ALIASMODE_FIREFOX_BINARY_SHA256")) {
+foreach ($name in @("MLIONIX_FIREFOX_BINARY_PATH", "MLIONIX_FIREFOX_BINARY_SHA256")) {
   [Environment]::SetEnvironmentVariable($name, $null, "Process")
 }
 
@@ -659,14 +659,14 @@ try {
   $resolvedMetadata = Resolve-InputFile $BrowserMetadataPath "browser metadata"
   New-Item -ItemType Directory -Force $runRoot | Out-Null
   if (Test-Path -LiteralPath $appDataRoot) {
-    throw "runner has pre-existing AliasMode app-data state"
+    throw "runner has pre-existing MlioNix app-data state"
   }
-  if (@(Get-Process -Name "AliasMode" -ErrorAction SilentlyContinue).Count -ne 0) {
-    throw "runner has a pre-existing AliasMode process"
+  if (@(Get-Process -Name "MlioNix" -ErrorAction SilentlyContinue).Count -ne 0) {
+    throw "runner has a pre-existing MlioNix process"
   }
   foreach ($key in $registrationKeys) {
     if (Test-Path -LiteralPath $key) {
-      throw "runner has pre-existing AliasMode registration"
+      throw "runner has pre-existing MlioNix registration"
     }
   }
   $acceptanceStateOwned = $true
@@ -694,7 +694,7 @@ try {
     $bundleVersion = $installation.Version
     $appPath = $installation.AppPath
     $sidecarPath = $installation.SidecarPath
-    $helper = Join-Path $installRoot "aliasmode-mcp.exe"
+    $helper = Join-Path $installRoot "mlionix-mcp.exe"
     $playwrightRuntime = Join-Path $installRoot "playwright"
   }
 
@@ -702,7 +702,7 @@ try {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class AliasModeWindow {
+public static class MlioNixWindow {
   private delegate bool EnumWindowsProc(IntPtr handle, IntPtr parameter);
   [StructLayout(LayoutKind.Sequential)]
   private struct Rect { public int Left, Top, Right, Bottom; }
@@ -808,8 +808,8 @@ public static class AliasModeWindow {
         $setup.result.mcp.command -ne $helper -or
         $setup.result.mcp.args.Count -ne 1 -or
         $setup.result.mcp.args[0] -ne "serve" -or
-        $setup.result.generic.mcpServers.aliasmode.command -ne $helper -or
-        $setup.result.generic.mcpServers.aliasmode.args[0] -ne "serve"
+        $setup.result.generic.mcpServers.mlionix.command -ne $helper -or
+        $setup.result.generic.mcpServers.mlionix.args[0] -ne "serve"
       ) {
         throw "installed generic MCP setup returned incorrect paths"
       }
@@ -825,13 +825,13 @@ public static class AliasModeWindow {
         if ($toolResponse.id -ne 2) { throw "installed MCP host returned an invalid tools/list response" }
         $toolNames = @($toolResponse.result.tools | ForEach-Object { $_.name })
         foreach ($name in @(
-          "aliasmode_profiles_list",
-          "aliasmode_profile_create",
-          "aliasmode_profile_delete",
-          "aliasmode_browser_open",
-          "aliasmode_browser_select",
-          "aliasmode_browser_status",
-          "aliasmode_browser_close",
+          "mlionix_profiles_list",
+          "mlionix_profile_create",
+          "mlionix_profile_delete",
+          "mlionix_browser_open",
+          "mlionix_browser_select",
+          "mlionix_browser_status",
+          "mlionix_browser_close",
           "browser_close",
           "browser_evaluate",
           "browser_press_key",
@@ -855,18 +855,18 @@ public static class AliasModeWindow {
         $descriptor = Read-ValidRuntimeDescriptor $descriptorPath $bundleVersion
         $backgroundProcess = Get-CimInstance Win32_Process -Filter "ProcessId = $($descriptor.desktopPid)"
         if (-not $backgroundProcess -or $backgroundProcess.CommandLine -notmatch '(?:^|\s)--background(?:\s|$)') {
-          throw "MCP host did not launch AliasMode in background mode"
+          throw "MCP host did not launch MlioNix in background mode"
         }
         $backgroundVisible = $false
         for ($attempt = 0; $attempt -lt 20; $attempt++) {
-          $mainWindow = [AliasModeWindow]::FindAppWindow([uint32]$descriptor.desktopPid, $true)
+          $mainWindow = [MlioNixWindow]::FindAppWindow([uint32]$descriptor.desktopPid, $true)
           if ($mainWindow -ne [IntPtr]::Zero) {
             $backgroundVisible = $true
             break
           }
           Start-Sleep -Milliseconds 100
         }
-        if ($backgroundVisible) { throw "background AliasMode exposed its main window" }
+        if ($backgroundVisible) { throw "background MlioNix exposed its main window" }
 
         $preexistingProfileId = New-OpenPersistentProfile $helper "ci-preexisting"
         Select-McpBrowser $mcp $preexistingProfileId 3
@@ -881,7 +881,7 @@ public static class AliasModeWindow {
         $mcp.StandardInput.WriteLine('{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"browser_close","arguments":{}}}')
         $closed = Read-McpResponse $mcp 31
         if ($closed.result.isError -eq $true) {
-          $sidecarLog = Get-ChildItem (Join-Path $appDataRoot "logs\aliasmode-*.log") -File -ErrorAction SilentlyContinue |
+          $sidecarLog = Get-ChildItem (Join-Path $appDataRoot "logs\mlionix-*.log") -File -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 1
           if ($sidecarLog) {
@@ -938,7 +938,7 @@ public static class AliasModeWindow {
           id = 4
           method = "tools/call"
           params = @{
-            name = "aliasmode_profile_create"
+            name = "mlionix_profile_create"
             arguments = @{ name = "ci-owned"; chromiumRuntime = "cloakbrowser" }
           }
         } | ConvertTo-Json -Compress -Depth 8
@@ -954,7 +954,7 @@ public static class AliasModeWindow {
           id = 5
           method = "tools/call"
           params = @{
-            name = "aliasmode_browser_open"
+            name = "mlionix_browser_open"
             arguments = @{ profileId = $ownedProfileId; headless = $true }
           }
         } | ConvertTo-Json -Compress -Depth 8
@@ -1018,7 +1018,7 @@ public static class AliasModeWindow {
       $nativeNetworkObservationJob = Start-NativeNetworkObservation $nativeNetworkObservationConfigPath
       $opened = & $helper browser open --profile $profileId --headless | ConvertFrom-Json
       if ($LASTEXITCODE -ne 0 -or -not $opened.ok -or -not $opened.result.headless -or $opened.result.alreadyOpen) {
-        $sidecarLog = Get-ChildItem (Join-Path $appDataRoot "logs\aliasmode-*.log") -File -ErrorAction SilentlyContinue |
+        $sidecarLog = Get-ChildItem (Join-Path $appDataRoot "logs\mlionix-*.log") -File -ErrorAction SilentlyContinue |
           Sort-Object LastWriteTime -Descending |
           Select-Object -First 1
         if ($sidecarLog) {
@@ -1065,7 +1065,7 @@ public static class AliasModeWindow {
       [IO.File]::WriteAllText($nodeSuccess, @'
 export default async ({ page, profile, inputs, credentials, log }) => {
   if (profile.id !== inputs.profileId || credentials !== null) throw new Error("runner input mismatch");
-  await page.goto("data:text/html,AliasMode%20custom%20runner%20smoke");
+  await page.goto("data:text/html,MlioNix%20custom%20runner%20smoke");
   log("node-success");
 };
 '@, [Text.UTF8Encoding]::new($false))
@@ -1079,7 +1079,7 @@ export default async ({ log }) => {
 async def run(*, page, profile, inputs, credentials, log, **_):
     if profile["id"] != inputs["profileId"] or credentials is not None:
         raise RuntimeError("runner input mismatch")
-    await page.goto("data:text/html,AliasMode%20custom%20runner%20smoke")
+    await page.goto("data:text/html,MlioNix%20custom%20runner%20smoke")
     log("python-success")
 '@, [Text.UTF8Encoding]::new($false))
       [IO.File]::WriteAllText($pythonEof, @'
@@ -1132,7 +1132,7 @@ async def run(*, log, **_):
       if (Test-Path -LiteralPath $pythonRuntimeRoot) { throw "a JavaScript script downloaded the Python runtime" }
       Invoke-AppScript "python" "async def run(*, page, log, **_):`n    await page.goto(`"data:text/html,py`")`n    log(`"app-python-script-ran`")`n" "app-python-script-ran"
       $python = Join-Path $pythonRuntimeRoot "python.exe"
-      if (-not (Test-Path -LiteralPath (Join-Path $pythonRuntimeRoot "aliasmode-runtime.sha256") -PathType Leaf) -or
+      if (-not (Test-Path -LiteralPath (Join-Path $pythonRuntimeRoot "mlionix-runtime.sha256") -PathType Leaf) -or
         -not (Test-Path -LiteralPath $python -PathType Leaf)) {
         throw "the Python script did not install the Python runtime"
       }
@@ -1158,11 +1158,11 @@ async def run(*, log, **_):
       Set-AcceptanceStage "runtime-desktop-firefox-cli"
       $firefoxBinaryPath = Join-Path (Join-Path $installRoot "firefox") $installation.BrowserMetadata.firefox.executable
       if (-not (Test-Path -LiteralPath $firefoxBinaryPath -PathType Leaf)) {
-        throw "installed AliasMode Firefox executable is missing"
+        throw "installed MlioNix Firefox executable is missing"
       }
       $actualFirefoxHash = (Get-FileHash -LiteralPath $firefoxBinaryPath -Algorithm SHA256).Hash.ToLowerInvariant()
       if ($actualFirefoxHash -ne $installation.BrowserMetadata.firefox.sha256) {
-        throw "installed AliasMode Firefox SHA-256 does not match browser metadata"
+        throw "installed MlioNix Firefox SHA-256 does not match browser metadata"
       }
 
       $firefoxNodePath = Join-Path $playwrightRuntime "node\node.exe"
@@ -1176,7 +1176,7 @@ async def run(*, log, **_):
         @{ pid = [int]$runtimeDescriptor.sidecarPid; kind = "sidecar" }
       ) @(
         @{ kind = "firefox-browser"; executable = $firefoxBinaryPath; marker = $firefoxProfileId },
-        @{ kind = "firefox-owner"; executable = $firefoxNodePath; marker = "--aliasmode-firefox-owner="; parentPid = [int]$runtimeDescriptor.sidecarPid }
+        @{ kind = "firefox-owner"; executable = $firefoxNodePath; marker = "--mlionix-firefox-owner="; parentPid = [int]$runtimeDescriptor.sidecarPid }
       )
       $firefoxOpened = (& $helper browser open --profile $firefoxProfileId --headless | ConvertFrom-Json)
       if (
@@ -1212,7 +1212,7 @@ async def run(*, log, **_):
         })
         $firefoxOwnerProcesses = @($processes | Where-Object {
           (Test-PathWithin ([string]$_.ExecutablePath) $firefoxNodeRoot) -and
-          [string]$_.CommandLine -like "*--aliasmode-firefox-owner=*" -and
+          [string]$_.CommandLine -like "*--mlionix-firefox-owner=*" -and
           [int]$_.ParentProcessId -eq [int]$firefoxDescriptor.sidecarPid
         })
         if ($firefoxBrowserProcesses.Count -gt 0 -and $firefoxOwnerProcesses.Count -gt 0) { break }
@@ -1253,7 +1253,7 @@ async def run(*, log, **_):
       $checks.nativeNetworkObservation = $true
 
       Set-AcceptanceStage "runtime-desktop-chromium-beta"
-      $betaProfile = (& $helper profiles create --name ci-chromium-beta --temporary --chromium-runtime aliasmode | ConvertFrom-Json)
+      $betaProfile = (& $helper profiles create --name ci-chromium-beta --temporary --chromium-runtime mlionix | ConvertFrom-Json)
       if ($LASTEXITCODE -ne 0 -or -not $betaProfile.ok -or -not $betaProfile.result.id) {
         throw "installed JSON CLI could not create a temporary Chromium 155 beta profile: $($betaProfile.error)"
       }
@@ -1266,7 +1266,7 @@ async def run(*, log, **_):
       if ($betaVersion.'User-Agent' -notmatch 'Chrome/155\.') {
         throw "Chromium 155 beta reported an unexpected browser version: $($betaVersion.'User-Agent')"
       }
-      $betaRuntime = Join-Path $appDataRoot "runtimes\chromium-155.0.8059.85-aliasmode.5"
+      $betaRuntime = Join-Path $appDataRoot "runtimes\chromium-155.0.8059.85-mlionix.5"
       if (-not (Test-Path -LiteralPath (Join-Path $betaRuntime "155.0.8059.85.manifest") -PathType Leaf)) {
         throw "Chromium 155 beta runtime is missing its version manifest"
       }
@@ -1289,22 +1289,22 @@ async def run(*, log, **_):
       $reveal = Start-Process -PassThru $appPath
       if (-not $reveal.WaitForExit(15000)) {
         Stop-Process -Id $reveal.Id -Force
-        throw "second normal AliasMode launch did not return to the background instance"
+        throw "second normal MlioNix launch did not return to the background instance"
       }
       if ($reveal.ExitCode -ne 0) {
-        throw "second normal AliasMode launch exited with code $($reveal.ExitCode)"
+        throw "second normal MlioNix launch exited with code $($reveal.ExitCode)"
       }
       $sidecarPid = $null
       $shutdownFailure = $null
       try {
         for ($attempt = 0; $attempt -lt 60; $attempt++) {
           $app.Refresh()
-          if ($app.HasExited) { throw "installed AliasMode exited before desktop readiness" }
+          if ($app.HasExited) { throw "installed MlioNix exited before desktop readiness" }
           $sidecar = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($app.Id)" |
-            Where-Object { $_.Name -like "aliasmode-sidecar*.exe" } |
+            Where-Object { $_.Name -like "mlionix-sidecar*.exe" } |
             Select-Object -First 1
           if ($sidecar) { $sidecarPid = [int]$sidecar.ProcessId }
-          $mainWindow = [AliasModeWindow]::FindAppWindow([uint32]$descriptor.desktopPid, $true)
+          $mainWindow = [MlioNixWindow]::FindAppWindow([uint32]$descriptor.desktopPid, $true)
           if ($sidecarPid -and $mainWindow -ne [IntPtr]::Zero) { break }
           Start-Sleep -Milliseconds 500
         }
@@ -1312,7 +1312,7 @@ async def run(*, log, **_):
         if ($mainWindow -eq [IntPtr]::Zero) { throw "installed desktop did not show its main window" }
         Start-Sleep -Seconds 2
         $app.Refresh()
-        $mainWindow = [AliasModeWindow]::FindAppWindow([uint32]$descriptor.desktopPid, $true)
+        $mainWindow = [MlioNixWindow]::FindAppWindow([uint32]$descriptor.desktopPid, $true)
         if (
           $app.HasExited -or
           -not (Get-Process -Id $sidecarPid -ErrorAction SilentlyContinue) -or
@@ -1323,7 +1323,7 @@ async def run(*, log, **_):
       } finally {
         $app.Refresh()
         if (-not $app.HasExited) {
-          if (-not [AliasModeWindow]::CloseWindow($mainWindow)) {
+          if (-not [MlioNixWindow]::CloseWindow($mainWindow)) {
             $shutdownFailure = "installed desktop rejected its main-window close request"
           } elseif (-not $app.WaitForExit(15000)) {
             $shutdownFailure = "installed desktop did not exit after its main window closed"
@@ -1468,7 +1468,7 @@ try {
       $workerStart.RedirectStandardOutput = $true
       $workerStart.RedirectStandardError = $true
       foreach ($name in @($workerStart.Environment.Keys)) {
-        if ($name -match '^(ALIASMODE_|CLOAKBROWSER_)' -or $name -match '^(NODE_OPTIONS|NODE_PATH|HUB_PASSWORD)$') {
+        if ($name -match '^(MLIONIX_|CLOAKBROWSER_)' -or $name -match '^(NODE_OPTIONS|NODE_PATH|HUB_PASSWORD)$') {
           $workerStart.Environment.Remove($name)
         }
       }
@@ -1575,7 +1575,7 @@ try {
       foreach ($name in $liveProxyEnvironmentNames) {
         [Environment]::SetEnvironmentVariable($name, $savedProcessEnvironment[$name], "Process")
       }
-      if ([string]::IsNullOrWhiteSpace($env:ALIASMODE_LIVE_PROXY_HOST)) {
+      if ([string]::IsNullOrWhiteSpace($env:MLIONIX_LIVE_PROXY_HOST)) {
         Write-Host "Installed headful Cloud proxy smoke skipped: no temporary test proxy configured"
       } else {
         foreach ($proxyType in @("http", "socks5")) {
@@ -1604,7 +1604,7 @@ try {
       Add-Type @'
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-public static class AliasModeAcceptanceCredentials {
+public static class MlioNixAcceptanceCredentials {
   [DllImport("Advapi32.dll", EntryPoint = "CredDeleteW", CharSet = CharSet.Unicode, SetLastError = true)]
   public static extern bool Delete(string target, uint type, uint flags);
 
@@ -1628,20 +1628,20 @@ public static class AliasModeAcceptanceCredentials {
 '@
 
       $acceptanceCredentialTargets = @(
-        "AliasMode/refresh-token",
-        "AliasMode/device-credential",
-        "AliasMode/queue-encryption-key"
+        "MlioNix/refresh-token",
+        "MlioNix/device-credential",
+        "MlioNix/queue-encryption-key"
       )
 
-      function Remove-AliasModeAcceptanceCredentials {
+      function Remove-MlioNixAcceptanceCredentials {
         foreach ($target in $acceptanceCredentialTargets) {
-          [void][AliasModeAcceptanceCredentials]::Delete($target, 1, 0)
+          [void][MlioNixAcceptanceCredentials]::Delete($target, 1, 0)
         }
       }
 
-      function Assert-AliasModeAcceptanceCredentialsAbsent {
+      function Assert-MlioNixAcceptanceCredentialsAbsent {
         foreach ($target in $acceptanceCredentialTargets) {
-          if ([AliasModeAcceptanceCredentials]::Exists($target)) {
+          if ([MlioNixAcceptanceCredentials]::Exists($target)) {
             throw "Cloud acceptance credential cleanup was not confirmed"
           }
         }
@@ -1677,20 +1677,20 @@ public static class AliasModeAcceptanceCredentials {
         [Text.UTF8Encoding]::new($false)
       )
 
-      [Environment]::SetEnvironmentVariable("ALIASMODE_ACCEPTANCE_WEBVIEW_DEBUG", "1", "Process")
-      [Environment]::SetEnvironmentVariable("ALIASMODE_CLOUD_URL", $fixtureUrl, "Process")
-      [Environment]::SetEnvironmentVariable("ALIASMODE_SUPABASE_URL", $fixtureUrl, "Process")
-      [Environment]::SetEnvironmentVariable("ALIASMODE_SUPABASE_ANON_KEY", "aliasmode-fixture-anon", "Process")
+      [Environment]::SetEnvironmentVariable("MLIONIX_ACCEPTANCE_WEBVIEW_DEBUG", "1", "Process")
+      [Environment]::SetEnvironmentVariable("MLIONIX_CLOUD_URL", $fixtureUrl, "Process")
+      [Environment]::SetEnvironmentVariable("MLIONIX_SUPABASE_URL", $fixtureUrl, "Process")
+      [Environment]::SetEnvironmentVariable("MLIONIX_SUPABASE_ANON_KEY", "mlionix-fixture-anon", "Process")
 
       $acceptanceCredentialCanaries = @{
-        seededRefresh = "aliasmode-acceptance-refresh-seeded"
-        rotatedRefresh = "aliasmode-fixture-refresh-rotated"
-        access = "aliasmode-fixture-access"
-        device = "aliasmode-acceptance-device"
+        seededRefresh = "mlionix-acceptance-refresh-seeded"
+        rotatedRefresh = "mlionix-fixture-refresh-rotated"
+        access = "mlionix-fixture-access"
+        device = "mlionix-acceptance-device"
         queue = "YWxpYXNtb2RlLWFjY2VwdGFuY2UtcXVldWUta2V5MDE="
       }
 
-      function Assert-AliasModeAcceptanceLogsExcludeCredentials {
+      function Assert-MlioNixAcceptanceLogsExcludeCredentials {
         $logRoot = Join-Path $isolatedState "logs"
         $logFiles = @(Get-ChildItem $logRoot -Recurse -File -ErrorAction SilentlyContinue)
         if ($logFiles.Count -eq 0) { throw "installed Cloud acceptance sidecar log was not found" }
@@ -1760,7 +1760,7 @@ public static class AliasModeAcceptanceCredentials {
           if ($process.HasExited) { throw "installed Cloud acceptance app exited before readiness" }
           if ($sidecarPid -le 0) {
             $sidecar = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id)" -ErrorAction SilentlyContinue |
-              Where-Object { $_.Name -like "aliasmode-sidecar*.exe" } |
+              Where-Object { $_.Name -like "mlionix-sidecar*.exe" } |
               Select-Object -First 1
             if ($sidecar) { $sidecarPid = [int]$sidecar.ProcessId }
           }
@@ -1839,7 +1839,7 @@ try {
       .find((candidate) => candidate.url().startsWith("http://127.0.0.1:"));
     if (!page) await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  if (!page) throw new Error("installed AliasMode dashboard target was not found");
+  if (!page) throw new Error("installed MlioNix dashboard target was not found");
   await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === "function", undefined, { timeout: 30_000 });
   const waitForText = (values) => page.waitForFunction(
     (expectedText) => expectedText.every((value) => document.body?.innerText.includes(value)),
@@ -1931,7 +1931,7 @@ try {
   } else if (action === "revoked") {
     await waitForText(["Restoring saved session"]);
     await releaseRestore();
-    await waitForText(["Sign in to AliasMode Cloud", "Saved Cloud session is no longer valid"]);
+    await waitForText(["Sign in to MlioNix Cloud", "Saved Cloud session is no longer valid"]);
     const flags = await credentialFlags();
     if (!flags.refreshMissing || !flags.deviceMissing || !flags.queue || flags.queueMissing) {
       throw new Error("membership revocation did not preserve only the queue credential");
@@ -2002,8 +2002,8 @@ try {
       $cloudAcceptanceFailure = $null
       try {
         Set-AcceptanceStage "cloud-credentials-seed"
-        Remove-AliasModeAcceptanceCredentials
-        Assert-AliasModeAcceptanceCredentialsAbsent
+        Remove-MlioNixAcceptanceCredentials
+        Assert-MlioNixAcceptanceCredentialsAbsent
 
         $fixtureProcess = Start-CloudRestoreFixture "healthy" "seeded"
         $activeAcceptanceApp = Start-InstalledCloudAcceptanceApp
@@ -2126,22 +2126,22 @@ try {
           if ($trackedRemaining.Count -ne 0 -or $rootRemaining.Count -ne 0) {
             throw "Cloud acceptance processes survived final cleanup"
           }
-          Assert-AliasModeAcceptanceLogsExcludeCredentials
+          Assert-MlioNixAcceptanceLogsExcludeCredentials
         } catch {
           $cloudCleanupFailure = $_
         }
         try {
-          Remove-AliasModeAcceptanceCredentials
-          Assert-AliasModeAcceptanceCredentialsAbsent
+          Remove-MlioNixAcceptanceCredentials
+          Assert-MlioNixAcceptanceCredentialsAbsent
         } catch {
           if (-not $cloudCleanupFailure) { $cloudCleanupFailure = $_ }
         }
         foreach ($name in @(
-          "ALIASMODE_ACCEPTANCE_WEBVIEW_DEBUG",
+          "MLIONIX_ACCEPTANCE_WEBVIEW_DEBUG",
           "WEBVIEW2_USER_DATA_FOLDER",
-          "ALIASMODE_CLOUD_URL",
-          "ALIASMODE_SUPABASE_URL",
-          "ALIASMODE_SUPABASE_ANON_KEY"
+          "MLIONIX_CLOUD_URL",
+          "MLIONIX_SUPABASE_URL",
+          "MLIONIX_SUPABASE_ANON_KEY"
         )) {
           [Environment]::SetEnvironmentVariable($name, $savedProcessEnvironment[$name], "Process")
         }
@@ -2265,4 +2265,4 @@ if ($cleanupFailures.Count -gt 0) {
   throw "Windows installed acceptance cleanup failed in $($cleanupFailures.Count) area(s)"
 }
 
-Write-Host "Windows installed $Shard acceptance passed for AliasMode $recordedVersion"
+Write-Host "Windows installed $Shard acceptance passed for MlioNix $recordedVersion"

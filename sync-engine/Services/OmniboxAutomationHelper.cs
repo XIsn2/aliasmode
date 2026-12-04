@@ -1,9 +1,9 @@
 ﻿using System.Collections.Concurrent;
 using System.Windows;
 using System.Windows.Automation;
-using AliasModeSync.Native;
+using MlioNixSync.Native;
 
-namespace AliasModeSync.Services;
+namespace MlioNixSync.Services;
 
 /// <summary>
 /// Fast, thread-safe Windows UI Automation helper for Chromium's native Omnibox (OmniboxViewViews).
@@ -192,7 +192,7 @@ public static class OmniboxAutomationHelper
 
     /// <summary>
     /// Resolves the exact physical client coordinates of the Omnibox editable text area inside mainHwnd,
-    /// avoiding any left-side Page Info / site chip (such as "AliasMode Chromium" on chrome://settings).
+    /// avoiding any left-side Page Info / site chip (such as "MlioNix Chromium" on chrome://settings).
     /// </summary>
     public static bool TryGetOmniboxClientRect(IntPtr mainHwnd, out Win32.RECT clientRect)
     {

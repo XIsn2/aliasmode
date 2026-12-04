@@ -1,4 +1,4 @@
-<Window x:Class="AliasModeSync.MasterBadgeWindow"
+<Window x:Class="MlioNixSync.MasterBadgeWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="主控标识" SizeToContent="Manual" ResizeMode="NoResize"

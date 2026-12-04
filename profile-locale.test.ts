@@ -102,7 +102,7 @@ test("explicit locales survive file update parsing without adding them to sparse
 });
 
 test("closed-profile migration is persistent and leaves live Firefox identities unchanged", () => {
-  const dir = mkdtempSync(join(tmpdir(), "aliasmode-locale-"));
+  const dir = mkdtempSync(join(tmpdir(), "mlionix-locale-"));
   const path = join(dir, "profiles.sqlite");
   let store = new ProfileStore(path);
   const closed = buildNewProfile({ engine: "chromium" }, () => false);

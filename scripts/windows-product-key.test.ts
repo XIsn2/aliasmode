@@ -20,7 +20,7 @@ function write(root: string, path: string, contents: string): void {
 }
 
 function repository(): string {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-product-key-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-product-key-"));
   roots.push(root);
   git(root, "init", "--quiet");
   write(root, ".github/workflows/client-compatibility.yml", "compatibility one\n");
@@ -103,7 +103,7 @@ test("Windows product key fails closed for Git errors and missing tracked files"
   unlinkSync(join(root, "src", "product.ts"));
   expect(() => key(root)).toThrow("tracked product file");
 
-  const notGit = mkdtempSync(join(tmpdir(), "aliasmode-product-key-no-git-"));
+  const notGit = mkdtempSync(join(tmpdir(), "mlionix-product-key-no-git-"));
   roots.push(notGit);
   expect(() => key(notGit)).toThrow("git ls-files");
 });

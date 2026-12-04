@@ -1,9 +1,9 @@
 using System.Collections.Concurrent;
 using System.IO;
 using System.Text.RegularExpressions;
-using AliasModeSync.Native;
+using MlioNixSync.Native;
 
-namespace AliasModeSync.Services;
+namespace MlioNixSync.Services;
 
 public record RunningBrowserWindow(
     string ProfileId,
@@ -25,8 +25,8 @@ public readonly record struct MainWindowSurfaces(
     Win32.RECT SidePanelHeaderRect);
 
 /// <summary>
-/// Discovers all running AliasMode Chromium windows in &lt;3ms, parses --fingerprint-screen-width/height so tiling
-/// never triggers AliasMode Sidecar's forced post-resize clamp, and resolves exact Web Page Viewport screen bounds.
+/// Discovers all running MlioNix Chromium windows in &lt;3ms, parses --fingerprint-screen-width/height so tiling
+/// never triggers MlioNix Sidecar's forced post-resize clamp, and resolves exact Web Page Viewport screen bounds.
 /// </summary>
 public class WindowTracker
 {
@@ -43,7 +43,7 @@ public class WindowTracker
     private static readonly Regex UserDataRegex = new(@"--user-data-dir=(?:""([^""]+)""|([^\s""]+))", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex FpWidthRegex = new(@"--fingerprint-screen-width=(\d+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex FpHeightRegex = new(@"--fingerprint-screen-height=(\d+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex MainBrowserTitleRegex = new(@"(?:\s-\s(?:Chromium|Google Chrome|AliasMode|mlio|MlioNix)\s*$|\s·\s#\d+\s—)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex MainBrowserTitleRegex = new(@"(?:\s-\s(?:Chromium|Google Chrome|MlioNix|mlio|MlioNix)\s*$|\s·\s#\d+\s—)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     public Dictionary<string, RunningBrowserWindow> ScanRunningWindows()
     {

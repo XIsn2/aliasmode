@@ -40,7 +40,7 @@ const SESSION_CONTEXT_RETRY_MS = 100;
 const SESSION_DISCONNECT_TIMEOUT_MS = 5_000;
 const SESSION_SUBPROCESS_TIMEOUT_MS = 240_000;
 export const READ_SESSION_WORKER_ARG = "--read-session-worker";
-const PLAYWRIGHT_TRANSPORT_STATS = Symbol.for("aliasmode.playwrightTransportStats");
+const PLAYWRIGHT_TRANSPORT_STATS = Symbol.for("mlionix.playwrightTransportStats");
 
 export interface PlaywrightTransportAttribution {
   opened: number;
@@ -215,19 +215,19 @@ function canonicalWebOrigin(value: string): string | null {
   }
 }
 
-// AliasMode Chromium 155 exits when a document from a route loads on a Chrome Web Store origin, as
+// MlioNix Chromium 155 exits when a document from a route loads on a Chrome Web Store origin, as
 // the storage captures and restores here do. The Web Store keeps no login, so its storage is skipped.
 const WEB_STORE_ORIGINS = new Set(["https://chromewebstore.google.com", "https://chrome.google.com"]);
 
-/** Canonical user-visible web page URL, excluding AliasMode's temporary/internal pages. */
+/** Canonical user-visible web page URL, excluding MlioNix's temporary/internal pages. */
 export function canonicalUserPageUrl(value: unknown): string | null {
   if (typeof value !== "string") return null;
   try {
     const parsed = new URL(value);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    if (parsed.searchParams.has("__aliasmode_session_capture__")
-      || parsed.searchParams.has("__aliasmode_fingerprint__")
-      || parsed.searchParams.has("__aliasmode_session_restore__")) return null;
+    if (parsed.searchParams.has("__mlionix_session_capture__")
+      || parsed.searchParams.has("__mlionix_fingerprint__")
+      || parsed.searchParams.has("__mlionix_session_restore__")) return null;
     if (parsed.hostname === "127.0.0.1"
       && parsed.pathname === "/card"
       && parsed.searchParams.has("id")) return null;
@@ -705,7 +705,7 @@ async function primeCaptureOrigins(context: any, seed: SessionCaptureSeed): Prom
         await cdp.send("Network.enable");
         await cdp.send("Network.setBypassServiceWorker", { bypass: true });
       }
-      const url = `${origin}/?__aliasmode_session_capture__=${++ordinal}`;
+      const url = `${origin}/?__mlionix_session_capture__=${++ordinal}`;
       let intercepted = false;
       const handler = (route: any) => {
         intercepted = true;
@@ -1098,7 +1098,7 @@ export async function restoreOriginStorage(context: any, origins: OriginStorage[
       // Fulfil a same-origin blank document where routing is available. Loading the real site before
       // its session exists can let application code observe "logged out" and mutate storage during restore.
       const canRoute = typeof context.route === "function" && typeof context.unroute === "function";
-      const restoreUrl = canRoute ? `${target.origin}/?__aliasmode_session_restore__=${Date.now()}` : target.origin;
+      const restoreUrl = canRoute ? `${target.origin}/?__mlionix_session_restore__=${Date.now()}` : target.origin;
       let intercepted = false;
       const routeHandler = (route: any) => {
         intercepted = true;
@@ -1392,7 +1392,7 @@ function isSessionBundleEmpty(parsed: NormalizedSessionBundle): boolean {
   return parsed.cookies.length === 0 && parsed.origins.length === 0;
 }
 
-/** Replace stale normal pages while keeping one blank tab and AliasMode-owned pages. */
+/** Replace stale normal pages while keeping one blank tab and MlioNix-owned pages. */
 function isInternalNewTabUrl(url: string): boolean {
   return INTERNAL_NEW_TAB_URLS.has(url);
 }

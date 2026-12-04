@@ -72,12 +72,12 @@ const render = (element: ReactElement) => renderToStaticMarkup(<I18nProvider>{el
 const t = (key: string) => key;
 const noop = async () => {};
 
-/* Bodies exactly as MlioNix Cloud answers them: the examples in aliasmode-cloud docs/credits-wallet.md,
+/* Bodies exactly as MlioNix Cloud answers them: the examples in mlionix-cloud docs/credits-wallet.md,
    with every field that src/services/wallet.ts and proxy-store.ts write. `satisfies` checks them against
    the Cloud contract copied into contracts/cloud-v1.ts. Times are epoch milliseconds. */
 const CREATED_AT = 1762400000000;
 const LIVE_STRIPE_URL = "https://checkout.stripe.com/g/pay/cs_live_a1jR9tbRvftQTDnmkkEdu4o1ARCgIj9J3DTTo8l00zJaV7fDtKOBAig94s#fidkIqPtHjp%2FJquzcfcZx1PosH%2Bk1gj53e5bB%2FYEU9Qeax5zomqD%2BbPa6YlsAE%2BmL8aLtkhyX%3DK4spAcpw7fMm%2Bbs9vYnQYSD%2FwifHdJs%2BCcwEWQ5Ke%2Bl41LGRZa0Bt1%3DgVgfpLfu%2FzO89tc6XiCHUD%3DS5R5GSWN12T3%2B3Aqr9O%2FIhWPKNwrb%3DiJ2AdzHwM%2FZMNWNVJgF%3Da3J29nmKI%2BWnnH9Xl4iUX5%2BS5tRschFC3YGY%2F6XLgHVx7O5pQeG%2FCB%3D%3D";
-const HANDOFF_URL = "https://nobleproxy.com/continue/aliasmode?h=Abc123_-Abc123_-Abc123_-";
+const HANDOFF_URL = "https://nobleproxy.com/continue/mlionix?h=Abc123_-Abc123_-Abc123_-";
 
 const cloudWallet = {
   ok: true, balanceCents: 1250, currency: "USD",
@@ -182,7 +182,7 @@ test("an older Cloud without the wallet answers 404, so the store stays hidden a
   expect(await loadStoreState()).toEqual({ available: false });
 
   const link = render(<ProxyProviderOffer placement="proxies-check" />);
-  expect(link).toContain('href="https://nobleproxy.com/t/aliasmode?src=proxies-check"');
+  expect(link).toContain('href="https://nobleproxy.com/t/mlionix?src=proxies-check"');
   const opened: number[] = [];
   const inApp = render(<ProxyStoreContext.Provider value={(quantity) => opened.push(quantity)}><ProxyProviderOffer placement="proxies-no-proxy" missing={3} /></ProxyStoreContext.Provider>);
   expect(inApp).not.toContain("nobleproxy.com");
@@ -633,7 +633,7 @@ test("card checkout opens only Stripe Checkout, also a live-length URL, and the 
     "https://checkout.stripe.com/", "http://checkout.stripe.com/c/pay/cs_test_a1", "https://checkout.stripe.com.example.com/c/pay/cs_test_a1",
     "https://checkout.stripe.com@example.com/c/pay/cs_test_a1", "https://checkout.stripe.com/c/pay/cs_test_a1?redirect=https://example.com",
     "https://checkout.stripe.com/c/pay/cs test", "https://checkout.stripe.com/c/pay/cs_test\\@example.com", "https://dashboard.stripe.com/c/pay/cs_test_a1",
-    "https://nobleproxy.com/t/aliasmode", "javascript:alert(1)", `${LIVE_STRIPE_URL}?next=https://example.com`,
+    "https://nobleproxy.com/t/mlionix", "javascript:alert(1)", `${LIVE_STRIPE_URL}?next=https://example.com`,
   ];
   // The same lists are in the Rust test allows_only_explicit_external_pages.
   for (const url of accepted) { expect(isStripeCheckoutUrl(url)).toBe(true); expect(shell).toContain(`"${url}"`); }
@@ -647,18 +647,18 @@ test("card checkout opens only Stripe Checkout, also a live-length URL, and the 
 
 test("the NobleProxy sign-in link is allowed only in its exact form, by the page and by the desktop shell", async () => {
   const shell = await Bun.file(new URL("../src-tauri/src/lib.rs", import.meta.url)).text();
-  expect(shell).toContain('url.strip_prefix("https://nobleproxy.com/continue/aliasmode?h=")');
+  expect(shell).toContain('url.strip_prefix("https://nobleproxy.com/continue/mlionix?h=")');
   expect(shell).toContain("|| nobleproxy_handoff_url(url)");
   const token = "Ab3_x-Yz09Ab3_x-Yz09";
-  const accepted = [`https://nobleproxy.com/continue/aliasmode?h=${token}`, "https://nobleproxy.com/continue/aliasmode?h=hJ8kQ2mN5pR7sT9vW1xY3zA6bC8dE0fG"];
+  const accepted = [`https://nobleproxy.com/continue/mlionix?h=${token}`, "https://nobleproxy.com/continue/mlionix?h=hJ8kQ2mN5pR7sT9vW1xY3zA6bC8dE0fG"];
   const rejected = [
-    "https://nobleproxy.com/continue/aliasmode?h=", `https://nobleproxy.com/continue/aliasmode?h=${token.slice(0, -1)}`,
-    `https://nobleproxy.com/continue/aliasmode?h=${token}&next=https://example.com`, `https://nobleproxy.com/continue/aliasmode?h=${token}#fragment`,
-    `https://nobleproxy.com/continue/aliasmode?next=x&h=${token}`, `https://nobleproxy.com/continue/aliasmode?h=${token}%2F`,
-    "https://nobleproxy.com/continue/aliasmode?h=Ab3_x-Yz09.Ab3_x-Yz09", `https://nobleproxy.com/continue/aliasmode/?h=${token}`,
-    `https://nobleproxy.com/continue/other?h=${token}`, `http://nobleproxy.com/continue/aliasmode?h=${token}`,
-    `https://nobleproxy.com.example.com/continue/aliasmode?h=${token}`, `https://nobleproxy.com@example.com/continue/aliasmode?h=${token}`,
-    `https://app.nobleproxy.com/continue/aliasmode?h=${token}`,
+    "https://nobleproxy.com/continue/mlionix?h=", `https://nobleproxy.com/continue/mlionix?h=${token.slice(0, -1)}`,
+    `https://nobleproxy.com/continue/mlionix?h=${token}&next=https://example.com`, `https://nobleproxy.com/continue/mlionix?h=${token}#fragment`,
+    `https://nobleproxy.com/continue/mlionix?next=x&h=${token}`, `https://nobleproxy.com/continue/mlionix?h=${token}%2F`,
+    "https://nobleproxy.com/continue/mlionix?h=Ab3_x-Yz09.Ab3_x-Yz09", `https://nobleproxy.com/continue/mlionix/?h=${token}`,
+    `https://nobleproxy.com/continue/other?h=${token}`, `http://nobleproxy.com/continue/mlionix?h=${token}`,
+    `https://nobleproxy.com.example.com/continue/mlionix?h=${token}`, `https://nobleproxy.com@example.com/continue/mlionix?h=${token}`,
+    `https://app.nobleproxy.com/continue/mlionix?h=${token}`,
   ];
   // The same lists are in the Rust test allows_only_explicit_external_pages.
   for (const url of accepted) { expect(isNobleProxyHandoffUrl(url)).toBe(true); expect(shell).toContain(`"${url}"`); }
@@ -856,7 +856,7 @@ test("StorePage component tabs: Buy proxies (owners start here), My proxies (N) 
   // One purchase card and one primary purchase button: no balance card, no extra buy cards, no outside link.
   expect(owner).not.toContain("store-funds");
   expect(owner).not.toContain("proxy-referral");
-  expect(owner).not.toContain("nobleproxy.com/t/aliasmode");
+  expect(owner).not.toContain("nobleproxy.com/t/mlionix");
   expect(owner).not.toContain("PROXY TOOLS");
   expect(owner.match(/class="btn primary store-cta"/g)).toHaveLength(1);
 
@@ -946,7 +946,7 @@ test("every in-app offer opens the store with the same src slug as its NobleProx
   for (const placement of placements) {
     expect(PROXY_SRC).toContain(placement);
     // Local mode: the link is unchanged.
-    expect(render(<ProxyProviderOffer placement={placement} missing={2} />)).toContain(`href="https://nobleproxy.com/t/aliasmode?src=${placement}&amp;qty=2"`);
+    expect(render(<ProxyProviderOffer placement={placement} missing={2} />)).toContain(`href="https://nobleproxy.com/t/mlionix?src=${placement}&amp;qty=2"`);
     // Cloud mode: the button opens the store with that slug.
     const opened: Array<[number, string]> = [];
     const offer = capture(() => ProxyProviderOffer({ placement, missing: 2 }), (child) =>

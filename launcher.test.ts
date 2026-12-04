@@ -50,7 +50,7 @@ import {
 import { matchFirefoxProcesses } from "./firefox-lifecycle.ts";
 import { parseExport } from "./parse.ts";
 import { buildNewProfile } from "./create.ts";
-import { aliasmodeChromiumExecutable } from "./aliasmode-chromium.ts";
+import { mlionixChromiumExecutable } from "./mlionix-chromium.ts";
 import { SessionRestoreError } from "./session.ts";
 import type { FingerprintSample } from "./diagnose.ts";
 import { handleUiRequest } from "./ui.ts";
@@ -716,7 +716,7 @@ test("Windows Local preserves native session artifacts without appending platfor
   let targets: Array<{ type: string; url: string }> = [
     { type: "page", url: "https://restored.example/one" },
     { type: "page", url: "https://restored.example/two" },
-    { type: "page", url: "https://example.com/?__aliasmode_session_restore__=1" },
+    { type: "page", url: "https://example.com/?__mlionix_session_restore__=1" },
     { type: "page", url: "http://127.0.0.1:50400/card?id=k1d0cd11" },
   ];
   const fetchFn: FetchFn = async (url) => url.endsWith("/json/list")
@@ -980,7 +980,7 @@ test("Windows Local keeps a copy of unreadable cookies and does not open the pro
       const error = await launcher.start("k1d0cd11").catch((caught) => caught);
       expect(error).toBeInstanceOf(BrowserLaunchError);
       expect(error.preflightReason).toBe("cookie_key_unreadable");
-      expect(error.guidance).toContain("AliasMode did not open this profile");
+      expect(error.guidance).toContain("MlioNix did not open this profile");
       expect(spawnedArgs).toEqual([]);
       expect(store.getLaunch("k1d0cd11")).toBeNull();
       const [dated] = readdirSync(join(dir, "cookie-backups"));
@@ -1053,7 +1053,7 @@ test("cloud session authority marker is durable and invalidatable", () => {
   expect(first.matchesCloudSession("k1d0cd11", signature)).toBe(false);
   first.recordCloudSession("k1d0cd11", signature);
 
-  const marker = join(first.userDataDir("k1d0cd11"), ".aliasmode-cloud-session-authority-v1");
+  const marker = join(first.userDataDir("k1d0cd11"), ".mlionix-cloud-session-authority-v1");
   expect(readFileSync(marker, "utf8")).toBe(signature);
   const restarted = newLauncher(store, f, []);
   expect(restarted.matchesCloudSession("k1d0cd11", signature)).toBe(true);
@@ -1071,7 +1071,7 @@ test("cloud session authority marker is durable and invalidatable", () => {
 test("Cloud session marker invalidation fails closed", () => {
   const store = seeded();
   const launcher = newLauncher(store, fleet(), []);
-  const marker = join(launcher.userDataDir("k1d0cd11"), ".aliasmode-cloud-session-authority-v1");
+  const marker = join(launcher.userDataDir("k1d0cd11"), ".mlionix-cloud-session-authority-v1");
   mkdirSync(marker, { recursive: true });
 
   expect(() => launcher.recordCloudSession("k1d0cd11", null)).toThrow("cannot invalidate Cloud session");
@@ -1083,8 +1083,8 @@ test("reattach safely migrates one revision-1 browser through managed search set
   const f = fleet();
   const first = newLauncher(store, f, []);
   await first.start("k1d0cd11");
-  rmSync(join(first.userDataDir("k1d0cd11"), ".aliasmode-search-bootstrap-v2"), { force: true });
-  writeFileSync(join(first.userDataDir("k1d0cd11"), ".aliasmode-search-bootstrap-v1"), "1\n");
+  rmSync(join(first.userDataDir("k1d0cd11"), ".mlionix-search-bootstrap-v2"), { force: true });
+  writeFileSync(join(first.userDataDir("k1d0cd11"), ".mlionix-search-bootstrap-v1"), "1\n");
   const legacy = store.getLaunch("k1d0cd11")!;
   store.recordLaunch({ ...legacy, searchBootstrapRevision: 1 });
   (first as any).closeRelay("k1d0cd11");
@@ -1559,7 +1559,7 @@ test("after a restart, start() drops a dead launch row and launches fresh", asyn
   store.close();
 });
 
-test("same manager starts fresh when an externally-killed tracked browser was never stopped through AliasMode", async () => {
+test("same manager starts fresh when an externally-killed tracked browser was never stopped through MlioNix", async () => {
   const store = seeded();
   const f = fleet();
   const args: string[][] = [];
@@ -1858,7 +1858,7 @@ test("macOS ps parsing preserves exact ownership when the app executable path ha
     profileId: "k1d0cd11",
     debugPort: 9444,
     binaryPath: "/Applications/Cloak Browser.app/Contents/MacOS/Cloak Browser",
-    userDataDir: "/Users/jp/AliasMode Profiles/k1d0cd11",
+    userDataDir: "/Users/jp/MlioNix Profiles/k1d0cd11",
   };
   const commandLine =
     `${identity.binaryPath} --remote-debugging-port=${identity.debugPort} --user-data-dir=${identity.userDataDir}`;
@@ -1885,11 +1885,11 @@ test("Darwin Firefox kernel argv requires the actual executable and exact profil
   };
   const raw = [
     `  101 1 /tmp/spoofed -profile ${identity.userDataDir}`,
-    `  102 1 /tmp/spoofed --aliasmode-firefox-owner=${identity.generation}`,
+    `  102 1 /tmp/spoofed --mlionix-firefox-owner=${identity.generation}`,
   ].join("\n");
   const snapshot = parseDarwinFirefoxPsSnapshot(raw, (pid) => pid === 101
     ? { executablePath: identity.binaryPath, argv: [identity.binaryPath, "-profile", identity.userDataDir] }
-    : { executablePath: identity.ownerBinaryPath, argv: [identity.ownerBinaryPath, "firefox-worker.mjs", `--aliasmode-firefox-owner=${identity.generation}`] });
+    : { executablePath: identity.ownerBinaryPath, argv: [identity.ownerBinaryPath, "firefox-worker.mjs", `--mlionix-firefox-owner=${identity.generation}`] });
 
   expect(snapshot.incomplete).toBe(false);
   expect(snapshot.records[0]?.parentPid).toBe(1);
@@ -1897,7 +1897,7 @@ test("Darwin Firefox kernel argv requires the actual executable and exact profil
 
   const spoofed = parseDarwinFirefoxPsSnapshot(raw, (pid) => pid === 101
     ? { executablePath: "/tmp/other", argv: [identity.binaryPath, "-profile", identity.userDataDir] }
-    : { executablePath: identity.ownerBinaryPath, argv: [identity.ownerBinaryPath, "firefox-worker.mjs", `--aliasmode-firefox-owner=${identity.generation}`] });
+    : { executablePath: identity.ownerBinaryPath, argv: [identity.ownerBinaryPath, "firefox-worker.mjs", `--mlionix-firefox-owner=${identity.generation}`] });
   expect(matchFirefoxProcesses(identity, spoofed)).toBeNull();
 });
 
@@ -1911,7 +1911,7 @@ test("Darwin Firefox kernel argv rejects split and sibling profiles, bad generat
   const raw = [
     "  201 1 firefox -profile candidate",
     "  202 1 firefox -profile candidate",
-    "  203 1 bun --aliasmode-firefox-owner=candidate",
+    "  203 1 bun --mlionix-firefox-owner=candidate",
   ].join("\n");
   const snapshot = parseDarwinFirefoxPsSnapshot(raw, (pid) => {
     if (pid === 201) return {
@@ -1924,7 +1924,7 @@ test("Darwin Firefox kernel argv rejects split and sibling profiles, bad generat
     };
     return {
       executablePath: identity.ownerBinaryPath,
-      argv: [identity.ownerBinaryPath, "firefox-worker.mjs", `--aliasmode-firefox-owner=${identity.generation}-extra`],
+      argv: [identity.ownerBinaryPath, "firefox-worker.mjs", `--mlionix-firefox-owner=${identity.generation}-extra`],
     };
   });
   expect(matchFirefoxProcesses(identity, snapshot)).toEqual({ browsers: [], owners: [] });
@@ -2070,11 +2070,11 @@ test("isTelegramPlatform owns the shared Telegram alias set", () => {
 
 test("Windows service sessions use the active-desktop launcher unless explicitly disabled", () => {
   expect(shouldLaunchViaWindowsSession({ SESSIONNAME: "Services" }, "win32")).toBe(true);
-  expect(shouldLaunchViaWindowsSession({ SESSIONNAME: "Services", ALIASMODE_SESSION_LAUNCH: "0" }, "win32")).toBe(false);
-  expect(shouldLaunchViaWindowsSession({ SESSIONNAME: "Services", ALIASMODE_LAUNCH_IN_SESSION: "0" }, "win32")).toBe(false);
+  expect(shouldLaunchViaWindowsSession({ SESSIONNAME: "Services", MLIONIX_SESSION_LAUNCH: "0" }, "win32")).toBe(false);
+  expect(shouldLaunchViaWindowsSession({ SESSIONNAME: "Services", MLIONIX_LAUNCH_IN_SESSION: "0" }, "win32")).toBe(false);
   expect(shouldLaunchViaWindowsSession({ SESSIONNAME: "RDP-Tcp#3" }, "win32")).toBe(false);
-  expect(shouldLaunchViaWindowsSession({ ALIASMODE_SESSION_LAUNCH: "1" }, "win32")).toBe(true);
-  expect(shouldLaunchViaWindowsSession({ ALIASMODE_LAUNCH_IN_SESSION: "1" }, "win32")).toBe(true);
+  expect(shouldLaunchViaWindowsSession({ MLIONIX_SESSION_LAUNCH: "1" }, "win32")).toBe(true);
+  expect(shouldLaunchViaWindowsSession({ MLIONIX_LAUNCH_IN_SESSION: "1" }, "win32")).toBe(true);
   expect(shouldLaunchViaWindowsSession({ SESSIONNAME: "Services" }, "darwin")).toBe(false);
 });
 
@@ -2137,20 +2137,20 @@ test("splitLaunchUrls separates startup URLs from chromium flags", () => {
   });
 });
 
-test("buildArgs keeps AliasMode and forwarded Automation ownership markers distinct", () => {
+test("buildArgs keeps MlioNix and forwarded Automation ownership markers distinct", () => {
   const store = seeded();
   const f = fleet();
   const launcher = new Launcher({
     store,
     binaryPath: "/fake/cloak",
-    baseArgs: ["--aliasmode-launcher-pid=MANAGER"],
+    baseArgs: ["--mlionix-launcher-pid=MANAGER"],
     spawn: f.spawn,
     fetch: f.fetchFn,
     ensureCookies: async () => ({ injected: true }),
   });
   const profile = store.getProfile("k1d0cd11")!;
   const args = launcher.buildArgs(profile, 9333, "/data", ["--automation-launcher-pid=4242"]);
-  const managerIdx = args.indexOf("--aliasmode-launcher-pid=MANAGER");
+  const managerIdx = args.indexOf("--mlionix-launcher-pid=MANAGER");
   const automationIdx = args.indexOf("--automation-launcher-pid=4242");
   expect(managerIdx).toBeGreaterThanOrEqual(0);
   expect(automationIdx).toBeGreaterThan(managerIdx);
@@ -2160,9 +2160,9 @@ test("buildArgs keeps AliasMode and forwarded Automation ownership markers disti
   store.close();
 });
 
-test("CLI identifies the manager with the AliasMode marker, never the Automation marker", () => {
+test("CLI identifies the manager with the MlioNix marker, never the Automation marker", () => {
   const cli = readFileSync(join(import.meta.dir, "cli.ts"), "utf8");
-  expect(cli).toContain('`--aliasmode-launcher-pid=${process.pid}`');
+  expect(cli).toContain('`--mlionix-launcher-pid=${process.pid}`');
   expect(cli).toContain('const noSandbox = has(rest, "no-sandbox") || (process.platform === "linux" && process.getuid?.() === 0);');
   expect(cli).toContain('...(noSandbox ? ["--no-sandbox"] : [])');
   expect(cli).toContain('const unsafeCanary = has(rest, "unsafe-disable-identity-gates")');
@@ -2223,7 +2223,7 @@ test("buildArgs keeps Chromium 155 Google logins off the TPM binding and merges 
   const f = fleet();
   const launcher = new Launcher({ store, binaryPath: "/fake", spawn: f.spawn, fetch: f.fetchFn });
   const cloak = store.getProfile("k1d0cd11")!;
-  const chromium155 = { ...cloak, chromiumRuntime: "aliasmode" as const };
+  const chromium155 = { ...cloak, chromiumRuntime: "mlionix" as const };
   const features = (args: string[]) => args.filter((arg) => arg.startsWith("--disable-features="));
 
   expect(features(launcher.buildArgs(chromium155, 9333, "/data", [])))
@@ -2239,7 +2239,7 @@ test("buildArgs keeps Chromium 155 browser sign-in off so its account reconciler
   const f = fleet();
   const launcher = new Launcher({ store, binaryPath: "/fake", spawn: f.spawn, fetch: f.fetchFn });
   const cloak = store.getProfile("k1d0cd11")!;
-  const chromium155 = { ...cloak, chromiumRuntime: "aliasmode" as const };
+  const chromium155 = { ...cloak, chromiumRuntime: "mlionix" as const };
   const signin = (args: string[]) => args.filter((arg) => arg.startsWith("--allow-browser-signin"));
 
   expect(signin(launcher.buildArgs(chromium155, 9333, "/data", []))).toEqual(["--allow-browser-signin=false"]);
@@ -2650,7 +2650,7 @@ test("fresh production launches require and verify the pinned CloakBrowser SHA-2
 test("missing Firefox kernel pin has an engine-specific preflight reason before owner startup", async () => {
   const root = join(tmpdir(), `firefox-kernel-pin-${crypto.randomUUID()}`);
   mkdirSync(root, { recursive: true });
-  const binary = join(root, "aliasmode-firefox");
+  const binary = join(root, "mlionix-firefox");
   writeFileSync(binary, "approved Firefox kernel");
   const store = new ProfileStore(":memory:");
   const profile = parseExport(SAMPLE).profiles[0]!;
@@ -4979,7 +4979,7 @@ test("a healthy CDP endpoint still wins over a late spawn-failure report", async
 });
 
 test("matchProfileDirHolderPids finds a leaked browser on the same profile dir but ANY debug port", () => {
-  const dir = "C:\aliasmode\profiles\dho7ab90";
+  const dir = "C:\mlionix\profiles\dho7ab90";
   const snapshot = {
     incomplete: false,
     records: [
@@ -4988,7 +4988,7 @@ test("matchProfileDirHolderPids finds a leaked browser on the same profile dir b
       { pid: 4242, executablePath: "C:\cb\chrome.exe", commandLine: `"C:\cb\chrome.exe" --remote-debugging-port=9401 --user-data-dir=${dir}` },
       // A different profile whose dir merely shares a prefix must never match.
       { pid: 4243, executablePath: "C:\cb\chrome.exe", commandLine: `"C:\cb\chrome.exe" --remote-debugging-port=9402 --user-data-dir=${dir}2` },
-      { pid: 4244, executablePath: "C:\cb\chrome.exe", commandLine: `"C:\cb\chrome.exe" --remote-debugging-port=9403 --user-data-dir=C:\aliasmode\profiles\other` },
+      { pid: 4244, executablePath: "C:\cb\chrome.exe", commandLine: `"C:\cb\chrome.exe" --remote-debugging-port=9403 --user-data-dir=C:\mlionix\profiles\other` },
     ],
   };
   expect(matchProfileDirHolderPids(dir, snapshot)).toEqual([4242]);
@@ -5233,7 +5233,7 @@ test("a launch verifies the profile against an imported attestation", async () =
 
 test("Chromium 155 beta profiles launch the installed beta runtime without CloakBrowser-only flags", async () => {
   const store = new ProfileStore(":memory:");
-  const profile = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);
+  const profile = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
   store.upsertProfile(profile);
   const f = fleet();
   const spawnedArgs: string[][] = [];
@@ -5241,7 +5241,7 @@ test("Chromium 155 beta profiles launch the installed beta runtime without Cloak
   const roots: string[] = [];
   const launcher = newLauncher(store, f, spawnedArgs, undefined, undefined, {
     chromiumRuntimeRoot: "/fake/runtimes",
-    ensureAliasmodeChromium: async (root) => {
+    ensureMlionixChromium: async (root) => {
       roots.push(root);
       return "/fake/runtimes/chromium-155/chrome.exe";
     },
@@ -5263,20 +5263,20 @@ test("Chromium 155 beta profiles launch the installed beta runtime without Cloak
 });
 
 test("a stopped Chromium 155 profile shares its components beside the browser; CloakBrowser profiles keep theirs", async () => {
-  const run = async (engine: "aliasmode" | "cloakbrowser") => {
+  const run = async (engine: "mlionix" | "cloakbrowser") => {
     const store = new ProfileStore(":memory:");
-    const chromium155 = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);
+    const chromium155 = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
     const { chromiumRuntime: _runtime, ...cloakbrowser } = chromium155;
-    const profile = engine === "aliasmode" ? chromium155 : cloakbrowser;
+    const profile = engine === "mlionix" ? chromium155 : cloakbrowser;
     store.upsertProfile(profile);
     const runtimes = join(testDataRoot(store), "runtimes");
-    const executable = aliasmodeChromiumExecutable(runtimes, "win32");
+    const executable = mlionixChromiumExecutable(runtimes, "win32");
     const own = join(testDataRoot(store), profile.id, "WidevineCdm");
     const launcher = newLauncher(store, fleet(), [], undefined, undefined, {
       hostPlatform: "win32",
       hostArch: "x64",
       chromiumRuntimeRoot: runtimes,
-      ensureAliasmodeChromium: async () => executable,
+      ensureMlionixChromium: async () => executable,
     });
     await launcher.start(profile.id);
     mkdirSync(join(own, "4.10.3112.0"), { recursive: true });
@@ -5296,18 +5296,18 @@ test("a stopped Chromium 155 profile shares its components beside the browser; C
     store.close();
     return result;
   };
-  expect(await run("aliasmode")).toEqual({ shared: true, own: false, crxCache: false });
+  expect(await run("mlionix")).toEqual({ shared: true, own: false, crxCache: false });
   expect(await run("cloakbrowser")).toEqual({ shared: false, own: true, crxCache: false });
 });
 
 test("at app start, stopped Chromium 155 profiles share their components; CloakBrowser profiles keep theirs", async () => {
   const store = new ProfileStore(":memory:");
-  const chromium155 = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);
+  const chromium155 = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
   const { chromiumRuntime: _runtime, ...cloak } = buildNewProfile({ engine: "chromium" }, () => false);
   store.upsertProfile(chromium155);
   store.upsertProfile(cloak);
   const runtimes = join(testDataRoot(store), "runtimes");
-  const executable = aliasmodeChromiumExecutable(runtimes, "win32");
+  const executable = mlionixChromiumExecutable(runtimes, "win32");
   mkdirSync(join(executable, ".."), { recursive: true });
   for (const id of [chromium155.id, cloak.id]) {
     const version = join(testDataRoot(store), id, "WidevineCdm", "4.10.3112.0");
@@ -5325,7 +5325,7 @@ test("at app start, stopped Chromium 155 profiles share their components; CloakB
     hostPlatform: "win32",
     hostArch: "x64",
     ensureDownloadedCloakBrowser: async () => "unused",
-    ensureAliasmodeChromium: async () => executable,
+    ensureMlionixChromium: async () => executable,
     log: (message) => logs.push(message),
     spawn: () => { throw new Error("must not spawn"); },
   });
@@ -5341,11 +5341,11 @@ test("at app start, stopped Chromium 155 profiles share their components; CloakB
 });
 
 test("Chromium 155 keeps WebGL without a graphics card, sharp pages on scaled Windows displays, and its own canvas", async () => {
-  const launchArgs = async (hostPlatform: NodeJS.Platform, engine: "aliasmode" | "cloakbrowser") => {
+  const launchArgs = async (hostPlatform: NodeJS.Platform, engine: "mlionix" | "cloakbrowser") => {
     const store = new ProfileStore(":memory:");
-    const chromium155 = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);
+    const chromium155 = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
     const { chromiumRuntime: _runtime, ...cloakbrowser } = chromium155;
-    const profile = engine === "aliasmode" ? chromium155 : cloakbrowser;
+    const profile = engine === "mlionix" ? chromium155 : cloakbrowser;
     store.upsertProfile(profile);
     const f = fleet();
     const spawnedArgs: string[][] = [];
@@ -5353,32 +5353,32 @@ test("Chromium 155 keeps WebGL without a graphics card, sharp pages on scaled Wi
       hostPlatform,
       hostArch: hostPlatform === "darwin" ? "arm64" : "x64",
       chromiumRuntimeRoot: "/fake/runtimes",
-      ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+      ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
     });
     await launcher.start(profile.id);
     await launcher.stop(profile.id);
     store.close();
     return spawnedArgs[0]!;
   };
-  expect(await launchArgs("win32", "aliasmode")).toContain("--ignore-gpu-blocklist");
+  expect(await launchArgs("win32", "mlionix")).toContain("--ignore-gpu-blocklist");
   // A Mac has a graphics card, and CloakBrowser reports a card by itself.
-  expect(await launchArgs("darwin", "aliasmode")).not.toContain("--ignore-gpu-blocklist");
+  expect(await launchArgs("darwin", "mlionix")).not.toContain("--ignore-gpu-blocklist");
   expect(await launchArgs("win32", "cloakbrowser")).not.toContain("--ignore-gpu-blocklist");
   // Chromium 155 pages are drawn at 100%, so the Windows window must be at 100% too, or it is blurry.
-  expect(await launchArgs("win32", "aliasmode")).toContain("--force-device-scale-factor=1");
-  expect(await launchArgs("darwin", "aliasmode")).not.toContain("--force-device-scale-factor=1");
+  expect(await launchArgs("win32", "mlionix")).toContain("--force-device-scale-factor=1");
+  expect(await launchArgs("darwin", "mlionix")).not.toContain("--force-device-scale-factor=1");
   expect(await launchArgs("win32", "cloakbrowser")).not.toContain("--force-device-scale-factor=1");
   // Each Chromium 155 profile draws its own canvas image. CloakBrowser varies it by itself.
-  expect(await launchArgs("win32", "aliasmode")).toContain("--fingerprint-noise");
+  expect(await launchArgs("win32", "mlionix")).toContain("--fingerprint-noise");
   expect(await launchArgs("win32", "cloakbrowser")).not.toContain("--fingerprint-noise");
 });
 
-test("AliasMode Chromium starts without the missing Google API keys bar; CloakBrowser keeps its environment", async () => {
-  const launchEnv = async (engine: "aliasmode" | "cloakbrowser") => {
+test("MlioNix Chromium starts without the missing Google API keys bar; CloakBrowser keeps its environment", async () => {
+  const launchEnv = async (engine: "mlionix" | "cloakbrowser") => {
     const store = new ProfileStore(":memory:");
-    const chromium155 = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);
+    const chromium155 = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
     const { chromiumRuntime: _runtime, ...cloakbrowser } = chromium155;
-    const profile = engine === "aliasmode" ? chromium155 : cloakbrowser;
+    const profile = engine === "mlionix" ? chromium155 : cloakbrowser;
     store.upsertProfile(profile);
     const f = fleet();
     const envs: Array<Record<string, string> | undefined> = [];
@@ -5386,7 +5386,7 @@ test("AliasMode Chromium starts without the missing Google API keys bar; CloakBr
       hostPlatform: "win32",
       hostArch: "x64",
       chromiumRuntimeRoot: "/fake/runtimes",
-      ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+      ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
       spawn: (bin, args, env) => { envs.push(env); return f.spawn(bin, args); },
     });
     await launcher.start(profile.id);
@@ -5394,13 +5394,13 @@ test("AliasMode Chromium starts without the missing Google API keys bar; CloakBr
     store.close();
     return envs;
   };
-  expect(await launchEnv("aliasmode")).toEqual([{ GOOGLE_API_KEY: "no", GOOGLE_DEFAULT_CLIENT_ID: "no", GOOGLE_DEFAULT_CLIENT_SECRET: "no" }]);
+  expect(await launchEnv("mlionix")).toEqual([{ GOOGLE_API_KEY: "no", GOOGLE_DEFAULT_CLIENT_ID: "no", GOOGLE_DEFAULT_CLIENT_SECRET: "no" }]);
   expect(await launchEnv("cloakbrowser")).toEqual([undefined]);
 });
 
 test("a Chromium 155 profile keeps the display scale of its first open on every Windows computer", async () => {
   const store = new ProfileStore(":memory:");
-  const profile = buildNewProfile({ chromiumRuntime: "aliasmode", screen: "1920x1080" }, () => false);
+  const profile = buildNewProfile({ chromiumRuntime: "mlionix", screen: "1920x1080" }, () => false);
   store.upsertProfile(profile);
   const open = async (hostScale: number) => {
     const spawnedArgs: string[][] = [];
@@ -5409,7 +5409,7 @@ test("a Chromium 155 profile keeps the display scale of its first open on every 
       hostArch: "x64",
       hostScale,
       chromiumRuntimeRoot: "/fake/runtimes",
-      ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+      ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
       captureFingerprint: async () => null,
       watchWindowFit: () => ({ stop: () => {} }),
     });
@@ -5432,7 +5432,7 @@ test("a Chromium 155 profile keeps the display scale of its first open on every 
 
 test("a Chromium 155 profile keeps the processor count of its first open", async () => {
   const store = new ProfileStore(":memory:");
-  const profile = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);
+  const profile = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
   store.upsertProfile(profile);
   const open = async (hardwareConcurrency: number) => {
     const spawnedArgs: string[][] = [];
@@ -5440,7 +5440,7 @@ test("a Chromium 155 profile keeps the processor count of its first open", async
       hostPlatform: "win32",
       hostArch: "x64",
       chromiumRuntimeRoot: "/fake/runtimes",
-      ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+      ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
       captureFingerprint: async () => ({ hardwareConcurrency }),
       watchWindowFit: () => ({ stop: () => {} }),
     });
@@ -5464,15 +5464,15 @@ test("a Chromium 155 profile keeps the processor count of its first open", async
 test("Chromium 155 on a scaled Windows display reports the screen in CSS pixels, as Chrome does there", async () => {
   const launch = async (
     hostPlatform: NodeJS.Platform,
-    engine: "aliasmode" | "cloakbrowser",
+    engine: "mlionix" | "cloakbrowser",
     screen: string,
     hostScale: number,
     options: { storedAvailableScreen?: string; capture?: FingerprintSample } = {},
   ) => {
     const store = new ProfileStore(":memory:");
-    const chromium155 = buildNewProfile({ chromiumRuntime: "aliasmode", screen }, () => false);
+    const chromium155 = buildNewProfile({ chromiumRuntime: "mlionix", screen }, () => false);
     const { chromiumRuntime: _runtime, ...cloakbrowser } = chromium155;
-    store.upsertProfile(engine === "aliasmode" ? chromium155 : cloakbrowser);
+    store.upsertProfile(engine === "mlionix" ? chromium155 : cloakbrowser);
     if (options.storedAvailableScreen) {
       store.saveObservedFingerprint(chromium155.id, { availableScreen: options.storedAvailableScreen }, null);
     }
@@ -5484,7 +5484,7 @@ test("Chromium 155 on a scaled Windows display reports the screen in CSS pixels,
       hostArch: hostPlatform === "darwin" ? "arm64" : "x64",
       hostScale,
       chromiumRuntimeRoot: "/fake/runtimes",
-      ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+      ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
       captureFingerprint: async () => options.capture ?? null,
       watchWindowFit: (_ws, area, opts) => {
         areas.push(area);
@@ -5503,7 +5503,7 @@ test("Chromium 155 on a scaled Windows display reports the screen in CSS pixels,
     };
   };
 
-  expect(await launch("win32", "aliasmode", "1920x1080", 1.25)).toEqual({
+  expect(await launch("win32", "mlionix", "1920x1080", 1.25)).toEqual({
     args: ["--window-size=998,778", "--fingerprint-screen-width=1536", "--fingerprint-screen-height=864", "--force-device-scale-factor=1.25"],
     areas: [{ left: 0, top: 0, width: 1536, height: 864 }],
     // The watcher reads window bounds rounded at that scale.
@@ -5511,17 +5511,17 @@ test("Chromium 155 on a scaled Windows display reports the screen in CSS pixels,
   });
   // A capture from an earlier launch at scale 1 is larger than this screen, so the whole screen
   // stands in; a capture from this launch is already in CSS pixels.
-  expect((await launch("win32", "aliasmode", "1920x1080", 1.25, { storedAvailableScreen: "1920*1040" })).areas)
+  expect((await launch("win32", "mlionix", "1920x1080", 1.25, { storedAvailableScreen: "1920*1040" })).areas)
     .toEqual([{ left: 0, top: 0, width: 1536, height: 864 }]);
   const capture = { screen: { width: 1536, height: 864, availWidth: 1536, availHeight: 816, availLeft: 0, availTop: 0, colorDepth: 24, dpr: 1.25 } };
-  expect((await launch("win32", "aliasmode", "1920x1080", 1.25, { capture })).areas)
+  expect((await launch("win32", "mlionix", "1920x1080", 1.25, { capture })).areas)
     .toEqual([{ left: 0, top: 0, width: 1536, height: 816 }]);
   // The window never exceeds a screen that the scale made smaller than the window floors.
-  expect((await launch("win32", "aliasmode", "1366x768", 1.75)).args).toEqual([
+  expect((await launch("win32", "mlionix", "1366x768", 1.75)).args).toEqual([
     "--window-size=781,439", "--fingerprint-screen-width=781", "--fingerprint-screen-height=439", "--force-device-scale-factor=1.75",
   ]);
   // The Mac build and CloakBrowser keep the stored screen and no forced scale.
-  expect((await launch("darwin", "aliasmode", "1920x1080", 1.25)).args).toEqual([
+  expect((await launch("darwin", "mlionix", "1920x1080", 1.25)).args).toEqual([
     "--window-size=1248,972", "--fingerprint-screen-width=1920", "--fingerprint-screen-height=1080",
   ]);
   expect((await launch("win32", "cloakbrowser", "1920x1080", 1.25)).args).toEqual([
@@ -5530,11 +5530,11 @@ test("Chromium 155 on a scaled Windows display reports the screen in CSS pixels,
 });
 
 test("Chromium 155 names its window with a launch switch instead of a page title script", async () => {
-  const launch = async (hostPlatform: NodeJS.Platform, engine: "aliasmode" | "cloakbrowser") => {
+  const launch = async (hostPlatform: NodeJS.Platform, engine: "mlionix" | "cloakbrowser") => {
     const store = new ProfileStore(":memory:");
-    const chromium155 = { ...buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false), name: "sophie" };
+    const chromium155 = { ...buildNewProfile({ chromiumRuntime: "mlionix" }, () => false), name: "sophie" };
     const { chromiumRuntime: _runtime, ...cloakbrowser } = chromium155;
-    store.upsertProfile(engine === "aliasmode" ? chromium155 : cloakbrowser);
+    store.upsertProfile(engine === "mlionix" ? chromium155 : cloakbrowser);
     const label = buildWindowLabel("sophie", profileDisplayNo(undefined, store.getSerial(chromium155.id)));
     const scripted: string[] = [];
     const spawnedArgs: string[][] = [];
@@ -5542,7 +5542,7 @@ test("Chromium 155 names its window with a launch switch instead of a page title
       hostPlatform,
       hostArch: hostPlatform === "darwin" ? "arm64" : "x64",
       chromiumRuntimeRoot: "/fake/runtimes",
-      ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+      ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
       captureFingerprint: async () => null,
       labelWindow: async (_ws, text) => { scripted.push(text); },
     });
@@ -5552,14 +5552,14 @@ test("Chromium 155 names its window with a launch switch instead of a page title
     return { label, scripted, switches: spawnedArgs[0]!.filter((arg) => arg.startsWith("--aliasmode-window-label=")) };
   };
 
-  const native = await launch("win32", "aliasmode");
+  const native = await launch("win32", "mlionix");
   expect(native.label).toBe("sophie · #1 — ");
   // The engine adds the trailing space itself; Windows would strip it from a switch value.
   expect(native.switches).toEqual(["--aliasmode-window-label=sophie · #1 —"]);
   expect(native.scripted).toEqual([]);
-  // AliasMode's own Linux and Mac builds take the same switch.
+  // MlioNix's own Linux and Mac builds take the same switch.
   for (const host of ["linux", "darwin"] as const) {
-    const own = await launch(host, "aliasmode");
+    const own = await launch(host, "mlionix");
     expect(own.switches).toEqual(["--aliasmode-window-label=sophie · #1 —"]);
     expect(own.scripted).toEqual([]);
   }
@@ -5574,17 +5574,17 @@ test("Chromium 155 names its window with a launch switch instead of a page title
 });
 
 test("a Cloud launch of Chromium 155 keeps the browser after its last window; other launches do not", async () => {
-  const launch = async (hostPlatform: NodeJS.Platform, engine: "aliasmode" | "cloakbrowser", keepAliveWithoutWindows?: boolean) => {
+  const launch = async (hostPlatform: NodeJS.Platform, engine: "mlionix" | "cloakbrowser", keepAliveWithoutWindows?: boolean) => {
     const store = new ProfileStore(":memory:");
-    const chromium155 = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);
+    const chromium155 = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
     const { chromiumRuntime: _runtime, ...cloakbrowser } = chromium155;
-    store.upsertProfile(engine === "aliasmode" ? chromium155 : cloakbrowser);
+    store.upsertProfile(engine === "mlionix" ? chromium155 : cloakbrowser);
     const spawnedArgs: string[][] = [];
     const launcher = newLauncher(store, fleet(), spawnedArgs, undefined, undefined, {
       hostPlatform,
       hostArch: hostPlatform === "darwin" ? "arm64" : "x64",
       chromiumRuntimeRoot: "/fake/runtimes",
-      ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+      ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
       chromiumSandboxBlocked: () => false,
       captureFingerprint: async () => null,
     });
@@ -5593,12 +5593,12 @@ test("a Cloud launch of Chromium 155 keeps the browser after its last window; ot
     store.close();
     return spawnedArgs[0]!.includes("--aliasmode-keep-alive");
   };
-  expect(await launch("win32", "aliasmode", true)).toBe(true);
-  expect(await launch("linux", "aliasmode", true)).toBe(true);
+  expect(await launch("win32", "mlionix", true)).toBe(true);
+  expect(await launch("linux", "mlionix", true)).toBe(true);
   // On macOS the process outlives its last window anyway, but reading cookies then needs the switch.
-  expect(await launch("darwin", "aliasmode", true)).toBe(true);
-  expect(await launch("win32", "aliasmode")).toBe(false);
-  expect(await launch("darwin", "aliasmode")).toBe(false);
+  expect(await launch("darwin", "mlionix", true)).toBe(true);
+  expect(await launch("win32", "mlionix")).toBe(false);
+  expect(await launch("darwin", "mlionix")).toBe(false);
   // CloakBrowser lacks the switch.
   for (const [host, engine] of [["darwin", "cloakbrowser"], ["win32", "cloakbrowser"]] as const) {
     expect(await launch(host, engine, true)).toBe(false);
@@ -5608,14 +5608,14 @@ test("a Cloud launch of Chromium 155 keeps the browser after its last window; ot
 test("a Windows profile of Chromium 155 on Linux gets the Windows font pack through fontconfig; others keep the system fonts", async () => {
   const launch = async (
     hostPlatform: NodeJS.Platform,
-    engine: "aliasmode" | "cloakbrowser",
+    engine: "mlionix" | "cloakbrowser",
     platformOs: string,
     ensureFirefoxFontPack?: (root: string, pack: { os: string }) => Promise<string>,
   ) => {
     const store = new ProfileStore(":memory:");
-    const chromium155 = buildNewProfile({ chromiumRuntime: "aliasmode", platformOs }, () => false);
+    const chromium155 = buildNewProfile({ chromiumRuntime: "mlionix", platformOs }, () => false);
     const { chromiumRuntime: _runtime, ...cloakbrowser } = chromium155;
-    store.upsertProfile(engine === "aliasmode" ? chromium155 : cloakbrowser);
+    store.upsertProfile(engine === "mlionix" ? chromium155 : cloakbrowser);
     const f = fleet();
     const envs: Array<Record<string, string> | undefined> = [];
     const packs: string[] = [];
@@ -5624,7 +5624,7 @@ test("a Windows profile of Chromium 155 on Linux gets the Windows font pack thro
       hostPlatform,
       hostArch: hostPlatform === "darwin" ? "arm64" : "x64",
       chromiumRuntimeRoot: "/fake/runtimes",
-      ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome",
+      ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome",
       ensureDownloadedCloakBrowser: async () => "/fake/cloak",
       chromiumSandboxBlocked: () => false,
       captureFingerprint: async () => null,
@@ -5647,7 +5647,7 @@ test("a Windows profile of Chromium 155 on Linux gets the Windows font pack thro
     const conf = envs[0]?.FONTCONFIG_FILE;
     return { packs, conf, content: conf ? readFileSync(conf, "utf8") : undefined, fontsDir, env: envs[0] };
   };
-  const linux = await launch("linux", "aliasmode", "windows");
+  const linux = await launch("linux", "mlionix", "windows");
   expect(linux.packs).toEqual(["windows"]);
   expect(linux.conf).toBe(join(linux.fontsDir, "..", "chromium-fonts.conf"));
   // The pack is added to the system's fonts, which stay.
@@ -5655,13 +5655,13 @@ test("a Windows profile of Chromium 155 on Linux gets the Windows font pack thro
   expect(linux.content).toContain(`<include ignore_missing="yes">${process.env.FONTCONFIG_FILE || "/etc/fonts/fonts.conf"}</include>`);
   expect(linux.env).toMatchObject({ GOOGLE_API_KEY: "no" });
   // The host's own OS, another host, and CloakBrowser get no pack.
-  for (const [host, engine, os] of [["linux", "aliasmode", "linux"], ["win32", "aliasmode", "windows"], ["linux", "cloakbrowser", "windows"]] as const) {
+  for (const [host, engine, os] of [["linux", "mlionix", "linux"], ["win32", "mlionix", "windows"], ["linux", "cloakbrowser", "windows"]] as const) {
     const other = await launch(host, engine, os);
     expect(other.packs).toEqual([]);
     expect(other.conf).toBeUndefined();
   }
   // Without the fonts the profile does not open with this computer's fonts.
-  await expect(launch("linux", "aliasmode", "windows", async () => { throw new Error("offline"); }))
+  await expect(launch("linux", "mlionix", "windows", async () => { throw new Error("offline"); }))
     .rejects.toEqual(new BrowserLaunchError("preflight", "firefox_fonts_download"));
 });
 
@@ -5669,21 +5669,21 @@ test("Chromium 155 shows the proxy exit IP to WebRTC; CloakBrowser does not", as
   const proxy = { type: "http" as const, host: "proxy.example", port: "8080", user: "", pass: "" };
   const launch = async (
     hostPlatform: NodeJS.Platform,
-    engine: "aliasmode" | "cloakbrowser",
+    engine: "mlionix" | "cloakbrowser",
     lookup: () => Promise<string | null>,
     profileProxy: typeof proxy | null = proxy,
   ) => {
     const store = new ProfileStore(":memory:");
-    const chromium155 = { ...buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false), proxy: profileProxy };
+    const chromium155 = { ...buildNewProfile({ chromiumRuntime: "mlionix" }, () => false), proxy: profileProxy };
     const { chromiumRuntime: _runtime, ...cloakbrowser } = chromium155;
-    store.upsertProfile(engine === "aliasmode" ? chromium155 : cloakbrowser);
+    store.upsertProfile(engine === "mlionix" ? chromium155 : cloakbrowser);
     const asked: unknown[] = [];
     const spawnedArgs: string[][] = [];
     const launcher = newLauncher(store, fleet(), spawnedArgs, undefined, undefined, {
       hostPlatform,
       hostArch: hostPlatform === "darwin" ? "arm64" : "x64",
       chromiumRuntimeRoot: "/fake/runtimes",
-      ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+      ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
       chromiumSandboxBlocked: () => false,
       captureFingerprint: async () => null,
       lookupExitLocation: async (spec) => {
@@ -5699,22 +5699,22 @@ test("Chromium 155 shows the proxy exit IP to WebRTC; CloakBrowser does not", as
     return { asked, webrtc };
   };
   const policy = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp";
-  expect(await launch("win32", "aliasmode", async () => "203.0.113.7"))
+  expect(await launch("win32", "mlionix", async () => "203.0.113.7"))
     .toEqual({ asked: [proxy], webrtc: [policy, "--fingerprint-webrtc-ip=203.0.113.7"] });
-  expect((await launch("win32", "aliasmode", async () => "2001:db8::7")).webrtc)
+  expect((await launch("win32", "mlionix", async () => "2001:db8::7")).webrtc)
     .toEqual([policy, "--fingerprint-webrtc-ip=2001:db8::7"]);
   // No answer, or a failed lookup, is asked once more; still none keeps the arguments as they were.
-  expect(await launch("win32", "aliasmode", async () => null)).toEqual({ asked: [proxy, proxy], webrtc: [policy] });
-  expect(await launch("win32", "aliasmode", () => Promise.reject(new Error("offline"))))
+  expect(await launch("win32", "mlionix", async () => null)).toEqual({ asked: [proxy, proxy], webrtc: [policy] });
+  expect(await launch("win32", "mlionix", () => Promise.reject(new Error("offline"))))
     .toEqual({ asked: [proxy, proxy], webrtc: [policy] });
   const answers = [null, "203.0.113.9"];
-  expect(await launch("linux", "aliasmode", async () => answers.shift() ?? null))
+  expect(await launch("linux", "mlionix", async () => answers.shift() ?? null))
     .toEqual({ asked: [proxy, proxy], webrtc: [policy, "--fingerprint-webrtc-ip=203.0.113.9"] });
   // Without a proxy WebRTC keeps the computer's own route and nothing is looked up.
-  expect(await launch("win32", "aliasmode", async () => "203.0.113.7", null))
+  expect(await launch("win32", "mlionix", async () => "203.0.113.7", null))
     .toEqual({ asked: [], webrtc: ["--force-webrtc-ip-handling-policy=default_public_interface_only"] });
-  expect((await launch("linux", "aliasmode", async () => "203.0.113.7")).webrtc).toEqual([policy, "--fingerprint-webrtc-ip=203.0.113.7"]);
-  expect(await launch("darwin", "aliasmode", async () => "203.0.113.7"))
+  expect((await launch("linux", "mlionix", async () => "203.0.113.7")).webrtc).toEqual([policy, "--fingerprint-webrtc-ip=203.0.113.7"]);
+  expect(await launch("darwin", "mlionix", async () => "203.0.113.7"))
     .toEqual({ asked: [proxy], webrtc: [policy, "--fingerprint-webrtc-ip=203.0.113.7"] });
   // CloakBrowser lacks the engine change. Its exit is asked for its timezone only, once.
   for (const [host, engine] of [["darwin", "cloakbrowser"], ["win32", "cloakbrowser"]] as const) {
@@ -5725,21 +5725,21 @@ test("Chromium 155 shows the proxy exit IP to WebRTC; CloakBrowser does not", as
 
 test("every proxied Chromium launch takes the proxy exit's timezone, and no answer or a typed timezone keeps the saved one", async () => {
   const proxy = { type: "http" as const, host: "proxy.example", port: "8080", user: "", pass: "" };
-  const launch = async (hostPlatform: NodeJS.Platform, engine: "aliasmode" | "cloakbrowser", exit: ExitLocation | null, timezoneManual = false) => {
+  const launch = async (hostPlatform: NodeJS.Platform, engine: "mlionix" | "cloakbrowser", exit: ExitLocation | null, timezoneManual = false) => {
     const store = new ProfileStore(":memory:");
     const chromium155 = {
-      ...buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false), proxy, timezone: "Europe/London",
+      ...buildNewProfile({ chromiumRuntime: "mlionix" }, () => false), proxy, timezone: "Europe/London",
       ...(timezoneManual ? { timezoneManual: true } : {}),
     };
     const { chromiumRuntime: _runtime, ...cloakbrowser } = chromium155;
-    store.upsertProfile(engine === "aliasmode" ? chromium155 : cloakbrowser);
+    store.upsertProfile(engine === "mlionix" ? chromium155 : cloakbrowser);
     const f = fleet();
     const spawnedArgs: string[][] = [];
     const options = {
       hostPlatform,
       hostArch: hostPlatform === "darwin" ? "arm64" : "x64",
       chromiumRuntimeRoot: "/fake/runtimes",
-      ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+      ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
       chromiumSandboxBlocked: () => false,
       captureFingerprint: async () => null,
       lookupExitLocation: async () => exit,
@@ -5756,29 +5756,29 @@ test("every proxied Chromium launch takes the proxy exit's timezone, and no answ
     return { stored, flags: spawnedArgs[0]!.filter((arg) => arg.startsWith("--fingerprint-timezone=")) };
   };
   const tokyo = { timezone: "Asia/Tokyo", country: "JP", ip: "203.0.113.7" };
-  for (const [host, engine] of [["win32", "aliasmode"], ["darwin", "aliasmode"], ["win32", "cloakbrowser"], ["darwin", "cloakbrowser"]] as const) {
+  for (const [host, engine] of [["win32", "mlionix"], ["darwin", "mlionix"], ["win32", "cloakbrowser"], ["darwin", "cloakbrowser"]] as const) {
     expect(await launch(host, engine, tokyo)).toEqual({ stored: "Asia/Tokyo", flags: ["--fingerprint-timezone=Asia/Tokyo"] });
   }
-  expect(await launch("win32", "aliasmode", null))
+  expect(await launch("win32", "mlionix", null))
     .toEqual({ stored: "Europe/London", flags: ["--fingerprint-timezone=Europe/London"] });
-  for (const engine of ["aliasmode", "cloakbrowser"] as const) {
+  for (const engine of ["mlionix", "cloakbrowser"] as const) {
     expect(await launch("win32", engine, tokyo, true))
       .toEqual({ stored: "Europe/London", flags: ["--fingerprint-timezone=Europe/London"] });
   }
 });
 
 test("a headed Chromium 155 window is kept on the profile's available screen until the browser stops", async () => {
-  const watched = async (engine: "aliasmode" | "cloakbrowser", headless: boolean) => {
+  const watched = async (engine: "mlionix" | "cloakbrowser", headless: boolean) => {
     const store = new ProfileStore(":memory:");
-    const chromium155 = buildNewProfile({ chromiumRuntime: "aliasmode", screen: "1440x900" }, () => false);
+    const chromium155 = buildNewProfile({ chromiumRuntime: "mlionix", screen: "1440x900" }, () => false);
     const { chromiumRuntime: _runtime, ...cloakbrowser } = chromium155;
-    store.upsertProfile(engine === "aliasmode" ? chromium155 : cloakbrowser);
+    store.upsertProfile(engine === "mlionix" ? chromium155 : cloakbrowser);
     const calls: Array<{ ws: string; area: unknown }> = [];
     let stops = 0;
     const launcher = newLauncher(store, fleet(), [], undefined, undefined, {
       headless,
       chromiumRuntimeRoot: "/fake/runtimes",
-      ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+      ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
       captureFingerprint: async () => ({
         screen: { width: 1440, height: 900, availWidth: 1440, availHeight: 852, availLeft: 0, availTop: 0, colorDepth: 24, dpr: 1 },
       }),
@@ -5792,22 +5792,22 @@ test("a headed Chromium 155 window is kept on the profile's available screen unt
     store.close();
     return { calls, stops, ws };
   };
-  const headed = await watched("aliasmode", false);
+  const headed = await watched("mlionix", false);
   expect(headed.calls).toEqual([{ ws: headed.ws, area: { left: 0, top: 0, width: 1440, height: 852 } }]);
   expect(headed.stops).toBe(1);
-  expect((await watched("aliasmode", true)).calls).toEqual([]);
+  expect((await watched("mlionix", true)).calls).toEqual([]);
   expect((await watched("cloakbrowser", false)).calls).toEqual([]);
 });
 
 test("a Chromium 155 window that survives an app restart is watched again", async () => {
   const store = new ProfileStore(":memory:");
-  const profile = buildNewProfile({ chromiumRuntime: "aliasmode", screen: "1440x900" }, () => false);
+  const profile = buildNewProfile({ chromiumRuntime: "mlionix", screen: "1440x900" }, () => false);
   store.upsertProfile(profile);
   const f = fleet();
   const options = (calls: Array<{ ws: string; area: unknown }>) => ({
     headless: false,
     chromiumRuntimeRoot: "/fake/runtimes",
-    ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+    ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
     captureFingerprint: async () => ({
       screen: { width: 1440, height: 900, availWidth: 1440, availHeight: 852, availLeft: 0, availTop: 0, colorDepth: 24, dpr: 1 },
     }),
@@ -5836,11 +5836,11 @@ test("a Chromium 155 window that survives an app restart is watched again", asyn
 
 test("Chromium 155 beta download failure is a public preflight error", async () => {
   const store = new ProfileStore(":memory:");
-  const profile = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);
+  const profile = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
   store.upsertProfile(profile);
   const spawnedArgs: string[][] = [];
   const launcher = newLauncher(store, fleet(), spawnedArgs, undefined, undefined, {
-    ensureAliasmodeChromium: async () => { throw new Error("offline"); },
+    ensureMlionixChromium: async () => { throw new Error("offline"); },
   });
   const error = await launcher.start(profile.id).catch((caught) => caught);
   expect(error).toEqual(new BrowserLaunchError("preflight", "chromium155_download"));
@@ -5862,7 +5862,7 @@ test("the macOS app opens a CloakBrowser profile with the downloaded macOS build
     hostPlatform: "darwin",
     hostArch: "arm64",
     chromiumRuntimeRoot: "/fake/runtimes",
-    ensureAliasmodeChromium: async () => { betaDownloads++; return "/unused"; },
+    ensureMlionixChromium: async () => { betaDownloads++; return "/unused"; },
     ensureDownloadedCloakBrowser: async (root) => `${root}/cloakbrowser-145/Chromium.app/Contents/MacOS/Chromium`,
     spawn: (bin, args) => {
       binaries.push(bin);
@@ -5961,17 +5961,17 @@ test("the Windows app opens a CloakBrowser profile with the downloaded build and
 
 test("prefetch downloads each runtime and font pack that saved profiles need, and removes unpinned runtimes first", async () => {
   const store = new ProfileStore(":memory:");
-  const root = join(tmpdir(), `aliasmode-prefetch-${crypto.randomUUID()}`);
+  const root = join(tmpdir(), `mlionix-prefetch-${crypto.randomUUID()}`);
   mkdirSync(join(root, "cloakbrowser-145.0.7632.109.2"), { recursive: true });
-  mkdirSync(join(root, "chromium-155.0.8059.31-aliasmode.1"));
+  mkdirSync(join(root, "chromium-155.0.8059.31-mlionix.1"));
   const cloak = buildNewProfile({ chromiumRuntime: "cloakbrowser" }, () => false);
-  const beta = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);
+  const beta = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
   const firefox = buildNewProfile({ engine: "firefox", platformOs: "macos" }, () => false);
   store.upsertProfile(cloak);
   // A browser that still runs from an older runtime keeps it.
   store.recordLaunch({
     profileId: cloak.id, pid: 1, debugPort: 9333, ws: "", startedAt: 1,
-    binaryPath: join(root, "chromium-155.0.8059.31-aliasmode.1", "chrome.exe"),
+    binaryPath: join(root, "chromium-155.0.8059.31-mlionix.1", "chrome.exe"),
   });
   const downloads: string[] = [];
   const fontPacks: string[] = [];
@@ -5989,7 +5989,7 @@ test("prefetch downloads each runtime and font pack that saved profiles need, an
       if (failCloakBrowser) throw new Error("offline");
       return "unused";
     },
-    ensureAliasmodeChromium: async () => { downloads.push("chromium155"); return "unused"; },
+    ensureMlionixChromium: async () => { downloads.push("chromium155"); return "unused"; },
     ensureFirefoxFontPack: async (_root, pack) => { fontPacks.push(pack.os); return "unused"; },
     log: (message) => logs.push(message),
     spawn: () => { throw new Error("must not spawn"); },
@@ -5998,7 +5998,7 @@ test("prefetch downloads each runtime and font pack that saved profiles need, an
   launcher.prefetchBrowserRuntimes([firefox]);
   expect(downloads).toEqual([]);
   expect(fontPacks).toEqual(["macos"]);
-  expect(readdirSync(root)).toEqual(["chromium-155.0.8059.31-aliasmode.1"]);
+  expect(readdirSync(root)).toEqual(["chromium-155.0.8059.31-mlionix.1"]);
   launcher.prefetchBrowserRuntimes([firefox, cloak, beta]);
   launcher.prefetchBrowserRuntimes([cloak, beta]);
   await Bun.sleep(0);
@@ -6024,7 +6024,7 @@ test("prefetch downloads each runtime and font pack that saved profiles need, an
 
 test("a Linux computer that blocks the Chrome sandbox gets a public preflight error before any download", async () => {
   const store = new ProfileStore(":memory:");
-  const beta = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);
+  const beta = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
   const cloak = buildNewProfile({ chromiumRuntime: "cloakbrowser" }, () => false);
   store.upsertProfile(beta);
   store.upsertProfile(cloak);
@@ -6036,7 +6036,7 @@ test("a Linux computer that blocks the Chrome sandbox gets a public preflight er
     hostPlatform: "linux",
     hostArch: "x64",
     chromiumSandboxBlocked: () => true,
-    ensureAliasmodeChromium: async () => { downloads++; return "/unused"; },
+    ensureMlionixChromium: async () => { downloads++; return "/unused"; },
     ensureDownloadedCloakBrowser: async () => { downloads++; return "/unused"; },
     spawn: () => { throw new Error("must not spawn"); },
   });
@@ -6051,14 +6051,14 @@ test("a Linux computer that blocks the Chrome sandbox gets a public preflight er
 
 test("Chromium 155 refuses a macOS profile on Windows with a clear reason instead of crashing", async () => {
   const store = new ProfileStore(":memory:");
-  const profile = { ...buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false), platformOs: "macos" as const };
+  const profile = { ...buildNewProfile({ chromiumRuntime: "mlionix" }, () => false), platformOs: "macos" as const };
   store.upsertProfile(profile);
   const launcher = new ProductionLauncher({
     store,
     dataRoot: testDataRoot(store),
     hostPlatform: "win32",
     hostArch: "x64",
-    ensureAliasmodeChromium: async () => "/unused",
+    ensureMlionixChromium: async () => "/unused",
     spawn: () => { throw new Error("must not spawn"); },
   });
   const error = await launcher.start(profile.id).catch((failure) => failure);
@@ -6069,7 +6069,7 @@ test("Chromium 155 refuses a macOS profile on Windows with a clear reason instea
 
 test("Chromium 155 beta is refused on unsupported hosts before any download", async () => {
   const store = new ProfileStore(":memory:");
-  const profile = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);
+  const profile = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
   store.upsertProfile(profile);
   let downloads = 0;
   const launcher = new ProductionLauncher({
@@ -6077,7 +6077,7 @@ test("Chromium 155 beta is refused on unsupported hosts before any download", as
     dataRoot: testDataRoot(store),
     hostPlatform: "linux",
     hostArch: "arm64",
-    ensureAliasmodeChromium: async () => { downloads++; return "/unused"; },
+    ensureMlionixChromium: async () => { downloads++; return "/unused"; },
     spawn: () => { throw new Error("must not spawn"); },
   });
   await expect(launcher.start(profile.id)).rejects.toEqual(new BrowserLaunchError("preflight", "chromium155_host"));
@@ -6090,7 +6090,7 @@ test("Global settings presets control startup navigation, detection card, transl
   const store = seeded();
   const base = store.getProfile("k1d0cd11")!;
   const profile = {
-    ...buildNewProfile({ name: "preset", chromiumRuntime: "aliasmode", platformOs: "linux", platform: "x.com" }, () => false),
+    ...buildNewProfile({ name: "preset", chromiumRuntime: "mlionix", platformOs: "linux", platform: "x.com" }, () => false),
     proxy: base.proxy,
   };
   store.upsertProfile(profile);
@@ -6120,7 +6120,7 @@ test("Global settings presets control startup navigation, detection card, transl
   const launcher = newLauncher(store, f, spawnedArgs, undefined, undefined, {
     hostPlatform: "linux",
     hostArch: "x64",
-    ensureAliasmodeChromium: async () => "/fake/chrome155",
+    ensureMlionixChromium: async () => "/fake/chrome155",
     navigate: async (_ws, urls) => { navigated.push(urls); },
     openProfileCardTab: async (_ws, url, opts) => { cardCalls.push({ url, active: opts?.active }); },
     checkProxy: async () => {
@@ -6239,11 +6239,11 @@ test("concurrent multi-profile launches pass isolated toolbar numbers and skip h
   const store = seeded();
   const base = store.getProfile("k1d0cd11")!;
   const pZero = {
-    ...buildNewProfile({ name: "ZeroProfile", chromiumRuntime: "aliasmode", platformOs: "linux", customNo: "0" }, () => false),
+    ...buildNewProfile({ name: "ZeroProfile", chromiumRuntime: "mlionix", platformOs: "linux", customNo: "0" }, () => false),
     proxy: base.proxy,
   };
   const pBig = {
-    ...buildNewProfile({ name: "BigProfile", chromiumRuntime: "aliasmode", platformOs: "linux", customNo: "10644" }, () => false),
+    ...buildNewProfile({ name: "BigProfile", chromiumRuntime: "mlionix", platformOs: "linux", customNo: "10644" }, () => false),
     proxy: base.proxy,
   };
   store.upsertProfile(pZero);
@@ -6254,7 +6254,7 @@ test("concurrent multi-profile launches pass isolated toolbar numbers and skip h
   const launcher = newLauncher(store, f, spawnedArgs, undefined, undefined, {
     hostPlatform: "linux",
     hostArch: "x64",
-    ensureAliasmodeChromium: async () => "/fake/chrome155",
+    ensureMlionixChromium: async () => "/fake/chrome155",
   });
 
   await launcher.start(pZero.id);
@@ -6284,10 +6284,10 @@ test("buildProxyHostResolverRules prevents direct DNS leaks and skips conservati
 test("proxied Chromium applies --disable-quic, silent DNS prefetch prefs, and two-layer WebRTC inheritance", async () => {
   const proxy = { type: "http" as const, host: "proxy.example", port: "8080", user: "", pass: "" };
   const store = new ProfileStore(":memory:");
-  const pDirect = { ...buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false), proxy: null };
-  const pInherit = { ...buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false), proxy };
+  const pDirect = { ...buildNewProfile({ chromiumRuntime: "mlionix" }, () => false), proxy: null };
+  const pInherit = { ...buildNewProfile({ chromiumRuntime: "mlionix" }, () => false), proxy };
   const pOverride = {
-    ...buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false),
+    ...buildNewProfile({ chromiumRuntime: "mlionix" }, () => false),
     proxy,
     webRtcMode: "proxy_ip" as const,
   };
@@ -6301,7 +6301,7 @@ test("proxied Chromium applies --disable-quic, silent DNS prefetch prefs, and tw
     hostPlatform: "win32",
     hostArch: "x64",
     chromiumRuntimeRoot: "/fake/runtimes",
-    ensureAliasmodeChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+    ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
     chromiumSandboxBlocked: () => false,
     captureFingerprint: async () => null,
     lookupExitLocation: async () => ({ timezone: pInherit.timezone, ip: "203.0.113.7" }),
@@ -6338,10 +6338,10 @@ test("proxied Chromium applies --disable-quic, silent DNS prefetch prefs, and tw
   store.close();
 });
 
-test("remapLegacyDefaultCacheDir remaps com.aliasmode.plus/profiles to com.mlionix/profiles while keeping custom paths", () => {
+test("remapLegacyDefaultCacheDir remaps com.mlionix.plus/profiles to com.mlionix/profiles while keeping custom paths", () => {
   const base = join(tmpdir(), `mlionix-remap-${crypto.randomUUID()}`);
   const nextDefault = join(base, "com.mlionix", "profiles");
-  const legacyDefault = join(base, "com.aliasmode.plus", "profiles");
+  const legacyDefault = join(base, "com.mlionix.plus", "profiles");
   expect(remapLegacyDefaultCacheDir(legacyDefault, nextDefault)).toBe(nextDefault);
   expect(remapLegacyDefaultCacheDir("D:\\CustomProfiles", nextDefault)).toBe("D:\\CustomProfiles");
 
@@ -6353,7 +6353,7 @@ test("remapLegacyDefaultCacheDir remaps com.aliasmode.plus/profiles to com.mlion
   store.close();
 });
 
-test("scrubFingerprintProbeHistory removes fingerprint.aliasmode.invalid entries from Default/History while keeping normal URLs", () => {
+test("scrubFingerprintProbeHistory removes fingerprint.mlionix.invalid entries from Default/History while keeping normal URLs", () => {
   const userDataDir = join(tmpdir(), `mlionix-history-scrub-${crypto.randomUUID()}`);
   const defaultDir = join(userDataDir, "Default");
   mkdirSync(defaultDir, { recursive: true });
@@ -6365,7 +6365,7 @@ test("scrubFingerprintProbeHistory removes fingerprint.aliasmode.invalid entries
     CREATE TABLE visits (id INTEGER PRIMARY KEY AUTOINCREMENT, url INTEGER NOT NULL, visit_time INTEGER NOT NULL);
   `);
   db.query("INSERT INTO urls (id, url, title, visit_count) VALUES (1, ?, 'Fingerprint', 5)").run(
-    "https://fingerprint.aliasmode.invalid/?__aliasmode_fingerprint__=1",
+    "https://fingerprint.mlionix.invalid/?__mlionix_fingerprint__=1",
   );
   db.query("INSERT INTO urls (id, url, title, visit_count) VALUES (2, ?, 'Baidu', 1)").run(
     "https://baidu.com/",

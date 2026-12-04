@@ -277,7 +277,7 @@ describe("WindowSyncController & /ui/api/sync/* routes", () => {
   const activeControllers: WindowSyncController[] = [];
 
   beforeEach(() => {
-    tempDir = mkdtempSync(join(tmpdir(), "aliasmode-window-sync-"));
+    tempDir = mkdtempSync(join(tmpdir(), "mlionix-window-sync-"));
     store = new ProfileStore(join(tempDir, "profiles.sqlite"));
     const mock = writeMockSidecarScript(tempDir);
     scriptPath = mock.scriptPath;

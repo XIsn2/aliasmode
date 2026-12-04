@@ -221,7 +221,7 @@ describe("proxy replacement coordination", () => {
       },
     }));
     const message = JSON.stringify({
-      protocol: "aliasmode-agent-v1",
+      protocol: "mlionix-agent-v1",
       id: 1,
       method: "profiles.replaceProxies",
       params: { replacements },

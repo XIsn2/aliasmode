@@ -17,26 +17,26 @@ const CLIENTS: Record<SetupClient, {
 }> = {
   claude: {
     command: "claude",
-    remove: ["mcp", "remove", "aliasmode", "--scope", "user"],
-    add: (command, args) => ["mcp", "add", "--scope", "user", "aliasmode", "--", command, ...args],
+    remove: ["mcp", "remove", "mlionix", "--scope", "user"],
+    add: (command, args) => ["mcp", "add", "--scope", "user", "mlionix", "--", command, ...args],
   },
   codex: {
     command: "codex",
-    remove: ["mcp", "remove", "aliasmode"],
-    add: (command, args) => ["mcp", "add", "aliasmode", "--", command, ...args],
+    remove: ["mcp", "remove", "mlionix"],
+    add: (command, args) => ["mcp", "add", "mlionix", "--", command, ...args],
   },
   openclaw: {
     command: "openclaw",
-    remove: ["mcp", "unset", "aliasmode"],
+    remove: ["mcp", "unset", "mlionix"],
     add: (command, args) => [
-      "mcp", "add", "aliasmode", "--command", command,
+      "mcp", "add", "mlionix", "--command", command,
       ...args.flatMap((arg) => ["--arg", arg]),
     ],
   },
   hermes: {
     command: "hermes",
-    remove: ["mcp", "remove", "aliasmode"],
-    add: (command, args) => ["mcp", "add", "aliasmode", "--command", command, "--args", ...args],
+    remove: ["mcp", "remove", "mlionix"],
+    add: (command, args) => ["mcp", "add", "mlionix", "--command", command, "--args", ...args],
     input: "y\n",
   },
 };
@@ -104,7 +104,7 @@ export async function configureClients(options: {
     clients: statuses,
     generic: {
       mcpServers: {
-        aliasmode: {
+        mlionix: {
           command,
           args: commandArgs,
         },

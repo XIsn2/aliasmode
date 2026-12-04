@@ -48,7 +48,7 @@ function userTables(db: Database): string[] {
   ).all().map((row) => row.name);
 }
 
-function databaseHasRows(path: string, label = "AliasMode destination database"): boolean {
+function databaseHasRows(path: string, label = "MlioNix destination database"): boolean {
   if (!existsSync(path) || statSync(path).size === 0) return false;
   const db = new Database(path, { readonly: true });
   try {
@@ -74,27 +74,27 @@ function validateDestination(destination: StatePaths): void {
     try {
       JSON.parse(readFileSync(destination.config, "utf8"));
     } catch {
-      throw new Error("AliasMode destination config is unreadable");
+      throw new Error("MlioNix destination config is unreadable");
     }
   }
   if (databaseHasRows(destination.database) || hasContent(destination.profiles) || hasContent(destination.extensions)) {
-    throw new Error("AliasMode destination already contains local profile data");
+    throw new Error("MlioNix destination already contains local profile data");
   }
-  if (databaseHasRows(destination.pendingSync, "AliasMode pending synchronization database")) {
-    throw new Error("AliasMode destination contains pending Cloud synchronization state");
+  if (databaseHasRows(destination.pendingSync, "MlioNix pending synchronization database")) {
+    throw new Error("MlioNix destination contains pending Cloud synchronization state");
   }
   const cloudRoot = join(destination.root, "cloud-cache");
-  if (databaseHasRows(destination.cloudDatabase, "AliasMode Cloud cache database") || hasContent(destination.cloudProfiles)) {
-    throw new Error("AliasMode destination contains Cloud cache state");
+  if (databaseHasRows(destination.cloudDatabase, "MlioNix Cloud cache database") || hasContent(destination.cloudProfiles)) {
+    throw new Error("MlioNix destination contains Cloud cache state");
   }
   if (existsSync(cloudRoot)) {
     const allowed = new Set(["profiles", "profiles.sqlite", "profiles.sqlite-wal", "profiles.sqlite-shm"]);
     if (readdirSync(cloudRoot).some((name) => !allowed.has(name) && hasContent(join(cloudRoot, name)))) {
-      throw new Error("AliasMode destination contains Cloud cache state");
+      throw new Error("MlioNix destination contains Cloud cache state");
     }
   }
   if (hasContent(destination.browser)) {
-    throw new Error("AliasMode destination contains browser state");
+    throw new Error("MlioNix destination contains browser state");
   }
   const allowed = new Set([
     "profiles.sqlite", "profiles.sqlite-wal", "profiles.sqlite-shm", "profiles", "extensions",
@@ -104,7 +104,7 @@ function validateDestination(destination: StatePaths): void {
   const allowedName = (name: string) => allowed.has(name)
     || (name.startsWith("pending-sync.key.") && name.endsWith(".tmp"));
   if (readdirSync(destination.root).some((name) => !allowedName(name) && hasContent(join(destination.root, name)))) {
-    throw new Error("AliasMode destination contains unsupported existing state");
+    throw new Error("MlioNix destination contains unsupported existing state");
   }
 }
 
@@ -309,12 +309,12 @@ export async function migrateLegacyState(
   mkdirSync(dirname(destination.root), { recursive: true });
   if (existsSync(backup)) {
     if (existsSync(destination.root)) {
-      throw new Error(`AliasMode destination and recovery backup both exist; resolve ${backup} before importing`);
+      throw new Error(`MlioNix destination and recovery backup both exist; resolve ${backup} before importing`);
     }
     rename(backup, destination.root);
   }
   if (existsSync(destination.migration)) {
-    throw new Error("AliasMode destination already contains imported local profile data");
+    throw new Error("MlioNix destination already contains imported local profile data");
   }
   validateDestination(destination);
 

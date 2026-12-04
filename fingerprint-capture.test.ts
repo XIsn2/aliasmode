@@ -16,7 +16,7 @@ function profile(overrides: Partial<Profile> = {}): Profile {
 }
 
 test("capture entrypoint runs the Node worker in its own tab only and persists exportable observations", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aliasmode-fingerprint-worker-"));
+  const root = await mkdtemp(join(tmpdir(), "mlionix-fingerprint-worker-"));
   const store = new ProfileStore(":memory:");
   const events: string[] = [];
   // A browser over plain CDP: one restored user tab is open, and the capture must never attach to it.

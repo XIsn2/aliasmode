@@ -2569,8 +2569,8 @@ export class CloudBrowserCoordinator implements CloudBrowserLifecycle {
   }
 
   /**
-   * A browser that outlives its last window (macOS keeps it running; AliasMode Chromium and, on
-   * Windows and Linux, AliasMode Firefox are told to) is invisible to the user.
+   * A browser that outlives its last window (macOS keeps it running; MlioNix Chromium and, on
+   * Windows and Linux, MlioNix Firefox are told to) is invisible to the user.
    * Save it and stop it as the app's Close does. A script that closes every page and opens a
    * new one at once keeps its browser: the page comes back before the checks in a row end.
    */
@@ -2681,7 +2681,7 @@ export class CloudBrowserCoordinator implements CloudBrowserLifecycle {
     const accountId = this.options.accountId();
     const deviceId = this.options.deviceId();
     if (!queue || !accountId || (requireDevice && !deviceId)) {
-      throw new Error("AliasMode Cloud authentication and encrypted pending sync are required");
+      throw new Error("MlioNix Cloud authentication and encrypted pending sync are required");
     }
     return { queue, accountId, ...(deviceId ? { deviceId } : {}) };
   }

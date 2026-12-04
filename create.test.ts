@@ -114,14 +114,14 @@ test("buildNewProfile rejects an unknown browser engine", () => {
   expect(() => buildNewProfile({ engine: "webkit" as any }, () => false)).toThrow("unsupported profile engine");
 });
 
-test("new profiles default to AliasMode Chromium on Windows and AliasMode Firefox on macOS and Linux", () => {
+test("new profiles default to MlioNix Chromium on Windows and MlioNix Firefox on macOS and Linux", () => {
   expect(defaultProfileEngine("win32")).toBe("chromium");
   expect(defaultProfileEngine("darwin")).toBe("firefox");
   expect(defaultProfileEngine("linux")).toBe("firefox");
   expect(buildNewProfile({}, () => false).engine).toBe(defaultProfileEngine());
 
   // A named runtime implies Chromium. An explicit CloakBrowser request makes a CloakBrowser profile on any computer.
-  expect(buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false)).toMatchObject({ engine: "chromium", chromiumRuntime: "aliasmode" });
+  expect(buildNewProfile({ chromiumRuntime: "mlionix" }, () => false)).toMatchObject({ engine: "chromium", chromiumRuntime: "mlionix" });
   const cloak = buildNewProfile({ chromiumRuntime: "cloakbrowser" }, () => false);
   expect(cloak.engine).toBe("chromium");
   expect(cloak.chromiumRuntime).toBeUndefined();
@@ -173,10 +173,10 @@ test("buildNewProfile honors an explicit screen, else picks a realistic one", ()
 });
 
 test("a new profile's screen is never smaller than this computer's display", () => {
-  const env = { ALIASMODE_HOST_SCREEN: "1920x1080", ALIASMODE_HOST_SCALE: "1.25" };
+  const env = { MLIONIX_HOST_SCREEN: "1920x1080", MLIONIX_HOST_SCALE: "1.25" };
   // Pages measure the display in CSS pixels; Chromium 155 on Windows also divides the stored screen by the scale.
-  expect(hostScreenFloor("chromium", "aliasmode", env, "win32")).toEqual({ width: 1920, height: 1080 });
-  expect(hostScreenFloor("chromium", "aliasmode", env, "darwin")).toEqual({ width: 1536, height: 864 });
+  expect(hostScreenFloor("chromium", "mlionix", env, "win32")).toEqual({ width: 1920, height: 1080 });
+  expect(hostScreenFloor("chromium", "mlionix", env, "darwin")).toEqual({ width: 1536, height: 864 });
   expect(hostScreenFloor("chromium", undefined, env, "win32")).toEqual({ width: 1536, height: 864 });
   expect(hostScreenFloor("firefox", undefined, env, "win32")).toEqual({ width: 1536, height: 864 });
   expect(hostScreenFloor("firefox", undefined, {}, "win32")).toBeNull();
@@ -188,7 +188,7 @@ test("a new profile's screen is never smaller than this computer's display", () 
   // Without a known display any listed resolution can be picked.
   expect(defaultScreen(null, () => 0.5)).toEqual({ width: 1440, height: 900 });
 
-  const saved = { screen: process.env.ALIASMODE_HOST_SCREEN, scale: process.env.ALIASMODE_HOST_SCALE };
+  const saved = { screen: process.env.MLIONIX_HOST_SCREEN, scale: process.env.MLIONIX_HOST_SCALE };
   Object.assign(process.env, env);
   try {
     for (let i = 0; i < 20; i++) {
@@ -197,7 +197,7 @@ test("a new profile's screen is never smaller than this computer's display", () 
     }
     expect(buildNewProfile({ screen: "1366x768" }, () => false).screenWidth).toBe(1366);
   } finally {
-    for (const [key, value] of [["ALIASMODE_HOST_SCREEN", saved.screen], ["ALIASMODE_HOST_SCALE", saved.scale]] as const) {
+    for (const [key, value] of [["MLIONIX_HOST_SCREEN", saved.screen], ["MLIONIX_HOST_SCALE", saved.scale]] as const) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
@@ -205,12 +205,12 @@ test("a new profile's screen is never smaller than this computer's display", () 
 });
 
 test("a new Firefox profile's screen is this computer's display as Firefox pages measure it", () => {
-  const saved = { screen: process.env.ALIASMODE_HOST_SCREEN, scale: process.env.ALIASMODE_HOST_SCALE };
+  const saved = { screen: process.env.MLIONIX_HOST_SCREEN, scale: process.env.MLIONIX_HOST_SCALE };
   try {
     for (const [screen, scale, expected] of [
       ["1366x768", "1", [1366, 768]], ["1920x1080", "1.25", [1536, 864]], ["2880x1800", "2", [1440, 900]],
     ] as const) {
-      Object.assign(process.env, { ALIASMODE_HOST_SCREEN: screen, ALIASMODE_HOST_SCALE: scale });
+      Object.assign(process.env, { MLIONIX_HOST_SCREEN: screen, MLIONIX_HOST_SCALE: scale });
       const profile = buildNewProfile({ engine: "firefox" }, () => false);
       expect([profile.screenWidth, profile.screenHeight]).toEqual([...expected]);
       expect([profile.firefox!.config["screen.width"], profile.firefox!.config["screen.height"]]).toEqual([...expected]);
@@ -220,12 +220,12 @@ test("a new Firefox profile's screen is this computer's display as Firefox pages
       expect(buildNewProfile({ engine: "firefox", screen: "2560x1440" }, () => false).screenWidth).toBe(2560);
     }
     // Without a known display a listed resolution is picked.
-    delete process.env.ALIASMODE_HOST_SCREEN;
+    delete process.env.MLIONIX_HOST_SCREEN;
     const unknown = buildNewProfile({ engine: "firefox" }, () => false);
     expect([[1920, 1080], [1536, 864], [1366, 768], [1440, 900], [1600, 900], [2560, 1440]])
       .toContainEqual([unknown.screenWidth, unknown.screenHeight]);
   } finally {
-    for (const [key, value] of [["ALIASMODE_HOST_SCREEN", saved.screen], ["ALIASMODE_HOST_SCALE", saved.scale]] as const) {
+    for (const [key, value] of [["MLIONIX_HOST_SCREEN", saved.screen], ["MLIONIX_HOST_SCALE", saved.scale]] as const) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }

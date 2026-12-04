@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { LINUX_CHROMIUM_APPARMOR_PROFILE } from "../aliasmode-chromium.ts";
+import { LINUX_CHROMIUM_APPARMOR_PROFILE } from "../mlionix-chromium.ts";
 
 const read = (path: string) => readFileSync(join(import.meta.dir, "..", path), "utf8");
 
@@ -10,16 +10,16 @@ test("the Linux installer, build and release workflows agree on the release file
   const build = read(".github/workflows/linux-desktop.yml");
   const release = read(".github/workflows/linux-release.yml");
 
-  expect(installer).toContain('archive="AliasMode_${version}_x86_64-linux.tar.gz"');
+  expect(installer).toContain('archive="MlioNix_${version}_x86_64-linux.tar.gz"');
   expect(installer).toContain('"$base/v$version/SHA256SUMS-linux.txt"');
-  expect(build).toContain("AliasMode_${version}_x86_64-linux.tar.gz");
+  expect(build).toContain("MlioNix_${version}_x86_64-linux.tar.gz");
   expect(build).toContain("SHA256SUMS-linux.txt");
-  expect(release).toContain("AliasMode_${VERSION}_x86_64-linux.tar.gz");
+  expect(release).toContain("MlioNix_${VERSION}_x86_64-linux.tar.gz");
   expect(release).toContain("SHA256SUMS-linux.txt");
   // The app reads this feed and archive name (src-tauri/src/releases.rs).
   const updater = read("src-tauri/src/releases.rs");
   expect(updater).toContain('const UPDATE_MANIFEST: &str = "latest-linux.json";');
-  expect(updater).toContain('format!("AliasMode_{version}_x86_64-linux.tar.gz")');
+  expect(updater).toContain('format!("MlioNix_{version}_x86_64-linux.tar.gz")');
   expect(release).toContain("assets/latest-linux.json");
   expect(release).toContain('{version: $version, platforms: {"linux-x86_64": {url: $url, signature: $signature}}}');
   // The Windows update feed accepts exactly one platform, so Linux files must never enter it.
@@ -31,8 +31,8 @@ test("the Linux installer writes the AppArmor profile that the app looks for, fo
   const installer = read("scripts/install-linux.sh");
   expect(installer).toContain(`apparmor_profile="${LINUX_CHROMIUM_APPARMOR_PROFILE}"`);
   // Chromium 155 and CloakBrowser runtimes both live in <data>/runtimes/<dir>/chrome.
-  expect(installer).toContain("@{HOME}/.local/share/com.aliasmode.desktop/runtimes/*/chrome");
+  expect(installer).toContain("@{HOME}/.local/share/com.mlionix.desktop/runtimes/*/chrome");
   // The app folder and its data folder follow the XDG data home that agent/runtime-client.mjs reads.
-  expect(installer).toContain('root="$data_home/aliasmode"');
-  expect(read("agent/runtime-client.mjs")).toContain('join(linuxDataHome(env), "aliasmode", "bin", "aliasmode")');
+  expect(installer).toContain('root="$data_home/mlionix"');
+  expect(read("agent/runtime-client.mjs")).toContain('join(linuxDataHome(env), "mlionix", "bin", "mlionix")');
 });

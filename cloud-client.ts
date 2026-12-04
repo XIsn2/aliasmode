@@ -156,7 +156,7 @@ export class CloudClient {
   private rosterInFlight?: Promise<ListProfilesResponse>;
 
   constructor(private readonly options: CloudClientOptions) {
-    this.baseUrl = normalizeSecureServiceUrl(options.baseUrl, "AliasMode Cloud");
+    this.baseUrl = normalizeSecureServiceUrl(options.baseUrl, "MlioNix Cloud");
     this.fetchFn = options.fetchFn ?? ((url, init) => fetch(url, init));
     this.requestTimeoutMs = Math.max(1, options.requestTimeoutMs ?? DEFAULT_CLOUD_REQUEST_TIMEOUT_MS);
   }
@@ -170,11 +170,11 @@ export class CloudClient {
     if (!responseOptions.anonymous) {
       const accessToken = await this.options.accessToken();
       if (!accessToken) {
-        throw new CloudApiError("AliasMode Cloud authentication is required", "authentication_required", 401);
+        throw new CloudApiError("MlioNix Cloud authentication is required", "authentication_required", 401);
       }
       const deviceCredential = await this.options.deviceCredential?.();
       headers.set("authorization", `Bearer ${accessToken}`);
-      if (deviceCredential) headers.set("x-aliasmode-device", deviceCredential);
+      if (deviceCredential) headers.set("x-mlionix-device", deviceCredential);
     }
     if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
 
@@ -193,7 +193,7 @@ export class CloudClient {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         const error = new CloudRequestError(
-          `AliasMode Cloud request ${path} timed out after ${ms}ms`,
+          `MlioNix Cloud request ${path} timed out after ${ms}ms`,
           { kind: "timeout", retryable: true },
         );
         controller.abort(error);
@@ -214,7 +214,7 @@ export class CloudClient {
           });
         } catch (error) {
           throw new CloudRequestError(
-            `AliasMode Cloud request ${path} could not be sent`,
+            `MlioNix Cloud request ${path} could not be sent`,
             { kind: "transport", retryable: true },
             { cause: error },
           );
@@ -222,7 +222,7 @@ export class CloudClient {
         restartTimeout(Math.max(responseOptions.timeoutMs ?? this.requestTimeoutMs, responseOptions.bodyTimeoutMs ?? 0));
         if (response.status === 304) {
           if (!responseOptions.notModified) {
-            throw new Error(`AliasMode Cloud ${path} returned an unexpected not-modified response`);
+            throw new Error(`MlioNix Cloud ${path} returned an unexpected not-modified response`);
           }
           return responseOptions.notModified();
         }
@@ -231,7 +231,7 @@ export class CloudClient {
           text = await readResponseText(response, responseOptions.progressive ? () => restartTimeout() : undefined);
         } catch (error) {
           throw new CloudRequestError(
-            `AliasMode Cloud response ${path} could not be read`,
+            `MlioNix Cloud response ${path} could not be read`,
             { kind: "transport", retryable: true },
             { cause: error },
           );
@@ -242,7 +242,7 @@ export class CloudClient {
             body = JSON.parse(text);
           } catch {
             const contentType = response.headers.get("content-type") ?? "unknown content type";
-            const message = `AliasMode Cloud ${path} returned non-JSON (${response.status}, ${contentType})`;
+            const message = `MlioNix Cloud ${path} returned non-JSON (${response.status}, ${contentType})`;
             if (!response.ok) throw new CloudApiError(message, "internal_error", response.status);
             throw new Error(message);
           }
@@ -262,7 +262,7 @@ export class CloudClient {
   private throwApiError(status: number, body: Partial<CloudError>): never {
     const error = body.error;
     const code = error?.code ?? "internal_error";
-    const message = error?.message ?? `AliasMode Cloud request failed (${status})`;
+    const message = error?.message ?? `MlioNix Cloud request failed (${status})`;
     throw new CloudApiError(message, code, status, error?.currentVersion);
   }
 
@@ -452,7 +452,7 @@ export class CloudClient {
     const request = this.call<ListProfilesResponse>("/profiles", { headers }, {
       progressive: true,
       notModified: () => {
-        if (!this.profileRoster) throw new Error("AliasMode Cloud profile roster cache is empty");
+        if (!this.profileRoster) throw new Error("MlioNix Cloud profile roster cache is empty");
         return this.profileRoster.response;
       },
       received: (response, body) => {
@@ -625,7 +625,7 @@ export class CloudClient {
     } catch (error) {
       if (error instanceof CloudApiError && error.code === "version_conflict") {
         if (!Number.isSafeInteger(error.currentVersion) || error.currentVersion! < 0) {
-          throw new Error("AliasMode Cloud version conflict is missing currentVersion");
+          throw new Error("MlioNix Cloud version conflict is missing currentVersion");
         }
         return {
           ok: false,

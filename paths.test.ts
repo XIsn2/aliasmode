@@ -5,12 +5,12 @@ import { profileDataPaths, resolveStateRoot, statePaths } from "./paths.ts";
 
 describe("state paths", () => {
   test("explicit state root wins over environment and cwd", () => {
-    expect(resolveStateRoot(["--state-root", "./explicit"], { ALIASMODE_STATE_ROOT: "./env" }, "/tmp/base"))
+    expect(resolveStateRoot(["--state-root", "./explicit"], { MLIONIX_STATE_ROOT: "./env" }, "/tmp/base"))
       .toBe(resolve("/tmp/base", "explicit"));
   });
 
   test("environment root is used by packaged sidecars", () => {
-    expect(resolveStateRoot([], { ALIASMODE_STATE_ROOT: "./env" }, "/tmp/base"))
+    expect(resolveStateRoot([], { MLIONIX_STATE_ROOT: "./env" }, "/tmp/base"))
       .toBe(resolve("/tmp/base", "env"));
   });
 
@@ -19,8 +19,8 @@ describe("state paths", () => {
   });
 
   test("Local and Cloud profile data use separate stores", () => {
-    const paths = statePaths("/tmp/aliasmode-state");
-    expect(paths.pendingSyncKey).toBe(resolve("/tmp/aliasmode-state", "pending-sync.key"));
+    const paths = statePaths("/tmp/mlionix-state");
+    expect(paths.pendingSyncKey).toBe(resolve("/tmp/mlionix-state", "pending-sync.key"));
     const local = profileDataPaths(paths, false);
     const cloud = profileDataPaths(paths, true);
     expect(local).toEqual({ database: paths.database, profiles: paths.profiles });
@@ -44,7 +44,7 @@ describe("state paths", () => {
   });
 
   test("every mutable path is confined below the state root", () => {
-    const root = resolve("/tmp/aliasmode-state");
+    const root = resolve("/tmp/mlionix-state");
     const paths = statePaths(root);
     expect(paths.root).toBe(root);
     for (const [name, path] of Object.entries(paths)) {

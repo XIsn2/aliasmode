@@ -30,16 +30,16 @@ use tauri_plugin_shell::ShellExt;
 const IMPORT_RESTRICTION: &str = "Windows DPAPI protects persisted browser secrets, so this import works only for the same Windows machine and account. Persisted persona fields are preserved, but runtime or browser differences can change the account-visible fingerprint.";
 
 const ALLOWED_EXTERNAL_URLS: [&str; 10] = [
-    "https://aliasmode.com/support/",
-    "https://aliasmode.com/supporters/",
-    "https://aliasmode.com/terms/",
-    "https://aliasmode.com/privacy/",
-    "https://aliasmode.com/acceptable-use/",
-    "https://nobleproxy.com/t/aliasmode",
-    "https://t.me/aliasmode",
-    "https://github.com/aliasmode/aliasmode",
+    "https://mlionix.com/support/",
+    "https://mlionix.com/supporters/",
+    "https://mlionix.com/terms/",
+    "https://mlionix.com/privacy/",
+    "https://mlionix.com/acceptable-use/",
+    "https://nobleproxy.com/t/mlionix",
+    "https://t.me/mlionix",
+    "https://github.com/mlionix/mlionix",
     "https://xreacher.com/",
-    "https://xreacher.com/?utm_source=aliasmode&utm_medium=app&utm_campaign=outreach&utm_content=profile-editor",
+    "https://xreacher.com/?utm_source=mlionix&utm_medium=app&utm_campaign=outreach&utm_content=profile-editor",
 ];
 
 const WINDOWS_ACCEPTANCE_BROWSER_ARGS: &str =
@@ -63,10 +63,10 @@ fn allowed_external_url(url: &str) -> bool {
         || services_go_url(url)
 }
 
-/// A Visit button on the Services page opens aliasmode.com/go/<slug>, which counts the click and redirects.
+/// A Visit button on the Services page opens mlionix.com/go/<slug>, which counts the click and redirects.
 /// Only lowercase letters, digits and hyphens in the slug, with no query and no fragment.
 fn services_go_url(url: &str) -> bool {
-    let Some(slug) = url.strip_prefix("https://aliasmode.com/go/") else {
+    let Some(slug) = url.strip_prefix("https://mlionix.com/go/") else {
         return false;
     };
     (1..=64).contains(&slug.len())
@@ -76,10 +76,10 @@ fn services_go_url(url: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-/// "Manage on NobleProxy" opens the short-lived sign-in link that AliasMode Cloud got from NobleProxy.
+/// "Manage on NobleProxy" opens the short-lived sign-in link that MlioNix Cloud got from NobleProxy.
 /// Only this exact form: one `h` token of URL-safe characters, no other parameter and no fragment.
 fn nobleproxy_handoff_url(url: &str) -> bool {
-    let Some(token) = url.strip_prefix("https://nobleproxy.com/continue/aliasmode?h=") else {
+    let Some(token) = url.strip_prefix("https://nobleproxy.com/continue/mlionix?h=") else {
         return false;
     };
     token.len() >= 20
@@ -88,7 +88,7 @@ fn nobleproxy_handoff_url(url: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
-/// A wallet top-up by card opens the Stripe Checkout page that AliasMode Cloud created.
+/// A wallet top-up by card opens the Stripe Checkout page that MlioNix Cloud created.
 /// Only that host, with plain path and fragment characters, so no query can redirect elsewhere.
 fn stripe_checkout_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://checkout.stripe.com/") else {
@@ -102,7 +102,7 @@ fn stripe_checkout_url(url: &str) -> bool {
 
 /// The proxy offer link can name the button that was clicked, a quantity and the app language.
 fn proxy_offer_url(url: &str) -> bool {
-    let Some(query) = url.strip_prefix("https://nobleproxy.com/t/aliasmode?") else {
+    let Some(query) = url.strip_prefix("https://nobleproxy.com/t/mlionix?") else {
         return false;
     };
     query.split('&').all(|pair| {
@@ -364,12 +364,12 @@ mod tests {
 
     #[test]
     fn recognizes_only_the_explicit_background_switch() {
-        assert!(background_requested(["aliasmode.exe", "--background"]));
+        assert!(background_requested(["mlionix.exe", "--background"]));
         assert!(!background_requested([
-            "aliasmode.exe",
+            "mlionix.exe",
             "--background-worker"
         ]));
-        assert!(!background_requested(["aliasmode.exe"]));
+        assert!(!background_requested(["mlionix.exe"]));
     }
 
     #[test]
@@ -395,48 +395,48 @@ mod tests {
     #[test]
     fn allows_only_explicit_external_pages() {
         for url in [
-            "https://aliasmode.com/support/",
-            "https://aliasmode.com/supporters/",
-            "https://aliasmode.com/terms/",
-            "https://aliasmode.com/privacy/",
-            "https://aliasmode.com/acceptable-use/",
-            "https://nobleproxy.com/t/aliasmode",
-            "https://t.me/aliasmode",
-            "https://github.com/aliasmode/aliasmode",
+            "https://mlionix.com/support/",
+            "https://mlionix.com/supporters/",
+            "https://mlionix.com/terms/",
+            "https://mlionix.com/privacy/",
+            "https://mlionix.com/acceptable-use/",
+            "https://nobleproxy.com/t/mlionix",
+            "https://t.me/mlionix",
+            "https://github.com/mlionix/mlionix",
             "https://xreacher.com/",
-            "https://xreacher.com/?utm_source=aliasmode&utm_medium=app&utm_campaign=outreach&utm_content=profile-editor",
-            "https://nobleproxy.com/t/aliasmode?src=sidebar-cart",
-            "https://nobleproxy.com/t/aliasmode?src=proxies-no-proxy&qty=12",
-            "https://nobleproxy.com/t/aliasmode?src=profile-dialog&lang=zh-CN",
-            "https://nobleproxy.com/t/aliasmode?src=import-no-proxy&qty=3&lang=ru-RU",
+            "https://xreacher.com/?utm_source=mlionix&utm_medium=app&utm_campaign=outreach&utm_content=profile-editor",
+            "https://nobleproxy.com/t/mlionix?src=sidebar-cart",
+            "https://nobleproxy.com/t/mlionix?src=proxies-no-proxy&qty=12",
+            "https://nobleproxy.com/t/mlionix?src=profile-dialog&lang=zh-CN",
+            "https://nobleproxy.com/t/mlionix?src=import-no-proxy&qty=3&lang=ru-RU",
             "https://checkout.stripe.com/c/pay/cs_test_a1B2c3D4e5#fidkdWxOYHwnPyd1blpxYHZxWjA0SmZ%2FPWBWfQ%3D%3D",
             "https://checkout.stripe.com/g/pay/cs_live_a1jR9tbRvftQTDnmkkEdu4o1ARCgIj9J3DTTo8l00zJaV7fDtKOBAig94s#fidkIqPtHjp%2FJquzcfcZx1PosH%2Bk1gj53e5bB%2FYEU9Qeax5zomqD%2BbPa6YlsAE%2BmL8aLtkhyX%3DK4spAcpw7fMm%2Bbs9vYnQYSD%2FwifHdJs%2BCcwEWQ5Ke%2Bl41LGRZa0Bt1%3DgVgfpLfu%2FzO89tc6XiCHUD%3DS5R5GSWN12T3%2B3Aqr9O%2FIhWPKNwrb%3DiJ2AdzHwM%2FZMNWNVJgF%3Da3J29nmKI%2BWnnH9Xl4iUX5%2BS5tRschFC3YGY%2F6XLgHVx7O5pQeG%2FCB%3D%3D",
-            "https://nobleproxy.com/continue/aliasmode?h=Ab3_x-Yz09Ab3_x-Yz09",
-            "https://nobleproxy.com/continue/aliasmode?h=hJ8kQ2mN5pR7sT9vW1xY3zA6bC8dE0fG",
-            "https://aliasmode.com/go/nobleproxy",
-            "https://aliasmode.com/go/sms-activate-2",
+            "https://nobleproxy.com/continue/mlionix?h=Ab3_x-Yz09Ab3_x-Yz09",
+            "https://nobleproxy.com/continue/mlionix?h=hJ8kQ2mN5pR7sT9vW1xY3zA6bC8dE0fG",
+            "https://mlionix.com/go/nobleproxy",
+            "https://mlionix.com/go/sms-activate-2",
         ] {
             assert!(allowed_external_url(url));
         }
         for url in [
-            "http://aliasmode.com/terms/",
-            "https://cloud.aliasmode.com/terms/",
-            "https://aliasmode.com/terms/extra",
-            "https://aliasmode.com/terms/?continue=https://example.com",
+            "http://mlionix.com/terms/",
+            "https://cloud.mlionix.com/terms/",
+            "https://mlionix.com/terms/extra",
+            "https://mlionix.com/terms/?continue=https://example.com",
             "https://example.com/terms/",
-            "http://nobleproxy.com/t/aliasmode",
-            "https://nobleproxy.com/t/aliasmode/",
-            "https://nobleproxy.com/t/aliasmode?source=app",
-            "https://nobleproxy.com/t/aliasmode?",
-            "https://nobleproxy.com/t/aliasmode?src=",
-            "https://nobleproxy.com/t/aliasmode?src=sidebar-cart&next=https://example.com",
-            "https://nobleproxy.com/t/aliasmode?src=a%2Fb",
-            "https://nobleproxy.com/t/aliasmode?src=sidebar-cart#fragment",
-            "https://nobleproxy.com/t/aliasmode/?src=sidebar-cart",
+            "http://nobleproxy.com/t/mlionix",
+            "https://nobleproxy.com/t/mlionix/",
+            "https://nobleproxy.com/t/mlionix?source=app",
+            "https://nobleproxy.com/t/mlionix?",
+            "https://nobleproxy.com/t/mlionix?src=",
+            "https://nobleproxy.com/t/mlionix?src=sidebar-cart&next=https://example.com",
+            "https://nobleproxy.com/t/mlionix?src=a%2Fb",
+            "https://nobleproxy.com/t/mlionix?src=sidebar-cart#fragment",
+            "https://nobleproxy.com/t/mlionix/?src=sidebar-cart",
             "https://nobleproxy.com/t/other?src=sidebar-cart",
             "https://nobleproxy.com/t/another-campaign",
-            "https://example.com/t/aliasmode",
-            "https://xreacher.com/?utm_source=aliasmode&utm_medium=app&utm_campaign=outreach&utm_content=profile-editor&profile=example",
+            "https://example.com/t/mlionix",
+            "https://xreacher.com/?utm_source=mlionix&utm_medium=app&utm_campaign=outreach&utm_content=profile-editor&profile=example",
             "https://checkout.stripe.com/",
             "http://checkout.stripe.com/c/pay/cs_test_a1",
             "https://checkout.stripe.com.example.com/c/pay/cs_test_a1",
@@ -446,31 +446,31 @@ mod tests {
             "https://checkout.stripe.com/c/pay/cs_test\\@example.com",
             "https://dashboard.stripe.com/c/pay/cs_test_a1",
             "https://stripe.com/c/pay/cs_test_a1",
-            "https://nobleproxy.com/continue/aliasmode?h=",
-            "https://nobleproxy.com/continue/aliasmode?h=Ab3_x-Yz09Ab3_x-Yz0",
-            "https://nobleproxy.com/continue/aliasmode?h=Ab3_x-Yz09Ab3_x-Yz09&next=https://example.com",
-            "https://nobleproxy.com/continue/aliasmode?h=Ab3_x-Yz09Ab3_x-Yz09#fragment",
-            "https://nobleproxy.com/continue/aliasmode?next=x&h=Ab3_x-Yz09Ab3_x-Yz09",
-            "https://nobleproxy.com/continue/aliasmode?h=Ab3_x-Yz09Ab3_x-Yz09%2F",
-            "https://nobleproxy.com/continue/aliasmode?h=Ab3_x-Yz09.Ab3_x-Yz09",
-            "https://nobleproxy.com/continue/aliasmode/?h=Ab3_x-Yz09Ab3_x-Yz09",
+            "https://nobleproxy.com/continue/mlionix?h=",
+            "https://nobleproxy.com/continue/mlionix?h=Ab3_x-Yz09Ab3_x-Yz0",
+            "https://nobleproxy.com/continue/mlionix?h=Ab3_x-Yz09Ab3_x-Yz09&next=https://example.com",
+            "https://nobleproxy.com/continue/mlionix?h=Ab3_x-Yz09Ab3_x-Yz09#fragment",
+            "https://nobleproxy.com/continue/mlionix?next=x&h=Ab3_x-Yz09Ab3_x-Yz09",
+            "https://nobleproxy.com/continue/mlionix?h=Ab3_x-Yz09Ab3_x-Yz09%2F",
+            "https://nobleproxy.com/continue/mlionix?h=Ab3_x-Yz09.Ab3_x-Yz09",
+            "https://nobleproxy.com/continue/mlionix/?h=Ab3_x-Yz09Ab3_x-Yz09",
             "https://nobleproxy.com/continue/other?h=Ab3_x-Yz09Ab3_x-Yz09",
-            "http://nobleproxy.com/continue/aliasmode?h=Ab3_x-Yz09Ab3_x-Yz09",
-            "https://nobleproxy.com.example.com/continue/aliasmode?h=Ab3_x-Yz09Ab3_x-Yz09",
-            "https://nobleproxy.com@example.com/continue/aliasmode?h=Ab3_x-Yz09Ab3_x-Yz09",
-            "https://app.nobleproxy.com/continue/aliasmode?h=Ab3_x-Yz09Ab3_x-Yz09",
-            "https://aliasmode.com/go/",
-            "https://aliasmode.com/go/-nobleproxy",
-            "https://aliasmode.com/go/NobleProxy",
-            "https://aliasmode.com/go/nobleproxy/",
-            "https://aliasmode.com/go/nobleproxy?next=https://example.com",
-            "https://aliasmode.com/go/nobleproxy#fragment",
-            "https://aliasmode.com/go/a%2Fb",
-            "https://aliasmode.com/go/../terms/",
-            "http://aliasmode.com/go/nobleproxy",
-            "https://cloud.aliasmode.com/go/nobleproxy",
-            "https://aliasmode.com.example.com/go/nobleproxy",
-            "https://aliasmode.com@example.com/go/nobleproxy",
+            "http://nobleproxy.com/continue/mlionix?h=Ab3_x-Yz09Ab3_x-Yz09",
+            "https://nobleproxy.com.example.com/continue/mlionix?h=Ab3_x-Yz09Ab3_x-Yz09",
+            "https://nobleproxy.com@example.com/continue/mlionix?h=Ab3_x-Yz09Ab3_x-Yz09",
+            "https://app.nobleproxy.com/continue/mlionix?h=Ab3_x-Yz09Ab3_x-Yz09",
+            "https://mlionix.com/go/",
+            "https://mlionix.com/go/-nobleproxy",
+            "https://mlionix.com/go/NobleProxy",
+            "https://mlionix.com/go/nobleproxy/",
+            "https://mlionix.com/go/nobleproxy?next=https://example.com",
+            "https://mlionix.com/go/nobleproxy#fragment",
+            "https://mlionix.com/go/a%2Fb",
+            "https://mlionix.com/go/../terms/",
+            "http://mlionix.com/go/nobleproxy",
+            "https://cloud.mlionix.com/go/nobleproxy",
+            "https://mlionix.com.example.com/go/nobleproxy",
+            "https://mlionix.com@example.com/go/nobleproxy",
         ] {
             assert!(!allowed_external_url(url));
         }
@@ -492,8 +492,8 @@ mod tests {
     #[test]
     fn removes_windows_namespace_prefix_before_cli_use() {
         assert_eq!(
-            cli_compatible_windows_path(Path::new(r"\\?\C:\Users\AliasMode\playwright")),
-            PathBuf::from(r"C:\Users\AliasMode\playwright"),
+            cli_compatible_windows_path(Path::new(r"\\?\C:\Users\MlioNix\playwright")),
+            PathBuf::from(r"C:\Users\MlioNix\playwright"),
         );
         assert_eq!(
             cli_compatible_windows_path(Path::new(r"\\?\UNC\server\share\playwright")),
@@ -535,15 +535,15 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_com_aliasmode_plus_data_dir_and_runtime_folder() {
+    fn migrates_legacy_com_mlionix_plus_data_dir_and_runtime_folder() {
         let base = tempfile::tempdir().unwrap();
         let legacy = base.path().join("com.aliasmode.plus");
         let next = base.path().join("com.mlionix");
         fs::create_dir_all(legacy.join("profiles")).unwrap();
-        fs::create_dir_all(legacy.join("runtimes").join("chromium-155.0.8059.85-aliasmode.5")).unwrap();
+        fs::create_dir_all(legacy.join("runtimes").join("chromium-155.0.8059.85-mlionix.5")).unwrap();
         fs::write(legacy.join("profiles.sqlite"), b"db").unwrap();
         fs::write(
-            legacy.join("runtimes").join("chromium-155.0.8059.85-aliasmode.5").join("chrome.exe"),
+            legacy.join("runtimes").join("chromium-155.0.8059.85-mlionix.5").join("chrome.exe"),
             b"bin",
         )
         .unwrap();
@@ -594,7 +594,7 @@ fn migrate_legacy_data_dir(data_dir: &Path) {
     }
 
     let runtimes = data_dir.join("runtimes");
-    let legacy_rt = runtimes.join("chromium-155.0.8059.85-aliasmode.5");
+    let legacy_rt = runtimes.join("chromium-155.0.8059.85-mlionix.5");
     let next_rt = runtimes.join("chromium-155.0.8059.85-mlionix.5");
     if legacy_rt.is_dir() && !next_rt.exists() {
         let _ = fs::rename(&legacy_rt, &next_rt);
@@ -798,14 +798,14 @@ pub fn run() {
             if !cfg!(dev) {
                 let helper = std::env::current_exe()?
                     .parent()
-                    .ok_or_else(|| boxed("AliasMode installation directory is unavailable"))?
+                    .ok_or_else(|| boxed("MlioNix installation directory is unavailable"))?
                     .join(if cfg!(windows) {
-                        "aliasmode-mcp.exe"
+                        "mlionix-mcp.exe"
                     } else {
-                        "aliasmode-mcp"
+                        "mlionix-mcp"
                     });
                 if !helper.is_file() {
-                    return Err(boxed("installed AliasMode agent helper is unavailable"));
+                    return Err(boxed("installed MlioNix agent helper is unavailable"));
                 }
             }
             let nonce = hex::encode(random::<[u8; 32]>());
@@ -895,10 +895,10 @@ pub fn run() {
             #[cfg(windows)]
             let webview_builder = if let Some(args) = windows_acceptance_browser_args(
                 matches!(
-                    std::env::var("ALIASMODE_ACCEPTANCE_WEBVIEW_DEBUG").as_deref(),
+                    std::env::var("MLIONIX_ACCEPTANCE_WEBVIEW_DEBUG").as_deref(),
                     Ok("1")
                 ),
-                std::env::var("ALIASMODE_ACCEPTANCE_WEBVIEW_DEBUG_PORT")
+                std::env::var("MLIONIX_ACCEPTANCE_WEBVIEW_DEBUG_PORT")
                     .ok()
                     .as_deref(),
             ) {
@@ -1004,13 +1004,13 @@ pub fn run() {
             }
             if let Err(error) = update_attempt::reconcile_after_startup(&data_dir, &update_relaunch)
             {
-                eprintln!("AliasMode could not reconcile the previous update result: {error}");
+                eprintln!("MlioNix could not reconcile the previous update result: {error}");
             }
             startup_cleanup.disarm();
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("AliasMode desktop failed");
+        .expect("MlioNix desktop failed");
 
     let requested_exit_code = Arc::new(AtomicI32::new(0));
     let exit_code = Arc::clone(&requested_exit_code);

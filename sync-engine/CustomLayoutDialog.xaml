@@ -1,4 +1,4 @@
-<Window x:Class="AliasModeSync.CustomLayoutDialog"
+<Window x:Class="MlioNixSync.CustomLayoutDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="自定义排列" Width="390" Height="320"

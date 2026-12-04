@@ -52,7 +52,7 @@ export function observedFirefoxCaptureUrl(value) {
   try {
     const url = new URL(value);
     if ((url.protocol !== "http:" && url.protocol !== "https:")
-      || url.searchParams.has("__aliasmode_fingerprint__")) return undefined;
+      || url.searchParams.has("__mlionix_fingerprint__")) return undefined;
     return url;
   } catch {}
 }
@@ -221,7 +221,7 @@ export function trackFirefoxPages(context) {
 async function launchOwner(input) {
   if (await sha256File(input.executablePath) !== input.executableSha256) throw typed("operation_failed");
   camouEnvironment(input.config, input.prefs);
-  process.env.ALIASMODE_FIREFOX_SESSION_GENERATION = input.sessionGeneration ?? input.owner.generation;
+  process.env.MLIONIX_FIREFOX_SESSION_GENERATION = input.sessionGeneration ?? input.owner.generation;
   let runtime;
   try { runtime = await import(pathToFileURL(join(ROOT, "node_modules", "playwright-core", "index.mjs")).href); } catch { throw typed("runtime_unavailable"); }
   if (!runtime.firefox) throw typed("runtime_unavailable");
@@ -234,7 +234,7 @@ async function launchOwner(input) {
 
 async function run() {
   const input = await readConfig();
-  if (!process.argv.includes(`--aliasmode-firefox-owner=${input.owner.generation}`)) throw typed("invalid_request");
+  if (!process.argv.includes(`--mlionix-firefox-owner=${input.owner.generation}`)) throw typed("invalid_request");
   const context = await launchOwner(input);
   const browser = context.browser?.();
   let browserPid;
@@ -365,7 +365,7 @@ async function run() {
   };
   const initializeOfficial = async () => {
     if (official) return official;
-    official = await connectOfficial("aliasmode-firefox-owner", async () => nonClosingContext(context));
+    official = await connectOfficial("mlionix-firefox-owner", async () => nonClosingContext(context));
     await updateNetworkDetail();
     return official;
   };
@@ -477,7 +477,7 @@ async function run() {
   context.once?.("close", () => { if (!closing) void shutdown(); });
 }
 
-if (process.argv.some((argument) => argument.startsWith("--aliasmode-firefox-owner="))) {
+if (process.argv.some((argument) => argument.startsWith("--mlionix-firefox-owner="))) {
   try {
     await run();
   } catch (error) {

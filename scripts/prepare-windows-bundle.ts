@@ -12,20 +12,20 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { extractZipTo } from "../unzip.ts";
-import { ALIASMODE_VERSION } from "../version.ts";
+import { MLIONIX_VERSION } from "../version.ts";
 
 export const NODE_WINDOWS_X64_VERSION = "22.23.2";
 export const NODE_WINDOWS_X64_SHA256 = "1177b4137ba5adaa56354ae40f1080c7450e8ae09cecb47da459d1c52ac99f97";
 export const NODE_WINDOWS_X64_URL = `https://nodejs.org/dist/v${NODE_WINDOWS_X64_VERSION}/node-v${NODE_WINDOWS_X64_VERSION}-win-x64.zip`;
 
-export const ALIASMODE_FIREFOX_VERSION = "156.0.1-beta.36";
-export const ALIASMODE_FIREFOX_ARCHIVE_NAME = "aliasmode-156.0.1-beta.36-win.x86_64.zip";
-export const ALIASMODE_FIREFOX_EXECUTABLE_NAME = "aliasmode.exe";
+export const MLIONIX_FIREFOX_VERSION = "156.0.1-beta.36";
+export const MLIONIX_FIREFOX_ARCHIVE_NAME = "aliasmode-156.0.1-beta.36-win.x86_64.zip";
+export const MLIONIX_FIREFOX_EXECUTABLE_NAME = "aliasmode.exe";
 
 export interface PreparedFirefoxMetadata {
   executable: string;
   sha256: string;
-  version: typeof ALIASMODE_FIREFOX_VERSION;
+  version: typeof MLIONIX_FIREFOX_VERSION;
   archiveSha256: string;
 }
 
@@ -70,19 +70,19 @@ function expectedSha256(value: string | undefined, label: string): string {
 }
 
 function configuredFirefoxArchive(): FirefoxArchive {
-  const archivePath = process.env.ALIASMODE_FIREFOX_ARCHIVE;
+  const archivePath = process.env.MLIONIX_FIREFOX_ARCHIVE;
   if (!archivePath) {
-    throw new Error("AliasMode Firefox archive is required; set ALIASMODE_FIREFOX_ARCHIVE to the verified CI artifact");
+    throw new Error("MlioNix Firefox archive is required; set MLIONIX_FIREFOX_ARCHIVE to the verified CI artifact");
   }
-  if (basename(archivePath) !== ALIASMODE_FIREFOX_ARCHIVE_NAME) {
-    throw new Error("AliasMode Firefox archive has an unexpected filename");
+  if (basename(archivePath) !== MLIONIX_FIREFOX_ARCHIVE_NAME) {
+    throw new Error("MlioNix Firefox archive has an unexpected filename");
   }
   const archiveReal = realpathSync(archivePath);
-  if (!statSync(archiveReal).isFile()) throw new Error("AliasMode Firefox archive is not a regular file");
+  if (!statSync(archiveReal).isFile()) throw new Error("MlioNix Firefox archive is not a regular file");
   return {
     bytes: readFileSync(archiveReal),
-    archiveSha256: expectedSha256(process.env.ALIASMODE_FIREFOX_ARCHIVE_SHA256, "AliasMode Firefox archive"),
-    executableSha256: expectedSha256(process.env.ALIASMODE_FIREFOX_EXECUTABLE_SHA256, "AliasMode Firefox executable"),
+    archiveSha256: expectedSha256(process.env.MLIONIX_FIREFOX_ARCHIVE_SHA256, "MlioNix Firefox archive"),
+    executableSha256: expectedSha256(process.env.MLIONIX_FIREFOX_EXECUTABLE_SHA256, "MlioNix Firefox executable"),
   };
 }
 
@@ -92,12 +92,12 @@ function findFirefoxExecutable(root: string): string {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) visit(path);
-      else if (entry.isFile() && entry.name === ALIASMODE_FIREFOX_EXECUTABLE_NAME) matches.push(path);
+      else if (entry.isFile() && entry.name === MLIONIX_FIREFOX_EXECUTABLE_NAME) matches.push(path);
     }
   };
   visit(root);
   if (matches.length !== 1) {
-    throw new Error("AliasMode Firefox archive must contain exactly one aliasmode.exe executable");
+    throw new Error("MlioNix Firefox archive must contain exactly one mlionix.exe executable");
   }
   return matches[0]!;
 }
@@ -109,10 +109,10 @@ async function installFirefoxRuntime(
   hashFile: (path: string) => Promise<string>,
 ): Promise<PreparedFirefoxMetadata> {
   const archiveSha256 = createHash("sha256").update(archive.bytes).digest("hex");
-  const expectedArchiveSha256 = expectedSha256(archive.archiveSha256, "AliasMode Firefox archive");
-  const expectedExecutableSha256 = expectedSha256(archive.executableSha256, "AliasMode Firefox executable");
+  const expectedArchiveSha256 = expectedSha256(archive.archiveSha256, "MlioNix Firefox archive");
+  const expectedExecutableSha256 = expectedSha256(archive.executableSha256, "MlioNix Firefox executable");
   if (archiveSha256 !== expectedArchiveSha256) {
-    throw new Error("AliasMode Firefox archive SHA-256 does not match the approved CI artifact");
+    throw new Error("MlioNix Firefox archive SHA-256 does not match the approved CI artifact");
   }
 
   const extractedRoot = join(staging, "firefox");
@@ -121,19 +121,19 @@ async function installFirefoxRuntime(
   const extractedReal = realpathSync(extractedExecutable);
   const extractedRootReal = realpathSync(extractedRoot);
   if (!statSync(extractedReal).isFile() || !isWithin(extractedRootReal, extractedReal)) {
-    throw new Error("AliasMode Firefox archive executable escaped its engine directory");
+    throw new Error("MlioNix Firefox archive executable escaped its engine directory");
   }
   cpSync(extractedRootReal, resourceRoot, { recursive: true, errorOnExist: false });
   const executable = relative(extractedRootReal, extractedReal).replaceAll("\\", "/");
   const copiedExecutable = join(resourceRoot, executable);
   const copiedSha256 = (await hashFile(copiedExecutable)).toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(copiedSha256) || copiedSha256 !== expectedExecutableSha256) {
-    throw new Error("packaged AliasMode Firefox executable does not match the approved SHA-256");
+    throw new Error("packaged MlioNix Firefox executable does not match the approved SHA-256");
   }
   return {
     executable,
     sha256: copiedSha256,
-    version: ALIASMODE_FIREFOX_VERSION,
+    version: MLIONIX_FIREFOX_VERSION,
     archiveSha256,
   };
 }
@@ -146,11 +146,11 @@ export async function compileSidecar(cwd: string, output: string, target = WINDO
     "build",
     "--compile",
     `--target=${target}`,
-    "--define=ALIASMODE_COMPILED=true",
+    "--define=MLIONIX_COMPILED=true",
     "--external=playwright-core",
     "--external=chromium-bidi",
     "--external=electron",
-    // One program for the sidecar and the MCP helper; Cargo builds the aliasmode-mcp launcher.
+    // One program for the sidecar and the MCP helper; Cargo builds the mlionix-mcp launcher.
     "sidecar-entry.ts",
     "--outfile",
     output,
@@ -247,7 +247,7 @@ export async function prepareWindowsBundle(
   const staging = join(tauri, "target", "desktop-staging");
   const firefoxRoot = join(resources, "firefox");
   const playwrightRoot = join(resources, "playwright");
-  const sidecar = join(binaries, "aliasmode-sidecar-x86_64-pc-windows-msvc.exe");
+  const sidecar = join(binaries, "mlionix-sidecar-x86_64-pc-windows-msvc.exe");
 
   rmSync(staging, { recursive: true, force: true });
   rmSync(firefoxRoot, { recursive: true, force: true });
@@ -296,14 +296,14 @@ export async function prepareWindowsBundle(
 
   const metadata: PreparedBrowserMetadata = { firefox };
   writeFileSync(join(generated, "browser.json"), `${JSON.stringify(metadata, null, 2)}\n`, "utf8");
-  writeFileSync(join(generated, "VERSION.txt"), `${ALIASMODE_VERSION}\n`, "utf8");
+  writeFileSync(join(generated, "VERSION.txt"), `${MLIONIX_VERSION}\n`, "utf8");
   return metadata;
 }
 
 if (import.meta.main) {
   try {
     const metadata = await prepareWindowsBundle();
-    console.log(`prepared AliasMode Windows bundle with Firefox SHA-256 ${metadata.firefox.sha256}`);
+    console.log(`prepared MlioNix Windows bundle with Firefox SHA-256 ${metadata.firefox.sha256}`);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

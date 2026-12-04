@@ -1,6 +1,6 @@
 {
   "catalogSchemaVersion": 1,
-  "aliasModeVersion": "0.1.0-beta.42",
+  "mlioNixVersion": "0.1.0-beta.42",
   "status": "released",
   "sourceRef": "v0.1.0-beta.42",
   "playwrightMcpVersion": "0.0.56",
@@ -17,10 +17,10 @@
     "browser_install"
   ],
   "playwrightToolAvailability": "after-browser-selection",
-  "aliasModeTools": [
+  "mlioNixTools": [
     {
-      "name": "aliasmode_profiles_list",
-      "description": "List AliasMode profiles and their current browser state.",
+      "name": "mlionix_profiles_list",
+      "description": "List MlioNix profiles and their current browser state.",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -28,8 +28,8 @@
       }
     },
     {
-      "name": "aliasmode_profile_create",
-      "description": "Create a persistent AliasMode profile, or an explicit temporary profile.",
+      "name": "mlionix_profile_create",
+      "description": "Create a persistent MlioNix profile, or an explicit temporary profile.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -87,8 +87,8 @@
       }
     },
     {
-      "name": "aliasmode_profile_delete",
-      "description": "Delete a closed AliasMode profile.",
+      "name": "mlionix_profile_delete",
+      "description": "Delete a closed MlioNix profile.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -104,8 +104,8 @@
       }
     },
     {
-      "name": "aliasmode_browser_open",
-      "description": "Open an AliasMode browser and select it for Playwright actions.",
+      "name": "mlionix_browser_open",
+      "description": "Open an MlioNix browser and select it for Playwright actions.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -136,8 +136,8 @@
       }
     },
     {
-      "name": "aliasmode_browser_select",
-      "description": "Select an open AliasMode browser for subsequent Playwright actions.",
+      "name": "mlionix_browser_select",
+      "description": "Select an open MlioNix browser for subsequent Playwright actions.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -153,7 +153,7 @@
       }
     },
     {
-      "name": "aliasmode_browser_status",
+      "name": "mlionix_browser_status",
       "description": "Get the selected browser state, or the state of one profile.",
       "inputSchema": {
         "type": "object",
@@ -167,8 +167,8 @@
       }
     },
     {
-      "name": "aliasmode_browser_close",
-      "description": "Safely capture and close one AliasMode browser.",
+      "name": "mlionix_browser_close",
+      "description": "Safely capture and close one MlioNix browser.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -182,7 +182,7 @@
     },
     {
       "name": "browser_close",
-      "description": "Safely capture and close the selected AliasMode browser.",
+      "description": "Safely capture and close the selected MlioNix browser.",
       "inputSchema": {
         "type": "object",
         "properties": {},

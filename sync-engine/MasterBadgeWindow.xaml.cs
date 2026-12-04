@@ -2,10 +2,10 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
-using AliasModeSync.Models;
-using AliasModeSync.Native;
+using MlioNixSync.Models;
+using MlioNixSync.Native;
 
-namespace AliasModeSync;
+namespace MlioNixSync;
 
 /// <summary>
 /// Subtle, 100% click-through floating "主控" pill anchored cleanly near the Master browser

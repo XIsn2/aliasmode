@@ -6,7 +6,7 @@ import { applySourceRuntime, installSourceNode, setupSourceRuntime, type SourceR
 
 const roots: string[] = [];
 function root() {
-  const path = mkdtempSync(join(tmpdir(), "aliasmode-source-runtime-"));
+  const path = mkdtempSync(join(tmpdir(), "mlionix-source-runtime-"));
   roots.push(path);
   return path;
 }
@@ -34,8 +34,8 @@ test("source runtime loading is optional and loads both saved engine pairs witho
   applySourceRuntime(path, env);
   expect(env.CLOAKBROWSER_BINARY_PATH).toBe(saved.chromium.path);
   expect(env.CLOAKBROWSER_BINARY_SHA256).toBe(saved.chromium.sha256);
-  expect(env.ALIASMODE_FIREFOX_BINARY_PATH).toBe(saved.firefox.path);
-  expect(env.ALIASMODE_FIREFOX_BINARY_SHA256).toBe(saved.firefox.sha256);
+  expect(env.MLIONIX_FIREFOX_BINARY_PATH).toBe(saved.firefox.path);
+  expect(env.MLIONIX_FIREFOX_BINARY_SHA256).toBe(saved.firefox.sha256);
   expect(env.PATH).toBe(`${dirname(saved.node)}${delimiter}/system/bin`);
   expect(existsSync(join(path, ".env"))).toBe(false);
 });
@@ -43,7 +43,7 @@ test("source runtime loading is optional and loads both saved engine pairs witho
 test("explicit complete or partial engine overrides never borrow a saved identity", () => {
   const path = root();
   save(path, runtime(path));
-  for (const prefix of ["CLOAKBROWSER", "ALIASMODE_FIREFOX"]) {
+  for (const prefix of ["CLOAKBROWSER", "MLIONIX_FIREFOX"]) {
     for (const override of [
       { [`${prefix}_BINARY_PATH`]: "/explicit/browser" },
       { [`${prefix}_BINARY_SHA256`]: "" },
@@ -53,7 +53,7 @@ test("explicit complete or partial engine overrides never borrow a saved identit
       applySourceRuntime(path, env);
       expect(env[`${prefix}_BINARY_PATH`]).toBe(override[`${prefix}_BINARY_PATH`]);
       expect(env[`${prefix}_BINARY_SHA256`]).toBe(override[`${prefix}_BINARY_SHA256`]);
-      const other = prefix === "CLOAKBROWSER" ? "ALIASMODE_FIREFOX" : "CLOAKBROWSER";
+      const other = prefix === "CLOAKBROWSER" ? "MLIONIX_FIREFOX" : "CLOAKBROWSER";
       expect(env[`${other}_BINARY_SHA256`]).toHaveLength(64);
     }
   }

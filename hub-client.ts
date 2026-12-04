@@ -1,5 +1,5 @@
 /**
- * Client for a remote AliasMode hub, used by operator machines in remote mode.
+ * Client for a remote MlioNix hub, used by operator machines in remote mode.
  * Wraps the token-authenticated hub API. The hub derives lock ownership from
  * the operator-token row; `owner` is retained only as a legacy payload/UI hint.
  */
@@ -153,7 +153,7 @@ export class HubClient {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "x-AliasMode-owner": this.owner,
+        "x-MlioNix-owner": this.owner,
       },
       body: JSON.stringify({ profiles }),
     });

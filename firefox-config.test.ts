@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   completeProfileFingerprint, createFirefoxProfileConfig, firefoxGraphicsRenderer, firefoxLaunchConfig, firefoxStartupPrefs, fitFirefoxWindow, graphicsIdentity,
-  intelMacGraphicsVendor, setFirefoxScreen,
+  intelMacGraphicsVendor, normalizeChromiumRuntime, setFirefoxScreen,
 } from "./firefox-config.ts";
+import { ProfileStore } from "./store.ts";
 import macVoiceLists from "./firefox-data/mac-voices.json";
 import { encodePortableProfile, decodePortableProfile } from "./portable-profile.ts";
 import type { FirefoxProfileConfig, JsonValue, Profile } from "./types.ts";
@@ -21,7 +26,7 @@ const isStrings = (value: JsonValue | undefined) => Array.isArray(value) && valu
 
 /** The engine crashes on a value of the wrong type (settings/properties.json of the 156 engine). */
 function expectEngineTypes(config: Record<string, JsonValue>) {
-  for (const key of ["aliasmode:canvasSeed", "aliasmode:textSeed"]) expect(isUint(config[key])).toBe(true);
+  for (const key of ["mlionix:canvasSeed", "mlionix:textSeed"]) expect(isUint(config[key])).toBe(true);
   expect(config["voices:blockIfNotDefined"]).toBeBoolean();
   expect(config["mediaDevices:enabled"]).toBeBoolean();
   for (const kind of ["micros", "webcams", "speakers"]) expect(isUint(config[`mediaDevices:${kind}`])).toBe(true);
@@ -50,18 +55,18 @@ test("each Firefox launch gets canvas and text seeds, voices and media devices f
   expect(first["mediaDevices:enabled"]).toBe(true);
   // 156 ignores the canvas and font seeds; privacy control without its Sec-GPC header is a tell. Stock
   // Firefox renders audio the same on every OS, and an audio seed only added noise to exact signals.
-  for (const key of ["canvas:seed", "fonts:spacing_seed", "navigator.globalPrivacyControl", "aliasmode:windowLabel", "audio:seed"]) {
+  for (const key of ["canvas:seed", "fonts:spacing_seed", "navigator.globalPrivacyControl", "mlionix:windowLabel", "audio:seed"]) {
     expect(first).not.toHaveProperty(key);
   }
   expect(firefoxLaunchConfig(structuredClone(one))).toEqual(first);
   expect(one.firefox).toEqual(saved);
   const other = firefoxLaunchConfig(profile(2354318635));
-  for (const key of ["aliasmode:canvasSeed", "aliasmode:textSeed"]) expect(other[key]).not.toBe(first[key]);
+  for (const key of ["mlionix:canvasSeed", "mlionix:textSeed"]) expect(other[key]).not.toBe(first[key]);
 });
 
 test("a Firefox launch keeps a seed, voice list or media device set that the profile stores", () => {
-  const config = firefoxLaunchConfig(profile(7, { "aliasmode:canvasSeed": 42, voices: [], "voices:blockIfNotDefined": false, "mediaDevices:enabled": false }));
-  expect(config).toMatchObject({ "aliasmode:canvasSeed": 42, voices: [], "voices:blockIfNotDefined": false, "mediaDevices:enabled": false });
+  const config = firefoxLaunchConfig(profile(7, { "mlionix:canvasSeed": 42, voices: [], "voices:blockIfNotDefined": false, "mediaDevices:enabled": false }));
+  expect(config).toMatchObject({ "mlionix:canvasSeed": 42, voices: [], "voices:blockIfNotDefined": false, "mediaDevices:enabled": false });
   expect(Object.keys(config).filter((key) => key.startsWith("mediaDevices:"))).toEqual(["mediaDevices:enabled"]);
 });
 
@@ -103,7 +108,7 @@ test("a Firefox launch without a proxy keeps the computer's IPv6 address from pa
 
 test("a Firefox launch shows the window label in the native title and starts in the profile's language", () => {
   const german = { ...profile(5, { "locale:language": "de", "locale:region": "DE", "navigator.language": "de-DE" }), locale: "de-DE" };
-  expect(firefoxLaunchConfig(german, "Shop · #3 — ")["aliasmode:windowLabel"]).toBe("Shop · #3 — ");
+  expect(firefoxLaunchConfig(german, "Shop · #3 — ")["mlionix:windowLabel"]).toBe("Shop · #3 — ");
   expect(firefoxStartupPrefs(german)).toEqual({
     "intl.locale.requested": "de-DE", "dom.webgpu.enabled": true, "dom.webgpu.service-workers.enabled": true, "gfx.blacklist.webgpu": 4, "browser.startup.couldRestoreSession.count": -1,
     "gfx.font_rendering.fallback.async": false,
@@ -232,9 +237,9 @@ test("a Firefox profile's processor count fits its graphics card class, at launc
 });
 
 test("a Firefox launch names the font pack folder of this computer only, never a saved one", () => {
-  const saved = profile(5, { "aliasmode:fontsDir": "C:\\Users\\old\\fonts" });
-  expect(firefoxLaunchConfig(saved)).not.toHaveProperty("aliasmode:fontsDir");
-  expect(firefoxLaunchConfig(saved, undefined, "/data/runtimes/firefox-fonts/macos-1/fonts")["aliasmode:fontsDir"])
+  const saved = profile(5, { "mlionix:fontsDir": "C:\\Users\\old\\fonts" });
+  expect(firefoxLaunchConfig(saved)).not.toHaveProperty("mlionix:fontsDir");
+  expect(firefoxLaunchConfig(saved, undefined, "/data/runtimes/firefox-fonts/macos-1/fonts")["mlionix:fontsDir"])
     .toBe("/data/runtimes/firefox-fonts/macos-1/fonts");
 });
 
@@ -656,4 +661,57 @@ test("a macOS profile lists one macOS version's stock voices in stock order, and
   }
   // macOS has no Lithuanian voice, so it gives none for that language.
   expect(defaults("lt-LT", 1)).toEqual([]);
+});
+
+test("normalizeChromiumRuntime and ProfileStore transparently migrate legacy chromium_runtime values", () => {
+  expect(normalizeChromiumRuntime("aliasmode", "chromium")).toBe("mlionix");
+  expect(normalizeChromiumRuntime("mlionix", "chromium")).toBe("mlionix");
+
+  const dir = mkdtempSync(join(tmpdir(), "mlionix-legacy-runtime-"));
+  const dbPath = join(dir, "profiles.sqlite");
+  try {
+    const seedStore = new ProfileStore(dbPath);
+    seedStore.upsertProfile({
+      id: "legacy1",
+      accId: "",
+      name: "Legacy 1",
+      group: "",
+      platform: "",
+      username: "",
+      password: "",
+      twofa: "",
+      proxy: null,
+      ua: "",
+      timezone: "",
+      screenWidth: 1920,
+      screenHeight: 1080,
+      fingerprintSeed: 42,
+      cookies: [],
+      seeded: false,
+      engine: "chromium",
+      chromiumRuntime: "mlionix",
+    });
+    seedStore.close();
+
+    const rawDb = new Database(dbPath);
+    rawDb.exec("UPDATE profiles SET chromium_runtime = 'aliasmode' WHERE id = 'legacy1'");
+    rawDb.close();
+
+    const migratedStore = new ProfileStore(dbPath);
+    try {
+      const profiles = migratedStore.listProfiles();
+      expect(profiles).toHaveLength(1);
+      expect(profiles[0]?.chromiumRuntime).toBe("mlionix");
+      expect(migratedStore.listRosterFields().get("legacy1")?.chromiumRuntime).toBe("mlionix");
+
+      const checkDb = new Database(dbPath, { readonly: true });
+      const row = checkDb.query<{ chromium_runtime: string }, []>("SELECT chromium_runtime FROM profiles WHERE id = 'legacy1'").get();
+      checkDb.close();
+      expect(row?.chromium_runtime).toBe("mlionix");
+    } finally {
+      migratedStore.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

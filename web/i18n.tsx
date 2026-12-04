@@ -12,7 +12,7 @@ import { catalogs } from "./locales/registry.ts";
 
 export type Language = string;
 
-const LANGUAGE_KEY = "aliasmode.shell.language";
+const LANGUAGE_KEY = "mlionix.shell.language";
 const FALLBACK_LANGUAGE = "en-US";
 
 function isKnownLanguage(value: unknown): value is string {

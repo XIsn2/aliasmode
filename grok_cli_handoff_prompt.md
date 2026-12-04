@@ -8,13 +8,13 @@
 
 | 项目 | 值 |
 |---|---|
-| **代码仓库** | `E:\Antigravity_Acc2\Home\.gemini\antigravity\scratch\aliasmode` |
+| **代码仓库** | `E:\Antigravity_Acc2\Home\.gemini\antigravity\scratch\mlionix` |
 | **Git 分支** | `feat/window-sync`，当前 commit `12e1c55`，working tree 有已生成的图标 (未 commit) |
 | **Bun** | `E:\Antigravity_Acc2\Home\.bun\bin\bun.exe` |
 | **Bun Baseline (sidecar 编译)** | `E:\Antigravity_Acc2\Home\.build-tools\bun-1.2.21\bun-windows-x64-baseline\bun.exe` |
 | **.NET** | `dotnet` (全局可用, 目标 `net10.0-windows`) |
-| **package.json** | `name: "aliasmode"`, `version: "0.1.0-beta.75"` |
-| **禁止** | `git push`；不碰 `E:\AliasMode` 原版目录 |
+| **package.json** | `name: "mlionix"`, `version: "0.1.0-beta.75"` |
+| **禁止** | `git push`；不碰 `E:\MlioNix` 原版目录 |
 
 ---
 
@@ -43,24 +43,24 @@ frames[0].save('src-tauri/icons/icon.ico', format='ICO',
 
 ## 三、必须完成的 6 项需求（附精确修改定位）
 
-### 修改1：全量品牌重塑 `AliasMode` → `mlio`
+### 修改1：全量品牌重塑 `MlioNix` → `mlio`
 
 **核心原则：只改用户可见的文字/界面/标题。以下内部标识必须原样保留不改：**
-- `chromiumRuntime: "aliasmode"` (SQLite 枚举值，150 个环境在用)
+- `chromiumRuntime: "mlionix"` (SQLite 枚举值，150 个环境在用)
 - `--aliasmode-window-label` (Chromium C++ 二进制硬编码参数)
-- MCP 工具名 `aliasmode_profiles_list`, `aliasmode_browser_open` 等 (协议标识)
-- localStorage/cookie 键名：`aliasmode.shell.theme`, `aliasmode.roster.hiddenColumns`, `aliasmode.roster.pageSize`, `aliasmode.roster.columnWidths`, `aliasmode_col_widths`, `aliasmode.batchLaunch.interval`, `aliasmode_launch_interval`, `aliasmode.shell.sidebarCollapsed`, `aliasmode.store.pending-order`, `aliasmode.support.prompt`
-- Cargo 包名 `aliasmode-desktop`、sidecar 二进制名 `binaries/aliasmode-sidecar` (version.test.ts 断言依赖)
-- 安全白名单 URL：所有 `aliasmode.com/*`、`nobleproxy.com/t/aliasmode`、`xreacher.com` 等 (Rust 安全白名单)
-- 安装标识 `identifier` 保持当前值（不管是 `com.aliasmode.desktop` 还是 `com.aliasmode.plus`，保持原样）
-- 凭据存储前缀 `AliasMode/refresh-token` 等 (`credentials.rs`)
-- 环境变量 `ALIASMODE_SYNC_BINARY` (`window-sync.ts:494`)
-- Firefox 可执行文件名 `aliasmode.exe` (`browser.rs`、`prepare-windows-bundle.ts`)
+- MCP 工具名 `mlionix_profiles_list`, `mlionix_browser_open` 等 (协议标识)
+- localStorage/cookie 键名：`mlionix.shell.theme`, `mlionix.roster.hiddenColumns`, `mlionix.roster.pageSize`, `mlionix.roster.columnWidths`, `mlionix_col_widths`, `mlionix.batchLaunch.interval`, `mlionix_launch_interval`, `mlionix.shell.sidebarCollapsed`, `mlionix.store.pending-order`, `mlionix.support.prompt`
+- Cargo 包名 `mlionix-desktop`、sidecar 二进制名 `binaries/mlionix-sidecar` (version.test.ts 断言依赖)
+- 安全白名单 URL：所有 `mlionix.com/*`、`nobleproxy.com/t/mlionix`、`xreacher.com` 等 (Rust 安全白名单)
+- 安装标识 `identifier` 保持当前值（不管是 `com.mlionix.desktop` 还是 `com.mlionix.plus`，保持原样）
+- 凭据存储前缀 `MlioNix/refresh-token` 等 (`credentials.rs`)
+- 环境变量 `MLIONIX_SYNC_BINARY` (`window-sync.ts:494`)
+- Firefox 可执行文件名 `mlionix.exe` (`browser.rs`、`prepare-windows-bundle.ts`)
 
-**以下文件需要修改（用户可见的 "AliasMode" → "mlio"）：**
+**以下文件需要修改（用户可见的 "MlioNix" → "mlio"）：**
 
 #### 3.1.1 `web/index.html` (16行)
-- 行9: `<title>AliasMode</title>` → `<title>mlio</title>`
+- 行9: `<title>MlioNix</title>` → `<title>mlio</title>`
 - 在 `<head>` 中添加 `<link rel="icon" href="./mlio-logo.png" />`
 
 #### 3.1.2 `web/app.tsx` (6844行) — 大量修改
@@ -87,15 +87,15 @@ frames[0].save('src-tauri/icons/icon.ico', format='ICO',
    ```
 9. **行1599**: 删除 `const [supportSource, setSupportSource] = useState<SupportSource | null>(null);`
 10. **行2510**: 移除条件 `view === "synchronizer"` 
-11. **行3917**: `<div className="onboarding-brand"><AliasLoop />AliasMode <span>by Xreacher</span></div>` → `<div className="onboarding-brand"><MlioLogo />mlio</div>`
+11. **行3917**: `<div className="onboarding-brand"><AliasLoop />MlioNix <span>by Xreacher</span></div>` → `<div className="onboarding-brand"><MlioLogo />mlio</div>`
 12. **所有 `<AliasLoop />` 和 `AliasLoop` 引用** → `<MlioLogo />` / `MlioLogo`
-13. **行3923**: `{t("AliasMode restarts...")}` → `{t("mlio restarts...")}`，以及行3925、3929、3931、3939、3941-3943、4009、4030、4035、4040、4048 中所有用户可见的 `AliasMode` → `mlio`
-14. **行4179**: `<div className="brand"><AliasLoop />AliasMode</div>` → `<div className="brand"><MlioLogo />mlio</div>`
-15. **行4226-4228**: `title={t("Buy proxies at the AliasMode price")}` → `title={t("Buy proxies at the mlio price")}`（以及 aria-label）
+13. **行3923**: `{t("MlioNix restarts...")}` → `{t("mlio restarts...")}`，以及行3925、3929、3931、3939、3941-3943、4009、4030、4035、4040、4048 中所有用户可见的 `MlioNix` → `mlio`
+14. **行4179**: `<div className="brand"><AliasLoop />MlioNix</div>` → `<div className="brand"><MlioLogo />mlio</div>`
+15. **行4226-4228**: `title={t("Buy proxies at the MlioNix price")}` → `title={t("Buy proxies at the mlio price")}`（以及 aria-label）
 16. **行4235-4249 (同步器导航按钮)**: 修改 `onClick` 从 `setView("synchronizer")` → `openWindowSync([])`，同时 `className={...}` 中移除 `view === "synchronizer"` 判断
 17. **行4353-4396 `.sidefoot` 中的三块内容**：
-    - **完全删除** 行4353-4357：`<button ... Support AliasMode ...>` (修改3)
-    - **完全删除** 行4358-4367：`<a ... Support ... aliasmode.com/support/ ...>` (修改3)
+    - **完全删除** 行4353-4357：`<button ... Support MlioNix ...>` (修改3)
+    - **完全删除** 行4358-4367：`<a ... Support ... mlionix.com/support/ ...>` (修改3)
     - **完全删除** 行4371-4395：整个 `.sidecredit` div（包含 Xreacher、GitHub、TG、水印）(修改2)
     - 仅保留行4368-4370：Settings 按钮
 18. **行4614**: `onSupport={() => setSupportSource("wallet")}` 相关 → 删除这个 prop
@@ -109,15 +109,15 @@ frames[0].save('src-tauri/icons/icon.ico', format='ICO',
     - 其余按钮（Cloud 访问管理等）跟在后面
 22. **行5220-5226**: 删除 `view === "synchronizer" ? ( <SynchronizerView ... /> )` 这整个分支
 23. **行5403**: 删除 `setSupportSource("settings")` 相关按钮
-24. **行792-795**: `AliasMode` → `mlio`（模式切换对话框文本）
+24. **行792-795**: `MlioNix` → `mlio`（模式切换对话框文本）
 
 #### 3.1.3 `web/api.ts`
-- 行48-49: `chromiumRuntime?: "aliasmode"` — **不改**（内部类型）
-- 行103,156,209,445,460,507,528-531,546: 用户可见错误提示中的 `AliasMode` → `mlio`
-- 行622: 注释中 AliasMode → mlio
-- 行830,868: `chromiumRuntime?: "aliasmode"` — **不改**
-- 行1014: `a.download = "aliasmode-export.${format}"` → `a.download = "mlio-export.${format}"`
-- 行1245: `source: "aliasmode" | "own"` — **不改**（内部枚举）
+- 行48-49: `chromiumRuntime?: "mlionix"` — **不改**（内部类型）
+- 行103,156,209,445,460,507,528-531,546: 用户可见错误提示中的 `MlioNix` → `mlio`
+- 行622: 注释中 MlioNix → mlio
+- 行830,868: `chromiumRuntime?: "mlionix"` — **不改**
+- 行1014: `a.download = "mlionix-export.${format}"` → `a.download = "mlio-export.${format}"`
+- 行1245: `source: "mlionix" | "own"` — **不改**（内部枚举）
 - 新增函数：
   ```ts
   export async function openSyncPopupWindow(ids?: string[]): Promise<void> {
@@ -126,53 +126,53 @@ frames[0].save('src-tauri/icons/icon.ico', format='ICO',
   ```
 
 #### 3.1.4 `web/agent.tsx`
-- 行77-79: `aliasmode_` 前缀 — **不改**（MCP 工具名）
+- 行77-79: `mlionix_` 前缀 — **不改**（MCP 工具名）
 - 行105-118: 同上 — **不改**
-- 行490: `{t("Sign in to AliasMode Cloud...")}` → `{t("Sign in to mlio Cloud...")}`
-- 行492: `Sign in to AliasMode Cloud` → `Sign in to mlio Cloud`
-- 行506: `AliasMode` → `mlio`
-- 行631: `"AliasMode AI"` → `"mlio AI"`
-- 行663: `"aliasmode"` — **不改**（settings source 枚举值）
-- 行671: `{t("AliasMode AI (recommended)")}` → `{t("mlio AI (recommended)")}`
+- 行490: `{t("Sign in to MlioNix Cloud...")}` → `{t("Sign in to mlio Cloud...")}`
+- 行492: `Sign in to MlioNix Cloud` → `Sign in to mlio Cloud`
+- 行506: `MlioNix` → `mlio`
+- 行631: `"MlioNix AI"` → `"mlio AI"`
+- 行663: `"mlionix"` — **不改**（settings source 枚举值）
+- 行671: `{t("MlioNix AI (recommended)")}` → `{t("mlio AI (recommended)")}`
 
 #### 3.1.5 `web/desktop-update-result.ts`
-- 行37,68: `AliasMode returned an invalid update result.` — **不改**（内部错误）
-- 行79-126: 所有用户可见的 `AliasMode` → `mlio`（约20处）
+- 行37,68: `MlioNix returned an invalid update result.` — **不改**（内部错误）
+- 行79-126: 所有用户可见的 `MlioNix` → `mlio`（约20处）
 
 #### 3.1.6 `web/proxy-offer.tsx`
-- 行22: `nobleproxy.com/t/aliasmode` — **不改**（URL）
-- 行83,89,92,93: 用户可见文本中 `AliasMode` → `mlio`
+- 行22: `nobleproxy.com/t/mlionix` — **不改**（URL）
+- 行83,89,92,93: 用户可见文本中 `MlioNix` → `mlio`
 
 #### 3.1.7 `web/store.tsx`
 - 行59: regex URL — **不改**
-- 行72,81,95,96: 用户可见错误文本 `AliasMode` → `mlio`
+- 行72,81,95,96: 用户可见错误文本 `MlioNix` → `mlio`
 - 行291: localStorage key — **不改**
-- 行426: 注释 `AliasMode` → `mlio`
-- 行530,586: `Support AliasMode` → `Support mlio`
-- 行733: 注释 AliasMode → mlio
-- 行1135: `Support AliasMode` → `Support mlio`
+- 行426: 注释 `MlioNix` → `mlio`
+- 行530,586: `Support MlioNix` → `Support mlio`
+- 行733: 注释 MlioNix → mlio
+- 行1135: `Support MlioNix` → `Support mlio`
 
 #### 3.1.8 `web/support.tsx` (601行)
 - 行9,12: URL/注释 — **不改**
-- 行32: `AliasMode Telegram group` → `mlio Telegram group`
+- 行32: `MlioNix Telegram group` → `mlio Telegram group`
 - 行90: localStorage key — **不改**
-- 行209-211: 用户可见错误文本 `AliasMode` → `mlio`
-- 行227: `AliasMode {tier}` → `mlio {tier}`
-- 行299: `backing AliasMode` → `backing mlio`
-- 行426,435,439,447,459,466,468,491,521,557: 所有用户可见文本 `AliasMode` → `mlio`
+- 行209-211: 用户可见错误文本 `MlioNix` → `mlio`
+- 行227: `MlioNix {tier}` → `mlio {tier}`
+- 行299: `backing MlioNix` → `backing mlio`
+- 行426,435,439,447,459,466,468,491,521,557: 所有用户可见文本 `MlioNix` → `mlio`
 
 #### 3.1.9 `web/services.tsx`
 - 行18-19: URL — **不改**
-- 行57: `AliasMode users` → `mlio users`
-- 行87: `AliasMode` → `mlio`
+- 行57: `MlioNix users` → `mlio users`
+- 行87: `MlioNix` → `mlio`
 
 #### 3.1.10 `web/scripts.tsx`
-- 无 AliasMode 引用需要改
+- 无 MlioNix 引用需要改
 
 #### 3.1.11 `web/locales/zh-CN.json` (~95366 字节)
-- **所有用户可见的 `AliasMode` → `mlio`**（约80+处），包括但不限于：
-  - 行11-12: `AliasMode 会在启动时检查更新` → `mlio 会在启动时检查更新`
-  - 行16: `AliasMode 的外观` → `mlio 的外观`
+- **所有用户可见的 `MlioNix` → `mlio`**（约80+处），包括但不限于：
+  - 行11-12: `MlioNix 会在启动时检查更新` → `mlio 会在启动时检查更新`
+  - 行16: `MlioNix 的外观` → `mlio 的外观`
   - 行475-485: 更新结果消息
   - 行512-515: 支持相关
   - 行643-676: 模式切换/引导页
@@ -181,70 +181,70 @@ frames[0].save('src-tauri/icons/icon.ico', format='ICO',
   - 新增键：`"Window Synchronizer"` → `"窗口同步器"`
 
 #### 3.1.12 `web/locales/en-US.json` (71字节)
-- 检查是否有 AliasMode — 目前只有 71 字节（大概是空 override），保持不变
+- 检查是否有 MlioNix — 目前只有 71 字节（大概是空 override），保持不变
 
 #### 3.1.13 `web/locales/ru-RU.json` (~86298字节)
-- 同 zh-CN，所有用户可见 `AliasMode` → `mlio`
+- 同 zh-CN，所有用户可见 `MlioNix` → `mlio`
 
 #### 3.1.14 `src-tauri/tauri.conf.json`
-- 行3: `"productName": "AliasMode"` → `"productName": "mlio"`
-- 行5: **`"identifier": "com.aliasmode.desktop"`** — 看是否已是 `com.aliasmode.plus`，**不管是哪个都保持原样不改**（影响数据目录定位，改了会丢150个环境）
-- 行17: `"publisher": "AliasMode"` → `"publisher": "mlio"`
+- 行3: `"productName": "MlioNix"` → `"productName": "mlio"`
+- 行5: **`"identifier": "com.mlionix.desktop"`** — 看是否已是 `com.mlionix.plus`，**不管是哪个都保持原样不改**（影响数据目录定位，改了会丢150个环境）
+- 行17: `"publisher": "MlioNix"` → `"publisher": "mlio"`
 - 行18: `"copyright": "Copyright © 2026 Xreacher"` → `"copyright": "Copyright © 2026 mlio"`
 
 #### 3.1.15 `src-tauri/src/lib.rs`
 - 行255: `.title(...)` — 仅用于 Cloakpit import 对话框，**不改**
 - 白名单 URL（行33-42, 66-105, 378+）— **全部不改**
-- 用户可见错误字符串: `"packaged AliasMode Firefox metadata is not approved"` → `"packaged mlio Firefox metadata is not approved"` (browser.rs:113)
-- 注释中的 AliasMode → mlio (仅注释，非必须)
+- 用户可见错误字符串: `"packaged MlioNix Firefox metadata is not approved"` → `"packaged mlio Firefox metadata is not approved"` (browser.rs:113)
+- 注释中的 MlioNix → mlio (仅注释，非必须)
 
 #### 3.1.16 `src-tauri/Cargo.toml`
-- 行3: `name = "aliasmode-desktop"` — **不改**（version.test.ts 依赖）
-- 行4: `description = "AliasMode Windows desktop shell"` → `description = "mlio Windows desktop shell"`
+- 行3: `name = "mlionix-desktop"` — **不改**（version.test.ts 依赖）
+- 行4: `description = "MlioNix Windows desktop shell"` → `description = "mlio Windows desktop shell"`
 
 #### 3.1.17 `web.ts`
-- 行104: `"AliasMode Firefox"` / `"AliasMode Chromium"` → `"mlio Firefox"` / `"mlio Chromium"`
+- 行104: `"MlioNix Firefox"` / `"MlioNix Chromium"` → `"mlio Firefox"` / `"mlio Chromium"`
 - 行150: 内部错误 — **不改**
-- 行240,279: 日志前缀 `[aliasmode]` — **不改**
-- 行306,315: 二进制名 `aliasmode-mcp` — **不改**
-- 行433: 日志输出 `AliasMode Local API` → `mlio Local API`
+- 行240,279: 日志前缀 `[mlionix]` — **不改**
+- 行306,315: 二进制名 `mlionix-mcp` — **不改**
+- 行433: 日志输出 `MlioNix Local API` → `mlio Local API`
 
 #### 3.1.18 Sync Engine C# 品牌重塑
-- **`sync-engine/AliasModeSync.csproj`**:
-  - `<AssemblyName>aliasmode-sync-engine</AssemblyName>` → `<AssemblyName>mlio-sync-engine</AssemblyName>`
-  - `<Product>AliasMode 多窗口同步器</Product>` → `<Product>mlio 多窗口同步器</Product>`
+- **`sync-engine/MlioNixSync.csproj`**:
+  - `<AssemblyName>mlionix-sync-engine</AssemblyName>` → `<AssemblyName>mlio-sync-engine</AssemblyName>`
+  - `<Product>MlioNix 多窗口同步器</Product>` → `<Product>mlio 多窗口同步器</Product>`
 - **`sync-engine/MainWindow.xaml`**:
-  - 行4: `Title="AliasMode 同步器"` → `Title="mlio 同步器"`
-  - 行26: `Text="AliasMode 同步器"` → `Text="mlio 同步器"`
-  - 行33: ToolTip `刷新本地 AliasMode 环境列表` → `刷新本地 mlio 环境列表`
-  - 行41: 注释 `AliasMode` → `mlio`
+  - 行4: `Title="MlioNix 同步器"` → `Title="mlio 同步器"`
+  - 行26: `Text="MlioNix 同步器"` → `Text="mlio 同步器"`
+  - 行33: ToolTip `刷新本地 MlioNix 环境列表` → `刷新本地 mlio 环境列表`
+  - 行41: 注释 `MlioNix` → `mlio`
 - **`sync-engine/FloatingBarWindow.xaml`**:
-  - 行4: `Title="AliasMode 控制栏"` → `Title="mlio 控制栏"`
+  - 行4: `Title="MlioNix 控制栏"` → `Title="mlio 控制栏"`
 - **`sync-engine/App.xaml.cs`**:
-  - 行46: Mutex 名 `AliasModeSynchronizerPro_SingleInstance` — **不改**（系统级互斥锁，改了会导致多实例并发）
-  - 行49-50: MessageBox 文本 `AliasMode 同步器` → `mlio 同步器`
-  - 行78: `AliasModeClient` 类名 — **不改**（内部类名）
+  - 行46: Mutex 名 `MlioNixSynchronizerPro_SingleInstance` — **不改**（系统级互斥锁，改了会导致多实例并发）
+  - 行49-50: MessageBox 文本 `MlioNix 同步器` → `mlio 同步器`
+  - 行78: `MlioNixClient` 类名 — **不改**（内部类名）
   - 行144: Chrome 路径字符串 — **不改**（硬编码测试路径）
 - **`sync-engine/MainWindow.xaml.cs`**:
-  - 行153: `"● 未连接 AliasMode"` → `"● 未连接 mlio"`
-  - 行154: `"请先启动本地 AliasMode 客户端"` → `"请先启动本地 mlio 客户端"`
-  - 行332: `"AliasMode 同步器"` → `"mlio 同步器"`
+  - 行153: `"● 未连接 MlioNix"` → `"● 未连接 mlio"`
+  - 行154: `"请先启动本地 MlioNix 客户端"` → `"请先启动本地 mlio 客户端"`
+  - 行332: `"MlioNix 同步器"` → `"mlio 同步器"`
 - **`sync-engine/SidecarHost.cs`**:
-  - 行91: 注释 `AliasMode` → `mlio`
-  - 行223: 窗口名 `AliasModeSyncSidecarHotkeySink` — **不改**（内部窗口类名）
-- C# namespace `AliasModeSync` — **全部不改**（内部命名空间，改了需要改全部 .cs/.xaml 文件几十处且无用户可见影响）
+  - 行91: 注释 `MlioNix` → `mlio`
+  - 行223: 窗口名 `MlioNixSyncSidecarHotkeySink` — **不改**（内部窗口类名）
+- C# namespace `MlioNixSync` — **全部不改**（内部命名空间，改了需要改全部 .cs/.xaml 文件几十处且无用户可见影响）
 
 #### 3.1.19 `window-sync.ts` — 二进制路径
-- 行494-497: 所有 `aliasmode-sync-engine.exe` → `mlio-sync-engine.exe`（4处候选路径）
-- 行1272: 错误提示中 `aliasmode-sync-engine.exe` → `mlio-sync-engine.exe`
-- 环境变量 `ALIASMODE_SYNC_BINARY` (行494) — **不改**
+- 行494-497: 所有 `mlionix-sync-engine.exe` → `mlio-sync-engine.exe`（4处候选路径）
+- 行1272: 错误提示中 `mlionix-sync-engine.exe` → `mlio-sync-engine.exe`
+- 环境变量 `MLIONIX_SYNC_BINARY` (行494) — **不改**
 
 ---
 
 ### 修改2：移除左下角开发者信息
 
 在 `web/app.tsx` 中：
-- 删除行4371-4395（整个 `.sidecredit` div，包含 Xreacher 署名、GitHub/TG 图标、AliasMode 水印文字）
+- 删除行4371-4395（整个 `.sidecredit` div，包含 Xreacher 署名、GitHub/TG 图标、MlioNix 水印文字）
 - 删除行487-498（`PROJECT_LINKS` 常量，不再有引用方）
 - 删除行3917 中的 `<span>by Xreacher</span>`
 
@@ -253,11 +253,11 @@ frames[0].save('src-tauri/icons/icon.ico', format='ICO',
 
 ---
 
-### 修改3：移除"支持 AliasMode"和"支持"按钮
+### 修改3：移除"支持 MlioNix"和"支持"按钮
 
 在 `web/app.tsx` 的 `.sidefoot` 区域：
-- 删除行4353-4357：`Support AliasMode` 按钮（HeartIcon 那个）
-- 删除行4358-4367：`Support` 外链按钮（`aliasmode.com/support/`）
+- 删除行4353-4357：`Support MlioNix` 按钮（HeartIcon 那个）
+- 删除行4358-4367：`Support` 外链按钮（`mlionix.com/support/`）
 - 删除行4622-4628：`SupportPanel` 和 `SupportPromptCard` 渲染
 - 删除行1599：`supportSource` state
 - 删除行4614 `onSupport` prop 和行5403 相关按钮
@@ -410,16 +410,16 @@ git rm web/synchronizer.tsx
 - 行12: `import ... from "./web/synchronizer.tsx"` → 删除
 - 行729: view union 断言中移除 `"synchronizer"`
 - 行1122-1183: 整个 Synchronizer 相关测试 → 要么删除，要么改为验证独立弹窗 API 存在
-- 任何 `expect(app).toContain('AliasMode')` 的用户可见文本断言 → 改为 `mlio`
+- 任何 `expect(app).toContain('MlioNix')` 的用户可见文本断言 → 改为 `mlio`
 - 列顺序相关断言 → 更新
 
 #### 其他测试文件
-- `web/desktop-update-result.test.ts`: `AliasMode` → `mlio`（行57,80,103+）
-- `web/api.test.ts`: 行44 `<title>AliasMode</title>` → `<title>mlio</title>`，行96 `aliasmode-export.xlsx` → `mlio-export.xlsx`
-- `web/agent.test.ts`: `aliasmode_` 前缀 — **不改**
-- `web/theme.test.ts`: `aliasmode.shell.theme` — **不改**
+- `web/desktop-update-result.test.ts`: `MlioNix` → `mlio`（行57,80,103+）
+- `web/api.test.ts`: 行44 `<title>MlioNix</title>` → `<title>mlio</title>`，行96 `mlionix-export.xlsx` → `mlio-export.xlsx`
+- `web/agent.test.ts`: `mlionix_` 前缀 — **不改**
+- `web/theme.test.ts`: `mlionix.shell.theme` — **不改**
 - `window-sync.test.ts`: 行280 tempDir 名 — **不改**（临时目录名无关紧要）
-- `version.test.ts`: **不改**（此文件验证 Cargo.toml 包名等必须保持 `aliasmode-desktop`）
+- `version.test.ts`: **不改**（此文件验证 Cargo.toml 包名等必须保持 `mlionix-desktop`）
 - `launcher.test.ts`: clearCache 相关测试 — **不改**
 
 ---
@@ -438,7 +438,7 @@ git rm web/synchronizer.tsx
 ## 六、编译与打包
 
 ```powershell
-cd E:\Antigravity_Acc2\Home\.gemini\antigravity\scratch\aliasmode
+cd E:\Antigravity_Acc2\Home\.gemini\antigravity\scratch\mlionix
 
 # 1. 修复 icon.ico
 python -c "... (见第二节修复脚本)"
@@ -455,11 +455,11 @@ cd ..
 # 4. 运行测试
 & "$env:USERPROFILE\.bun\bin\bun.exe" test
 
-# 5. 零 AliasMode 残留审计（用户可见文本）
-# 在 web/ 中搜索 AliasMode（排除 chromiumRuntime, aliasmode_, aliasmode.shell, aliasmode.roster, aliasmode.com, aliasmode-mcp, aliasmode-export 等内部标识后应为 0）
+# 5. 零 MlioNix 残留审计（用户可见文本）
+# 在 web/ 中搜索 MlioNix（排除 chromiumRuntime, mlionix_, mlionix.shell, mlionix.roster, mlionix.com, mlionix-mcp, mlionix-export 等内部标识后应为 0）
 
 # 6. 编译 sidecar
-& "E:\Antigravity_Acc2\Home\.build-tools\bun-1.2.21\bun-windows-x64-baseline\bun.exe" build --compile --target=bun-windows-x64-baseline cli.ts --outfile src-tauri\binaries\aliasmode-sidecar-x86_64-pc-windows-msvc.exe
+& "E:\Antigravity_Acc2\Home\.build-tools\bun-1.2.21\bun-windows-x64-baseline\bun.exe" build --compile --target=bun-windows-x64-baseline cli.ts --outfile src-tauri\binaries\mlionix-sidecar-x86_64-pc-windows-msvc.exe
 
 # 7. 准备 bundle
 & "$env:USERPROFILE\.bun\bin\bun.exe" run desktop:prepare

@@ -2,10 +2,10 @@ using System.IO;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
-using AliasModeSync.Native;
-using AliasModeSync.Services;
+using MlioNixSync.Native;
+using MlioNixSync.Services;
 
-namespace AliasModeSync;
+namespace MlioNixSync;
 
 public partial class App : System.Windows.Application
 {
@@ -58,7 +58,7 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        _singleInstanceMutex = new Mutex(true, @"Local\AliasModeSynchronizerPro_SingleInstance", out bool createdNew);
+        _singleInstanceMutex = new Mutex(true, @"Local\MlioNixSynchronizerPro_SingleInstance", out bool createdNew);
         if (!createdNew)
         {
             for (int attempt = 0; attempt < 20; attempt++)
@@ -135,9 +135,9 @@ public partial class App : System.Windows.Application
             sw.Stop();
             lines.Add($"[OK] WindowTracker.ScanRunningWindows found={running.Count} in {sw.ElapsedMilliseconds}ms");
 
-            var api = new AliasModeClient();
+            var api = new MlioNixClient();
             bool healthy = await api.CheckHealthAsync();
-            lines.Add($"[OK] AliasModeClient.CheckHealthAsync={healthy}");
+            lines.Add($"[OK] MlioNixClient.CheckHealthAsync={healthy}");
             if (healthy)
             {
                 var profiles = await api.FetchAllProfilesAsync();

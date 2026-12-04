@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * AliasMode browser profile manager CLI.
+ * MlioNix browser profile manager CLI.
  *
  * Easiest path (drop-in):
  *   1. Put your AdsPower export .txt file(s) in inbox/
@@ -23,7 +23,7 @@
 import { parseExport, decodeText, splitRecords } from "./parse.ts";
 import { ProfileStore } from "./store.ts";
 import { Launcher, readSnapshotChildBounded } from "./launcher.ts";
-import { linuxChromiumSandboxBlocked } from "./aliasmode-chromium.ts";
+import { linuxChromiumSandboxBlocked } from "./mlionix-chromium.ts";
 import { AutofillBridge } from "./autofill-bridge.ts";
 import {
   defaultPlaywrightRuntimeRoot,
@@ -78,7 +78,7 @@ import { installCloakBrowser } from "./browser-install.ts";
 import { installFirefox } from "./firefox-install.ts";
 import { applySourceRuntime, setupSourceRuntime } from "./source-runtime.ts";
 import { resolveEgressEndpoints } from "./egress.ts";
-import { ALIASMODE_VERSION } from "./version.ts";
+import { MLIONIX_VERSION } from "./version.ts";
 import { initSystemErrorLogging, recordSystemError } from "./error-log.ts";
 import {
   DESKTOP_PROTOCOL,
@@ -125,8 +125,8 @@ export async function runCloakpitImportCommand(
   }
 }
 
-export const OFFICIAL_CLOUD_URL = "https://cloud.aliasmode.com";
-export const OFFICIAL_CLOUD_ANON_KEY = "aliasmode-direct-gotrue";
+export const OFFICIAL_CLOUD_URL = "https://cloud.mlionix.com";
+export const OFFICIAL_CLOUD_ANON_KEY = "mlionix-direct-gotrue";
 
 export interface CloudRuntimeConfiguration {
   apiUrl: string;
@@ -143,7 +143,7 @@ export function selectedCloudUrl(
   config: AppConfig,
   env: Record<string, string | undefined> = process.env,
 ): string {
-  return nonblank(env.ALIASMODE_CLOUD_URL) ?? config.cloudUrl ?? OFFICIAL_CLOUD_URL;
+  return nonblank(env.MLIONIX_CLOUD_URL) ?? config.cloudUrl ?? OFFICIAL_CLOUD_URL;
 }
 
 /** A person opening the desktop app starts on Cloud sign-in, so signing in
@@ -153,7 +153,7 @@ export function desktopFirstRunMode(
   env: Record<string, string | undefined> = process.env,
 ): "local" | "cloud" | null {
   if (!desktop) return null;
-  return env.ALIASMODE_BACKGROUND === "1" ? "local" : "cloud";
+  return env.MLIONIX_BACKGROUND === "1" ? "local" : "cloud";
 }
 
 export function cloudRuntimeConfiguration(
@@ -163,15 +163,15 @@ export function cloudRuntimeConfiguration(
   if (config.mode !== "cloud") return null;
   const cloudUrl = normalizeSecureServiceUrl(
     selectedCloudUrl(config, env),
-    "AliasMode Cloud",
+    "MlioNix Cloud",
   );
   return {
     apiUrl: cloudUrl,
     authUrl: normalizeSecureServiceUrl(
-      nonblank(env.ALIASMODE_SUPABASE_URL) ?? cloudUrl,
-      "AliasMode Auth",
+      nonblank(env.MLIONIX_SUPABASE_URL) ?? cloudUrl,
+      "MlioNix Auth",
     ),
-    anonKey: nonblank(env.ALIASMODE_SUPABASE_ANON_KEY) ?? OFFICIAL_CLOUD_ANON_KEY,
+    anonKey: nonblank(env.MLIONIX_SUPABASE_ANON_KEY) ?? OFFICIAL_CLOUD_ANON_KEY,
   };
 }
 
@@ -186,8 +186,8 @@ export function lifecycleAdmissionOptionsFromEnv(
     if (!Number.isInteger(value) || value < 1) throw new Error(`${name} must be a positive integer`);
     return value;
   };
-  const limit = read("ALIASMODE_LIFECYCLE_CAP");
-  const queueWaitMs = read("ALIASMODE_LIFECYCLE_WAIT_MS");
+  const limit = read("MLIONIX_LIFECYCLE_CAP");
+  const queueWaitMs = read("MLIONIX_LIFECYCLE_WAIT_MS");
   if (limit !== undefined) options.limit = limit;
   if (queueWaitMs !== undefined) options.queueWaitMs = queueWaitMs;
   return options;
@@ -406,14 +406,14 @@ function makeLauncher(
     // full browser identity probe cannot complete. Never enable in production.
     unsafeDisableIdentityGates: unsafeCanary,
     ...(unsafeCanary ? { cdpReadyTimeoutMs: UNSAFE_CANARY_TIMEOUT_MS } : {}),
-    // AliasMode owns the browser process, but it is not the external campaign
+    // MlioNix owns the browser process, but it is not the external campaign
     // client that requested it. Keep the ownership namespaces distinct so that
-    // client can identify a dead browser while AliasMode stays up.
+    // client can identify a dead browser while MlioNix stays up.
     // A forwarded external launcher marker remains in launchArgs untouched.
     // Containers with user namespaces disabled can opt out of Chromium's
     // sandbox explicitly; normal hosts keep the sandbox enabled by default.
     baseArgs: [
-      `--aliasmode-launcher-pid=${process.pid}`,
+      `--mlionix-launcher-pid=${process.pid}`,
       ...(noSandbox ? ["--no-sandbox"] : []),
     ],
     ...(process.platform === "linux" && !noSandbox ? { chromiumSandboxBlocked: () => linuxChromiumSandboxBlocked() } : {}),
@@ -448,8 +448,8 @@ function makeCloudBrowser(
     deviceId: () => connection.deviceId(),
     readSession: (endpoint, captureSeed, options) => readSessionInSubprocess(endpoint, { ...options, captureSeed }),
     applySession: (endpoint, bundle, urls) =>
-      applySessionToEndpoint(endpoint, bundle, urls, { log: (m) => console.log(`[aliasmode] ${m}`) }),
-    log: (m) => console.log(`[aliasmode] ${m}`),
+      applySessionToEndpoint(endpoint, bundle, urls, { log: (m) => console.log(`[mlionix] ${m}`) }),
+    log: (m) => console.log(`[mlionix] ${m}`),
   });
 }
 
@@ -567,7 +567,7 @@ export async function runCompiledSidecarSmoke(
   },
 ): Promise<void> {
   const smokeCookie = {
-    name: "aliasmode_smoke",
+    name: "mlionix_smoke",
     value: "live",
     domain: ".x.com",
     path: "/",
@@ -580,7 +580,7 @@ export async function runCompiledSidecarSmoke(
     cookies: [smokeCookie],
     origins: [{
       origin: "https://web.telegram.org",
-      localStorage: [{ name: "aliasmode_smoke", value: "live" }],
+      localStorage: [{ name: "mlionix_smoke", value: "live" }],
     }],
   });
   await deps.writeSession(endpoint, smokeBundle);
@@ -626,10 +626,10 @@ export function parseCloudRestoreFixtureOptions(args: string[]): {
   return { port, mode, initialRefresh };
 }
 
-const CLOUD_RESTORE_FIXTURE_ACCESS_TOKEN = "aliasmode-fixture-access";
-const CLOUD_RESTORE_FIXTURE_SEEDED_REFRESH_TOKEN = "aliasmode-acceptance-refresh-seeded";
-const CLOUD_RESTORE_FIXTURE_REFRESH_TOKEN = "aliasmode-fixture-refresh-rotated";
-const CLOUD_RESTORE_FIXTURE_DEVICE_CREDENTIAL = "aliasmode-acceptance-device";
+const CLOUD_RESTORE_FIXTURE_ACCESS_TOKEN = "mlionix-fixture-access";
+const CLOUD_RESTORE_FIXTURE_SEEDED_REFRESH_TOKEN = "mlionix-acceptance-refresh-seeded";
+const CLOUD_RESTORE_FIXTURE_REFRESH_TOKEN = "mlionix-fixture-refresh-rotated";
+const CLOUD_RESTORE_FIXTURE_DEVICE_CREDENTIAL = "mlionix-acceptance-device";
 const CLOUD_RESTORE_FIXTURE_LEGAL = {
   terms: "fixture-terms",
   privacy: "fixture-privacy",
@@ -654,7 +654,7 @@ function cloudRestoreFixtureStatus() {
       id: "fixture-device",
       label: "Fixture Windows device",
       platform: "windows" as const,
-      appVersion: ALIASMODE_VERSION,
+      appVersion: MLIONIX_VERSION,
       createdAt: 1,
       lastSeenAt: 1,
       revokedAt: null,
@@ -676,10 +676,10 @@ function fixtureJson(body: unknown, status = 200): Response {
 
 function fixtureAuthorized(request: Request): boolean {
   return request.headers.get("authorization") === `Bearer ${CLOUD_RESTORE_FIXTURE_ACCESS_TOKEN}`
-    && request.headers.get("x-aliasmode-device") === CLOUD_RESTORE_FIXTURE_DEVICE_CREDENTIAL;
+    && request.headers.get("x-mlionix-device") === CLOUD_RESTORE_FIXTURE_DEVICE_CREDENTIAL;
 }
 
-const CLOUD_CROSS_DEVICE_PROFILE_ID = "aliasmode-cross-device-profile";
+const CLOUD_CROSS_DEVICE_PROFILE_ID = "mlionix-cross-device-profile";
 const CLOUD_CROSS_DEVICE_ACCOUNT_ID = "fixture-cross-device-account";
 const CLOUD_CROSS_DEVICE_INITIAL_SENTINEL = "fixture-session-n37";
 const CLOUD_CROSS_DEVICE_A_SENTINEL = "device-a-session-n38";
@@ -689,13 +689,13 @@ const CLOUD_CROSS_DEVICE_AMBIGUOUS_SENTINEL = "device-a-ambiguous-n42";
 const CLOUD_CROSS_DEVICE_DEVICES = {
   a: {
     id: "fixture-cross-device-a",
-    accessToken: "aliasmode-cross-device-access-a",
-    credential: "aliasmode-cross-device-credential-a",
+    accessToken: "mlionix-cross-device-access-a",
+    credential: "mlionix-cross-device-credential-a",
   },
   b: {
     id: "fixture-cross-device-b",
-    accessToken: "aliasmode-cross-device-access-b",
-    credential: "aliasmode-cross-device-credential-b",
+    accessToken: "mlionix-cross-device-access-b",
+    credential: "mlionix-cross-device-credential-b",
   },
 } as const;
 
@@ -721,7 +721,7 @@ export interface CloudCrossDeviceFixtureState {
 function cloudCrossDeviceSession(sentinel: string): string {
   return JSON.stringify({
     cookies: [{
-      name: "aliasmode_cross_device",
+      name: "mlionix_cross_device",
       value: sentinel,
       domain: ".x.com",
       path: "/",
@@ -746,7 +746,7 @@ function cloudCrossDeviceRequestDevice(request: Request): CloudCrossDeviceFixtur
     const expected = CLOUD_CROSS_DEVICE_DEVICES[device];
     if (
       request.headers.get("authorization") === `Bearer ${expected.accessToken}`
-      && request.headers.get("x-aliasmode-device") === expected.credential
+      && request.headers.get("x-mlionix-device") === expected.credential
     ) return device;
   }
   return null;
@@ -1330,7 +1330,7 @@ export interface CloudLauncherSmokeRuntime {
 
 export async function exerciseCloudLauncherSmoke(
   runtime: CloudLauncherSmokeRuntime,
-  profileId = "aliasmode-cloud-smoke",
+  profileId = "mlionix-cloud-smoke",
   launchArgs: string[] = [],
 ): Promise<void> {
   for (let cycle = 0; cycle < 3; cycle++) {
@@ -1367,10 +1367,10 @@ const PROXY_MISMATCH_URL = "http://cloud-open.invalid/ok";
 /**
  * Local authenticated upstream used only by the compiled acceptance command.
  * It rejects every HTTPS tunnel, so the old Node TLS precheck fails, while the
- * real Chromium HTTP request succeeds through AliasMode's credential relay.
+ * real Chromium HTTP request succeeds through MlioNix's credential relay.
  */
 async function startProxyMismatchFixture(): Promise<CloudLauncherSmokeProxy> {
-  const expectedAuth = `Basic ${Buffer.from("aliasmode-smoke:aliasmode-smoke").toString("base64")}`;
+  const expectedAuth = `Basic ${Buffer.from("mlionix-smoke:mlionix-smoke").toString("base64")}`;
   let targetRequests = 0;
   const sockets = new Set<net.Socket>();
   const server = net.createServer((socket) => {
@@ -1418,8 +1418,8 @@ async function startProxyMismatchFixture(): Promise<CloudLauncherSmokeProxy> {
       type: "http",
       host: "127.0.0.1",
       port: String(address.port),
-      user: "aliasmode-smoke",
-      pass: "aliasmode-smoke",
+      user: "mlionix-smoke",
+      pass: "mlionix-smoke",
     },
     startupUrl: PROXY_MISMATCH_URL,
     assertComplete() {
@@ -1441,10 +1441,10 @@ function cloudLauncherSmokeProxy(
   if (type !== "http" && type !== "socks5") {
     throw new Error("Cloud launcher smoke proxy type must be http or socks5");
   }
-  const host = env.ALIASMODE_LIVE_PROXY_HOST?.trim() ?? "";
-  const port = env.ALIASMODE_LIVE_PROXY_PORT?.trim() ?? "";
-  const user = env.ALIASMODE_LIVE_PROXY_USER ?? "";
-  const pass = env.ALIASMODE_LIVE_PROXY_PASS ?? "";
+  const host = env.MLIONIX_LIVE_PROXY_HOST?.trim() ?? "";
+  const port = env.MLIONIX_LIVE_PROXY_PORT?.trim() ?? "";
+  const user = env.MLIONIX_LIVE_PROXY_USER ?? "";
+  const pass = env.MLIONIX_LIVE_PROXY_PASS ?? "";
   if (!host || !port || !user || !pass) {
     throw new Error("Cloud launcher smoke proxy environment is incomplete");
   }
@@ -1455,12 +1455,12 @@ function cloudLauncherSmokeProxy(
 }
 
 const WINDOWS_ACCEPTANCE_PROFILE_IDS = [
-  "aliasmode-window-smoke-one",
-  "aliasmode-window-smoke-two",
+  "mlionix-window-smoke-one",
+  "mlionix-window-smoke-two",
 ] as const;
 
 function windowsAcceptanceWindowMarker(profileId: string): string {
-  return `aliasmode-window-acceptance:${profileId}`;
+  return `mlionix-window-acceptance:${profileId}`;
 }
 
 function smokeProfile(
@@ -1512,7 +1512,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
-public static class AliasModeWindowAcceptanceNative {
+public static class MlioNixWindowAcceptanceNative {
   private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
   [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
   [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool IsWindowVisible(IntPtr hWnd);
@@ -1590,13 +1590,13 @@ ${WINDOWS_NATIVE_TYPE}
 '@
 $entries = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')) | ConvertFrom-Json
 $topLevelWindows = @(
-  [AliasModeWindowAcceptanceNative]::TopLevelWindows() | ForEach-Object {
+  [MlioNixWindowAcceptanceNative]::TopLevelWindows() | ForEach-Object {
     $handle = [long]$_
     [pscustomobject]@{
       hwnd = $handle
-      title = [AliasModeWindowAcceptanceNative]::WindowTitle($handle)
-      minimized = [AliasModeWindowAcceptanceNative]::IsIconic([IntPtr]$handle)
-      visible = [AliasModeWindowAcceptanceNative]::IsWindowVisible([IntPtr]$handle)
+      title = [MlioNixWindowAcceptanceNative]::WindowTitle($handle)
+      minimized = [MlioNixWindowAcceptanceNative]::IsIconic([IntPtr]$handle)
+      visible = [MlioNixWindowAcceptanceNative]::IsWindowVisible([IntPtr]$handle)
     }
   }
 )
@@ -1615,7 +1615,7 @@ $rows = @(
   }
 )
 [pscustomobject]@{
-  foregroundHwnd = [AliasModeWindowAcceptanceNative]::GetForegroundWindow().ToInt64()
+  foregroundHwnd = [MlioNixWindowAcceptanceNative]::GetForegroundWindow().ToInt64()
   windows = $rows
 } | ConvertTo-Json -Compress -Depth 4
 `;
@@ -1660,7 +1660,7 @@ async function minimizeWindowsHwnd(hwnd: number): Promise<void> {
 Add-Type -TypeDefinition @'
 ${WINDOWS_NATIVE_TYPE}
 '@
-[void][AliasModeWindowAcceptanceNative]::ShowWindowAsync([IntPtr]${hwnd}, 6)
+[void][MlioNixWindowAcceptanceNative]::ShowWindowAsync([IntPtr]${hwnd}, 6)
 `;
   await runPowerShellAcceptance(script);
 }
@@ -1675,7 +1675,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 ${WINDOWS_NATIVE_TYPE}
 '@
-[AliasModeWindowAcceptanceNative]::MonitorMinimized(${hwnd})
+[MlioNixWindowAcceptanceNative]::MonitorMinimized(${hwnd})
 `;
   const child = Bun.spawn(
     ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
@@ -1815,7 +1815,7 @@ async function runWindowsWindowAcceptance(paths: StatePaths, rest: string[]): Pr
       const profileId = url.searchParams.get("profile") ?? "";
       const title = WINDOWS_ACCEPTANCE_PROFILE_IDS.includes(profileId as typeof firstId)
         ? windowsAcceptanceWindowMarker(profileId)
-        : "AliasMode window acceptance";
+        : "MlioNix window acceptance";
       return new Response(`<!doctype html><title>${title}</title><main>${url.pathname}</main>`, {
         headers: { "content-type": "text/html; charset=utf-8" },
       });
@@ -1912,7 +1912,7 @@ async function runWindowsWindowAcceptance(paths: StatePaths, rest: string[]): Pr
           createdPageTargetIds?: unknown;
         }>("profile-card", {
           endpoint: launch(profileId).ws,
-          url: "http://127.0.0.1/aliasmode-window-acceptance",
+          url: "http://127.0.0.1/mlionix-window-acceptance",
           connectTimeoutMs: 30_000,
         }));
         const created = observed.value?.createdPageTargetIds;
@@ -1953,7 +1953,7 @@ async function runWindowsWindowAcceptance(paths: StatePaths, rest: string[]): Pr
       async runSessionCaptureObserved(profileId, hwnd) {
         const endpoint = launch(profileId).ws;
         const before = await cdpPageTargetIds(launch(profileId).debugPort);
-        const captureOrigin = "https://aliasmode-window-acceptance.invalid";
+        const captureOrigin = "https://mlionix-window-acceptance.invalid";
         const observed = await observeNativeMinimized(hwnd, () => runPlaywrightWorker<string>(
           "session-capture",
           {
@@ -1977,7 +1977,7 @@ async function runWindowsWindowAcceptance(paths: StatePaths, rest: string[]): Pr
         await launcher.bringToFront(profileId);
       },
       reportStage(stage) {
-        console.log(`[aliasmode] installed window acceptance stage ${stage}`);
+        console.log(`[mlionix] installed window acceptance stage ${stage}`);
       },
     });
   } finally {
@@ -2005,7 +2005,7 @@ function requireCloudCrossDevice(condition: unknown, message: string): asserts c
 
 function cloudCrossDeviceSentinel(bundle: string): string {
   const parsed = JSON.parse(bundle) as { cookies?: Array<{ name?: unknown; value?: unknown }> };
-  const cookies = parsed.cookies?.filter((cookie) => cookie?.name === "aliasmode_cross_device") ?? [];
+  const cookies = parsed.cookies?.filter((cookie) => cookie?.name === "mlionix_cross_device") ?? [];
   if (cookies.length !== 1 || typeof cookies[0]?.value !== "string") {
     throw new Error("Cloud cross-device acceptance received an invalid sentinel session");
   }
@@ -2066,7 +2066,7 @@ function createCloudCrossDeviceSyntheticRuntime(
       installationId: `fixture-installation-${device}`,
       label: `Fixture device ${device.toUpperCase()}`,
       platform: "windows",
-      appVersion: ALIASMODE_VERSION,
+      appVersion: MLIONIX_VERSION,
     },
   });
   connection.restoreAccount(CLOUD_CROSS_DEVICE_ACCOUNT_ID);
@@ -2375,7 +2375,7 @@ async function runCloudLauncherSmoke(paths: StatePaths, rest: string[]): Promise
     return;
   }
   const engine = cloudLauncherSmokeEngine(rest);
-  const profileId = engine === "firefox" ? "aliasmode-firefox-cloud-smoke" : "aliasmode-cloud-smoke";
+  const profileId = engine === "firefox" ? "mlionix-firefox-cloud-smoke" : "mlionix-cloud-smoke";
   const canaryWorkerTimeoutMs = has(rest, "unsafe-disable-identity-gates")
     ? UNSAFE_CANARY_TIMEOUT_MS
     : undefined;
@@ -2408,11 +2408,11 @@ async function runCloudLauncherSmoke(paths: StatePaths, rest: string[]): Promise
     profile.engine = engine;
     profile.firefox = createFirefoxProfileConfig(profile.screenWidth, profile.screenHeight);
   }
-  if (flag(rest, "chromium-runtime") === "aliasmode") profile.chromiumRuntime = "aliasmode";
+  if (flag(rest, "chromium-runtime") === "mlionix") profile.chromiumRuntime = "mlionix";
   let payload = encodePortableProfile(profile, JSON.stringify({
     cookies: [{
       name: "auth_token",
-      value: "aliasmode-smoke",
+      value: "mlionix-smoke",
       domain: ".x.com",
       path: "/",
       expires: -1,
@@ -2446,7 +2446,7 @@ async function runCloudLauncherSmoke(paths: StatePaths, rest: string[]): Promise
         throw new Error("Cloud launcher smoke close changed the profile's browser runtime");
       }
       if (!request.payload.session.cookies.some((cookie) =>
-        cookie.name === "auth_token" && cookie.value === "aliasmode-smoke"
+        cookie.name === "auth_token" && cookie.value === "mlionix-smoke"
       )) {
         throw new Error("Cloud launcher smoke did not capture the restored session");
       }
@@ -2469,7 +2469,7 @@ async function runCloudLauncherSmoke(paths: StatePaths, rest: string[]): Promise
     }),
     applySession: (endpoint, bundle, urls) =>
       applySessionToEndpoint(endpoint, bundle, urls, {
-        log: (m) => console.log(`[aliasmode] ${m}`),
+        log: (m) => console.log(`[mlionix] ${m}`),
         ...(canaryWorkerTimeoutMs ? { writeTimeoutMs: canaryWorkerTimeoutMs } : {}),
       }),
     heartbeatMs: 0,
@@ -2494,13 +2494,13 @@ async function runCloudLauncherSmoke(paths: StatePaths, rest: string[]): Promise
 
 const MAX_LOG_FILE_BYTES = 2 * 1024 * 1024;
 
-/** Mirror console output to <root>/logs/aliasmode-<date>.log (rotates at 2 MB). Best-effort. */
+/** Mirror console output to <root>/logs/mlionix-<date>.log (rotates at 2 MB). Best-effort. */
 function installFileLogging(root: string): void {
   try {
     const dir = join(root, "logs");
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `mlionix-${new Date().toISOString().slice(0, 10)}.log`);
-    appendFileSync(file, `${new Date().toISOString()} sidecar start v${ALIASMODE_VERSION} pid=${process.pid}\n`);
+    appendFileSync(file, `${new Date().toISOString()} sidecar start v${MLIONIX_VERSION} pid=${process.pid}\n`);
       const write = (stream: NodeJS.WriteStream, args: unknown[], isError = false) => {
       const formatted = args
         .map((a) => (a instanceof Error ? (a.stack || `${a.name}: ${a.message}`) : typeof a === "string" ? a : String(a)))
@@ -2543,7 +2543,7 @@ async function main() {
   // diagnose run short. Log and continue instead.
   process.on("uncaughtException", (err) => {
     recordSystemError("sidecar.uncaughtException", err);
-    console.error("[aliasmode] FATAL uncaught exception:", err instanceof Error ? (err.stack || err.message) : String(err));
+    console.error("[mlionix] FATAL uncaught exception:", err instanceof Error ? (err.stack || err.message) : String(err));
     process.exit(1);
   });
 
@@ -2554,18 +2554,18 @@ async function main() {
     // loudly and exit rather than masking it as "(non-fatal)" and continuing in
     // a possibly-corrupt state. The desktop enters a static degraded state.
     if (msg.includes("not implemented in bun") || msg.includes("WebSocket 'upgrade'")) {
-      console.error("[aliasmode] (non-fatal) Bun ws-upgrade noise");
+      console.error("[mlionix] (non-fatal) Bun ws-upgrade noise");
       return;
     }
     recordSystemError("sidecar.unhandledRejection", reason);
-    console.error("[aliasmode] FATAL unhandled rejection");
+    console.error("[mlionix] FATAL unhandled rejection");
     process.exit(1);
   });
 
-  const compiled = typeof ALIASMODE_COMPILED !== "undefined" && ALIASMODE_COMPILED === true;
+  const compiled = typeof MLIONIX_COMPILED !== "undefined" && MLIONIX_COMPILED === true;
   if (compiled) {
-    const runtime = process.env.ALIASMODE_PLAYWRIGHT_RUNTIME?.trim() || defaultPlaywrightRuntimeRoot();
-    process.env.ALIASMODE_PLAYWRIGHT_RUNTIME = runtime;
+    const runtime = process.env.MLIONIX_PLAYWRIGHT_RUNTIME?.trim() || defaultPlaywrightRuntimeRoot();
+    process.env.MLIONIX_PLAYWRIGHT_RUNTIME = runtime;
     await verifyPlaywrightRuntime(runtime);
   }
   if (await dispatchReadSessionWorker(argv)) return;
@@ -2578,10 +2578,10 @@ async function main() {
       await setupSourceRuntime(paths.root);
     } catch (error) {
       // Setup errors describe downloads, hashes, and disk space, never credentials.
-      console.error(`[aliasmode] setup failed: ${error instanceof Error ? error.message : "unknown error"}`);
+      console.error(`[mlionix] setup failed: ${error instanceof Error ? error.message : "unknown error"}`);
       throw error;
     }
-    console.log(`AliasMode source runtime is ready. Restart AliasMode to use it:\n  bun cli.ts start --state-root ${paths.root}`);
+    console.log(`MlioNix source runtime is ready. Restart MlioNix to use it:\n  bun cli.ts start --state-root ${paths.root}`);
     return;
   }
   if (!compiled) applySourceRuntime(paths.root);
@@ -2589,8 +2589,8 @@ async function main() {
     try {
       await verifyPlaywrightRuntime();
     } catch (error) {
-      console.error(`[aliasmode] ${error instanceof Error ? error.message : "source Playwright runtime is unavailable"}`);
-      console.error("[aliasmode] Run bun cli.ts setup to install the verified source runtime.");
+      console.error(`[mlionix] ${error instanceof Error ? error.message : "source Playwright runtime is unavailable"}`);
+      console.error("[mlionix] Run bun cli.ts setup to install the verified source runtime.");
       throw error;
     }
   }
@@ -2606,7 +2606,7 @@ async function main() {
     ? desktopHealthMetadata(process.env, flag(rest, "desktop-root"))
     : null;
   const agentNonce = desktop ? agentControlNonce(process.env) : null;
-  if (desktop && !agentNonce) throw new Error("ALIASMODE_AGENT_NONCE is required in desktop mode");
+  if (desktop && !agentNonce) throw new Error("MLIONIX_AGENT_NONCE is required in desktop mode");
   const desktopCredentials = desktopHealth
     ? new DesktopCredentialBridge(desktopHealth.instance)
     : null;
@@ -2663,7 +2663,7 @@ async function main() {
           installationId: defaultOperatorName(identityDbPath),
           label: hostname(),
           platform: process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux",
-          appVersion: process.env.ALIASMODE_APP_VERSION ?? ALIASMODE_VERSION,
+          appVersion: process.env.MLIONIX_APP_VERSION ?? MLIONIX_VERSION,
         },
       })
     : undefined;
@@ -2673,7 +2673,7 @@ async function main() {
         accessToken: () => cloudAuth.accessTokenOrRefresh(),
         deviceId: () => cloudConnection.deviceId(),
         deviceCredential: () => cloudConnection.deviceCredential(),
-        log: (message) => console.log(`[aliasmode] ${message}`),
+        log: (message) => console.log(`[mlionix] ${message}`),
       })
     : undefined;
   const pendingSync = cloudAuth
@@ -2705,10 +2705,10 @@ async function main() {
         }
         try {
           const installed = await installFirefox({ archive, cwd: paths.root });
-          console.log(`AliasMode Firefox installed and pinned:\n${installed.path}\nSHA-256 ${installed.sha256}`);
-          console.log("Restart AliasMode to use it.");
+          console.log(`MlioNix Firefox installed and pinned:\n${installed.path}\nSHA-256 ${installed.sha256}`);
+          console.log("Restart MlioNix to use it.");
         } catch (error) {
-          console.error(error instanceof Error ? error.message : "AliasMode Firefox installation failed");
+          console.error(error instanceof Error ? error.message : "MlioNix Firefox installation failed");
           process.exitCode = 1;
         }
         break;
@@ -2721,7 +2721,7 @@ async function main() {
       console.log("Installing the official CloakBrowser binary (one-time download)...");
       const installed = await installCloakBrowser({ cwd: paths.root });
       console.log(`CloakBrowser installed and pinned:\n${installed.path}\nSHA-256 ${installed.sha256}`);
-      console.log("Restart AliasMode to use it.");
+      console.log("Restart MlioNix to use it.");
       break;
     }
     case "import": {
@@ -2765,7 +2765,7 @@ async function main() {
         // and let another operator open the same account.
         await coord.reclaimSurvivors();
         startMemoryAttributionLog(coord);
-        const configuredShutdownTimeout = Number(process.env.ALIASMODE_SHUTDOWN_TIMEOUT_MS);
+        const configuredShutdownTimeout = Number(process.env.MLIONIX_SHUTDOWN_TIMEOUT_MS);
         const shutdownTimeoutMs = Number.isFinite(configuredShutdownTimeout) && configuredShutdownTimeout > 0
           ? Math.max(1_000, Math.floor(configuredShutdownTimeout))
           : DEFAULT_REMOTE_SHUTDOWN_TIMEOUT_MS;
@@ -3056,7 +3056,7 @@ async function main() {
 
 export function runCli(): void {
   main().catch(() => {
-    console.error("[aliasmode] FATAL command failure");
+    console.error("[mlionix] FATAL command failure");
     process.exit(1);
   });
 }

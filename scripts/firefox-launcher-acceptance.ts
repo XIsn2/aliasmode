@@ -23,7 +23,7 @@ import type { Profile } from "../types.ts";
 const [binaryArg, rootArg, expectedSha256, sourceRuntimeArg] = process.argv.slice(2);
 if (!binaryArg || !rootArg || !/^[a-f0-9]{64}$/.test(expectedSha256 ?? "")
   || (sourceRuntimeArg !== undefined && !sourceRuntimeArg)) {
-  throw new Error("usage: bun scripts/firefox-launcher-acceptance.ts <aliasmode.exe> <new-directory> <sha256> [source-runtime-root]");
+  throw new Error("usage: bun scripts/firefox-launcher-acceptance.ts <mlionix.exe> <new-directory> <sha256> [source-runtime-root]");
 }
 
 const binary = resolve(binaryArg);
@@ -196,13 +196,13 @@ try {
       return;
     }
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end(`<!doctype html><title>AliasMode local Firefox fixture</title><main>${request.url}</main>`);
+    response.end(`<!doctype html><title>MlioNix local Firefox fixture</title><main>${request.url}</main>`);
   });
   await new Promise<void>((done, fail) => {
     server!.once("error", fail);
     server!.listen(0, "127.0.0.1", done);
   });
-  const fixtureHost = "aliasmode-fixture.test";
+  const fixtureHost = "mlionix-fixture.test";
   const fixturePort = (server.address() as { port: number }).port;
   const origin = `http://${fixtureHost}:${fixturePort}`;
   const proxyUser = "acceptance-user";
@@ -217,7 +217,7 @@ try {
   proxyServer = createServer((request, response) => {
     if (request.headers["proxy-authorization"] !== expectedProxyAuthorization) {
       proxyFailure = "Firefox did not authenticate through the Launcher proxy relay";
-      response.writeHead(407, { "proxy-authenticate": "Basic realm=AliasMode" });
+      response.writeHead(407, { "proxy-authenticate": "Basic realm=MlioNix" });
       response.end();
       return;
     }
@@ -282,7 +282,7 @@ try {
     } finally { worker.terminate(); URL.revokeObjectURL(workerUrl); }
     const context = document.createElement('canvas').getContext('2d');
     const fonts = {};
-    for (const name of ['Arial', 'SimSun', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'AliasMode Missing Font']) {
+    for (const name of ['Arial', 'SimSun', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'MlioNix Missing Font']) {
       let local = false;
       try { await new FontFace('probe', 'local("' + name + '")').load(); local = true; } catch {}
       context.font = '32px "' + name + '", monospace';
@@ -327,7 +327,7 @@ export default async ({ context, inputs, log }) => {
   await context.route("https://web.telegram.org/**", (route) => route.fulfill({
     status: 200,
     contentType: "text/html",
-    body: "<!doctype html><title>AliasMode Telegram fixture</title>",
+    body: "<!doctype html><title>MlioNix Telegram fixture</title>",
   }));
   const telegram = await context.newPage();
   await telegram.goto(inputs.telegramTab, { waitUntil: "domcontentloaded" });
@@ -363,7 +363,7 @@ export default async ({ context, inputs, log }) => {
   await context.route("https://web.telegram.org/**", (route) => route.fulfill({
     status: 200,
     contentType: "text/html",
-    body: "<!doctype html><title>AliasMode Telegram fixture</title>",
+    body: "<!doctype html><title>MlioNix Telegram fixture</title>",
   }));
   const telegram = await context.newPage();
   await telegram.goto(inputs.telegramTab, { waitUntil: "domcontentloaded" });
@@ -469,7 +469,7 @@ async def run(*, context, inputs, log, **_kwargs):
   assert.equal(mutated.identity.worker.locale, "en-US", "worker Intl uses the saved locale");
   assert.equal(mutated.identity.timezone, savedProfile.timezone);
   assert.equal(mutated.identity.worker.timezone, savedProfile.timezone);
-  assert.equal(mutated.identity.fonts["AliasMode Missing Font"].local, false);
+  assert.equal(mutated.identity.fonts["MlioNix Missing Font"].local, false);
   assert.equal(proxyFailure, undefined, "Launcher relays Firefox through the authenticated proxy");
   assert.ok(exitIpLookups > 0, "Launcher looks up the exit IP through the authenticated proxy");
   assert.equal(firefoxConfigs[0]?.["webrtc:ipv4"], exitIp, "Firefox shows the proxy exit IP as WebRTC's public address");
@@ -551,7 +551,7 @@ async def run(*, context, inputs, log, **_kwargs):
       "--eval",
       "setInterval(() => {}, 1000)",
       "--",
-      "--aliasmode-firefox-owner=foreign-acceptance-generation",
+      "--mlionix-firefox-owner=foreign-acceptance-generation",
     ], { stdout: "ignore", stderr: "ignore" });
     assert.ok(foreignOwner.pid > 0, "foreign owner-marker fixture starts");
     await Bun.sleep(100);

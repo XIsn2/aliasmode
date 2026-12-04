@@ -4,11 +4,11 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
-using AliasModeSync.Models;
-using AliasModeSync.Native;
-using AliasModeSync.Services;
+using MlioNixSync.Models;
+using MlioNixSync.Native;
+using MlioNixSync.Services;
 
-namespace AliasModeSync;
+namespace MlioNixSync;
 
 public class BatchRowVm : INotifyPropertyChanged
 {

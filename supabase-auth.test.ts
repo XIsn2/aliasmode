@@ -8,7 +8,7 @@ import {
 
 function client(fetchFn: AuthFetch, timeout = 1_000) {
   return new SupabaseAuthClient({
-    baseUrl: "https://auth.aliasmode.test/",
+    baseUrl: "https://auth.mlionix.test/",
     anonKey: "public-anon-key",
     fetchFn,
     requestTimeoutMs: timeout,
@@ -20,7 +20,7 @@ test("Supabase auth rejects insecure non-loopback service URLs", () => {
   expect(() => new SupabaseAuthClient({
     baseUrl: "http://auth.example",
     anonKey: "public-key",
-  })).toThrow("AliasMode Auth URL must use HTTPS");
+  })).toThrow("MlioNix Auth URL must use HTTPS");
 });
 
 test("Supabase auth signs in verified accounts and keeps access tokens in the returned session", async () => {
@@ -43,7 +43,7 @@ test("Supabase auth signs in verified accounts and keeps access tokens in the re
     expiresAt: 3_601_000,
     user: { id: "account1", email: "user@example.com", email_confirmed_at: "2026-01-01T00:00:00Z" },
   });
-  expect(url).toBe("https://auth.aliasmode.test/auth/v1/token?grant_type=password");
+  expect(url).toBe("https://auth.mlionix.test/auth/v1/token?grant_type=password");
   expect(new Headers(init?.headers).get("apikey")).toBe("public-anon-key");
   expect(JSON.parse(String(init?.body))).toEqual({ email: "user@example.com", password: "password" });
 });
@@ -73,7 +73,7 @@ test("Supabase signup uses the production confirmation redirect", async () => {
     user: { id: "account1", email: "user@example.com", email_confirmed_at: null },
     verificationRequired: true,
   });
-  expect(url).toBe("https://auth.aliasmode.test/auth/v1/signup?redirect_to=https%3A%2F%2Faliasmode.com%2Fauth%2Femail-confirmation");
+  expect(url).toBe("https://auth.mlionix.test/auth/v1/signup?redirect_to=https%3A%2F%2Fmlionix.com%2Fauth%2Femail-confirmation");
 });
 
 test("Supabase signup marks app sign-ups so their email shows a code", async () => {
@@ -83,7 +83,7 @@ test("Supabase signup marks app sign-ups so their email shows a code", async () 
     return Response.json({ user: { id: "account1", email: "user@example.com", email_confirmed_at: null } });
   });
   await auth.signUp("user@example.com", "password");
-  expect(body).toEqual({ email: "user@example.com", password: "password", data: { aliasmode_app: true } });
+  expect(body).toEqual({ email: "user@example.com", password: "password", data: { mlionix_app: true } });
 });
 
 test("Supabase auth confirms a signup with its email code and keeps Auth error codes", async () => {
@@ -96,7 +96,7 @@ test("Supabase auth confirms a signup with its email code and keeps Auth error c
     return answer;
   });
   await auth.verifySignUpCode("user@example.com", "123456");
-  expect(url).toBe("https://auth.aliasmode.test/auth/v1/verify");
+  expect(url).toBe("https://auth.mlionix.test/auth/v1/verify");
   expect(body).toEqual({ type: "signup", email: "user@example.com", token: "123456" });
 
   answer = Response.json({ code: 403, error_code: "otp_expired", msg: "Token has expired or is invalid" }, { status: 403 });
@@ -114,7 +114,7 @@ test("Supabase auth resends signup confirmation with the production redirect", a
     return Response.json({});
   });
   await auth.resendSignUpConfirmation("user@example.com");
-  expect(url).toBe("https://auth.aliasmode.test/auth/v1/resend?redirect_to=https%3A%2F%2Faliasmode.com%2Fauth%2Femail-confirmation");
+  expect(url).toBe("https://auth.mlionix.test/auth/v1/resend?redirect_to=https%3A%2F%2Fmlionix.com%2Fauth%2Femail-confirmation");
   expect(body).toEqual({ type: "signup", email: "user@example.com" });
 });
 
@@ -127,7 +127,7 @@ test("Supabase auth password reset uses the production redirect", async () => {
     return Response.json({});
   });
   await auth.requestPasswordReset("user@example.com");
-  expect(url).toBe("https://auth.aliasmode.test/auth/v1/recover?redirect_to=https%3A%2F%2Faliasmode.com%2Fauth%2Fpassword-reset");
+  expect(url).toBe("https://auth.mlionix.test/auth/v1/recover?redirect_to=https%3A%2F%2Fmlionix.com%2Fauth%2Fpassword-reset");
   expect(body).toEqual({ email: "user@example.com" });
 });
 
@@ -157,7 +157,7 @@ test("Supabase auth signs out only the captured session", async () => {
 
   await auth.signOut("old-access");
 
-  expect(url).toBe("https://auth.aliasmode.test/auth/v1/logout?scope=local");
+  expect(url).toBe("https://auth.mlionix.test/auth/v1/logout?scope=local");
   expect(authorization).toBe("Bearer old-access");
 });
 

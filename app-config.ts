@@ -32,11 +32,11 @@ function normalizeCloudUrl(value: unknown): string | undefined {
 }
 
 export function parseAppConfig(value: unknown): AppConfig {
-  if (!value || typeof value !== "object") throw new Error("AliasMode config must be an object");
+  if (!value || typeof value !== "object") throw new Error("MlioNix config must be an object");
   const raw = value as Record<string, unknown>;
-  if (raw.version !== 1) throw new Error("unsupported AliasMode config version");
+  if (raw.version !== 1) throw new Error("unsupported MlioNix config version");
   if (raw.mode !== "unconfigured" && raw.mode !== "local" && raw.mode !== "cloud") {
-    throw new Error("invalid AliasMode mode");
+    throw new Error("invalid MlioNix mode");
   }
   const cloudUrl = normalizeCloudUrl(raw.cloudUrl);
   if (raw.mode === "cloud" && !cloudUrl) throw new Error("Cloud mode requires a Cloud URL");

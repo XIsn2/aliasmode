@@ -7,11 +7,11 @@ using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
-using AliasModeSync.Models;
-using AliasModeSync.Native;
-using AliasModeSync.Services;
+using MlioNixSync.Models;
+using MlioNixSync.Native;
+using MlioNixSync.Services;
 
-namespace AliasModeSync;
+namespace MlioNixSync;
 
 public static class AuditTestRunner
 {
@@ -24,7 +24,7 @@ public static class AuditTestRunner
         if (mode.StartsWith("deep", StringComparison.OrdinalIgnoreCase))
             return await RunDeepEdgeSuiteAsync(mode);
         if (mode.StartsWith("real", StringComparison.OrdinalIgnoreCase))
-            return await RunRealAliasModeScenarioSuiteAsync(mode);
+            return await RunRealMlioNixScenarioSuiteAsync(mode);
         if (mode.StartsWith("ext", StringComparison.OrdinalIgnoreCase) || mode.StartsWith("hover", StringComparison.OrdinalIgnoreCase))
             return await RunHoverAndExtensionSuiteAsync(mode);
         if (mode.StartsWith("okx", StringComparison.OrdinalIgnoreCase) || mode.StartsWith("omni", StringComparison.OrdinalIgnoreCase))
@@ -35,7 +35,7 @@ public static class AuditTestRunner
         {
             int f1 = await RunCore12SuiteAsync(mode + "_core12");
             int f2 = await RunDeepEdgeSuiteAsync(mode + "_deep15");
-            int f3 = await RunRealAliasModeScenarioSuiteAsync(mode + "_real4");
+            int f3 = await RunRealMlioNixScenarioSuiteAsync(mode + "_real4");
             int f4 = await RunHoverAndExtensionSuiteAsync(mode + "_ext7");
             int f5 = await RunOkxAndOmniboxPasteSuiteAsync(mode + "_okx9");
             int f6 = await RunReviewerAdversarialSuiteAsync(mode + "_adv8");
@@ -340,15 +340,15 @@ public static class AuditTestRunner
 
 
     /// <summary>
-    /// Replicates the EXACT 4 real-world AliasMode failure modes reported by the user:
+    /// Replicates the EXACT 4 real-world MlioNix failure modes reported by the user:
     /// R1: "--aliasmode-window-label=1 · #1 —" + 4 restored tabs (chrome://newtab/ at index 0, Baidu page in middle!) -> active tab binding &amp; typing!
     /// R2: Master 1536x816 vs Slaves 806x816 on a fixed-654px margin:0 auto centered Baidu/Google search layout (#kw + #su button, where proportional X=66.4% would miss #su completely!) -> C++ DOM.getBoxModel hits #kw &amp; #su 100%!
     /// R3: "👁 显示窗口" (BringAllToFront) raises all synced browsers in front of a covering window!
     /// R4: Clicking "❌" Close button at top-right of Master closes all Slave windows!
     /// </summary>
-    public static async Task<int> RunRealAliasModeScenarioSuiteAsync(string roundName)
+    public static async Task<int> RunRealMlioNixScenarioSuiteAsync(string roundName)
     {
-        var report = new List<string> { $"=== REAL-ALIASMODE-4 SUITE [{roundName}] @ {DateTime.Now:HH:mm:ss.fff} ===" };
+        var report = new List<string> { $"=== REAL-MLIONIX-4 SUITE [{roundName}] @ {DateTime.Now:HH:mm:ss.fff} ===" };
         string reportPath = Path.Combine(ScratchRoot, $"audit_{roundName}.log");
 
         string dirM = Path.Combine(ScratchRoot, "real_m");
@@ -385,8 +385,8 @@ public static class AuditTestRunner
 
             string baiduUrl = new Uri(baiduMockPath).AbsoluteUri;
 
-            // Launch with REAL AliasMode flags (--aliasmode-window-label, --fingerprint-screen-width=1536, --force-device-scale-factor=1.25)
-            // AND Master at 1536x816 DIPs vs Slaves at 806x816 DIPs (exact dimensions from user's aliasmode-2026-11-26.log lines 218-222!)
+            // Launch with REAL MlioNix flags (--aliasmode-window-label, --fingerprint-screen-width=1536, --force-device-scale-factor=1.25)
+            // AND Master at 1536x816 DIPs vs Slaves at 806x816 DIPs (exact dimensions from user's mlionix-2026-11-26.log lines 218-222!)
             pm = Process.Start(new ProcessStartInfo(ChromeExe,
                 $"--user-data-dir=\"{dirM}\" --remote-debugging-port=59701 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--aliasmode-window-label=4 · #4 —\" --window-position=0,0 --window-size=1536,816 \"{baiduUrl}\"") { UseShellExecute = false });
             ps1 = Process.Start(new ProcessStartInfo(ChromeExe,
@@ -459,7 +459,7 @@ public static class AuditTestRunner
 
             string s1Typed = await EvalUrlPageJsAsync(59702, "real_baidu_centered", "document.getElementById('kw').value");
             string s2Typed = await EvalUrlPageJsAsync(59703, "real_baidu_centered", "document.getElementById('kw').value");
-            Check("R1_AliasModeLabelPrefixMultiTabTyping", s1Typed == "realok" && s2Typed == "realok", $"s1='{s1Typed}', s2='{s2Typed}'");
+            Check("R1_MlioNixLabelPrefixMultiTabTyping", s1Typed == "realok" && s2Typed == "realok", $"s1='{s1Typed}', s2='{s2Typed}'");
 
             // Click #su ("百度一下") on 1536px Master -> must click #su on 806px Slaves!
             sync.SimulateMasterMouseForTest(Win32.WM_LBUTTONDOWN, suScreenX, suScreenY);
@@ -2150,7 +2150,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
     /// <summary>
     /// Reviewer Adversarial Suite (V1..V8) — exercises every real-world edge case uncovered during independent review:
-    /// V1: AliasMode --force-device-scale-factor=1 vs Windows 125% DPI (renderScale != GetDpiForWindow) + Slave scrollIntoView click!
+    /// V1: MlioNix --force-device-scale-factor=1 vs Windows 125% DPI (renderScale != GetDpiForWindow) + Slave scrollIntoView click!
     /// V2: Omnibox Re-Activation from external window + Ctrl+V + Backspace edit + Enter (zero Master OpenUrl cheat!) &amp; Triple-Click overwrite!
     /// V3: Omnibox Pre-StartSync Focus + Ctrl+V &amp; Ctrl+T New-Tab Auto-Focused Omnibox + Ctrl+V!
     /// V4: Titled Native Chrome Views Bubble (Ctrl+D "Bookmark added" / "已添加书签") rejected by IsWebRenderedPopupWindow!

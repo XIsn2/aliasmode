@@ -3,7 +3,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
-namespace AliasModeSync.Models;
+namespace MlioNixSync.Models;
 
 public enum ClickDelayRule
 {
@@ -265,7 +265,7 @@ public class SyncConfig : INotifyPropertyChanged
     }
 
     private static string ConfigFilePath =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AliasModeSync", "settings.json");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MlioNixSync", "settings.json");
 
     public static SyncConfig LoadOrDefault()
     {

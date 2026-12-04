@@ -22,10 +22,10 @@ export interface AgentConversation {
   createdAt: string;
   updatedAt: string;
   status: AgentStatus;
-  /** "credits": AliasMode credits ran out; the run continues after a top-up. */
+  /** "credits": MlioNix credits ran out; the run continues after a top-up. */
   pauseReason?: "credits";
   error?: string;
-  /** Spent AliasMode credits in micro-USD (1,000,000 = $1). Own models cost nothing here. */
+  /** Spent MlioNix credits in micro-USD (1,000,000 = $1). Own models cost nothing here. */
   billedMicro: number;
   messages: AgentMessage[];
 }
@@ -33,14 +33,14 @@ export interface AgentConversation {
 export type AgentConversationSummary = Omit<AgentConversation, "messages">;
 
 export interface AgentSettings {
-  source: "aliasmode" | "own";
+  source: "mlionix" | "own";
   baseUrl?: string;
   model?: string;
   apiKey?: string;
 }
 
 export interface AgentSettingsView {
-  source: "aliasmode" | "own";
+  source: "mlionix" | "own";
   baseUrl: string;
   model: string;
   hasKey: boolean;
@@ -78,7 +78,7 @@ export class AgentError extends Error {
   }
 }
 
-/** AliasMode credits ran out; the conversation pauses until the workspace tops up. */
+/** MlioNix credits ran out; the conversation pauses until the workspace tops up. */
 export class AgentCreditsError extends Error {}
 
 /** Results above this are cut: one page snapshot of a busy feed can be 100k+ characters. */
@@ -97,13 +97,13 @@ export const AGENT_FILES_MAX_BYTES = 1024 ** 3;
 /** Older chats beyond this many are deleted when a new chat starts. */
 export const AGENT_MAX_CONVERSATIONS = 200;
 
-export const AGENT_SYSTEM_PROMPT = `You are the AliasMode agent. AliasMode is an antidetect browser manager: every profile is a separate browser identity with its own fingerprint, cookies and proxy. You work for the user inside their AliasMode app and act through tools.
+export const AGENT_SYSTEM_PROMPT = `You are the MlioNix agent. MlioNix is an antidetect browser manager: every profile is a separate browser identity with its own fingerprint, cookies and proxy. You work for the user inside their MlioNix app and act through tools.
 
 How to work:
 - Do the whole task yourself. Do not ask for confirmation; ask a question only when the task cannot be done without the answer.
-- To act on a website in a profile: call aliasmode_browser_open without startupUrls (it opens the profile and selects it), then browser_navigate in the current tab. Profiles restore their saved tabs, so do not pile up new ones. Only one browser is selected at a time; use aliasmode_browser_select to switch between open browsers.
+- To act on a website in a profile: call mlionix_browser_open without startupUrls (it opens the profile and selects it), then browser_navigate in the current tab. Profiles restore their saved tabs, so do not pile up new ones. Only one browser is selected at a time; use mlionix_browser_select to switch between open browsers.
 - Read pages with browser_snapshot and act with the element refs it returns. Prefer browser_navigate to a known URL over clicking through menus.
-- Use aliasmode_profiles_list to find profiles by name, group, or proxy. When you create profiles that reuse proxies from other profiles, copy those proxy settings.
+- Use mlionix_profiles_list to find profiles by name, group, or proxy. When you create profiles that reuse proxies from other profiles, copy those proxy settings.
 - Deleting a profile moves it to Trash. You can list Trash and restore profiles from it. You cannot empty Trash; only the user can.
 - Close browsers you opened when the task no longer needs them, unless the user wants them open.
 - When you write posts or messages, write natural text that fits the site and the account. Follow any SOP the user gives step by step.
@@ -111,12 +111,12 @@ How to work:
 
 const LOCAL_TOOLS: AgentTool[] = [
   {
-    name: "aliasmode_trash_list",
+    name: "mlionix_trash_list",
     description: "List profiles in Trash.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
-    name: "aliasmode_trash_restore",
+    name: "mlionix_trash_restore",
     description: "Restore profiles from Trash.",
     inputSchema: {
       type: "object",
@@ -133,7 +133,7 @@ export interface AgentRunnerOptions {
   scope: () => string | undefined;
   /** Starts the MCP helper for one conversation; `filesDir` is its working folder (browser downloads land there). */
   openTools: (filesDir: string) => AgentToolSession;
-  /** Model provider: AliasMode credits (undefined without a Cloud account) or the user's own model. */
+  /** Model provider: MlioNix credits (undefined without a Cloud account) or the user's own model. */
   cloudChat?: () => AgentChat | undefined;
   ownChat?: (settings: Required<Pick<AgentSettings, "baseUrl" | "model">> & { apiKey?: string }) => AgentChat;
   trash: (operation: "list" | "restore", profileIds?: string[]) => Promise<unknown>;
@@ -155,7 +155,7 @@ export class AgentRunner {
 
   private dir(): string {
     const scope = this.options.scope();
-    if (!scope) throw new AgentError("Sign in to AliasMode Cloud first", 401);
+    if (!scope) throw new AgentError("Sign in to MlioNix Cloud first", 401);
     return join(this.options.root, "agent", scope.replace(/[^a-zA-Z0-9-]/g, "_"));
   }
 
@@ -177,13 +177,13 @@ export class AgentRunner {
     try {
       const raw = JSON.parse(readFileSync(this.settingsPath(), "utf8"));
       return {
-        source: raw.source === "own" ? "own" : "aliasmode",
+        source: raw.source === "own" ? "own" : "mlionix",
         ...(typeof raw.baseUrl === "string" ? { baseUrl: raw.baseUrl } : {}),
         ...(typeof raw.model === "string" ? { model: raw.model } : {}),
         ...(typeof raw.apiKey === "string" && raw.apiKey ? { apiKey: raw.apiKey } : {}),
       };
     } catch {
-      return { source: "aliasmode" };
+      return { source: "mlionix" };
     }
   }
 
@@ -195,7 +195,7 @@ export class AgentRunner {
   /** `apiKey` undefined keeps the saved key; an empty string removes it. */
   saveSettings(input: unknown): AgentSettingsView {
     const body = (input ?? {}) as Record<string, unknown>;
-    if (body.source !== "aliasmode" && body.source !== "own") throw new AgentError("Choose a model source");
+    if (body.source !== "mlionix" && body.source !== "own") throw new AgentError("Choose a model source");
     const current = this.settings();
     const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim().replace(/\/+$/, "") : current.baseUrl;
     const model = typeof body.model === "string" ? body.model.trim() : current.model;
@@ -311,7 +311,7 @@ export class AgentRunner {
   }
 
   private launch(conversation: AgentConversation): AgentConversation {
-    if (this.closing || this.pauses) throw new AgentError("The agent is paused while AliasMode changes accounts or shuts down", 409);
+    if (this.closing || this.pauses) throw new AgentError("The agent is paused while MlioNix changes accounts or shuts down", 409);
     const chat = this.chat();
     const controller = new AbortController();
     conversation.status = "running";
@@ -349,7 +349,7 @@ export class AgentRunner {
       return this.options.ownChat({ baseUrl: settings.baseUrl, model: settings.model, apiKey: settings.apiKey });
     }
     const chat = this.options.cloudChat?.();
-    if (!chat) throw new AgentError("Sign in to AliasMode Cloud to use AliasMode credits, or set up your own model in Agent settings", 401);
+    if (!chat) throw new AgentError("Sign in to MlioNix Cloud to use MlioNix credits, or set up your own model in Agent settings", 401);
     return chat;
   }
 
@@ -427,8 +427,8 @@ export class AgentRunner {
     }
     try {
       let text: string;
-      if (name === "aliasmode_trash_list") text = JSON.stringify(await this.options.trash("list"));
-      else if (name === "aliasmode_trash_restore") {
+      if (name === "mlionix_trash_list") text = JSON.stringify(await this.options.trash("list"));
+      else if (name === "mlionix_trash_restore") {
         const ids = Array.isArray(args.profileIds) ? args.profileIds.filter((id): id is string => typeof id === "string") : [];
         text = JSON.stringify(await this.options.trash("restore", ids));
       } else if (name === "browser_file_upload" && args.paths !== undefined) {
@@ -530,7 +530,7 @@ export function toolResultText(result: any): string {
 
 type HelperChild = ChildProcessByStdio<Writable, Readable, null>;
 
-/** One `aliasmode-mcp serve` process: the same tool host that Claude and the Cloud tunnel use. */
+/** One `mlionix-mcp serve` process: the same tool host that Claude and the Cloud tunnel use. */
 export class McpHelperSession implements AgentToolSession {
   private readonly child: HelperChild;
   private readonly pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
@@ -551,7 +551,7 @@ export class McpHelperSession implements AgentToolSession {
     });
     const fail = () => {
       this.exited = true;
-      for (const waiter of this.pending.values()) waiter.reject(new Error("The AliasMode tool host stopped"));
+      for (const waiter of this.pending.values()) waiter.reject(new Error("The MlioNix tool host stopped"));
       this.pending.clear();
     };
     this.child.once("error", fail);
@@ -560,7 +560,7 @@ export class McpHelperSession implements AgentToolSession {
     this.ready = this.request("initialize", {
       protocolVersion: "2025-06-18",
       capabilities: {},
-      clientInfo: { name: "aliasmode-agent", version: "1" },
+      clientInfo: { name: "mlionix-agent", version: "1" },
     }).then(() => this.write({ jsonrpc: "2.0", method: "notifications/initialized" }));
     this.ready.catch(() => {});
   }
@@ -570,7 +570,7 @@ export class McpHelperSession implements AgentToolSession {
   }
 
   private request(method: string, params: unknown): Promise<any> {
-    if (this.exited) return Promise.reject(new Error("The AliasMode tool host stopped"));
+    if (this.exited) return Promise.reject(new Error("The MlioNix tool host stopped"));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -658,7 +658,7 @@ export function ownModelChat(
   };
 }
 
-/** AliasMode credits: Cloud forwards to the agent model and charges the free allowance, then the wallet. */
+/** MlioNix credits: Cloud forwards to the agent model and charges the free allowance, then the wallet. */
 export function cloudChat(call: (body: unknown, signal: AbortSignal) => Promise<any>): AgentChat {
   return async (request, signal) => {
     let body: any;
@@ -669,7 +669,7 @@ export function cloudChat(call: (body: unknown, signal: AbortSignal) => Promise<
       throw error;
     }
     const message = body?.choices?.[0]?.message;
-    if (!message) throw new AgentError("The AliasMode agent model sent no answer", 502);
-    return { message, billedMicro: Number(body?.aliasmode?.billedMicro) || 0 };
+    if (!message) throw new AgentError("The MlioNix agent model sent no answer", 502);
+    return { message, billedMicro: Number(body?.mlionix?.billedMicro) || 0 };
   };
 }

@@ -12,15 +12,15 @@ import { diagnoseOverCDP } from "./diagnose.ts";
 import { ProfileStore } from "./store.ts";
 import type { ProxyType } from "./types.ts";
 
-const binary = process.env.ALIASMODE_LIVE_BROWSER?.trim() ?? "";
-const binarySha256 = process.env.ALIASMODE_LIVE_BROWSER_SHA256?.trim() ?? "";
-const proxyHost = process.env.ALIASMODE_LIVE_PROXY_HOST?.trim() ?? "";
-const proxyPort = process.env.ALIASMODE_LIVE_PROXY_PORT?.trim() ?? "";
-const proxyUser = process.env.ALIASMODE_LIVE_PROXY_USER ?? "";
-const proxyPass = process.env.ALIASMODE_LIVE_PROXY_PASS ?? "";
-const expectedIp = process.env.ALIASMODE_LIVE_PROXY_IP?.trim() ?? "";
-const headless = process.env.ALIASMODE_LIVE_HEADFUL !== "1";
-const proxyStartupUrl = process.env.ALIASMODE_EGRESS_ENDPOINTS?.split(",")[0]?.trim() || "https://api.ipify.org?format=json";
+const binary = process.env.MLIONIX_LIVE_BROWSER?.trim() ?? "";
+const binarySha256 = process.env.MLIONIX_LIVE_BROWSER_SHA256?.trim() ?? "";
+const proxyHost = process.env.MLIONIX_LIVE_PROXY_HOST?.trim() ?? "";
+const proxyPort = process.env.MLIONIX_LIVE_PROXY_PORT?.trim() ?? "";
+const proxyUser = process.env.MLIONIX_LIVE_PROXY_USER ?? "";
+const proxyPass = process.env.MLIONIX_LIVE_PROXY_PASS ?? "";
+const expectedIp = process.env.MLIONIX_LIVE_PROXY_IP?.trim() ?? "";
+const headless = process.env.MLIONIX_LIVE_HEADFUL !== "1";
+const proxyStartupUrl = process.env.MLIONIX_EGRESS_ENDPOINTS?.split(",")[0]?.trim() || "https://api.ipify.org?format=json";
 const configured = Boolean(binary && binarySha256 && proxyHost && proxyPort && proxyUser && proxyPass && expectedIp);
 const liveTest = configured ? test : test.skip;
 const cloudLiveTest = configured ? test : test.skip;
@@ -40,7 +40,7 @@ async function launchThrough(type: ProxyType, pass = proxyPass): Promise<{
   profileId: string;
   root: string;
 }> {
-  const root = join(tmpdir(), `aliasmode-live-proxy-${type}-${crypto.randomUUID()}`);
+  const root = join(tmpdir(), `mlionix-live-proxy-${type}-${crypto.randomUUID()}`);
   mkdirSync(root, { recursive: true });
   const store = new ProfileStore(join(root, "profiles.sqlite"));
   const profile = buildNewProfile({
@@ -82,7 +82,7 @@ async function cleanup(run: Awaited<ReturnType<typeof launchThrough>>): Promise<
 }
 
 async function expectWrongCredentialsToFail(type: "http" | "socks5"): Promise<void> {
-  const root = join(tmpdir(), `aliasmode-live-proxy-wrong-${type}-${crypto.randomUUID()}`);
+  const root = join(tmpdir(), `mlionix-live-proxy-wrong-${type}-${crypto.randomUUID()}`);
   mkdirSync(root, { recursive: true });
   const store = new ProfileStore(join(root, "profiles.sqlite"));
   const profile = buildNewProfile({
@@ -114,7 +114,7 @@ async function expectWrongCredentialsToFail(type: "http" | "socks5"): Promise<vo
 }
 
 async function exerciseCloudThrough(type: "http" | "socks5"): Promise<void> {
-  const root = join(tmpdir(), `aliasmode-live-cloud-proxy-${type}-${crypto.randomUUID()}`);
+  const root = join(tmpdir(), `mlionix-live-cloud-proxy-${type}-${crypto.randomUUID()}`);
   mkdirSync(root, { recursive: true });
   const store = new ProfileStore(join(root, "profiles.sqlite"));
   const queue = new PendingSyncQueue(join(root, "pending.sqlite"), new Uint8Array(32).fill(1));
@@ -137,7 +137,7 @@ async function exerciseCloudThrough(type: "http" | "socks5"): Promise<void> {
   let payload = encodePortableProfile(profile, JSON.stringify({
     cookies: [{
       name: "auth_token",
-      value: "aliasmode-live-smoke",
+      value: "mlionix-live-smoke",
       domain: ".x.com",
       path: "/",
       expires: -1,
@@ -164,7 +164,7 @@ async function exerciseCloudThrough(type: "http" | "socks5"): Promise<void> {
     async closeOpen(_registrationId: string, request: { expectedVersion: number; payload: typeof payload }) {
       if (request.expectedVersion !== version) throw new Error("live Cloud proxy smoke received a stale close");
       expect(request.payload.session.cookies.some((cookie) =>
-        cookie.name === "auth_token" && cookie.value === "aliasmode-live-smoke"
+        cookie.name === "auth_token" && cookie.value === "mlionix-live-smoke"
       )).toBe(true);
       payload = request.payload;
       version++;
@@ -215,7 +215,7 @@ cloudLiveTest("real Cloud lifecycle restores through authenticated SOCKS5", asyn
   await exerciseCloudThrough("socks5");
 }, 240_000);
 
-liveTest("real AliasMode launch authenticates and browses through SOCKS5", async () => {
+liveTest("real MlioNix launch authenticates and browses through SOCKS5", async () => {
   const run = await launchThrough("socks5");
   try {
     expect(run.ip).toBe(expectedIp);
@@ -224,7 +224,7 @@ liveTest("real AliasMode launch authenticates and browses through SOCKS5", async
   }
 }, 120_000);
 
-liveTest("real AliasMode launch authenticates and browses through HTTP", async () => {
+liveTest("real MlioNix launch authenticates and browses through HTTP", async () => {
   const run = await launchThrough("http");
   try {
     expect(run.ip).toBe(expectedIp);

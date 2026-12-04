@@ -1,4 +1,4 @@
-export const THEME_KEY = "aliasmode.shell.theme";
+export const THEME_KEY = "mlionix.shell.theme";
 
 export type ThemeChoice =
   | "system"

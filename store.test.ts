@@ -67,7 +67,7 @@ test("store persists a Firefox identity and rejects in-place engine conversion",
 });
 
 test("a Firefox 152 profile moves to the 156 engine when the store opens or the profile closes, never while it runs", () => {
-  const dir = mkdtempSync(join(tmpdir(), "aliasmode-firefox-156-"));
+  const dir = mkdtempSync(join(tmpdir(), "mlionix-firefox-156-"));
   const path = join(dir, "profiles.sqlite");
   const ua152 = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:152.0) Gecko/20100101 Firefox/152.0";
   const ua156 = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:156.0) Gecko/20100101 Firefox/156.0";
@@ -347,7 +347,7 @@ test("setGroup reassigns multiple profiles and ignores unknown ids", () => {
 // holds open. Linux shows the same leak as an open descriptor, so it fails here too.
 const linuxTest = process.platform === "linux" ? test : test.skip;
 linuxTest("close releases the database file after transactions ran", () => {
-  const dir = mkdtempSync(join(tmpdir(), "aliasmode-store-close-"));
+  const dir = mkdtempSync(join(tmpdir(), "mlionix-store-close-"));
   const path = join(dir, "profiles.sqlite");
   try {
     const store = new ProfileStore(path);
@@ -364,7 +364,7 @@ linuxTest("close releases the database file after transactions ran", () => {
 });
 
 test("legacy folder migration and explicit hierarchy survive reopening", () => {
-  const dir = mkdtempSync(join(tmpdir(), "aliasmode-folder-migration-"));
+  const dir = mkdtempSync(join(tmpdir(), "mlionix-folder-migration-"));
   const path = join(dir, "profiles.sqlite");
   let store = new ProfileStore(path);
   try {

@@ -7,9 +7,9 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using AliasModeSync.Native;
+using MlioNixSync.Native;
 
-namespace AliasModeSync.Services;
+namespace MlioNixSync.Services;
 
 public record CdpTargetInfo(string Id, string Type, string Title, string Url, string WebSocketDebuggerUrl);
 
@@ -423,8 +423,8 @@ public class CdpController : IDisposable
     private readonly ConcurrentDictionary<int, List<string>> _visualTabOrder = new();
     private int _watchedMasterPort;
 
-    private static readonly Regex BrowserSuffixRegex = new(@"\s-\s(?:Chromium|Google Chrome|AliasMode|mlio|MlioNix)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex AliasModePrefixRegex = new(@"^.+?\s·\s#\d+\s—\s?", RegexOptions.Compiled);
+    private static readonly Regex BrowserSuffixRegex = new(@"\s-\s(?:Chromium|Google Chrome|MlioNix|mlio|MlioNix)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex MlioNixPrefixRegex = new(@"^.+?\s·\s#\d+\s—\s?", RegexOptions.Compiled);
     private static readonly Regex ShortLabelPrefixRegex = new(@"^(?:#?\d+|P-\d+)\s—\s?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex HtmlScriptStyleRegex = new(@"<(script|style)\b[^>]*>.*?</\1>", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Singleline);
     private static readonly Regex HtmlTagRegex = new(@"<[^>]+>", RegexOptions.Compiled);
@@ -447,9 +447,9 @@ public class CdpController : IDisposable
     {
         if (string.IsNullOrWhiteSpace(rawWinTitle)) return string.Empty;
         string s = BrowserSuffixRegex.Replace(rawWinTitle.Trim(), "");
-        if (AliasModePrefixRegex.IsMatch(s))
+        if (MlioNixPrefixRegex.IsMatch(s))
         {
-            s = AliasModePrefixRegex.Replace(s, "");
+            s = MlioNixPrefixRegex.Replace(s, "");
         }
         else if (ShortLabelPrefixRegex.IsMatch(s))
         {
@@ -731,7 +731,7 @@ public class CdpController : IDisposable
     }
 
     /// <summary>
-    /// Computes the true physical-pixels-per-CSS-pixel scale for the given surface, honoring AliasMode's
+    /// Computes the true physical-pixels-per-CSS-pixel scale for the given surface, honoring MlioNix's
     /// --force-device-scale-factor (which frequently differs from Win32 GetDpiForWindow!).
     /// </summary>
     public double GetEffectiveRenderScale(int debugPort, CdpSurfaceKind kind, Win32.RECT physRect, IntPtr fallbackHwnd)

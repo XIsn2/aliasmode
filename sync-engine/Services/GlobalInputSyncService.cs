@@ -5,10 +5,10 @@ using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using System.Windows;
 using System.Windows.Automation;
-using AliasModeSync.Models;
-using AliasModeSync.Native;
+using MlioNixSync.Models;
+using MlioNixSync.Native;
 
-namespace AliasModeSync.Services;
+namespace MlioNixSync.Services;
 
 /// <summary>
 /// V5 Real-Time &amp; Simulation Input Synchronizer:

@@ -115,7 +115,7 @@ test("downloads an official CRX, preserves its ID, and resolves its localized na
     "manifest.json": JSON.stringify({ manifest_version: 3, name: "__MSG_extensionName__", version: "1", default_locale: "en" }),
     "_locales/en/messages.json": JSON.stringify({ extensionName: { message: "Fixture Extension" } }),
   }));
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-extension-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-extension-"));
   let requested = "";
 
   const installed = await installWebStoreExtension(id, root, async (input) => {
@@ -137,7 +137,7 @@ test("rejects a downloaded CRX with a different identity and removes its files",
   const requestedId = "a".repeat(32);
   expect(requestedId).not.toBe(extensionId(fixturePublicKey));
   const bytes = crx2(storedZip({ "manifest.json": '{"manifest_version":3,"name":"Wrong","version":"1"}' }));
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-extension-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-extension-"));
 
   await expect(installWebStoreExtension(requestedId, root, async () => new Response(bytes.buffer as ArrayBuffer)))
     .rejects.toThrow("does not match");
@@ -145,7 +145,7 @@ test("rejects a downloaded CRX with a different identity and removes its files",
 });
 
 test("does not read localized names outside the extension directory", () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-extension-locale-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-extension-locale-"));
   const dir = join(root, "installed");
   mkdirSync(dir);
   writeFileSync(join(dir, "manifest.json"), JSON.stringify({
@@ -172,7 +172,7 @@ test("reads add-on slugs from addons.mozilla.org links and tells Firefox IDs fro
 });
 
 test("installs the signed addons.mozilla.org file under the add-on ID the site names", async () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-amo-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-amo-"));
   // A signed AMO file may name no ID in its manifest; the ID lives in its signature.
   const xpi = storedZip({ "manifest.json": JSON.stringify({ name: "Dark Reader" }), "META-INF/mozilla.rsa": "sig" });
   const hash = createHash("sha256").update(xpi).digest("hex");
@@ -199,7 +199,7 @@ test("installs the signed addons.mozilla.org file under the add-on ID the site n
 });
 
 test("an uploaded add-on needs a Mozilla signature and an ID in its manifest", async () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-xpi-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-xpi-"));
   const manifest = JSON.stringify({ name: "uBlock Origin", browser_specific_settings: { gecko: { id: "uBlock0@raymondhill.net" } } });
   const installed = await installFirefoxAddon(storedZip({ "manifest.json": manifest, "META-INF/mozilla.rsa": "sig" }), "ublock", root);
   expect(installed.id).toBe("uBlock0@raymondhill.net");

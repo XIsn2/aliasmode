@@ -1,6 +1,6 @@
 export const CLOUD_API_VERSION = 1 as const;
 export const CLOUD_API_BASE_PATH = "/v1" as const;
-export const MCP_TUNNEL_PROTOCOL = "aliasmode-mcp-tunnel-v1" as const;
+export const MCP_TUNNEL_PROTOCOL = "mlionix-mcp-tunnel-v1" as const;
 
 export type McpTunnelToDevice =
   | { protocol: typeof MCP_TUNNEL_PROTOCOL; type: "open"; sessionId: string }
@@ -321,11 +321,11 @@ export interface PortableProfileV2 {
   session: PortableSessionV1;
 }
 
-/** Chromium on the opt-in AliasMode Chromium runtime. Older clients reject it instead of opening it on CloakBrowser. */
+/** Chromium on the opt-in MlioNix Chromium runtime. Older clients reject it instead of opening it on CloakBrowser. */
 export interface PortableProfileV3 {
   schemaVersion: 3;
   profile: PortableProfileV1["profile"] & {
-    chromiumRuntime: "aliasmode";
+    chromiumRuntime: "mlionix";
     /** Cores the user set. Older clients reject a profile that carries it. */
     hardware?: { cores: number };
     /** Windows display scale the pages draw at, fixed at the profile's first open (1.25 at 125%). */
@@ -879,7 +879,7 @@ export interface StoreEventsResponse {
   ok: true;
 }
 
-/* Support AliasMode. Amounts are integer USD cents; times are epoch milliseconds. Any active member may support by
+/* Support MlioNix. Amounts are integer USD cents; times are epoch milliseconds. Any active member may support by
    card or crypto; only the workspace owner may pay from the balance. Tiers come from the amount paid in the last 90
    days (a quarter), and their perks last 90 days. Every signed-in card, crypto or monthly payment of at least the first tier (not a
    balance payment) adds bonus credits to the workspace wallet (ledger kind support_bonus): floor(amount × bonusPct
@@ -927,7 +927,7 @@ export interface Supporter {
   /** Same as lifetimeCents, for older clients. */
   totalCents: number;
   displayName: string;
-  /** Shown on aliasmode.com/supporters/. */
+  /** Shown on mlionix.com/supporters/. */
   public: boolean;
   /** Telegram @username for the Backer+ title, which the owner sets by hand. */
   telegram: string;

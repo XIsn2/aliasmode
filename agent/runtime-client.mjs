@@ -6,10 +6,10 @@ import process from "node:process";
 import { promisify } from "node:util";
 import NodeWebSocket from "ws";
 
-export const RUNTIME_PROTOCOL = "aliasmode-runtime-v1";
-export const AGENT_PROTOCOL = "aliasmode-agent-v1";
+export const RUNTIME_PROTOCOL = "mlionix-runtime-v1";
+export const AGENT_PROTOCOL = "mlionix-agent-v1";
 export const AGENT_PATH = "/api/agent/v1/connect";
-const VERSION = process.env.ALIASMODE_APP_VERSION || "0.1.0-beta.32";
+const VERSION = process.env.MLIONIX_APP_VERSION || "0.1.0-beta.32";
 const STARTUP_WAIT_MS = 180_000;
 // Replies can be much larger than requests, e.g. a profile list for a large Cloud workspace.
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -36,7 +36,7 @@ export function validateRuntimeDescriptor(value, expectedVersion = VERSION) {
     !ready.has(value.readiness) ||
     !Number.isInteger(value.createdAt) || value.createdAt < 1
   ) {
-    throw new Error("runtime descriptor did not match this AliasMode adapter");
+    throw new Error("runtime descriptor did not match this MlioNix adapter");
   }
   return value;
 }
@@ -44,18 +44,18 @@ export function validateRuntimeDescriptor(value, expectedVersion = VERSION) {
 /** The XDG data folder that holds the Linux app (mlionix) and its data (com.mlionix). */
 function linuxDataHome(env) {
   if (env.XDG_DATA_HOME?.startsWith("/")) return env.XDG_DATA_HOME;
-  if (!env.HOME) throw new Error("HOME is required to discover AliasMode");
+  if (!env.HOME) throw new Error("HOME is required to discover MlioNix");
   return posix.join(env.HOME, ".local", "share");
 }
 
 export function defaultRuntimeDescriptorPath(env = process.env, platform = process.platform) {
-  if (env.ALIASMODE_RUNTIME_DESCRIPTOR) return env.ALIASMODE_RUNTIME_DESCRIPTOR;
+  if (env.MLIONIX_RUNTIME_DESCRIPTOR) return env.MLIONIX_RUNTIME_DESCRIPTOR;
   if (platform === "darwin") {
-    if (!env.HOME) throw new Error("HOME is required to discover AliasMode");
+    if (!env.HOME) throw new Error("HOME is required to discover MlioNix");
     return posix.join(env.HOME, "Library", "Application Support", "com.mlionix", "agent-runtime.json");
   }
   if (platform === "linux") return posix.join(linuxDataHome(env), "com.mlionix", "agent-runtime.json");
-  if (!env.APPDATA) throw new Error("APPDATA is required to discover AliasMode");
+  if (!env.APPDATA) throw new Error("APPDATA is required to discover MlioNix");
   return join(env.APPDATA, "com.mlionix", "agent-runtime.json");
 }
 
@@ -116,27 +116,27 @@ function processExists(pid) {
 
 async function verifyHealth(descriptor) {
   if (!processExists(descriptor.desktopPid) || !processExists(descriptor.sidecarPid)) {
-    throw new Error("AliasMode runtime processes are not active");
+    throw new Error("MlioNix runtime processes are not active");
   }
   if (await processStartIdentity(descriptor.desktopPid) !== descriptor.desktopStartedAt) {
-    throw new Error("AliasMode desktop process identity changed");
+    throw new Error("MlioNix desktop process identity changed");
   }
   const response = await fetch(`http://127.0.0.1:${descriptor.port}/ui/api/health`, {
     signal: AbortSignal.timeout(2_000),
     redirect: "error",
   });
   if (!response.ok || Number(response.headers.get("content-length") || 0) > 16 * 1024) {
-    throw new Error("AliasMode health proof failed");
+    throw new Error("MlioNix health proof failed");
   }
   const bytes = await response.arrayBuffer();
-  if (bytes.byteLength > 16 * 1024) throw new Error("AliasMode health proof is oversized");
+  if (bytes.byteLength > 16 * 1024) throw new Error("MlioNix health proof is oversized");
   const health = JSON.parse(new TextDecoder().decode(bytes));
   if (
     health.ok !== true ||
     health.version !== descriptor.appVersion ||
     health.instance !== descriptor.generation
   ) {
-    throw new Error("AliasMode health proof did not match the discovered runtime");
+    throw new Error("MlioNix health proof did not match the discovered runtime");
   }
 }
 
@@ -164,12 +164,12 @@ export class AgentRuntimeClient {
     this.pending = new Map();
     this.closed = false;
     listen(socket, "message", (data) => this.#onMessage(data));
-    listen(socket, "close", () => this.#onClose(new Error("AliasMode agent connection closed")));
-    listen(socket, "error", () => this.#onClose(new Error("AliasMode agent connection failed")));
+    listen(socket, "close", () => this.#onClose(new Error("MlioNix agent connection closed")));
+    listen(socket, "error", () => this.#onClose(new Error("MlioNix agent connection failed")));
   }
 
   call(method, params = {}) {
-    if (this.closed) return Promise.reject(new Error("AliasMode agent connection is closed"));
+    if (this.closed) return Promise.reject(new Error("MlioNix agent connection is closed"));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -179,14 +179,14 @@ export class AgentRuntimeClient {
           this.socket.send(payload);
         } catch {
           this.pending.delete(id);
-          reject(new Error("AliasMode agent request could not be sent"));
+          reject(new Error("MlioNix agent request could not be sent"));
         }
         return;
       }
       this.socket.send(payload, (error) => {
         if (!error) return;
         this.pending.delete(id);
-        reject(new Error("AliasMode agent request could not be sent"));
+        reject(new Error("MlioNix agent request could not be sent"));
       });
     });
   }
@@ -196,7 +196,7 @@ export class AgentRuntimeClient {
     else if (this.socket.readyState === 0) terminate(this.socket);
     if (this.closed) return;
     this.closed = true;
-    this.#rejectPending(new Error("AliasMode agent connection closed"));
+    this.#rejectPending(new Error("MlioNix agent connection closed"));
   }
 
   #onMessage(data) {
@@ -204,7 +204,7 @@ export class AgentRuntimeClient {
     try {
       value = JSON.parse(data.toString("utf8"));
     } catch {
-      this.#onClose(new Error("AliasMode returned malformed agent data"));
+      this.#onClose(new Error("MlioNix returned malformed agent data"));
       return;
     }
     if (
@@ -212,7 +212,7 @@ export class AgentRuntimeClient {
       !Number.isSafeInteger(value.id) ||
       typeof value.ok !== "boolean"
     ) {
-      this.#onClose(new Error("AliasMode returned an invalid agent response"));
+      this.#onClose(new Error("MlioNix returned an invalid agent response"));
       return;
     }
     const pending = this.pending.get(value.id);
@@ -220,7 +220,7 @@ export class AgentRuntimeClient {
     this.pending.delete(value.id);
     if (value.ok) pending.resolve(value.result);
     else {
-      const error = new Error(value.error?.message || "AliasMode operation failed");
+      const error = new Error(value.error?.message || "MlioNix operation failed");
       error.code = value.error?.code || "operation_failed";
       pending.reject(error);
     }
@@ -270,31 +270,31 @@ async function connectAgent(descriptor) {
       resolve();
     }, true);
     listen(socket, "error", (error) => {
-      failed(`AliasMode agent handshake failed: ${error?.message || "connection error"}`);
+      failed(`MlioNix agent handshake failed: ${error?.message || "connection error"}`);
     }, true);
     if (!bunNative) {
       listen(socket, "unexpected-response", (_request, response) => {
-        failed(`AliasMode agent handshake was rejected with status ${response.statusCode}`);
+        failed(`MlioNix agent handshake was rejected with status ${response.statusCode}`);
       }, true);
     }
   });
   if (!bunNative && socket.protocol !== AGENT_PROTOCOL) {
     socket.close();
-    throw new Error("AliasMode agent protocol negotiation failed");
+    throw new Error("MlioNix agent protocol negotiation failed");
   }
   return new AgentRuntimeClient(socket);
 }
 
 function defaultDesktopExecutable(env = process.env) {
-  if (env.ALIASMODE_DESKTOP_EXE) return env.ALIASMODE_DESKTOP_EXE;
-  if (process.platform === "darwin") return "/Applications/MlioNix.app/Contents/MacOS/aliasmode";
-  if (process.platform === "linux") return join(linuxDataHome(env), "mlionix", "bin", "aliasmode");
-  if (!env.LOCALAPPDATA) throw new Error("LOCALAPPDATA is required to start AliasMode");
-  return join(env.LOCALAPPDATA, "MlioNix", "aliasmode.exe");
+  if (env.MLIONIX_DESKTOP_EXE) return env.MLIONIX_DESKTOP_EXE;
+  if (process.platform === "darwin") return "/Applications/MlioNix.app/Contents/MacOS/mlionix";
+  if (process.platform === "linux") return join(linuxDataHome(env), "mlionix", "bin", "mlionix");
+  if (!env.LOCALAPPDATA) throw new Error("LOCALAPPDATA is required to start MlioNix");
+  return join(env.LOCALAPPDATA, "MlioNix", "mlionix.exe");
 }
 
 function launchBackground(executable) {
-  if (!existsSync(executable)) throw new Error("AliasMode is not installed at the expected path");
+  if (!existsSync(executable)) throw new Error("MlioNix is not installed at the expected path");
   const child = spawn(executable, ["--background"], {
     detached: true,
     stdio: "ignore",
@@ -309,12 +309,12 @@ async function readRuntimeDescriptor(path, version) {
   try {
     text = await readFile(path, "utf8");
   } catch {
-    throw new Error("AliasMode runtime descriptor is unavailable");
+    throw new Error("MlioNix runtime descriptor is unavailable");
   }
   try {
     return validateRuntimeDescriptor(JSON.parse(text), version);
   } catch (error) {
-    if (error instanceof SyntaxError) throw new Error("AliasMode runtime descriptor is malformed");
+    if (error instanceof SyntaxError) throw new Error("MlioNix runtime descriptor is malformed");
     throw error;
   }
 }
@@ -324,7 +324,7 @@ export async function discoverRuntime(options = {}) {
   const desktopExecutable = options.desktopExecutable || defaultDesktopExecutable(options.env);
   const deadline = Date.now() + (options.waitMs ?? STARTUP_WAIT_MS);
   let launched;
-  let lastError = new Error("AliasMode runtime is not ready");
+  let lastError = new Error("MlioNix runtime is not ready");
 
   while (Date.now() < deadline) {
     try {
@@ -337,11 +337,11 @@ export async function discoverRuntime(options = {}) {
     } catch (error) {
       lastError = error instanceof Error ? error : lastError;
       if (launched?.exitCode !== null && launched?.exitCode !== undefined) {
-        throw new Error(`AliasMode desktop exited before runtime readiness with code ${launched.exitCode}`);
+        throw new Error(`MlioNix desktop exited before runtime readiness with code ${launched.exitCode}`);
       }
       if (!launched) launched = launchBackground(desktopExecutable);
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
-  throw new Error(`AliasMode did not become ready: ${lastError.message}`);
+  throw new Error(`MlioNix did not become ready: ${lastError.message}`);
 }

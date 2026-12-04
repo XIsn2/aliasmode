@@ -1,4 +1,4 @@
-<Window x:Class="AliasModeSync.BatchUrlDialog"
+<Window x:Class="MlioNixSync.BatchUrlDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="批量打开网址" Width="460" Height="420"

@@ -29,7 +29,7 @@ function fakeTools(calls: { name: string; args: Record<string, unknown> }[] = []
   let closed = 0;
   const session: AgentToolSession = {
     listTools: async () => [
-      { name: "aliasmode_profiles_list", description: "List", inputSchema: { type: "object" } },
+      { name: "mlionix_profiles_list", description: "List", inputSchema: { type: "object" } },
       { name: "browser_take_screenshot", description: "Screenshot" },
     ],
     callTool: async (name, args) => {
@@ -46,7 +46,7 @@ function toolCall(id: string, name: string, args: unknown = {}): AgentMessage {
 }
 
 function runner(chat: AgentChat, overrides: Partial<AgentRunnerOptions> = {}) {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-agent-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-agent-"));
   roots.push(root);
   const tools = fakeTools();
   const agent = new AgentRunner({
@@ -73,9 +73,9 @@ describe("AgentRunner", () => {
   test("runs tool steps until the model answers, and saves the transcript", async () => {
     const requests: Parameters<AgentChat>[0][] = [];
     const answers: AgentMessage[] = [
-      toolCall("c1", "aliasmode_profiles_list"),
+      toolCall("c1", "mlionix_profiles_list"),
       toolCall("c2", "big"),
-      toolCall("c3", "aliasmode_trash_restore", { profileIds: ["p1"] }),
+      toolCall("c3", "mlionix_trash_restore", { profileIds: ["p1"] }),
       { role: "assistant", content: "Done: 2 profiles found." },
     ];
     const { agent, tools } = runner(async (request) => {
@@ -89,16 +89,16 @@ describe("AgentRunner", () => {
     expect(done.status).toBe("idle");
     expect(done.billedMicro).toBe(4_000);
     expect(done.messages.at(-1)).toEqual({ role: "assistant", content: "Done: 2 profiles found." });
-    expect(tools.calls.map((call) => call.name)).toEqual(["aliasmode_profiles_list", "big"]);
+    expect(tools.calls.map((call) => call.name)).toEqual(["mlionix_profiles_list", "big"]);
     const results = done.messages.filter((message) => message.role === "tool");
-    expect(results[0]).toEqual({ role: "tool", tool_call_id: "c1", content: "result of aliasmode_profiles_list" });
+    expect(results[0]).toEqual({ role: "tool", tool_call_id: "c1", content: "result of mlionix_profiles_list" });
     expect(results[1]!.content!.length).toBeLessThan(TOOL_RESULT_MAX_CHARS + 100);
     expect(results[1]!.content).toContain("Output cut");
     expect(results[2]!.content).toBe(JSON.stringify({ operation: "restore", ids: ["p1"] }));
     // System prompt first; screenshots hidden; Trash tools added.
     expect(requests[0]!.messages[0]!.role).toBe("system");
     const names = requests[0]!.tools.map((tool) => tool.function.name);
-    expect(names).toContain("aliasmode_trash_restore");
+    expect(names).toContain("mlionix_trash_restore");
     expect(names).not.toContain("browser_take_screenshot");
     expect(agent.list().map((item) => item.id)).toEqual([started.id]);
   });
@@ -108,7 +108,7 @@ describe("AgentRunner", () => {
     const { agent } = runner(async () => ({ message: { role: "assistant", content: "" } }), {
       cloudChat: () => cloudChat(async () => {
         if (fail) throw new CloudApiError("Not enough credits", "insufficient_credits", 402);
-        return { choices: [{ message: { role: "assistant", content: "Finished." } }], aliasmode: { billedMicro: 250 } };
+        return { choices: [{ message: { role: "assistant", content: "Finished." } }], mlionix: { billedMicro: 250 } };
       }),
     });
     const started = agent.start("Do it");
@@ -131,7 +131,7 @@ describe("AgentRunner", () => {
       await gate;
       if (signal.aborted) throw new Error("aborted");
       return { message: { role: "assistant", content: null, tool_calls: [
-        { id: "a", type: "function", function: { name: "aliasmode_profiles_list", arguments: "{}" } },
+        { id: "a", type: "function", function: { name: "mlionix_profiles_list", arguments: "{}" } },
       ] } };
     });
     const started = agent.start("Loop");
@@ -145,7 +145,7 @@ describe("AgentRunner", () => {
 
   test("a crashed tool host is replaced, and a cut transcript is repaired on load", async () => {
     let opened = 0;
-    const dead = { exited: true, listTools: async () => { throw new Error("The AliasMode tool host stopped"); }, callTool: async () => "", close: () => {} };
+    const dead = { exited: true, listTools: async () => { throw new Error("The MlioNix tool host stopped"); }, callTool: async () => "", close: () => {} };
     const { agent, root } = runner(async () => ({ message: { role: "assistant", content: "ok" } }), {
       openTools: () => (opened++ === 0 ? dead : fakeTools().session),
     });
@@ -159,7 +159,7 @@ describe("AgentRunner", () => {
     const path = join(root, "agent", "local", "conversations", `${first.id}.json`);
     const saved = JSON.parse(await Bun.file(path).text());
     saved.status = "running";
-    saved.messages.push(toolCall("x1", "aliasmode_profiles_list"));
+    saved.messages.push(toolCall("x1", "mlionix_profiles_list"));
     await Bun.write(path, JSON.stringify(saved));
     const loaded = agent.get(first.id);
     expect(loaded.status).toBe("idle");
@@ -170,7 +170,7 @@ describe("AgentRunner", () => {
     const requests: Parameters<AgentChat>[0][] = [];
     let step = 0;
     const calls: { name: string; args: Record<string, unknown> }[] = [];
-    const userDir = mkdtempSync(join(tmpdir(), "aliasmode-upload-"));
+    const userDir = mkdtempSync(join(tmpdir(), "mlionix-upload-"));
     roots.push(userDir);
     const userFile = join(userDir, "photo.jpg");
     writeFileSync(userFile, "jpg");
@@ -238,13 +238,13 @@ describe("AgentRunner", () => {
     expect(view).toEqual({ source: "own", baseUrl: "http://localhost:11434/v1", model: "qwen3", hasKey: true });
     expect(JSON.stringify(view)).not.toContain("secret");
     if (process.platform !== "win32") expect(statSync(join(root, "agent", "settings.json")).mode & 0o777).toBe(0o600);
-    expect(agent.saveSettings({ source: "aliasmode" }).hasKey).toBe(true);
-    expect(agent.saveSettings({ source: "aliasmode", apiKey: "" }).hasKey).toBe(false);
+    expect(agent.saveSettings({ source: "mlionix" }).hasKey).toBe(true);
+    expect(agent.saveSettings({ source: "mlionix", apiKey: "" }).hasKey).toBe(false);
   });
 
-  test("AliasMode credits need a Cloud account", () => {
+  test("MlioNix credits need a Cloud account", () => {
     const { agent } = runner(async () => ({ message: { role: "assistant", content: "" } }), { cloudChat: () => undefined });
-    expect(() => agent.start("hi")).toThrow("Sign in to AliasMode Cloud");
+    expect(() => agent.start("hi")).toThrow("Sign in to MlioNix Cloud");
   });
 
   test("a signed-out Cloud scope refuses access", () => {

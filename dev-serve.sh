@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dev launcher for AliasMode with a local CloakBrowser binary on WSL2.
+# Dev launcher for MlioNix with a local CloakBrowser binary on WSL2.
 #
 # CloakBrowser ships a Linux Chromium that dynamically links NSS + ALSA libs
 # which aren't installed system-wide in this WSL2 image (and we have no sudo).

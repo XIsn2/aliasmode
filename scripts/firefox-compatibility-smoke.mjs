@@ -39,7 +39,7 @@ const nativeAppBundle = nativeUi ? appBundlePath(executablePath) : undefined;
 await mkdir(root, { recursive: false });
 const server = createServer((_request, response) => {
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-  response.end("<!doctype html><title>AliasMode Firefox proof</title><h1>Browser compatibility fixture</h1><button onclick=\"this.textContent='Clicked'\">Click</button>");
+  response.end("<!doctype html><title>MlioNix Firefox proof</title><h1>Browser compatibility fixture</h1><button onclick=\"this.textContent='Clicked'\">Click</button>");
 });
 await new Promise((resolve, reject) => {
   server.once("error", reject);
@@ -91,7 +91,7 @@ async function syntheticDuckDuckGo(context) {
     await route.fulfill({
       status: 200,
       contentType: "text/html; charset=utf-8",
-      body: "<!doctype html><title>AliasMode DuckDuckGo proof</title>",
+      body: "<!doctype html><title>MlioNix DuckDuckGo proof</title>",
     });
   });
   return () => fulfilled;
@@ -119,9 +119,9 @@ for (let index = 0; index < applications.count; index += 1) {
   if (bundlePath === targetBundlePath || executablePath === targetExecutablePath) {
     matches.push({ pid, name, bundlePath, executablePath });
   }
-  if (name.toLowerCase().includes("aliasmode")) aliasModeCandidates.push({ pid, name, bundlePath, executablePath });
+  if (name.toLowerCase().includes("mlionix")) aliasModeCandidates.push({ pid, name, bundlePath, executablePath });
 }
-if (matches.length !== 1) throw new Error("expected exactly one supplied Firefox application process; matched " + matches.length + "; AliasMode candidates " + JSON.stringify(aliasModeCandidates));
+if (matches.length !== 1) throw new Error("expected exactly one supplied Firefox application process; matched " + matches.length + "; MlioNix candidates " + JSON.stringify(aliasModeCandidates));
 JSON.stringify(matches[0]);`;
 }
 
@@ -141,14 +141,14 @@ async function focusNativeBrowser() {
   const application = JSON.parse(stdout);
   const pid = application.pid;
   if (!Number.isSafeInteger(pid) || pid < 1) throw new Error("native Firefox application lookup returned an invalid PID");
-  assert.equal(application.name, "AliasMode Firefox", "native Dock application uses the Firefox-specific name");
+  assert.equal(application.name, "MlioNix Firefox", "native Dock application uses the Firefox-specific name");
   await run("osascript", ["-e", nativeBrowserScript(pid)]);
   return pid;
 }
 
 async function nativeAddressBarSearch(page, phase, duckDuckGoResponses) {
   if (!nativeUi) return;
-  const query = `aliasmode firefox ${phase} search`;
+  const query = `mlionix firefox ${phase} search`;
   const before = duckDuckGoResponses();
   const pid = await focusNativeBrowser();
   await page.bringToFront();
@@ -365,7 +365,7 @@ async function closedOriginStorage(context, fixture, keepUserWindow = true) {
 
 async function databaseValue(page, value) {
   return page.evaluate((value) => new Promise((resolve, reject) => {
-    const request = indexedDB.open("aliasmode-proof", 1);
+    const request = indexedDB.open("mlionix-proof", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("state");
     request.onerror = () => reject(new Error("could not open fixture IndexedDB"));
     request.onsuccess = () => {
@@ -409,7 +409,7 @@ try {
   await official.client.close();
   await official.server.close();
   official = undefined;
-  assert.equal(await page.title(), "AliasMode Firefox proof", "MCP disconnect leaves the browser open");
+  assert.equal(await page.title(), "MlioNix Firefox proof", "MCP disconnect leaves the browser open");
 
   const script = join(root, "proof-script.mjs");
   await writeFile(script, `export default async ({ browser, context, page }) => ({

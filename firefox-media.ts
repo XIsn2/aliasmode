@@ -1,5 +1,5 @@
 /**
- * Speech voices and media devices for an AliasMode Firefox profile. Without its own list the
+ * Speech voices and media devices for an MlioNix Firefox profile. Without its own list the
  * engine shows this computer's voices, and a desktop with no media devices is a headless tell.
  * The models and data come from the Camoufox launcher (firefox-data/, MIT, see LICENSE there):
  * the voices a stock Windows or Linux desktop has for its display language, macOS's optional
@@ -76,7 +76,7 @@ function voiceUri(os: OsKey, name: string, lang: string): string {
 
 /**
  * Share of Windows desktops with speech packs of a second language beyond the stock set. The
- * manifest's lower estimate left most profiles on one computer with the same list; AliasMode
+ * manifest's lower estimate left most profiles on one computer with the same list; MlioNix
  * Chromium's Windows voices use 62% too.
  */
 const EXTRA_VOICE_SHARE = 0.62;

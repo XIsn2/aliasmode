@@ -176,7 +176,7 @@ export class AutofillBridge {
     for (const launch of this.store.listLaunches()) {
       if (launch.userDataDir && existsSync(join(autofillExtensionDir(launch.userDataDir), "manifest.json"))) {
         try { this.install(launch); } catch {
-          console.warn(`[aliasmode] autofill unavailable for ${launch.profileId}; close and reopen the profile to retry`);
+          console.warn(`[mlionix] autofill unavailable for ${launch.profileId}; close and reopen the profile to retry`);
         }
       }
     }

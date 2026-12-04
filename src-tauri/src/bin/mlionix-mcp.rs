@@ -1,4 +1,4 @@
-//! `aliasmode-mcp` starts the MCP helper that ships inside the `aliasmode-sidecar` program.
+//! `mlionix-mcp` starts the MCP helper that ships inside the `mlionix-sidecar` program.
 //!
 //! AI clients and Remote MCP start this file by its installed path. It keeps that path and passes
 //! the arguments, the environment, stdin, stdout, stderr and the exit code through unchanged.
@@ -16,9 +16,9 @@ const MCP_MODE: &str = "__mcp";
 
 fn sidecar_command(launcher: &Path, args: impl IntoIterator<Item = OsString>) -> Option<Command> {
     let sidecar = launcher.parent()?.join(if cfg!(windows) {
-        "aliasmode-sidecar.exe"
+        "mlionix-sidecar.exe"
     } else {
-        "aliasmode-sidecar"
+        "mlionix-sidecar"
     });
     let mut command = Command::new(sidecar);
     command.arg(MCP_MODE).args(args);
@@ -35,7 +35,7 @@ fn launcher_path() -> std::io::Result<PathBuf> {
 
 fn fail(message: &str) -> ! {
     // stderr may be closed; the exit code still reports the failure.
-    let _ = writeln!(std::io::stderr(), "[aliasmode-mcp] {message}");
+    let _ = writeln!(std::io::stderr(), "[mlionix-mcp] {message}");
     std::process::exit(1);
 }
 
@@ -44,10 +44,10 @@ fn main() {
         .ok()
         .and_then(|launcher| sidecar_command(&launcher, env::args_os().skip(1)));
     let Some(command) = command else {
-        fail("the AliasMode installation folder is unavailable");
+        fail("the MlioNix installation folder is unavailable");
     };
     let error = run(command);
-    fail(&format!("the AliasMode program could not start: {error}"));
+    fail(&format!("the MlioNix program could not start: {error}"));
 }
 
 /// Replaces this process, so the process id, signals and stdio of the client reach the helper.
@@ -79,7 +79,7 @@ fn run(mut command: Command) -> std::io::Error {
 
     // The helper gets its own copies of stdin, stdout and stderr. The client's handles in this
     // process must not reach it as extra inherited handles: the helper clears inheritance on its
-    // stdio only, so a program that it starts, such as AliasMode, would keep the client's pipes
+    // stdio only, so a program that it starts, such as MlioNix, would keep the client's pipes
     // open and the client would never see the end of the output.
     for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
         if let Ok(handle) = unsafe { GetStdHandle(id) } {
@@ -129,9 +129,9 @@ mod tests {
     #[test]
     fn runs_the_sidecar_next_to_the_launcher_in_mcp_mode() {
         let launcher = Path::new("install").join(if cfg!(windows) {
-            "aliasmode-mcp.exe"
+            "mlionix-mcp.exe"
         } else {
-            "aliasmode-mcp"
+            "mlionix-mcp"
         });
         let command = sidecar_command(
             &launcher,
@@ -139,9 +139,9 @@ mod tests {
         )
         .expect("launcher folder");
         let expected = Path::new("install").join(if cfg!(windows) {
-            "aliasmode-sidecar.exe"
+            "mlionix-sidecar.exe"
         } else {
-            "aliasmode-sidecar"
+            "mlionix-sidecar"
         });
         assert_eq!(command.get_program(), expected.as_os_str());
         assert_eq!(

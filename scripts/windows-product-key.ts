@@ -63,7 +63,7 @@ function addPart(hash: Hash, value: string | Uint8Array): void {
 export function computeWindowsProductKey(options: WindowsProductKeyOptions): string {
   const repoRoot = resolve(options.repoRoot);
   const hash = createHash("sha256");
-  addPart(hash, "aliasmode-windows-product-key-v1");
+  addPart(hash, "mlionix-windows-product-key-v1");
   addPart(hash, requireIdentity("version", options.version));
   addPart(hash, requireIdentity("toolchain identity", options.toolchainIdentity));
   addPart(hash, requireIdentity("external identity", options.externalIdentity));

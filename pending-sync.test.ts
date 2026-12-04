@@ -37,7 +37,7 @@ function payload(secret = "very-secret-cookie"): PortableProfileV1 {
 }
 
 function queue() {
-  const path = join(mkdtempSync(join(tmpdir(), "aliasmode-pending-")), "pending.sqlite");
+  const path = join(mkdtempSync(join(tmpdir(), "mlionix-pending-")), "pending.sqlite");
   return { path, queue: new PendingSyncQueue(path, new Uint8Array(32).fill(7)) };
 }
 
@@ -402,7 +402,7 @@ test("pending sync retry stops after transport failure without losing payload", 
 });
 
 test("pending sync runtime creates and restores a queue encryption key", () => {
-  const path = join(mkdtempSync(join(tmpdir(), "aliasmode-pending-runtime-")), "pending.sqlite");
+  const path = join(mkdtempSync(join(tmpdir(), "mlionix-pending-runtime-")), "pending.sqlite");
   const first = new PendingSyncRuntime(path);
   const initialized = first.initialize();
   expect(initialized.createdKey).toMatch(/^[A-Za-z0-9+/]{43}=$/);
@@ -423,14 +423,14 @@ test("pending sync runtime creates and restores a queue encryption key", () => {
 });
 
 test("pending sync runtime rejects malformed queue keys", () => {
-  const path = join(mkdtempSync(join(tmpdir(), "aliasmode-pending-runtime-")), "pending.sqlite");
+  const path = join(mkdtempSync(join(tmpdir(), "mlionix-pending-runtime-")), "pending.sqlite");
   const runtime = new PendingSyncRuntime(path);
   expect(() => runtime.initialize("not-base64")).toThrow("base64-encoded AES-256");
   expect(runtime.queue()).toBeUndefined();
 });
 
 test("pending sync runtime safely regenerates a lost key only for an empty queue", () => {
-  const path = join(mkdtempSync(join(tmpdir(), "aliasmode-pending-runtime-")), "pending.sqlite");
+  const path = join(mkdtempSync(join(tmpdir(), "mlionix-pending-runtime-")), "pending.sqlite");
   const first = new PendingSyncRuntime(path);
   const firstKey = first.initialize().createdKey!;
   first.close();
@@ -443,7 +443,7 @@ test("pending sync runtime safely regenerates a lost key only for an empty queue
 });
 
 test("pending sync runtime requires the stored key for an existing queue", () => {
-  const path = join(mkdtempSync(join(tmpdir(), "aliasmode-pending-runtime-")), "pending.sqlite");
+  const path = join(mkdtempSync(join(tmpdir(), "mlionix-pending-runtime-")), "pending.sqlite");
   const first = new PendingSyncRuntime(path);
   first.initialize().queue.enqueue({
     accountId: "account1",
@@ -460,7 +460,7 @@ test("pending sync runtime requires the stored key for an existing queue", () =>
 });
 
 test("pending sync runtime rejects a wrong key without replacing queued data", () => {
-  const path = join(mkdtempSync(join(tmpdir(), "aliasmode-pending-runtime-")), "pending.sqlite");
+  const path = join(mkdtempSync(join(tmpdir(), "mlionix-pending-runtime-")), "pending.sqlite");
   const first = new PendingSyncRuntime(path);
   const initialized = first.initialize();
   const id = initialized.queue.enqueue({
@@ -484,7 +484,7 @@ test("pending sync runtime rejects a wrong key without replacing queued data", (
 });
 
 test("pending sync runtime persists its key before encrypted state can escape", () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-pending-persisted-key-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-pending-persisted-key-"));
   const path = join(root, "pending.sqlite");
   const keyPath = join(root, "pending.key");
   const first = new PendingSyncRuntime(path, keyPath);
@@ -519,7 +519,7 @@ test("pending sync runtime persists its key before encrypted state can escape", 
 });
 
 test("pending sync runtime rejects a malformed or different persisted key without replacing it", () => {
-  const malformedRoot = mkdtempSync(join(tmpdir(), "aliasmode-pending-malformed-key-"));
+  const malformedRoot = mkdtempSync(join(tmpdir(), "mlionix-pending-malformed-key-"));
   const malformedPath = join(malformedRoot, "pending.sqlite");
   const malformedKeyPath = join(malformedRoot, "pending.key");
   writeFileSync(malformedKeyPath, "not-a-key\n", { mode: 0o600 });
@@ -528,7 +528,7 @@ test("pending sync runtime rejects a malformed or different persisted key withou
   expect(malformed.queue()).toBeUndefined();
   expect(readFileSync(malformedKeyPath, "utf8")).toBe("not-a-key\n");
 
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-pending-wrong-stored-key-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-pending-wrong-stored-key-"));
   const path = join(root, "pending.sqlite");
   const keyPath = join(root, "pending.key");
   const created = new PendingSyncRuntime(path);
@@ -555,7 +555,7 @@ test("pending sync runtime rejects a malformed or different persisted key withou
 });
 
 test("pending sync runtime validates a supplied key before persisting it", () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-pending-key-backfill-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-pending-key-backfill-"));
   const path = join(root, "pending.sqlite");
   const keyPath = join(root, "pending.key");
   const created = new PendingSyncRuntime(path);
@@ -737,7 +737,7 @@ test("pending checkpoint removal is registration-fenced", () => {
 });
 
 test("pending sync queue requires an AES-256 key", () => {
-  const path = join(mkdtempSync(join(tmpdir(), "aliasmode-pending-")), "pending.sqlite");
+  const path = join(mkdtempSync(join(tmpdir(), "mlionix-pending-")), "pending.sqlite");
   expect(() => new PendingSyncQueue(path, new Uint8Array(16))).toThrow("32 bytes");
 });
 

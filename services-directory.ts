@@ -1,7 +1,7 @@
 import bundled from "./services-directory.json";
 
-/** The list behind the Services page. The admin page on aliasmode.com edits it, so it changes without an app release. */
-export const SERVICES_URL = "https://aliasmode.com/_am/services";
+/** The list behind the Services page. The admin page on mlionix.com edits it, so it changes without an app release. */
+export const SERVICES_URL = "https://mlionix.com/_am/services";
 const CACHE_MS = 15 * 60_000;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -51,7 +51,7 @@ const BUNDLED = parseServices(bundled) ?? [];
 let cached: { services: ServiceListing[]; at: number } | null = null;
 
 /** Fetches the list when the Services page opens: no cookies, no parameters, no user data.
- *  Falls back to the copy shipped with this version when aliasmode.com cannot be reached. */
+ *  Falls back to the copy shipped with this version when mlionix.com cannot be reached. */
 export async function loadServices(fetchFn: typeof fetch = fetch, now = Date.now()): Promise<ServicesResult> {
   if (cached && now - cached.at < CACHE_MS) return { services: cached.services, source: "live" };
   try {

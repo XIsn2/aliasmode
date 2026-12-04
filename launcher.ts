@@ -98,23 +98,23 @@ import {
 } from "./firefox-fonts.ts";
 import { renameWhenUnlocked, windowsSystemTool } from "./browser-install.ts";
 import {
-  ALIASMODE_CHROMIUM_EXECUTABLE_SHA256,
-  ALIASMODE_CHROMIUM_HOST_SCALE,
-  ALIASMODE_CHROMIUM_WEBRTC_IP,
-  ALIASMODE_CHROMIUM_KEEP_ALIVE,
-  ALIASMODE_CHROMIUM_WINDOW_LABEL,
+  MLIONIX_CHROMIUM_EXECUTABLE_SHA256,
+  MLIONIX_CHROMIUM_HOST_SCALE,
+  MLIONIX_CHROMIUM_WEBRTC_IP,
+  MLIONIX_CHROMIUM_KEEP_ALIVE,
+  MLIONIX_CHROMIUM_WINDOW_LABEL,
   chromiumComponentsDir,
   chromiumDeviceScale,
   cloakBrowserExecutableSha256,
   customChromiumOverride,
-  ensureAliasmodeChromium,
+  ensureMlionixChromium,
   ensureCloakBrowser,
   hostDisplayAvail,
   hostDisplayScale,
   pruneBrowserRuntimes,
   shareChromiumComponents,
   supportsChromium155Host,
-} from "./aliasmode-chromium.ts";
+} from "./mlionix-chromium.ts";
 
 // Chromium ignores inline user:pass@ on --proxy-server. Rather than an MV3 extension answering
 // onAuthRequired (whose service worker can't answer reliably during a page-load burst), the browser
@@ -151,15 +151,15 @@ export function buildProxyHostResolverRules(localAccessEnabled: boolean, localAc
 }
 
 /**
- * Automatically remap the legacy default `<AppData>/com.aliasmode.plus/profiles` cache
+ * Automatically remap the legacy default `<AppData>/com.mlionix.plus/profiles` cache
  * folder stored in `cacheSettings` to the new `<AppData>/com.mlionix/profiles` default,
  * while preserving any operator-chosen custom directory elsewhere on disk.
  */
-const FINGERPRINT_PROBE_URL_LIKE = "https://fingerprint.aliasmode.invalid/%";
+const FINGERPRINT_PROBE_URL_LIKE = "https://fingerprint.%.invalid/%";
 
 /**
  * Remove legacy fingerprint-probe history rows from a Chromium profile's Default/History DB
- * so Omnibox inline autocomplete never suggests `https://fingerprint.aliasmode.invalid/`.
+ * so Omnibox inline autocomplete never suggests `https://fingerprint.mlionix.invalid/`.
  */
 export function scrubFingerprintProbeHistory(userDataDir: string): void {
   const historyPath = join(userDataDir, "Default", "History");
@@ -197,7 +197,7 @@ export function remapLegacyDefaultCacheDir(savedCacheDir: string, defaultDataRoo
   const resolvedDefault = resolve(defaultDataRoot);
   const resolvedSaved = resolve(trimmed);
   const appDataParent = dirname(dirname(resolvedDefault));
-  const legacyDefault = join(appDataParent, "com.aliasmode.plus", "profiles");
+  const legacyDefault = join(appDataParent, "com.mlionix.plus", "profiles");
   const eq = process.platform === "win32"
     ? (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
     : (a: string, b: string) => a === b;
@@ -215,8 +215,8 @@ function needsProxyRelay(profile: Profile): boolean {
 }
 
 const SEARCH_PROVIDER_BOOTSTRAP_REVISION = 2;
-const SEARCH_PROVIDER_BOOTSTRAP_MARKER = `.aliasmode-search-bootstrap-v${SEARCH_PROVIDER_BOOTSTRAP_REVISION}`;
-const CLOUD_SESSION_AUTHORITY_MARKER = ".aliasmode-cloud-session-authority-v1";
+const SEARCH_PROVIDER_BOOTSTRAP_MARKER = `.mlionix-search-bootstrap-v${SEARCH_PROVIDER_BOOTSTRAP_REVISION}`;
+const CLOUD_SESSION_AUTHORITY_MARKER = ".mlionix-cloud-session-authority-v1";
 const UNGOOGLED_FIRST_RUN_URL = "chrome://ungoogled-first-run/";
 const NATIVE_SESSION_ARTIFACTS = [
   "Default/Sessions",
@@ -346,13 +346,13 @@ function firefoxHelperBinaryPaths(binaryPath: string): string[] {
   return [
     helper("plugin-container.app", "plugin-container"),
     // Headed windows start a GPU process; media playback starts the media plugin helper.
-    helper("gpu-helper.app", "AliasMode GPU Helper"),
-    helper("media-plugin-helper.app", "AliasMode Media Plugin Helper"),
+    helper("gpu-helper.app", "MlioNix GPU Helper"),
+    helper("media-plugin-helper.app", "MlioNix Media Plugin Helper"),
   ];
 }
 
 /** Which pinned executable a profile launches. */
-type BinaryKind = "chromium" | "firefox" | "aliasmode";
+type BinaryKind = "chromium" | "firefox" | "mlionix";
 
 function binaryKind(profile: Profile): BinaryKind {
   return profile.engine === "firefox" ? "firefox" : profile.chromiumRuntime ?? "chromium";
@@ -368,29 +368,29 @@ export type BrowserLaunchFailure =
   | "cdp_readiness";
 
 const PREFLIGHT_GUIDANCE = {
-  chromium_setup: "Chrome runtime approval is missing or invalid. Run bun cli.ts setup, then restart AliasMode.",
-  firefox_setup: "Firefox runtime approval is missing or invalid. Run bun cli.ts setup, then restart AliasMode.",
+  chromium_setup: "Chrome runtime approval is missing or invalid. Run bun cli.ts setup, then restart MlioNix.",
+  firefox_setup: "Firefox runtime approval is missing or invalid. Run bun cli.ts setup, then restart MlioNix.",
   proxy_invalid: "Saved proxy settings are invalid. Edit or clear this profile's proxy.",
   proxy_https_auth: "Authenticated HTTPS proxies are unsupported. Use HTTP or SOCKS5.",
   proxy_connectivity_failed: "代理连通性检测失败，请检查代理配置或网络后重试。",
   persona_mobile: "This profile has a mobile user agent. Use a desktop browser profile.",
   persona_unsupported: "This profile's user agent has no recognized desktop platform. Check its saved browser identity.",
-  firefox_configuration: "The saved Firefox configuration is missing or incompatible with this runtime. Use a matching AliasMode runtime and profile export.",
+  firefox_configuration: "The saved Firefox configuration is missing or incompatible with this runtime. Use a matching MlioNix runtime and profile export.",
   firefox_host: "Firefox requires macOS, Linux x64, or Windows x64.",
   firefox_arguments: "Firefox profiles cannot use Chromium launch arguments.",
   firefox_fonts_download: "The fonts for this profile's operating system could not be downloaded. Check your internet connection, then open the profile again.",
   cloakbrowser_download: "CloakBrowser could not be downloaded. Check your internet connection, then open the profile again.",
-  chromium155_host: "AliasMode Chromium requires Windows x64, Apple Silicon macOS, or Linux x64.",
-  chromium155_macos_on_windows: "AliasMode Chromium cannot open a macOS profile on Windows. Open it on a Mac, or set its operating system to Windows.",
-  chromium_sandbox: "This Linux computer blocks the Chrome sandbox. Run the AliasMode install command again. It asks for your password once to allow Chrome.",
-  chromium155_download: "AliasMode Chromium could not be downloaded. Check your internet connection, then open the profile again.",
+  chromium155_host: "MlioNix Chromium requires Windows x64, Apple Silicon macOS, or Linux x64.",
+  chromium155_macos_on_windows: "MlioNix Chromium cannot open a macOS profile on Windows. Open it on a Mac, or set its operating system to Windows.",
+  chromium_sandbox: "This Linux computer blocks the Chrome sandbox. Run the MlioNix install command again. It asks for your password once to allow Chrome.",
+  chromium155_download: "MlioNix Chromium could not be downloaded. Check your internet connection, then open the profile again.",
   stored_identity: "The saved browser launch does not match this profile's current identity. Close the existing browser, then reopen the profile.",
   profile_missing: "This profile is not on this computer. Refresh the profile list, then open it again.",
   profile_changed: "This profile's settings changed while it was opening. Open it again.",
-  browser_unresponsive: "This profile's browser is still running but does not answer. Close the profile in AliasMode, then open it again.",
+  browser_unresponsive: "This profile's browser is still running but does not answer. Close the profile in MlioNix, then open it again.",
   firefox_unresponsive: "The Firefox browser stopped answering while the profile was opening. Open the profile again.",
-  unexpected: "AliasMode could not open this profile because of an unexpected error. The app log names it in the line \"rejected before launch\".",
-  cookie_key_unreadable: "AliasMode did not open this profile. This Windows account cannot read its saved cookies " +
+  unexpected: "MlioNix could not open this profile because of an unexpected error. The app log names it in the line \"rejected before launch\".",
+  cookie_key_unreadable: "MlioNix did not open this profile. This Windows account cannot read its saved cookies " +
     "(they were saved on another computer or Windows account, or before a Windows password reset), and opening it would delete them. " +
     "A copy is in the cookie-backups folder inside the profile's folder. Open the profile on the computer and Windows account that saved it, " +
     "or delete the Local State file in the profile's folder to open it here and log in again.",
@@ -441,11 +441,11 @@ export interface SpawnedProcess {
 export type SpawnFn = (binary: string, args: string[], env?: Record<string, string>) => SpawnedProcess;
 
 /**
- * AliasMode Chromium is built without Google API keys, so its first tab showed a "Google API keys
+ * MlioNix Chromium is built without Google API keys, so its first tab showed a "Google API keys
  * are missing" bar that stock Chrome never shows (the page 56 px shorter). With these values, as
  * Chromium's API key documentation gives, the bar stays away. CloakBrowser shows no such bar.
  */
-export const ALIASMODE_CHROMIUM_ENV: Readonly<Record<string, string>> = {
+export const MLIONIX_CHROMIUM_ENV: Readonly<Record<string, string>> = {
   GOOGLE_API_KEY: "no", GOOGLE_DEFAULT_CLIENT_ID: "no", GOOGLE_DEFAULT_CLIENT_SECRET: "no",
 };
 export type FetchFn = (url: string) => Promise<{ ok: boolean; json(): Promise<any> }>;
@@ -646,7 +646,7 @@ export interface LauncherOptions {
   /** Install root for the downloaded Chromium 155 beta. Defaults beside dataRoot. */
   chromiumRuntimeRoot?: string;
   /** Injectable Chromium 155 installer for tests. Returns chrome.exe. */
-  ensureAliasmodeChromium?: (root: string) => Promise<string>;
+  ensureMlionixChromium?: (root: string) => Promise<string>;
   /** Installs the pinned CloakBrowser build, which the desktop apps download on first use. */
   ensureDownloadedCloakBrowser?: (root: string) => Promise<string>;
   /** True when Linux blocks the user namespace of Chrome's sandbox (see linuxChromiumSandboxBlocked). */
@@ -766,7 +766,7 @@ export interface LauncherOptions {
    */
   captureFingerprint?: (ws: string) => Promise<FingerprintSample | null>;
   /**
-   * Where a profile's proxy exits. Its timezone becomes the profile's at each launch, and AliasMode
+   * Where a profile's proxy exits. Its timezone becomes the profile's at each launch, and MlioNix
    * Firefox and Chromium 155 on Windows show its IP as WebRTC's public address. null keeps the saved
    * timezone and WebRTC as they were. Defaults to a short lookup through the proxy; tests inject it.
    */
@@ -1033,7 +1033,7 @@ export class Launcher {
   private firefoxBinaryPath: string;
   private expectedFirefoxBinarySha256: string;
   private chromiumRuntimeRoot: string;
-  private ensureAliasmodeChromiumFn: (root: string) => Promise<string>;
+  private ensureMlionixChromiumFn: (root: string) => Promise<string>;
   private ensureDownloadedCloakBrowserFn: (root: string) => Promise<string>;
   /** Runtimes whose background download started in this run. */
   private runtimePrefetches = new Set<string>();
@@ -1162,8 +1162,8 @@ export class Launcher {
       ?? process.env.CLOAKBROWSER_BINARY_SHA256
       ?? ""
     ).trim().toLowerCase();
-    this.firefoxBinaryPath = opts.firefoxBinaryPath ?? process.env.ALIASMODE_FIREFOX_BINARY_PATH ?? "";
-    this.expectedFirefoxBinarySha256 = (opts.expectedFirefoxBinarySha256 ?? process.env.ALIASMODE_FIREFOX_BINARY_SHA256 ?? "").trim().toLowerCase();
+    this.firefoxBinaryPath = opts.firefoxBinaryPath ?? process.env.MLIONIX_FIREFOX_BINARY_PATH ?? "";
+    this.expectedFirefoxBinarySha256 = (opts.expectedFirefoxBinarySha256 ?? process.env.MLIONIX_FIREFOX_BINARY_SHA256 ?? "").trim().toLowerCase();
     this.firefoxRuntime = opts.firefoxRuntime ?? {
       reserve: reserveFirefoxOwner, start: startFirefoxOwner, call: callFirefoxOwner, close: closeFirefoxOwner,
     };
@@ -1181,7 +1181,7 @@ export class Launcher {
     this.dataRoot = remappedCacheDir || this.defaultDataRoot;
     this.directBypass = new DirectBypassManager(this.store, this.dataRoot);
     this.chromiumRuntimeRoot = opts.chromiumRuntimeRoot ?? join(dirname(this.defaultDataRoot), "runtimes");
-    this.ensureAliasmodeChromiumFn = opts.ensureAliasmodeChromium ?? ((root) => ensureAliasmodeChromium(root));
+    this.ensureMlionixChromiumFn = opts.ensureMlionixChromium ?? ((root) => ensureMlionixChromium(root));
     this.ensureDownloadedCloakBrowserFn = opts.ensureDownloadedCloakBrowser
       ?? ((root) => ensureCloakBrowser(root, this.hostPlatform, this.hostArch));
     this.chromiumSandboxBlockedFn = opts.chromiumSandboxBlocked ?? (() => false);
@@ -1245,14 +1245,14 @@ export class Launcher {
     this.openProfileCardTabFn = opts.openProfileCardTab ?? (
       this.unsafeDisableIdentityGates
         ? (SESSION_LAUNCH ? defaultOpenProfileCardTab : undefined)
-        : (SESSION_LAUNCH || process.env.ALIASMODE_DASHBOARD_PORT || process.env.ALIASMODE_PORT
+        : (SESSION_LAUNCH || process.env.MLIONIX_DASHBOARD_PORT || process.env.MLIONIX_PORT
           ? defaultOpenProfileCardTab
           : undefined)
     );
     this.gracefulStopMs = opts.gracefulStopMs ?? 8000;
     this.cdpReadyTimeoutMs = opts.cdpReadyTimeoutMs ?? DEFAULT_CDP_READY_TIMEOUT_MS;
     this.resetStorageOnUncleanExit = opts.resetStorageOnUncleanExit ?? false;
-    this.log = opts.log ?? ((m) => console.log(`[aliasmode] ${m}`));
+    this.log = opts.log ?? ((m) => console.log(`[mlionix] ${m}`));
     if (!this.unsafeDisableIdentityGates && savedCache.autoCleanEnabled) {
       void this.cleanAllClosedCaches({ olderThanDays: savedCache.autoCleanDays }).catch(() => {});
     }
@@ -1282,9 +1282,9 @@ export class Launcher {
    * ABSOLUTE persistent user-data dir for a profile. Must be absolute: it's passed verbatim as Chromium's
    * `--user-data-dir`, and a relative path there is resolved against the BROWSER process's working
    * directory — which, under the Windows session launcher, is the CloakBrowser binary folder, not
-   * aliasmode's. A relative dataRoot ("profiles") therefore made every profile write a second copy of its
+   * mlionix's. A relative dataRoot ("profiles") therefore made every profile write a second copy of its
    * data into `.cloakbrowser\chromium-*\profiles\<id>` (ballooning that folder to 100s of GB) while
-   * aliasmode's own repair/cache-clear operated on the empty `aliasmode\profiles\<id>`. Resolving here
+   * mlionix's own repair/cache-clear operated on the empty `mlionix\profiles\<id>`. Resolving here
    * pins both sides to the same real directory.
    */
   userDataDir(profileId: string): string {
@@ -1309,7 +1309,7 @@ export class Launcher {
   }
 
   /**
-   * The font pack this profile needs on this computer, if any. AliasMode Chromium on Linux reads
+   * The font pack this profile needs on this computer, if any. MlioNix Chromium on Linux reads
    * fonts through fontconfig, so a Windows profile there gets the Windows pack Firefox uses.
    */
   private fontPack(profile: Profile): FirefoxFontPack | undefined {
@@ -1370,7 +1370,7 @@ export class Launcher {
       this.prefetchRuntime("CloakBrowser", this.ensureDownloadedCloakBrowserFn);
     }
     if (chromium.some((profile) => profile.chromiumRuntime) && supportsChromium155Host(this.hostPlatform, this.hostArch)) {
-      this.prefetchRuntime("AliasMode Chromium", this.ensureAliasmodeChromiumFn, (executable) => this.shareStoppedProfilesComponents(executable));
+      this.prefetchRuntime("MlioNix Chromium", this.ensureMlionixChromiumFn, (executable) => this.shareStoppedProfilesComponents(executable));
     }
   }
 
@@ -1413,9 +1413,9 @@ export class Launcher {
 
   /** Validate the deployment pin without reading the configured binary. */
   private approvedBinarySha256(engine: BinaryKind = "chromium"): string {
-    if (engine === "aliasmode") {
+    if (engine === "mlionix") {
       const override = customChromiumOverride();
-      return override ? override.sha256 : ALIASMODE_CHROMIUM_EXECUTABLE_SHA256;
+      return override ? override.sha256 : MLIONIX_CHROMIUM_EXECUTABLE_SHA256;
     }
     if (engine === "chromium" && this.downloadsCloakBrowser()) {
       return cloakBrowserExecutableSha256(this.hostPlatform, this.hostArch)!;
@@ -1435,7 +1435,7 @@ export class Launcher {
     let expected = this.approvedBinarySha256(engine);
     let binaryPath = engine === "firefox" ? this.firefoxBinaryPath : this.binaryPath;
     let skipPinHash = false;
-    if (engine === "aliasmode") {
+    if (engine === "mlionix") {
       const requestedVer = (chromiumVersion ?? "").trim();
       const customKernel = requestedVer && requestedVer !== BUILTIN_CHROMIUM_KERNEL_ID
         ? resolveChromiumKernel(this.store, this.chromiumRuntimeRoot, requestedVer, this.hostPlatform)
@@ -1454,9 +1454,9 @@ export class Launcher {
         }
       } else {
         try {
-          binaryPath = await this.ensureAliasmodeChromiumFn(this.chromiumRuntimeRoot);
+          binaryPath = await this.ensureMlionixChromiumFn(this.chromiumRuntimeRoot);
         } catch (error) {
-          this.log(`AliasMode Chromium install failed: ${error instanceof Error ? error.message : String(error)}`);
+          this.log(`MlioNix Chromium install failed: ${error instanceof Error ? error.message : String(error)}`);
           throw new BrowserLaunchError("preflight", "chromium155_download");
         }
       }
@@ -1589,12 +1589,12 @@ export class Launcher {
 
   /**
    * Firefox enables a signed `<id>.xpi` in the profile's extensions folder at its next start
-   * (the engine sets autoDisableScopes 0). A list file records which files AliasMode placed,
+   * (the engine sets autoDisableScopes 0). A list file records which files MlioNix placed,
    * so unassigning removes only those and never an add-on the user installed in the browser.
    */
   private syncFirefoxAddons(profile: Profile, userDataDir: string): void {
     const dir = join(userDataDir, "extensions");
-    const listPath = join(userDataDir, "aliasmode-addons.json");
+    const listPath = join(userDataDir, "mlionix-addons.json");
     let placed: string[] = [];
     try { placed = JSON.parse(readFileSync(listPath, "utf8")); } catch {}
     const assigned: string[] = [];
@@ -1653,7 +1653,7 @@ export class Launcher {
   }
 
   /**
-   * The proxy exit IP that AliasMode Firefox and Chromium 155 on Windows show as WebRTC's public
+   * The proxy exit IP that MlioNix Firefox and Chromium 155 on Windows show as WebRTC's public
    * address. Without an answer WebRTC stays as before: on the proxy, with no public address.
    */
   private webRtcExitIp(profile: Profile, exit: ExitLocation | null): string | undefined {
@@ -1773,9 +1773,9 @@ export class Launcher {
     });
     if (profile.accessControl?.muteAudio && !accessControlDir) args.push("--mute-audio");
     if (restoreLastSession) args.push("--restore-last-session");
-    // Only AliasMode's own builds keep running after the last window closes with a usable browser
+    // Only MlioNix's own builds keep running after the last window closes with a usable browser
     // context. On macOS the process stays without it, but reading cookies then fails.
-    if (keepAlive && profile.chromiumRuntime && ALIASMODE_CHROMIUM_KEEP_ALIVE) {
+    if (keepAlive && profile.chromiumRuntime && MLIONIX_CHROMIUM_KEEP_ALIVE) {
       args.push("--aliasmode-keep-alive");
     }
     // Relayed proxies use a loopback HTTP endpoint. Everything else uses the
@@ -1823,8 +1823,8 @@ export class Launcher {
       args.push(`--load-extension=${extDirs.join(",")}`);
       if (hasAssignedExtensions) args.push(`--disable-extensions-except=${extDirs.join(",")}`);
     }
-    // OWNERSHIP MARKERS ARE LOAD-BEARING: AliasMode contributes its distinct
-    // --aliasmode-launcher-pid through baseArgs, while an automation client may
+    // OWNERSHIP MARKERS ARE LOAD-BEARING: MlioNix contributes its distinct
+    // --mlionix-launcher-pid through baseArgs, while an automation client may
     // contribute --automation-launcher-pid through chromeArgs. Never collapse the
     // two namespaces: Automation must be able to reap its abandoned browser after
     // it crashes even when this long-running manager remains alive. Keep base
@@ -1906,19 +1906,19 @@ export class Launcher {
   }
 
   /**
-   * AliasMode's own Chromium 155 builds show --fingerprint-webrtc-ip behind the HTTP proxy they always get,
+   * MlioNix's own Chromium 155 builds show --fingerprint-webrtc-ip behind the HTTP proxy they always get,
    * unless dynamic-proxy mode disables launch-time IP pinning.
    */
   private chromiumWebRtcIp(profile: Profile): boolean {
     return !!profile.proxy &&
       !!profile.chromiumRuntime &&
-      ALIASMODE_CHROMIUM_WEBRTC_IP &&
+      MLIONIX_CHROMIUM_WEBRTC_IP &&
       this.resolveEffectiveWebRtcMode(profile) !== "disable_non_proxied_udp_only";
   }
 
-  /** AliasMode's own Chromium 155 builds take the window label as a launch switch instead of a page script. */
+  /** MlioNix's own Chromium 155 builds take the window label as a launch switch instead of a page script. */
   private nativeWindowLabel(profile: Profile): boolean {
-    return !!profile.chromiumRuntime && ALIASMODE_CHROMIUM_WINDOW_LABEL;
+    return !!profile.chromiumRuntime && MLIONIX_CHROMIUM_WINDOW_LABEL;
   }
 
   private startWindowFit(profile: Profile, ws: string, sample: FingerprintSample | null): void {
@@ -2030,7 +2030,7 @@ export class Launcher {
 
   /**
    * Kill any process still holding this profile's persistent user-data dir before a
-   * FRESH spawn. Reaching the fresh-launch path means aliasmode already established that
+   * FRESH spawn. Reaching the fresh-launch path means mlionix already established that
    * no launch it tracks owns this profile, so such a process is a leak from an earlier
    * run (a crashed manager, a force-killed reconnect, an automation run that died mid-login).
    *
@@ -2201,7 +2201,7 @@ export class Launcher {
     }
     // Pages measure the screen divided by the scale they draw at. With this computer's scale on every
     // open, one profile would show a different screen on each computer.
-    if (profile.displayScale === undefined && this.hostPlatform === "win32" && profile.chromiumRuntime && ALIASMODE_CHROMIUM_HOST_SCALE) {
+    if (profile.displayScale === undefined && this.hostPlatform === "win32" && profile.chromiumRuntime && MLIONIX_CHROMIUM_HOST_SCALE) {
       this.store.setDisplayScale(profileId, this.hostScale);
       profile = this.store.getProfile(profileId)!;
     }
@@ -2623,7 +2623,7 @@ export class Launcher {
         proc = this.spawnFn(
           spawnVerifiedBinary.path,
           args,
-          profile.chromiumRuntime ? { ...ALIASMODE_CHROMIUM_ENV, ...(fontconfigFile ? { FONTCONFIG_FILE: fontconfigFile } : {}) } : undefined,
+          profile.chromiumRuntime ? { ...MLIONIX_CHROMIUM_ENV, ...(fontconfigFile ? { FONTCONFIG_FILE: fontconfigFile } : {}) } : undefined,
         );
       } catch {
         throw new BrowserLaunchError("process_spawn");
@@ -2697,7 +2697,7 @@ export class Launcher {
         capture: async () => (sample = await this.captureFingerprintFn(ws)),
         save: (id, observed, verdict) => this.store.saveObservedFingerprint(id, observed, verdict),
         log: (msg) => this.log(msg),
-        // Mirrors buildArgs exactly: aliasmode forces the policy whenever the
+        // Mirrors buildArgs exactly: mlionix forces the policy whenever the
         // profile has a proxy, so the recorded value must use the same test.
         webrtc: webRtcPolicy(profile),
       });
@@ -3157,7 +3157,7 @@ export class Launcher {
           ...(profile.accessControl?.blockVideo ? { "media.autoplay.default": 5, "media.mp4.enabled": false, "media.webm.enabled": false } : {}),
           ...(profile.accessControl?.blockImagesOverKb === 1 ? { "permissions.default.image": 2 } : {}),
           // Firefox outlives its last window on macOS anyway; elsewhere the engine keeps running for this pref.
-          ...(opts.keepAliveWithoutWindows && this.hostPlatform !== "darwin" ? { "aliasmode.keepAliveWithoutWindows": true } : {}),
+          ...(opts.keepAliveWithoutWindows && this.hostPlatform !== "darwin" ? { "mlionix.keepAliveWithoutWindows": true } : {}),
         },
         sessionGeneration: `${launch.debugPort}:${launch.startedAt}`,
         timeoutMs: this.cdpReadyTimeoutMs,
@@ -4209,7 +4209,7 @@ export class Launcher {
   closedFirefoxTabs(profileId: string, launch?: { debugPort: number | null; startedAt: number | null }): string[] | undefined {
     if (this.store.getProfile(profileId)?.engine !== "firefox") return undefined;
     try {
-      const saved = JSON.parse(readFileSync(join(this.userDataDir(profileId), "aliasmode-session-tabs.json"), "utf8"));
+      const saved = JSON.parse(readFileSync(join(this.userDataDir(profileId), "mlionix-session-tabs.json"), "utf8"));
       if (typeof saved.generation !== "string" || !Array.isArray(saved.tabs) || saved.tabs.some((url: unknown) => typeof url !== "string")) return undefined;
       if (launch && saved.generation !== `${launch.debugPort}:${launch.startedAt}`) return undefined;
       return bundleTabUrls(JSON.stringify({ tabs: saved.tabs }));
@@ -5663,7 +5663,7 @@ export async function readWindowsProcessSnapshotWmi(): Promise<HostProcessSnapsh
     );
     if (!result || result.exitCode !== 0) {
       // A failed scan stops every saved profile with browser_launch/profile_directory. The log shows why.
-      console.log(`[aliasmode] Windows process scan failed: ${result ? `exit code ${result.exitCode}` : "timed out"}`);
+      console.log(`[mlionix] Windows process scan failed: ${result ? `exit code ${result.exitCode}` : "timed out"}`);
       return null;
     }
     const parsed = result.raw.trim() ? JSON.parse(result.raw) : [];
@@ -5681,7 +5681,7 @@ export async function readWindowsProcessSnapshotWmi(): Promise<HostProcessSnapsh
     }
     return { records, incomplete: false };
   } catch (error) {
-    console.log(`[aliasmode] Windows process scan failed: ${(error as { code?: string })?.code ?? String(error)}`);
+    console.log(`[mlionix] Windows process scan failed: ${(error as { code?: string })?.code ?? String(error)}`);
     return null;
   }
 }
@@ -5691,7 +5691,7 @@ export async function readHostProcessSnapshot(): Promise<HostProcessSnapshot | n
     try {
       return readWindowsProcessSnapshotNative();
     } catch (error) {
-      console.log(`[aliasmode] Windows native process scan failed (${String(error)}); using WMI`);
+      console.log(`[mlionix] Windows native process scan failed (${String(error)}); using WMI`);
     }
     return await readWindowsProcessSnapshotWmi();
   }
@@ -5890,7 +5890,7 @@ function readDarwinFirefoxKernelRecord(pid: number): DarwinFirefoxKernelRecord |
 }
 
 function isDarwinFirefoxCandidate(commandLine: string): boolean {
-  return commandLine.includes("-profile") || commandLine.includes("--aliasmode-firefox-owner=");
+  return commandLine.includes("-profile") || commandLine.includes("--mlionix-firefox-owner=");
 }
 
 /** Keep ps as a PID candidate list only; executable and argv come from kernel APIs. */
@@ -6242,8 +6242,8 @@ export function shouldLaunchViaWindowsSession(
   platform = process.platform,
 ): boolean {
   if (platform !== "win32") return false;
-  const modern = (env.ALIASMODE_SESSION_LAUNCH ?? "").trim().toLowerCase();
-  const legacy = (env.ALIASMODE_LAUNCH_IN_SESSION ?? "").trim().toLowerCase();
+  const modern = (env.MLIONIX_SESSION_LAUNCH ?? "").trim().toLowerCase();
+  const legacy = (env.MLIONIX_LAUNCH_IN_SESSION ?? "").trim().toLowerCase();
   if ([modern, legacy].some((v) => ["0", "false", "no", "off"].includes(v))) return false;
   if ([modern, legacy].some((v) => ["1", "true", "yes", "on"].includes(v))) return true;
   return (env.SESSIONNAME ?? "").trim().toLowerCase() === "services";
@@ -6301,11 +6301,11 @@ const SESSION_HELPER = join(import.meta.dir, "packaging", "launch-in-session.ps1
 
 /**
  * Windows-only spawn that launches the browser ON THE INTERACTIVE USER'S DESKTOP,
- * so windows are VISIBLE even when aliasmode runs as a service (Session 0). A service
+ * so windows are VISIBLE even when mlionix runs as a service (Session 0). A service
  * can't show windows itself, so it delegates to a per-launch interactive scheduled
  * task via launch-in-session.ps1, which returns the browser's real PID (found by its
  * --remote-debugging-port) for clean teardown. Enabled automatically for NSSM/service
- * sessions, or explicitly with ALIASMODE_SESSION_LAUNCH=1.
+ * sessions, or explicitly with MLIONIX_SESSION_LAUNCH=1.
  */
 function sessionLaunchSpawn(
   binary: string,
@@ -6318,7 +6318,7 @@ function sessionLaunchSpawn(
   let reportSpawnResult: (reason: string | null) => void = () => {};
   const spawnFailed = new Promise<string | null>((resolve) => { reportSpawnResult = resolve; });
   // NON-BLOCKING: fire the helper async and fill in the PID later. Using Bun.spawnSync here
-  // blocked aliasmode's event loop for the whole launch (~seconds each), so dozens of concurrent
+  // blocked mlionix's event loop for the whole launch (~seconds each), so dozens of concurrent
   // /browser/start calls serialized and timed out at 120s. proc.pid is read later at stop() time.
   const proc: SpawnedProcess = {
     pid: 0,
@@ -6389,9 +6389,9 @@ function sessionLaunchSpawn(
 /** True when browsers should be launched onto the interactive desktop (service + opt-in). */
 const SESSION_LAUNCH = shouldLaunchViaWindowsSession();
 
-/** Dynamic active dashboard HTTP port, falling back to ALIASMODE_PORT / 50400. */
+/** Dynamic active dashboard HTTP port, falling back to MLIONIX_PORT / 50400. */
 function profileCardUrl(profileId: string): string {
-  const port = Number(process.env.ALIASMODE_DASHBOARD_PORT || process.env.ALIASMODE_PORT || 50400);
+  const port = Number(process.env.MLIONIX_DASHBOARD_PORT || process.env.MLIONIX_PORT || 50400);
   return `http://127.0.0.1:${Number.isFinite(port) && port > 0 ? port : 50400}/card?id=${encodeURIComponent(profileId)}`;
 }
 

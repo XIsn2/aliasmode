@@ -41,7 +41,7 @@ describe("services list", () => {
     expect(first.source).toBe("live");
     expect(first.services.map((service) => service.slug)).toEqual(["smspool"]);
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.url).toBe("https://aliasmode.com/_am/services");
+    expect(calls[0]!.url).toBe("https://mlionix.com/_am/services");
     expect(calls[0]!.url).toBe(SERVICES_URL);
     expect(calls[0]!.init?.credentials).toBe("omit");
     expect(calls[0]!.init?.headers).toBeUndefined();
@@ -51,7 +51,7 @@ describe("services list", () => {
     expect(calls).toHaveLength(2);
   });
 
-  test("falls back to the bundled copy when aliasmode.com fails", async () => {
+  test("falls back to the bundled copy when mlionix.com fails", async () => {
     const bundledSlugs = bundled.services.map((service) => service.slug);
     expect(bundledSlugs).toEqual(["nobleproxy", "xreacher"]);
     for (const fetchFn of [

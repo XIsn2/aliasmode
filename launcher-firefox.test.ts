@@ -15,7 +15,7 @@ const LABEL = "Firefox profile · #1";
 afterEach(() => { for (const run of cleanup.splice(0).reverse()) run(); });
 
 function fixture(hostPlatform: NodeJS.Platform = "win32", hostArch = "x64") {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-firefox-launch-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-firefox-launch-"));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const store = new ProfileStore(":memory:");
   cleanup.push(() => store.close());
@@ -47,7 +47,7 @@ function fixture(hostPlatform: NodeJS.Platform = "win32", hostArch = "x64") {
     incomplete: snapshotIncomplete,
     records: [
       ...(browserAlive ? [{ pid: 202, parentPid: 201, processGroupId: 201, startTime: "202", executablePath: browserExecutable, argv: [browserExecutable, "-profile", join(root, profile.id), "-juggler-pipe"] }] : []),
-      ...(ownerAlive ? [{ pid: 201, parentPid: 1, processGroupId: 201, startTime: "201", executablePath: ownerExecutable, argv: [ownerExecutable, "firefox-worker.mjs", `--aliasmode-firefox-owner=${reservation.generation}`] }] : []),
+      ...(ownerAlive ? [{ pid: 201, parentPid: 1, processGroupId: 201, startTime: "201", executablePath: ownerExecutable, argv: [ownerExecutable, "firefox-worker.mjs", `--mlionix-firefox-owner=${reservation.generation}`] }] : []),
     ],
   });
   const options: LauncherOptions = {
@@ -115,7 +115,7 @@ test("Firefox launches one saved persona and retains ownership across manager re
   expect(opened.ws).not.toContain("a".repeat(64));
   // The launch adds the per-profile seed, voices, devices and window label; the saved identity stays as it was.
   expect(f.config()).toEqual(firefoxLaunchConfig(f.profile, LABEL));
-  expect(f.config()).toMatchObject({ "aliasmode:windowLabel": LABEL, "voices:blockIfNotDefined": true, "mediaDevices:enabled": true });
+  expect(f.config()).toMatchObject({ "mlionix:windowLabel": LABEL, "voices:blockIfNotDefined": true, "mediaDevices:enabled": true });
   expect(f.prefs()).toEqual(firefoxStartupPrefs(f.profile));
   expect(f.store.getProfile(f.profile.id)!.firefox!.config).not.toHaveProperty("audio:seed");
   // The engine shows the label in the native title, so no page script rewrites document.title.
@@ -454,7 +454,7 @@ test("Mac reopens a closed window on its existing Firefox owner", async () => {
   const initial = await f.launcher.start(f.profile.id);
   const launch = f.store.getLaunch(f.profile.id)!;
   const tabs = ["https://new.example/", "https://new.example/"];
-  writeFileSync(join(f.launcher.userDataDir(f.profile.id), "aliasmode-session-tabs.json"), JSON.stringify({
+  writeFileSync(join(f.launcher.userDataDir(f.profile.id), "mlionix-session-tabs.json"), JSON.stringify({
     generation: `${launch.debugPort}:${launch.startedAt}`, tabs,
   }));
   f.closeNativeWindow();
@@ -471,13 +471,13 @@ test("Mac reopens the latest native-close tabs instead of an older session", asy
   const tabs = ["https://new.example/", "https://second.example/", "https://new.example/"];
   mkdirSync(root, { recursive: true });
   writeFileSync(join(root, "sessionstore.jsonlz4"), "older native session");
-  writeFileSync(join(root, "aliasmode-session-tabs.json"), JSON.stringify({ generation: "previous", tabs }));
+  writeFileSync(join(root, "mlionix-session-tabs.json"), JSON.stringify({ generation: "previous", tabs }));
   f.store.saveSessionBundle(f.profile.id, JSON.stringify({ cookies: [], origins: [], tabs: ["https://old.example/"] }));
   await f.launcher.start(f.profile.id);
   expect(f.navigated).toEqual([tabs]);
   const launch = f.store.getLaunch(f.profile.id)!;
   expect(f.launcher.closedFirefoxTabs(f.profile.id, launch)).toBeUndefined();
-  writeFileSync(join(root, "aliasmode-session-tabs.json"), JSON.stringify({ generation: `${launch.debugPort}:${launch.startedAt}`, tabs }));
+  writeFileSync(join(root, "mlionix-session-tabs.json"), JSON.stringify({ generation: `${launch.debugPort}:${launch.startedAt}`, tabs }));
   expect(f.launcher.closedFirefoxTabs(f.profile.id, launch)).toEqual(tabs);
   expect(await f.launcher.stop(f.profile.id)).toBe(true);
 });
@@ -486,7 +486,7 @@ test("a saved tab that does not load never closes the Firefox the user already s
   const f = fixture("darwin", "arm64");
   const root = f.launcher.userDataDir(f.profile.id);
   mkdirSync(root, { recursive: true });
-  writeFileSync(join(root, "aliasmode-session-tabs.json"), JSON.stringify({ generation: "previous", tabs: ["https://slow.example/"] }));
+  writeFileSync(join(root, "mlionix-session-tabs.json"), JSON.stringify({ generation: "previous", tabs: ["https://slow.example/"] }));
   const launcher = new Launcher({ ...f.options, navigate: async () => { throw new Error("page.goto: Timeout 30000ms exceeded"); } });
   const opened = await launcher.start(f.profile.id);
   expect(opened.nativeSessionRestored).toBe(true);
@@ -586,7 +586,7 @@ test("Firefox reopens without native restore when the saved session would show n
     const root = f.launcher.userDataDir(f.profile.id);
     mkdirSync(join(root, "sessionstore-backups"), { recursive: true });
     writeFileSync(join(root, file), mozLz4(session));
-    writeFileSync(join(root, "aliasmode-session-tabs.json"), JSON.stringify({ generation: "previous", tabs: ["https://www.wikipedia.org/"] }));
+    writeFileSync(join(root, "mlionix-session-tabs.json"), JSON.stringify({ generation: "previous", tabs: ["https://www.wikipedia.org/"] }));
     await f.launcher.start(f.profile.id);
     expect(f.startupPreferences()).toBe('user_pref("browser.sessionstore.privacy_level", 0);\nuser_pref("browser.startup.page", 0);\n');
     expect(f.navigated).toEqual([["https://www.wikipedia.org/"]]);
@@ -618,7 +618,7 @@ test("Firefox restores session cookies from the newest session file when native 
     writeFileSync(join(root, "sessionstore-backups/recovery.jsonlz4"), mozLz4({ ...session, cookies: [{ ...sessionCookie, value: "older" }] }));
     utimesSync(join(root, "sessionstore-backups/recovery.jsonlz4"), new Date(1_000_000), new Date(1_000_000));
     writeFileSync(join(root, "sessionstore.jsonlz4"), mozLz4(session));
-    writeFileSync(join(root, "aliasmode-session-tabs.json"), JSON.stringify({ generation: "previous", tabs: ["https://app.example/"] }));
+    writeFileSync(join(root, "mlionix-session-tabs.json"), JSON.stringify({ generation: "previous", tabs: ["https://app.example/"] }));
     const steps: unknown[] = [];
     const launcher = new Launcher({
       ...f.options,
@@ -795,7 +795,7 @@ test("a Cloud Firefox launch on Windows and Linux keeps the browser after its la
   ] as const) {
     const f = fixture(platform, arch);
     await f.launcher.start(f.profile.id, [], { keepAliveWithoutWindows: keep });
-    expect((f.prefs() as Record<string, unknown>)["aliasmode.keepAliveWithoutWindows"] === true).toBe(expected);
+    expect((f.prefs() as Record<string, unknown>)["mlionix.keepAliveWithoutWindows"] === true).toBe(expected);
     await f.launcher.stop(f.profile.id);
   }
 });
@@ -804,7 +804,7 @@ test("a Firefox profile of this computer's own OS opens without a font pack", as
   const f = fixture("win32", "x64");
   await f.launcher.start(f.profile.id);
   expect(f.fontPacks).toEqual([]);
-  expect(f.config()).not.toHaveProperty("aliasmode:fontsDir");
+  expect(f.config()).not.toHaveProperty("mlionix:fontsDir");
   expect(f.prefs()).toEqual(firefoxStartupPrefs(f.profile, "win32", "x64"));
 });
 
@@ -815,12 +815,12 @@ test("a Firefox profile of another OS opens with that OS's font pack", async () 
   expect(f.fontPacks).toEqual([FIREFOX_FONT_PACKS.macos]);
   const fontsDir = join(f.options.chromiumRuntimeRoot!, "firefox-fonts", "macos", "fonts");
   expect(f.config()).toEqual(firefoxLaunchConfig(profile, LABEL, fontsDir));
-  expect(f.config()).toMatchObject({ "aliasmode:fontsDir": fontsDir });
+  expect(f.config()).toMatchObject({ "mlionix:fontsDir": fontsDir });
   expect(f.prefs()).toEqual({ ...firefoxStartupPrefs(profile, "win32", "x64"), ...firefoxFontPackPrefs(fontsDir, "win32") });
   // The profile gets the stock fonts of macOS, not the ones of this Windows computer.
   expect(f.prefs()).toMatchObject({ "font.name-list.emoji": "Apple Color Emoji", "font.name-list.serif.x-western": "Times, Times New Roman" });
   // The saved identity never stores the folder of this computer.
-  expect(f.store.getProfile(profile.id)!.firefox!.config).not.toHaveProperty("aliasmode:fontsDir");
+  expect(f.store.getProfile(profile.id)!.firefox!.config).not.toHaveProperty("mlionix:fontsDir");
 });
 
 test("a Firefox launch has WebGPU where stock Firefox has it, with this computer's adapter only for a macOS profile on an Apple Silicon Mac", async () => {
@@ -878,7 +878,7 @@ test("the first background fetch removes font packs that are no longer pinned", 
   expect(existsSync(join(packs, "macos-0000000000000000"))).toBe(false);
 });
 
-test("Firefox copies assigned add-ons into its profile and removes only the ones AliasMode placed", async () => {
+test("Firefox copies assigned add-ons into its profile and removes only the ones MlioNix placed", async () => {
   const f = fixture();
   const addonDir = join(f.options.dataRoot!, "addons");
   mkdirSync(addonDir, { recursive: true });

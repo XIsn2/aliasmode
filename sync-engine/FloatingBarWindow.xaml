@@ -1,4 +1,4 @@
-<Window x:Class="AliasModeSync.FloatingBarWindow"
+<Window x:Class="MlioNixSync.FloatingBarWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="MlioNix 控制栏" SizeToContent="WidthAndHeight"

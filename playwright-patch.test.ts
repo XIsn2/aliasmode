@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
-const transportStatsKey = Symbol.for("aliasmode.playwrightTransportStats");
+const transportStatsKey = Symbol.for("mlionix.playwrightTransportStats");
 const require = createRequire(import.meta.url);
 const transportPath = fileURLToPath(
   new URL("./node_modules/playwright-core/lib/server/transport.js", import.meta.url),
@@ -147,8 +147,8 @@ describe("Playwright CDP compatibility patch", () => {
     }]);
   });
 
-  test("attaching to an open tab never emulates its colour scheme, and AliasMode's helpers not its focus", async () => {
-    // A browser with one open tab, as AliasMode's helpers find it after a launch.
+  test("attaching to an open tab never emulates its colour scheme, and MlioNix's helpers not its focus", async () => {
+    // A browser with one open tab, as MlioNix's helpers find it after a launch.
     const tabMethods: string[] = [];
     const emulatedMedia: unknown[] = [];
     const server = Bun.serve({
@@ -176,7 +176,7 @@ describe("Playwright CDP compatibility patch", () => {
       },
     });
     const { chromium } = require("playwright-core");
-    const switchKey = Symbol.for("aliasmode.playwrightFocusEmulation");
+    const switchKey = Symbol.for("mlionix.playwrightFocusEmulation");
     const attach = async (focusEmulation: boolean | undefined) => {
       tabMethods.length = 0;
       (globalThis as any)[switchKey] = focusEmulation;

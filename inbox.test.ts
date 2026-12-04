@@ -529,12 +529,12 @@ async function onHost(platform: "win32" | "darwin" | "linux", run: () => Promise
 }
 
 test.each([
-  ["win32", "chromium", "aliasmode"],
+  ["win32", "chromium", "mlionix"],
   ["darwin", "firefox", undefined],
   ["linux", "firefox", undefined],
 ] as const)("on %s a new import that names no browser gets %s; an export that names one keeps it", async (platform, engine, runtime) => {
   const cloak = buildNewProfile({ chromiumRuntime: "cloakbrowser", name: "cloak" }, () => false);
-  const beta = buildNewProfile({ chromiumRuntime: "aliasmode", name: "beta" }, () => false);
+  const beta = buildNewProfile({ chromiumRuntime: "mlionix", name: "beta" }, () => false);
   const firefox = buildNewProfile({ engine: "firefox", name: "firefox" }, () => false);
   const ours = serializeAdsTxt([cloak, beta, firefox]);
   // A CloakBrowser export from before runtimes were named still carries its stored hardware.
@@ -557,11 +557,11 @@ test.each([
     return [profile.engine ?? "chromium", profile.chromiumRuntime, profile.hardware?.cores];
   };
   expect(browser(cloak.id)).toEqual(["chromium", undefined, cloak.hardware!.cores]);
-  expect(browser(beta.id)).toEqual(["chromium", "aliasmode", undefined]);
+  expect(browser(beta.id)).toEqual(["chromium", "mlionix", undefined]);
   expect(browser(firefox.id)).toEqual(["firefox", undefined, undefined]);
   expect(browser("k1older1")).toEqual(["chromium", undefined, cloak.hardware!.cores]);
   expect(browser("k1sheet1")).toEqual(["chromium", undefined, cloak.hardware!.cores]);
-  expect(browser("k1sheet2")).toEqual(["chromium", "aliasmode", undefined]);
+  expect(browser("k1sheet2")).toEqual(["chromium", "mlionix", undefined]);
   // A saved profile keeps its browser.
   expect(browser("k1saved1")).toEqual(["chromium", undefined, store.getProfile("k1saved1")!.hardware?.cores]);
   // An AdsPower record gets this computer's default and keeps its account, screen and session.

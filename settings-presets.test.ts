@@ -85,7 +85,7 @@ test("settings-presets parses startup, translate, and access control safely", ()
 
 test("UI preferences API persists presets, syncs existing profiles immediately, and applies to new profiles", async () => {
   const store = new ProfileStore(":memory:");
-  const dataRoot = join(tmpdir(), `aliasmode-ui-presets-${crypto.randomUUID()}`);
+  const dataRoot = join(tmpdir(), `mlionix-ui-presets-${crypto.randomUUID()}`);
   const launcher = new Launcher({ store, dataRoot, binaryPath: "/fake/cloak", unsafeDisableIdentityGates: true });
   const call = (path: string, method = "GET", body?: unknown) =>
     handleUiRequest(
@@ -169,7 +169,7 @@ test("simulatedPasteSettings parses ranges, persists via /ui/api/ui-preferences,
   });
 
   const store = new ProfileStore(":memory:");
-  const dataRoot = join(tmpdir(), `aliasmode-sim-paste-${crypto.randomUUID()}`);
+  const dataRoot = join(tmpdir(), `mlionix-sim-paste-${crypto.randomUUID()}`);
   const launcher = new Launcher({ store, dataRoot, binaryPath: "/fake/cloak", unsafeDisableIdentityGates: true });
   const call = (path: string, method = "GET", body?: unknown) =>
     handleUiRequest(
@@ -327,7 +327,7 @@ test("IP channel, download prompt, and cache management presets & APIs persist a
   });
 
   const store = new ProfileStore(":memory:");
-  const dataRoot = mkdtempSync(join(tmpdir(), "aliasmode-cache-api-"));
+  const dataRoot = mkdtempSync(join(tmpdir(), "mlionix-cache-api-"));
   const launcher = new Launcher({ store, dataRoot, binaryPath: "/fake/cloak", unsafeDisableIdentityGates: true });
   const call = (path: string, method = "GET", body?: unknown) =>
     handleUiRequest(

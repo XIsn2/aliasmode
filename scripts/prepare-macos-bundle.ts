@@ -1,10 +1,10 @@
-/** Stages the macOS bundle inputs for this Mac's processor: sidecar, AliasMode Firefox and the agent runtime. */
+/** Stages the macOS bundle inputs for this Mac's processor: sidecar, MlioNix Firefox and the agent runtime. */
 import { cpSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { sha256File } from "../browser-install.ts";
 import { FIREFOX_RUNTIME_VERSION, firefoxBuildForHost, installFirefox } from "../firefox-install.ts";
 import { installSourceNode } from "../source-runtime.ts";
-import { ALIASMODE_VERSION } from "../version.ts";
+import { MLIONIX_VERSION } from "../version.ts";
 import { compileSidecar, stageAgentRuntime } from "./prepare-windows-bundle.ts";
 
 async function run(command: string[]): Promise<void> {
@@ -29,14 +29,14 @@ export async function prepareMacosBundle(cwd = process.cwd()): Promise<void> {
     mkdirSync(path, { recursive: true });
   }
 
-  await compileSidecar(cwd, join(tauri, "binaries", `aliasmode-sidecar-${rustTarget}`), bunTarget);
+  await compileSidecar(cwd, join(tauri, "binaries", `mlionix-sidecar-${rustTarget}`), bunTarget);
 
   const build = firefoxBuildForHost();
   const firefox = await installFirefox({ cwd: staging, writeEnv: false });
   renameSync(resolve(firefox.path, ...build.executablePath.split("/").map(() => "..")), firefoxRoot);
   // The published engine bundle has no resource seal, so macOS reports its signature as broken.
   // Seal it after the pinned hashes passed; the packaged hash below is the sealed executable.
-  await run(["codesign", "--force", "--deep", "--sign", "-", join(firefoxRoot, "AliasMode.app")]);
+  await run(["codesign", "--force", "--deep", "--sign", "-", join(firefoxRoot, "MlioNix.app")]);
   const firefoxSha256 = await sha256File(join(firefoxRoot, build.executablePath));
 
   cpSync(await installSourceNode(staging), join(playwrightRoot, "node", "node"));
@@ -51,13 +51,13 @@ export async function prepareMacosBundle(cwd = process.cwd()): Promise<void> {
     },
   };
   writeFileSync(join(tauri, "generated", "browser.json"), `${JSON.stringify(metadata, null, 2)}\n`, "utf8");
-  writeFileSync(join(tauri, "generated", "VERSION.txt"), `${ALIASMODE_VERSION}\n`, "utf8");
+  writeFileSync(join(tauri, "generated", "VERSION.txt"), `${MLIONIX_VERSION}\n`, "utf8");
 }
 
 if (import.meta.main) {
   try {
     await prepareMacosBundle();
-    console.log("prepared AliasMode macOS bundle");
+    console.log("prepared MlioNix macOS bundle");
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

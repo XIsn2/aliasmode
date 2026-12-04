@@ -15,8 +15,8 @@ const CATEGORY_LABELS: Record<string, string> = {
 };
 const CATEGORY_ORDER = Object.keys(CATEGORY_LABELS);
 
-/** Every Visit button goes through aliasmode.com, which counts the click and forwards to the partner. */
-export const serviceVisitUrl = (slug: string) => `https://aliasmode.com/go/${slug}`;
+/** Every Visit button goes through mlionix.com, which counts the click and forwards to the partner. */
+export const serviceVisitUrl = (slug: string) => `https://mlionix.com/go/${slug}`;
 
 export function serviceCategories(services: ServiceListing[]): string[] {
   const rank = (id: string) => CATEGORY_ORDER.includes(id) ? CATEGORY_ORDER.indexOf(id) : CATEGORY_ORDER.length;
@@ -84,6 +84,6 @@ export function ServicesPage({ active }: { active: boolean }) {
           aria-label={t("Visit {name} (opens externally)", { name: service.name })}>{t("Visit")} ↗</a>
       </article>)}
     </div>
-    <p className="tools-footnote">{t("Some links are affiliate links: MlioNix may earn a commission at no extra cost to you. Listings marked Sponsored are paid placements from Verified Sellers. Links open through aliasmode.com, which counts the click.")}</p>
+    <p className="tools-footnote">{t("Some links are affiliate links: MlioNix may earn a commission at no extra cost to you. Listings marked Sponsored are paid placements from Verified Sellers. Links open through mlionix.com, which counts the click.")}</p>
   </div>;
 }

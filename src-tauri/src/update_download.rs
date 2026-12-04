@@ -207,7 +207,7 @@ pub async fn download(
             return Err(failure);
         };
         retries_without_bytes += 1;
-        eprintln!("AliasMode update download attempt failed, retrying: {failure}");
+        eprintln!("MlioNix update download attempt failed, retrying: {failure}");
         on_event(DownloadEvent::Retrying);
         tokio::time::sleep(*delay).await;
     }

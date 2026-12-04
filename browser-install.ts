@@ -146,7 +146,7 @@ function installedPath(output: string, exists: (path: string) => boolean): strin
   return lines.reverse().find((line) => exists(line)) ?? null;
 }
 
-export function browserEnvText(current: string, binaryPath: string, sha256: string, newline = "\n", prefix: "CLOAKBROWSER" | "ALIASMODE_FIREFOX" = "CLOAKBROWSER"): string {
+export function browserEnvText(current: string, binaryPath: string, sha256: string, newline = "\n", prefix: "CLOAKBROWSER" | "MLIONIX_FIREFOX" = "CLOAKBROWSER"): string {
   const pathKey = `${prefix}_BINARY_PATH`;
   const hashKey = `${prefix}_BINARY_SHA256`;
   const owned = new RegExp(`^\\s*(?:${pathKey}|${hashKey})\\s*=.*$`, "i");

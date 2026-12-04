@@ -462,7 +462,7 @@ export class WindowSyncController {
     this.binaryArgs = options.binaryArgs ? [...options.binaryArgs] : [];
     this.hostPlatform = options.hostPlatform ?? process.platform;
     this.parentPid = options.parentPid ?? process.pid;
-    const port = Number(process.env.ALIASMODE_PORT) || 50400;
+    const port = Number(process.env.MLIONIX_PORT) || 50400;
     this.apiBaseUrl = options.apiBaseUrl ?? `http://127.0.0.1:${port}`;
     this.readyTimeoutMs = options.readyTimeoutMs ?? 10_000;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 15_000;
@@ -497,7 +497,7 @@ export class WindowSyncController {
     const rootDir = resolve(import.meta.dir);
     const candidates = [
       this.explicitBinaryPath,
-      process.env.ALIASMODE_SYNC_BINARY,
+      process.env.MLIONIX_SYNC_BINARY,
       join(execDir, "mlio-sync-engine.exe"),
       // NSIS lays resources next to the sidecar: {install}/sync/mlio-sync-engine.exe
       join(execDir, "sync", "mlio-sync-engine.exe"),

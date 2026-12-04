@@ -24,10 +24,10 @@ impl CredentialKey {
 
     fn target(self) -> &'static str {
         match self {
-            Self::RefreshToken => "AliasMode/refresh-token",
-            Self::DeviceCredential => "AliasMode/device-credential",
-            Self::QueueEncryptionKey => "AliasMode/queue-encryption-key",
-            Self::RemoteMcpConnector => "AliasMode/remote-mcp-connector",
+            Self::RefreshToken => "MlioNix/refresh-token",
+            Self::DeviceCredential => "MlioNix/device-credential",
+            Self::QueueEncryptionKey => "MlioNix/queue-encryption-key",
+            Self::RemoteMcpConnector => "MlioNix/remote-mcp-connector",
         }
     }
 }
@@ -145,7 +145,7 @@ fn read_secret(key: CredentialKey) -> Result<Option<String>, String> {
         Err(error) => {
             let mut bytes = error.into_bytes();
             bytes.zeroize();
-            Err("Windows Credential Manager returned an invalid AliasMode credential".to_owned())
+            Err("Windows Credential Manager returned an invalid MlioNix credential".to_owned())
         }
     }
 }
@@ -208,7 +208,7 @@ pub(crate) fn set_secret_dir(data_dir: &std::path::Path) {
 fn secret_path(key: CredentialKey) -> Result<std::path::PathBuf, String> {
     SECRET_DIR
         .get()
-        .map(|directory| directory.join(key.target().trim_start_matches("AliasMode/")))
+        .map(|directory| directory.join(key.target().trim_start_matches("MlioNix/")))
         .ok_or_else(|| "credential store is unavailable".to_owned())
 }
 
@@ -218,7 +218,7 @@ fn read_secret(key: CredentialKey) -> Result<Option<String>, String> {
         Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|error| {
             let mut bytes = error.into_bytes();
             bytes.zeroize();
-            "credential store returned an invalid AliasMode credential".to_owned()
+            "credential store returned an invalid MlioNix credential".to_owned()
         }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err("credential store could not read the requested credential".to_owned()),
@@ -275,26 +275,26 @@ mod tests {
     fn maps_only_fixed_credential_keys() {
         assert_eq!(
             CredentialKey::parse("refresh_token").unwrap().target(),
-            "AliasMode/refresh-token"
+            "MlioNix/refresh-token"
         );
         assert_eq!(
             CredentialKey::parse("device_credential").unwrap().target(),
-            "AliasMode/device-credential"
+            "MlioNix/device-credential"
         );
         assert_eq!(
             CredentialKey::parse("queue_encryption_key")
                 .unwrap()
                 .target(),
-            "AliasMode/queue-encryption-key"
+            "MlioNix/queue-encryption-key"
         );
         assert_eq!(
             CredentialKey::parse("remote_mcp_connector")
                 .unwrap()
                 .target(),
-            "AliasMode/remote-mcp-connector"
+            "MlioNix/remote-mcp-connector"
         );
         assert!(CredentialKey::parse("access_token").is_err());
-        assert!(CredentialKey::parse("AliasMode/arbitrary").is_err());
+        assert!(CredentialKey::parse("MlioNix/arbitrary").is_err());
         assert!(CredentialKey::parse("*").is_err());
         assert!(delete_cloud_credential("remote_mcp_connector").is_err());
     }

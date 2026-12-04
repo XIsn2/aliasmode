@@ -154,9 +154,9 @@ test("the proxy page remains mounted but hidden when navigation changes", () => 
 test("the desktop shell accepts every proxy offer link the dashboard can build", async () => {
   // The shell opens an outside link only when proxy_offer_url() in src-tauri/src/lib.rs accepts it.
   const shell = await Bun.file(new URL("../src-tauri/src/lib.rs", import.meta.url)).text();
-  expect(shell).toContain('url.strip_prefix("https://nobleproxy.com/t/aliasmode?")');
+  expect(shell).toContain('url.strip_prefix("https://nobleproxy.com/t/mlionix?")');
   expect(shell).toContain('matches!(key, "src" | "qty" | "lang")');
-  const accepted = /^https:\/\/nobleproxy\.com\/t\/aliasmode\?(?:src|qty|lang)=[A-Za-z0-9-]{1,32}(?:&(?:src|qty|lang)=[A-Za-z0-9-]{1,32})*$/;
+  const accepted = /^https:\/\/nobleproxy\.com\/t\/mlionix\?(?:src|qty|lang)=[A-Za-z0-9-]{1,32}(?:&(?:src|qty|lang)=[A-Za-z0-9-]{1,32})*$/;
 
   const sources = await Promise.all(
     ["app.tsx", "proxies.tsx", "proxy-offer.tsx"].map((file) => Bun.file(new URL(`./${file}`, import.meta.url)).text()),

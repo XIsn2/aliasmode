@@ -34,7 +34,7 @@ function Resolve-InputFile([string]$Path, [string]$Description) {
 
 function Set-AcceptanceStage([string]$NextStage) {
   $script:stage = $NextStage
-  Write-Host "AliasMode previous-version upgrade acceptance stage: $NextStage"
+  Write-Host "MlioNix previous-version upgrade acceptance stage: $NextStage"
 }
 
 function Test-ProcessExited([Diagnostics.Process]$Process) {
@@ -63,16 +63,16 @@ function Test-PathWithin([string]$Path, [string]$Root) {
     $fullPath.StartsWith("$fullRoot\", [StringComparison]::OrdinalIgnoreCase)
 }
 
-function Wait-AliasModeReady([string]$AppPath, [string]$ExpectedVersion) {
-  $app = Get-Process -Name "AliasMode" -ErrorAction SilentlyContinue |
+function Wait-MlioNixReady([string]$AppPath, [string]$ExpectedVersion) {
+  $app = Get-Process -Name "MlioNix" -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -eq $AppPath } |
     Select-Object -First 1
   if (-not $app) { $app = Start-Process -PassThru $AppPath }
   for ($attempt = 0; $attempt -lt 180; $attempt++) {
     $app.Refresh()
-    if ($app.HasExited) { throw "AliasMode exited before readiness" }
+    if ($app.HasExited) { throw "MlioNix exited before readiness" }
     $sidecar = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($app.Id)" |
-      Where-Object { $_.Name -like "aliasmode-sidecar*.exe" } |
+      Where-Object { $_.Name -like "mlionix-sidecar*.exe" } |
       Select-Object -First 1
     if ($sidecar) {
       $ports = Get-NetTCPConnection -State Listen -OwningProcess $sidecar.ProcessId -ErrorAction SilentlyContinue |
@@ -94,17 +94,17 @@ function Wait-AliasModeReady([string]$AppPath, [string]$ExpectedVersion) {
     }
     Start-Sleep -Milliseconds 500
   }
-  throw "AliasMode $ExpectedVersion did not become ready"
+  throw "MlioNix $ExpectedVersion did not become ready"
 }
 
-function Stop-AliasMode($Record) {
-  if (-not $Record.App.CloseMainWindow()) { throw "AliasMode rejected its close request" }
-  if (-not $Record.App.WaitForExit(180000)) { throw "AliasMode did not exit after cleanup" }
+function Stop-MlioNix($Record) {
+  if (-not $Record.App.CloseMainWindow()) { throw "MlioNix rejected its close request" }
+  if (-not $Record.App.WaitForExit(180000)) { throw "MlioNix did not exit after cleanup" }
   for ($attempt = 0; $attempt -lt 60; $attempt++) {
     if (-not (Get-Process -Id $Record.SidecarPid -ErrorAction SilentlyContinue)) { return }
     Start-Sleep -Milliseconds 500
   }
-  throw "AliasMode sidecar survived shutdown"
+  throw "MlioNix sidecar survived shutdown"
 }
 
 function Stop-UpgradeProcesses([string]$InstallRoot, [string]$RunRoot, [string[]]$DataRoots) {
@@ -172,12 +172,12 @@ $temporaryRoot = if ([string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
 } else {
   $env:RUNNER_TEMP
 }
-$runRoot = Join-Path $temporaryRoot "aliasmode-previous-upgrade-$([Guid]::NewGuid().ToString('N'))"
-$installRoot = Join-Path $runRoot "aliasmode update acceptance"
-$defaultDataRoot = Join-Path $env:APPDATA "com.aliasmode.desktop"
+$runRoot = Join-Path $temporaryRoot "mlionix-previous-upgrade-$([Guid]::NewGuid().ToString('N'))"
+$installRoot = Join-Path $runRoot "mlionix update acceptance"
+$defaultDataRoot = Join-Path $env:APPDATA "com.mlionix.desktop"
 $registrationKeys = @(
-  "Registry::HKEY_CURRENT_USER\Software\aliasmode\AliasMode",
-  "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\AliasMode"
+  "Registry::HKEY_CURRENT_USER\Software\mlionix\MlioNix",
+  "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\MlioNix"
 )
 $stage = "validating-inputs"
 $previousVersion = ""
@@ -214,7 +214,7 @@ try {
   }
   $candidateInstaller = Resolve-InputFile $FullInstallerPath "candidate full installer"
   $candidateChecksums = Resolve-InputFile $ChecksumsPath "candidate checksum manifest"
-  $candidateInstallerName = "AliasMode_${CandidateVersion}_x64-offline-setup.exe"
+  $candidateInstallerName = "MlioNix_${CandidateVersion}_x64-offline-setup.exe"
   if ((Split-Path $candidateInstaller -Leaf) -ne $candidateInstallerName) {
     throw "candidate full installer name does not match candidate version"
   }
@@ -251,8 +251,8 @@ try {
   $checks.previousReleaseSelected = $true
 
   Set-AcceptanceStage "verifying-previous-installer"
-  $offlineInstallerName = "AliasMode_$($previous.Version)_x64-offline-setup.exe"
-  $legacyInstallerName = "AliasMode_$($previous.Version)_x64-setup.exe"
+  $offlineInstallerName = "MlioNix_$($previous.Version)_x64-offline-setup.exe"
+  $legacyInstallerName = "MlioNix_$($previous.Version)_x64-setup.exe"
   $oldInstallerAsset = @()
   foreach ($installerName in @($offlineInstallerName, $legacyInstallerName)) {
     $matches = @($previous.Release.assets | Where-Object { $_.name -eq $installerName })
@@ -285,12 +285,12 @@ try {
   if ((Test-Path -LiteralPath $installRoot) -or (Test-Path -LiteralPath $defaultDataRoot)) {
     throw "previous-version upgrade acceptance state was not clean"
   }
-  if (@(Get-Process -Name "AliasMode" -ErrorAction SilentlyContinue).Count -ne 0) {
-    throw "runner has a pre-existing AliasMode process"
+  if (@(Get-Process -Name "MlioNix" -ErrorAction SilentlyContinue).Count -ne 0) {
+    throw "runner has a pre-existing MlioNix process"
   }
   foreach ($key in $registrationKeys) {
     if (Test-Path -LiteralPath $key) {
-      throw "runner has pre-existing AliasMode registration"
+      throw "runner has pre-existing MlioNix registration"
     }
   }
   $acceptanceStateOwned = $true
@@ -300,8 +300,8 @@ try {
     throw "previous installer timed out"
   }
   if ($install.ExitCode -ne 0) { throw "previous installer exited with code $($install.ExitCode)" }
-  $appPath = Join-Path $installRoot "AliasMode.exe"
-  $activeRecord = Wait-AliasModeReady $appPath $previousVersion
+  $appPath = Join-Path $installRoot "MlioNix.exe"
+  $activeRecord = Wait-MlioNixReady $appPath $previousVersion
   $checks.previousVersionReady = $true
   $mode = Invoke-RestMethod "$($activeRecord.Origin)/ui/api/app-mode"
   if ($mode.mode -ne "local") {
@@ -309,8 +309,8 @@ try {
       -Method Post `
       -ContentType "application/json" `
       -Body '{"mode":"local"}' | Out-Null
-    Stop-AliasMode $activeRecord
-    $activeRecord = Wait-AliasModeReady $appPath $previousVersion
+    Stop-MlioNix $activeRecord
+    $activeRecord = Wait-MlioNixReady $appPath $previousVersion
   }
 
   Set-AcceptanceStage "creating-preservation-sentinels"
@@ -330,7 +330,7 @@ try {
   if ([string]::IsNullOrWhiteSpace($oldInstance)) {
     throw "previous version health response omitted its instance ID"
   }
-  Stop-AliasMode $activeRecord
+  Stop-MlioNix $activeRecord
   $activeRecord = $null
 
   Set-AcceptanceStage "applying-passive-update"
@@ -346,7 +346,7 @@ try {
   $checks.passiveUpdateCompleted = $true
 
   Set-AcceptanceStage "verifying-preserved-state"
-  $activeRecord = Wait-AliasModeReady $appPath $CandidateVersion
+  $activeRecord = Wait-MlioNixReady $appPath $CandidateVersion
   $checks.versionTransition = $true
   if ($activeRecord.Health.root -ne $oldDataRoot) { throw "update changed the app-data root" }
   $checks.appDataRootPreserved = $true
@@ -364,7 +364,7 @@ try {
     throw "update did not preserve the sentinel profile"
   }
   $checks.sentinelProfilePreserved = $true
-  Stop-AliasMode $activeRecord
+  Stop-MlioNix $activeRecord
   $activeRecord = $null
 
   Set-AcceptanceStage "verified"
@@ -376,9 +376,9 @@ try {
   Set-AcceptanceStage "cleanup"
 
   if ($activeRecord -and -not (Test-ProcessExited $activeRecord.App)) {
-    try { Stop-AliasMode $activeRecord } catch {
+    try { Stop-MlioNix $activeRecord } catch {
       try { Stop-ProcessTree $activeRecord.App } catch {}
-      $cleanupFailures.Add("active AliasMode cleanup failed")
+      $cleanupFailures.Add("active MlioNix cleanup failed")
     }
   }
   $dataRoots = if ($acceptanceStateOwned) { @($oldDataRoot, $defaultDataRoot) } else { @() }

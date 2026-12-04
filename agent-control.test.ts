@@ -606,9 +606,9 @@ async function onHost(platform: "win32" | "darwin" | "linux", run: () => Promise
   }
 }
 
-// The MCP create tool and `aliasmode-mcp profiles create` both send this request.
+// The MCP create tool and `mlionix-mcp profiles create` both send this request.
 test.each([
-  ["win32", "chromium", "aliasmode"],
+  ["win32", "chromium", "mlionix"],
   ["darwin", "firefox", undefined],
   ["linux", "firefox", undefined],
 ] as const)("profiles.create on %s defaults to %s, and an explicit browser request wins", async (platform, engine, runtime) => {
@@ -623,7 +623,7 @@ test.each([
   expect(saved.map((profile) => [profile.engine, profile.chromiumRuntime])).toEqual([
     [engine, runtime],
     ["chromium", undefined],
-    ["chromium", "aliasmode"],
+    ["chromium", "mlionix"],
     ["firefox", undefined],
   ]);
 });

@@ -6,15 +6,15 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
-using AliasModeSync.Models;
-using AliasModeSync.Native;
-using AliasModeSync.Services;
+using MlioNixSync.Models;
+using MlioNixSync.Native;
+using MlioNixSync.Services;
 
-namespace AliasModeSync;
+namespace MlioNixSync;
 
 public partial class MainWindow : Window, ISyncBarHost
 {
-    private readonly AliasModeClient _api = new();
+    private readonly MlioNixClient _api = new();
     private readonly WindowTracker _tracker = new();
     private readonly CdpController _cdp = new();
     private readonly GlobalInputSyncService _syncService;
@@ -70,7 +70,7 @@ public partial class MainWindow : Window, ISyncBarHost
     {
         RegisterGlobalHotkeys();
         UpdateHotkeyHints();
-        await ReloadProfilesFromAliasModeAsync();
+        await ReloadProfilesFromMlioNixAsync();
         _scanTimer.Start();
     }
 
@@ -162,7 +162,7 @@ public partial class MainWindow : Window, ISyncBarHost
         UpdateCountsAndEmptyState();
     }
 
-    public async Task ReloadProfilesFromAliasModeAsync()
+    public async Task ReloadProfilesFromMlioNixAsync()
     {
         bool online = await _api.CheckHealthAsync();
         if (!online)
@@ -801,7 +801,7 @@ public partial class MainWindow : Window, ISyncBarHost
         BtnPinTop.ToolTip = pinned ? "已置顶（点击取消置顶）" : "置顶窗口（点击开启置顶）";
     }
 
-    private async void BtnRefresh_Click(object sender, RoutedEventArgs e) => await ReloadProfilesFromAliasModeAsync();
+    private async void BtnRefresh_Click(object sender, RoutedEventArgs e) => await ReloadProfilesFromMlioNixAsync();
     private void BtnSettings_Click(object sender, RoutedEventArgs e) => OpenSettingsDialog();
     private void BtnMinimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void BtnClose_Click(object sender, RoutedEventArgs e) => Close();

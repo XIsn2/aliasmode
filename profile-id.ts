@@ -12,7 +12,7 @@ export const PROFILE_ID_ERROR =
   `invalid profile id: expected 1-${MAX_PROFILE_ID_LENGTH} characters, starting with a letter or digit, containing only a-z, A-Z, 0-9, _ or -, and not a Windows device name`;
 
 // These names alias Windows device handles even when used as directory names.
-// AliasMode's target fleet is Windows, so accept no id that cannot safely name a
+// MlioNix's target fleet is Windows, so accept no id that cannot safely name a
 // distinct user-data directory on every supported host. Matched case-insensitively
 // because Windows resolves `CON` and `con` to the same device.
 const WINDOWS_DEVICE_NAMES = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;

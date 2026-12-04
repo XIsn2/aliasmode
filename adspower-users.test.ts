@@ -183,11 +183,11 @@ test.each(["win32", "darwin", "linux"] as const)("user/create on %s defaults to 
     return store.getProfile(response.data.id)!;
   };
   await onHost(platform, async () => {
-    expect(await create({})).toMatchObject({ engine: "chromium", chromiumRuntime: "aliasmode" });
+    expect(await create({})).toMatchObject({ engine: "chromium", chromiumRuntime: "mlionix" });
     const cloak = await create({ chromium_runtime: "cloakbrowser" });
     expect(cloak.engine).toBe("chromium");
     expect(cloak.chromiumRuntime).toBeUndefined();
-    expect(await create({ engine: "chromium" })).toMatchObject({ engine: "chromium", chromiumRuntime: "aliasmode" });
+    expect(await create({ engine: "chromium" })).toMatchObject({ engine: "chromium", chromiumRuntime: "mlionix" });
     // A Firefox profile keeps the proxy's timezone in its saved configuration.
     const firefox = await create({
       engine: "firefox",
@@ -606,7 +606,7 @@ test("remote mode: update reports missing profiles and rejects invalid names loc
   expect(calls.saved).toEqual([]);
 });
 
-// --- the fingerprint verdict on user/list (aliasmode has no import route) ---
+// --- the fingerprint verdict on user/list (mlionix has no import route) ---
 
 test("user/list reports the fingerprint verdict", async () => {
   const { store, launcher } = setup();

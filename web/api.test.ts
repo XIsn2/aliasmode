@@ -282,7 +282,7 @@ test("Cloud diagnostics client accepts only the fixed event schema", async () =>
 
 test("runtime downloads client reads the downloads in progress", async () => {
   let requested: RequestInfo | URL | undefined;
-  const downloads = [{ runtime: "aliasmode" as const, receivedBytes: 42, totalBytes: 100 }];
+  const downloads = [{ runtime: "mlionix" as const, receivedBytes: 42, totalBytes: 100 }];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     requested = input;
     return Response.json({ downloads });
@@ -346,7 +346,7 @@ test("Remote MCP settings client sends only explicit connector actions", async (
           state: "active",
           connectorId: "connector-1",
           deviceId: "device-1",
-          url: "https://cloud.aliasmode.com/v1/mcp/devices/device-1",
+          url: "https://cloud.mlionix.com/v1/mcp/devices/device-1",
           token: "one-time-token",
         }
       : { ok: true, state: request.action === "status" ? "active" : "disabled" });

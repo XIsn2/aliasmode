@@ -67,7 +67,7 @@ async function freeLoopbackPort(): Promise<number> {
 }
 
 test("migration-only command dispatches directly and reports required restrictions", async () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-cli-import-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-cli-import-"));
   const calls: unknown[][] = [];
   const result = await runCloakpitImportCommand([
     "--source", "C:\\Cloakpit",
@@ -85,7 +85,7 @@ test("migration-only command dispatches directly and reports required restrictio
 });
 
 test("internal migration command exits before normal startup creates state", async () => {
-  const parent = mkdtempSync(join(tmpdir(), "aliasmode-cli-import-main-"));
+  const parent = mkdtempSync(join(tmpdir(), "mlionix-cli-import-main-"));
   const destination = join(parent, "destination");
   const child = Bun.spawn([
     process.execPath,
@@ -101,7 +101,7 @@ test("internal migration command exits before normal startup creates state", asy
 });
 
 test("source start reports when Node is unavailable", async () => {
-  const parent = mkdtempSync(join(tmpdir(), "aliasmode-cli-source-node-"));
+  const parent = mkdtempSync(join(tmpdir(), "mlionix-cli-source-node-"));
   const stateRoot = join(parent, "state");
   const child = Bun.spawn([
     process.execPath,
@@ -111,7 +111,7 @@ test("source start reports when Node is unavailable", async () => {
   ], {
     stdout: "ignore",
     stderr: "pipe",
-    env: { ...process.env, PATH: "", ALIASMODE_PLAYWRIGHT_RUNTIME: "" },
+    env: { ...process.env, PATH: "", MLIONIX_PLAYWRIGHT_RUNTIME: "" },
   });
   const [stderr, exitCode] = await Promise.all([
     new Response(child.stderr).text(),
@@ -125,7 +125,7 @@ test("source start reports when Node is unavailable", async () => {
 });
 
 test("source start loads a managed runtime from its custom state root before verification", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "aliasmode-cli-source-runtime-"));
+  const cwd = mkdtempSync(join(tmpdir(), "mlionix-cli-source-runtime-"));
   const root = join(cwd, "custom-state");
   mkdirSync(root);
   const node = Bun.which("node");
@@ -141,14 +141,14 @@ test("source start loads a managed runtime from its custom state root before ver
   applySourceRuntime(root, applied);
   expect(applied.PATH).toStartWith(dirname(runtime.node));
   expect(applied.CLOAKBROWSER_BINARY_SHA256).toBe(runtime.chromium.sha256);
-  expect(applied.ALIASMODE_FIREFOX_BINARY_SHA256).toBe(runtime.firefox.sha256);
+  expect(applied.MLIONIX_FIREFOX_BINARY_SHA256).toBe(runtime.firefox.sha256);
 
   const port = await freeLoopbackPort();
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: "", ALIASMODE_PLAYWRIGHT_RUNTIME: "" };
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: "", MLIONIX_PLAYWRIGHT_RUNTIME: "" };
   delete env.CLOAKBROWSER_BINARY_PATH;
   delete env.CLOAKBROWSER_BINARY_SHA256;
-  delete env.ALIASMODE_FIREFOX_BINARY_PATH;
-  delete env.ALIASMODE_FIREFOX_BINARY_SHA256;
+  delete env.MLIONIX_FIREFOX_BINARY_PATH;
+  delete env.MLIONIX_FIREFOX_BINARY_SHA256;
   const child = Bun.spawn([
     process.execPath,
     "--no-env-file",
@@ -180,7 +180,7 @@ test("source start loads a managed runtime from its custom state root before ver
 
 for (const mode of ["unconfigured", "local", "cloud"] as const) {
   test(`source start reports ${mode} recovery and serves the loopback dashboard`, async () => {
-    const stateRoot = mkdtempSync(join(tmpdir(), "aliasmode-cli-source-start-"));
+    const stateRoot = mkdtempSync(join(tmpdir(), "mlionix-cli-source-start-"));
     if (mode !== "unconfigured") {
       new AppConfigStore(statePaths(stateRoot).config).setMode(mode, mode === "cloud" ? "http://127.0.0.1:1" : undefined);
     }
@@ -199,9 +199,9 @@ for (const mode of ["unconfigured", "local", "cloud"] as const) {
       env: {
         ...process.env,
         HUB_URL: "",
-        ALIASMODE_CLOUD_URL: "http://127.0.0.1:1",
-        ALIASMODE_SUPABASE_URL: "http://127.0.0.1:1",
-        ALIASMODE_SUPABASE_ANON_KEY: "source-start-fixture",
+        MLIONIX_CLOUD_URL: "http://127.0.0.1:1",
+        MLIONIX_SUPABASE_URL: "http://127.0.0.1:1",
+        MLIONIX_SUPABASE_ANON_KEY: "source-start-fixture",
         CLOAKBROWSER_BINARY_PATH: process.execPath,
         CLOAKBROWSER_BINARY_SHA256: "0".repeat(64),
       },
@@ -241,7 +241,7 @@ test("compiled sidecar smoke restores before navigation and capture", async () =
       events.push(`write:${endpoint}`);
       expect(JSON.parse(bundle)).toEqual({
         cookies: [{
-          name: "aliasmode_smoke",
+          name: "mlionix_smoke",
           value: "live",
           domain: ".x.com",
           path: "/",
@@ -252,7 +252,7 @@ test("compiled sidecar smoke restores before navigation and capture", async () =
         }],
         origins: [{
           origin: "https://web.telegram.org",
-          localStorage: [{ name: "aliasmode_smoke", value: "live" }],
+          localStorage: [{ name: "mlionix_smoke", value: "live" }],
         }],
       });
     },
@@ -268,7 +268,7 @@ test("compiled sidecar smoke restores before navigation and capture", async () =
     },
     async readSession(endpoint) {
       events.push(`read:${endpoint}`);
-      return JSON.stringify({ cookies: [{ name: "aliasmode_smoke", value: "live" }] });
+      return JSON.stringify({ cookies: [{ name: "mlionix_smoke", value: "live" }] });
     },
   });
   expect(events).toEqual([
@@ -708,43 +708,43 @@ test("Cloud cross-device fixture requires exact device credential pairs and retu
     accessToken: string,
     deviceCredential: string,
     deviceId: string,
-  ) => handler(new Request("http://127.0.0.1:49152/v1/profiles/aliasmode-cross-device-profile/open", {
+  ) => handler(new Request("http://127.0.0.1:49152/v1/profiles/mlionix-cross-device-profile/open", {
     method: "POST",
     headers: {
       authorization: `Bearer ${accessToken}`,
-      "x-aliasmode-device": deviceCredential,
+      "x-mlionix-device": deviceCredential,
       "content-type": "application/json",
     },
     body: JSON.stringify({ deviceId }),
   }));
 
   expect((await open(
-    "aliasmode-cross-device-access-a",
-    "aliasmode-cross-device-credential-b",
+    "mlionix-cross-device-access-a",
+    "mlionix-cross-device-credential-b",
     "fixture-cross-device-a",
   )).status).toBe(401);
   expect((await open(
-    "aliasmode-cross-device-access-b",
-    "aliasmode-cross-device-credential-a",
+    "mlionix-cross-device-access-b",
+    "mlionix-cross-device-credential-a",
     "fixture-cross-device-b",
   )).status).toBe(401);
   expect((await open(
-    "aliasmode-cross-device-access-a",
-    "aliasmode-cross-device-credential-a",
+    "mlionix-cross-device-access-a",
+    "mlionix-cross-device-credential-a",
     "fixture-cross-device-b",
   )).status).toBe(400);
 
   const openedA = await open(
-    "aliasmode-cross-device-access-a",
-    "aliasmode-cross-device-credential-a",
+    "mlionix-cross-device-access-a",
+    "mlionix-cross-device-credential-a",
     "fixture-cross-device-a",
   );
   expect(openedA.status).toBe(200);
   expect(await openedA.json()).toMatchObject({ ok: true, baseVersion: 37, activeOpens: [] });
 
   const rejectedB = await open(
-    "aliasmode-cross-device-access-b",
-    "aliasmode-cross-device-credential-b",
+    "mlionix-cross-device-access-b",
+    "mlionix-cross-device-credential-b",
     "fixture-cross-device-b",
   );
   expect(rejectedB.status).toBe(409);
@@ -759,7 +759,7 @@ test("Cloud cross-device fixture requires exact device credential pairs and retu
 });
 
 test("Cloud cross-device acceptance preserves conflicts and blocks ambiguous local reopen", async () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-cross-device-acceptance-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-cross-device-acceptance-"));
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -807,14 +807,14 @@ test("Cloud restore fixture accepts only its exact refresh and device credential
   ]);
   const wrongDevice = new Request("http://127.0.0.1:49152/v1/status", {
     headers: {
-      authorization: "Bearer aliasmode-fixture-access",
-      "x-aliasmode-device": "wrong-device",
+      authorization: "Bearer mlionix-fixture-access",
+      "x-mlionix-device": "wrong-device",
     },
   });
 
   expect(await Promise.all([
     statusWithoutWaiting(refreshRequest("wrong-refresh")),
-    statusWithoutWaiting(refreshRequest(" aliasmode-acceptance-refresh-seeded")),
+    statusWithoutWaiting(refreshRequest(" mlionix-acceptance-refresh-seeded")),
     handler(wrongDevice).then((response) => response.status),
   ])).toEqual([401, 401, 401]);
 });
@@ -832,7 +832,7 @@ test("Cloud restore fixture returns an invited member or deterministic membershi
     throw new Error("fixture request did not wait for release");
   };
   expect((await healthy(releaseRequest())).status).toBe(409);
-  const refreshRequest = (refreshToken = "aliasmode-acceptance-refresh-seeded") => new Request("http://127.0.0.1:49152/auth/v1/token?grant_type=refresh_token", {
+  const refreshRequest = (refreshToken = "mlionix-acceptance-refresh-seeded") => new Request("http://127.0.0.1:49152/auth/v1/token?grant_type=refresh_token", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ refresh_token: refreshToken }),
@@ -853,7 +853,7 @@ test("Cloud restore fixture returns an invited member or deterministic membershi
   expect(offlineRefresh).toMatchObject({ status: 0, type: "error" });
   expect((await healthy(releaseRequest())).status).toBe(409);
   expect((await healthy(refreshRequest())).status).toBe(401);
-  const rotatedPending = healthy(refreshRequest("aliasmode-fixture-refresh-rotated"));
+  const rotatedPending = healthy(refreshRequest("mlionix-fixture-refresh-rotated"));
   expect((await releasePending(healthy)).status).toBe(200);
   expect((await rotatedPending).status).toBe(200);
   const session = await refreshed.json() as Record<string, unknown>;
@@ -864,7 +864,7 @@ test("Cloud restore fixture returns an invited member or deterministic membershi
   const statusRequest = new Request("http://127.0.0.1:49152/v1/status", {
     headers: {
       authorization: `Bearer ${session.access_token}`,
-      "x-aliasmode-device": "aliasmode-acceptance-device",
+      "x-mlionix-device": "mlionix-acceptance-device",
     },
   });
   const healthyStatus = await healthy(statusRequest);
@@ -883,7 +883,7 @@ test("Cloud restore fixture returns an invited member or deterministic membershi
 });
 
 test("Cloud restore fixture command binds loopback before normal CLI state initialization", async () => {
-  const parent = mkdtempSync(join(tmpdir(), "aliasmode-cloud-restore-fixture-"));
+  const parent = mkdtempSync(join(tmpdir(), "mlionix-cloud-restore-fixture-"));
   const stateRoot = join(parent, "must-not-be-created");
   const port = await freeLoopbackPort();
   const child = Bun.spawn([
@@ -908,7 +908,7 @@ test("Cloud restore fixture command binds loopback before normal CLI state initi
     const offlineRequest = fetch(`http://127.0.0.1:${port}/auth/v1/token?grant_type=refresh_token`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ refresh_token: "aliasmode-acceptance-refresh-seeded" }),
+      body: JSON.stringify({ refresh_token: "mlionix-acceptance-refresh-seeded" }),
     }).then(
       () => { throw new Error("offline fixture unexpectedly returned an HTTP response"); },
       () => undefined,
@@ -957,7 +957,7 @@ test("CLI dispatches the session worker before normal command parsing", async ()
 
 test("desktop first run starts on Cloud sign-in; background and CLI runs do not", () => {
   expect(desktopFirstRunMode(true, {})).toBe("cloud");
-  expect(desktopFirstRunMode(true, { ALIASMODE_BACKGROUND: "1" })).toBe("local");
+  expect(desktopFirstRunMode(true, { MLIONIX_BACKGROUND: "1" })).toBe("local");
   expect(desktopFirstRunMode(false, {})).toBeNull();
 });
 
@@ -971,9 +971,9 @@ test("official Cloud configuration works without environment variables", () => {
 
 test("Cloud configuration preserves explicit staging overrides", () => {
   expect(cloudRuntimeConfiguration(cloudMode, {
-    ALIASMODE_CLOUD_URL: "http://127.0.0.1:3000/",
-    ALIASMODE_SUPABASE_URL: "http://localhost:9999/",
-    ALIASMODE_SUPABASE_ANON_KEY: "staging-public-key",
+    MLIONIX_CLOUD_URL: "http://127.0.0.1:3000/",
+    MLIONIX_SUPABASE_URL: "http://localhost:9999/",
+    MLIONIX_SUPABASE_ANON_KEY: "staging-public-key",
   })).toEqual({
     apiUrl: "http://127.0.0.1:3000",
     authUrl: "http://localhost:9999",
@@ -982,29 +982,29 @@ test("Cloud configuration preserves explicit staging overrides", () => {
 });
 
 test("persisted Cloud URL configures both API and Auth", () => {
-  const savedMode = { ...cloudMode, cloudUrl: "https://saved.aliasmode.test" };
+  const savedMode = { ...cloudMode, cloudUrl: "https://saved.mlionix.test" };
   expect(cloudRuntimeConfiguration(savedMode, {})).toEqual({
-    apiUrl: "https://saved.aliasmode.test",
-    authUrl: "https://saved.aliasmode.test",
+    apiUrl: "https://saved.mlionix.test",
+    authUrl: "https://saved.mlionix.test",
     anonKey: OFFICIAL_CLOUD_ANON_KEY,
   });
 });
 
 test("nonblank environment Cloud URL overrides the persisted selection", () => {
-  const savedMode = { ...cloudMode, cloudUrl: "https://saved.aliasmode.test" };
-  const env = { ALIASMODE_CLOUD_URL: "https://override.aliasmode.test/" };
-  expect(selectedCloudUrl(savedMode, env)).toBe("https://override.aliasmode.test/");
+  const savedMode = { ...cloudMode, cloudUrl: "https://saved.mlionix.test" };
+  const env = { MLIONIX_CLOUD_URL: "https://override.mlionix.test/" };
+  expect(selectedCloudUrl(savedMode, env)).toBe("https://override.mlionix.test/");
   expect(cloudRuntimeConfiguration(savedMode, env)).toMatchObject({
-    apiUrl: "https://override.aliasmode.test",
-    authUrl: "https://override.aliasmode.test",
+    apiUrl: "https://override.mlionix.test",
+    authUrl: "https://override.mlionix.test",
   });
 });
 
 test("blank Cloud overrides fall back to official configuration", () => {
   expect(cloudRuntimeConfiguration(cloudMode, {
-    ALIASMODE_CLOUD_URL: "  ",
-    ALIASMODE_SUPABASE_URL: "\t",
-    ALIASMODE_SUPABASE_ANON_KEY: " ",
+    MLIONIX_CLOUD_URL: "  ",
+    MLIONIX_SUPABASE_URL: "\t",
+    MLIONIX_SUPABASE_ANON_KEY: " ",
   })).toEqual({
     apiUrl: OFFICIAL_CLOUD_URL,
     authUrl: OFFICIAL_CLOUD_URL,
@@ -1014,9 +1014,9 @@ test("blank Cloud overrides fall back to official configuration", () => {
 
 test("Local mode does not initialize or validate Cloud configuration", () => {
   const invalidEnv = {
-    ALIASMODE_CLOUD_URL: "not a URL",
-    ALIASMODE_SUPABASE_URL: "not a URL",
-    ALIASMODE_SUPABASE_ANON_KEY: "",
+    MLIONIX_CLOUD_URL: "not a URL",
+    MLIONIX_SUPABASE_URL: "not a URL",
+    MLIONIX_SUPABASE_ANON_KEY: "",
   };
   expect(selectedCloudUrl(localMode, invalidEnv)).toBe("not a URL");
   expect(cloudRuntimeConfiguration(localMode, invalidEnv)).toBeNull();
@@ -1024,25 +1024,25 @@ test("Local mode does not initialize or validate Cloud configuration", () => {
 
 test("Cloud mode rejects invalid explicit configuration", () => {
   expect(() => cloudRuntimeConfiguration(cloudMode, {
-    ALIASMODE_CLOUD_URL: "http://cloud.example.com",
-  })).toThrow("AliasMode Cloud URL must use HTTPS");
+    MLIONIX_CLOUD_URL: "http://cloud.example.com",
+  })).toThrow("MlioNix Cloud URL must use HTTPS");
 });
 
 test("lifecycle admission env config is optional and parses positive integers", () => {
   expect(lifecycleAdmissionOptionsFromEnv({})).toEqual({});
   expect(lifecycleAdmissionOptionsFromEnv({
-    ALIASMODE_LIFECYCLE_CAP: "6",
-    ALIASMODE_LIFECYCLE_WAIT_MS: "180000",
+    MLIONIX_LIFECYCLE_CAP: "6",
+    MLIONIX_LIFECYCLE_WAIT_MS: "180000",
   })).toEqual({ limit: 6, queueWaitMs: 180_000 });
 });
 
 test("invalid lifecycle admission env config fails startup validation", () => {
   for (const [name, value] of [
-    ["ALIASMODE_LIFECYCLE_CAP", "0"],
-    ["ALIASMODE_LIFECYCLE_CAP", "4.5"],
-    ["ALIASMODE_LIFECYCLE_CAP", "NaN"],
-    ["ALIASMODE_LIFECYCLE_WAIT_MS", "Infinity"],
-    ["ALIASMODE_LIFECYCLE_WAIT_MS", ""],
+    ["MLIONIX_LIFECYCLE_CAP", "0"],
+    ["MLIONIX_LIFECYCLE_CAP", "4.5"],
+    ["MLIONIX_LIFECYCLE_CAP", "NaN"],
+    ["MLIONIX_LIFECYCLE_WAIT_MS", "Infinity"],
+    ["MLIONIX_LIFECYCLE_WAIT_MS", ""],
   ] as const) {
     expect(() => lifecycleAdmissionOptionsFromEnv({ [name]: value })).toThrow(`${name} must be a positive integer`);
   }

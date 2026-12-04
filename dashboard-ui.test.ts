@@ -206,7 +206,7 @@ test("New and Edit profile dialogs check proxies and show only relevant provider
   const createModal = app.slice(app.indexOf("{createExit.shouldRender && ("), app.indexOf("{editExit.shouldRender && ("));
   const editModal = app.slice(app.indexOf("{editExit.shouldRender && ("), app.indexOf("{bulkExit.shouldRender && ("));
 
-  expect(proxyOffer).toContain('const PROXY_PROVIDER_URL = "https://nobleproxy.com/t/aliasmode";');
+  expect(proxyOffer).toContain('const PROXY_PROVIDER_URL = "https://nobleproxy.com/t/mlionix";');
   // Every link names its placement, so NobleProxy can report which one sells.
   expect(proxyOffer).toContain('url.searchParams.set("src", placement);');
   expect(app).not.toContain("<ProxyProviderOffer />");
@@ -290,9 +290,9 @@ test("dashboard selects browser for new profiles", () => {
   // Chrome version: 155 is the default where this computer can run it, and 146 stays the default
   // elsewhere. 155 works in Local and Cloud, not legacy Remote. Choosing 146 asks for CloakBrowser.
   expect(createModal).toContain('{form.engine === "chromium" && !appMode?.legacyRemote && !appMode?.chromiumRuntime && (');
-  expect(createModal).toContain('? <><option value="aliasmode">{t("MlioNix Chromium 155 (default)")}</option><option value="">{t("CloakBrowser 146")}</option></>');
-  expect(createModal).toContain(': <><option value="">{t("CloakBrowser 146 (default)")}</option><option value="aliasmode">{t("MlioNix Chromium 155")}</option></>}');
-  expect(app).toContain('chromiumRuntime: "" as "" | "aliasmode"');
+  expect(createModal).toContain('? <><option value="mlionix">{t("MlioNix Chromium 155 (default)")}</option><option value="">{t("CloakBrowser 146")}</option></>');
+  expect(createModal).toContain(': <><option value="">{t("CloakBrowser 146 (default)")}</option><option value="mlionix">{t("MlioNix Chromium 155")}</option></>}');
+  expect(app).toContain('chromiumRuntime: "" as "" | "mlionix"');
   expect(app).toContain('...(form.engine === "chromium" && !appMode?.legacyRemote ? { chromiumRuntime: form.chromiumRuntime || "cloakbrowser" } : {}),');
   // A CloakBrowser choice or profile shows the linkability note, in every bundled language.
   const note = "CloakBrowser profiles on one computer can be linked to each other. Use MlioNix Chromium or MlioNix Firefox for separate identities.";
@@ -776,7 +776,7 @@ test("pending cookies of a closed profile can be seen (domain and name) and remo
 });
 
 test("the sidebar collapses to an icon rail and remembers it", () => {
-  expect(app).toContain('const SIDEBAR_KEY = "aliasmode.shell.sidebarCollapsed";');
+  expect(app).toContain('const SIDEBAR_KEY = "mlionix.shell.sidebarCollapsed";');
   expect(app).toContain("function readSidebarCollapsed(): boolean {");
   expect(app).toContain('writeSetting(SIDEBAR_KEY, collapsed ? "0" : "1")');
   expect(app).toContain('aria-expanded={!sidebarCollapsed}');
@@ -922,8 +922,8 @@ test("the second accent marks identity, and the credit matches the website", () 
 
 test("the sidebar credit and project links are gone", () => {
   expect(app).not.toContain("PROJECT_LINKS");
-  expect(app).not.toContain("github.com/aliasmode/aliasmode");
-  expect(app).not.toContain("https://t.me/aliasmode");
+  expect(app).not.toContain("github.com/mlionix/mlionix");
+  expect(app).not.toContain("https://t.me/mlionix");
   expect(styles).not.toContain(".projectlink");
   expect(styles).toContain(".brandmark {");
 });
@@ -986,7 +986,7 @@ test("the sidebar offers extension management in both modes and a support link",
   expect(nav).not.toMatch(/\{isCloudMode\s*&&\s*\(?\s*<button[^>]*setView\("extensions"\)/);
   const extensions = nav.slice(nav.lastIndexOf("<button", nav.indexOf('data-tip={t("Manage extensions")}')), nav.indexOf("</button>", nav.indexOf('data-tip={t("Manage extensions")}')));
   expect(extensions).not.toContain("isCloudMode");
-  expect(app).not.toContain('href="https://aliasmode.com/support/"');
+  expect(app).not.toContain('href="https://mlionix.com/support/"');
   expect(app).not.toContain('<Icon name="help" /><span className="navlabel">{t("Support")}</span>');
   const foot = app.slice(app.indexOf('<div className="sidefoot">'), app.indexOf("</aside>", app.indexOf('<div className="sidefoot">')));
   expect(foot).toContain('{t("Settings")}');
@@ -1093,7 +1093,7 @@ test("Firefox shows its screen, editable at creation and when editing", () => {
   expect(app).toContain('t("Leave a field blank to keep it automatic. A timezone you type stays when the proxy changes.")');
 });
 
-test("Services page sits in the sidebar, can be hidden, and links only through aliasmode.com/go/", () => {
+test("Services page sits in the sidebar, can be hidden, and links only through mlionix.com/go/", () => {
   const services = readFileSync(join(import.meta.dir, "web", "services.tsx"), "utf8");
   const shell = readFileSync(join(import.meta.dir, "src-tauri", "src", "lib.rs"), "utf8");
   expect(app).toContain('{!appMode?.servicesHidden && <button type="button" className={`navitem${view === "services" ? " active" : ""}`}');
@@ -1102,9 +1102,9 @@ test("Services page sits in the sidebar, can be hidden, and links only through a
   // The page loads its list only when it is open.
   expect(services).toContain("if (!active) return;\n    let current = true;\n    fetchServices()");
   // Visit buttons open the counted redirect; the desktop shell allows exactly that address form.
-  expect(services).toContain("export const serviceVisitUrl = (slug: string) => `https://aliasmode.com/go/${slug}`;");
+  expect(services).toContain("export const serviceVisitUrl = (slug: string) => `https://mlionix.com/go/${slug}`;");
   expect(services).toContain('href={serviceVisitUrl(service.slug)} target="_blank" rel="noreferrer"');
-  expect(shell).toContain('url.strip_prefix("https://aliasmode.com/go/")');
+  expect(shell).toContain('url.strip_prefix("https://mlionix.com/go/")');
   expect(services).toContain('t("Our pick")');
   expect(services).toContain('t("Sponsored")');
   expect(services).toContain('className="tools-footnote"');

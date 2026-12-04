@@ -18,7 +18,7 @@ describe("chromium-kernels multi-version registry & UA smart-matching", () => {
     const sorted = [
       { id: "153.0.1.1-a", major: 153, version: "153.0.1.1" },
       { id: "156.0.9000.12-mlionix.1", major: 156, version: "156.0.9000.12" },
-      { id: "155.0.8059.85-aliasmode.5", major: 155, version: "155.0.8059.85" },
+      { id: "155.0.8059.85-mlionix.5", major: 155, version: "155.0.8059.85" },
       { id: "156.0.9000.5-mlionix.1", major: 156, version: "156.0.9000.5" },
     ].sort(compareKernelVersionDesc);
 
@@ -64,7 +64,7 @@ describe("chromium-kernels multi-version registry & UA smart-matching", () => {
       expect(snap.kernels[1]?.installed).toBe(true);
 
       expect(resolveChromiumKernel(store, runtimesDir, "155", "win32").id).toBe(BUILTIN_CHROMIUM_KERNEL_ID);
-      expect(resolveChromiumKernel(store, runtimesDir, "155.0.8059.85-aliasmode.5", "win32").id).toBe(BUILTIN_CHROMIUM_KERNEL_ID);
+      expect(resolveChromiumKernel(store, runtimesDir, "155.0.8059.85-mlionix.5", "win32").id).toBe(BUILTIN_CHROMIUM_KERNEL_ID);
       expect(resolveChromiumKernel(store, runtimesDir, "156", "win32").major).toBe(156);
 
       // Cannot delete a running kernel
