@@ -306,9 +306,9 @@ const MAX_CUSTOM_NO = 12;
  * Only the checkbox column is fixed; everything else can be hidden.
  */
 const COLUMNS = [
-  { key: "no", label: "No.", sort: true, width: 76, minWidth: 72 },
-  { key: "name", label: "Name", sort: true, width: 220, minWidth: 140 },
-  { key: "action", label: "Action", sort: false, width: 276, minWidth: 220 },
+  { key: "no", label: "No.", sort: true, width: 76, minWidth: 40 },
+  { key: "name", label: "Name", sort: true, width: 220, minWidth: 63 },
+  { key: "action", label: "Action", sort: false, width: 276, minWidth: 176 },
   { key: "platform", label: "Platform", sort: true, width: 128, minWidth: 116 },
   { key: "tags", label: "Tags", sort: false, width: 140, minWidth: 116 },
   { key: "proxy", label: "Proxy", sort: true, width: 160, minWidth: 148 },
@@ -325,7 +325,7 @@ const COLUMN_DEFAULT_WIDTHS: Record<string, number> = Object.fromEntries(
 );
 
 function getColumnMinWidth(columnKey: string): number {
-  return COLUMN_MIN_WIDTHS[columnKey] ?? 72;
+  return COLUMN_MIN_WIDTHS[columnKey] ?? 40;
 }
 
 function clampColumnWidth(columnKey: string, width: number): number {
@@ -486,7 +486,7 @@ function readColumnWidths(): Record<string, number> {
     if (!parsed || typeof parsed !== "object") return {};
     const clean: Record<string, number> = {};
     for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === "number" && Number.isFinite(v) && v >= 50 && v <= 1200) {
+      if (typeof v === "number" && Number.isFinite(v) && v >= 30 && v <= 1200) {
         clean[k] = clampColumnWidth(k, v);
       }
     }
@@ -1859,9 +1859,9 @@ function proxyFailureMessage(t: (s: string) => string, reason: ProxyCheckResult[
   return t("Proxy connection failed.");
 }
 
-function ProxyCheckFeedback({ hasProxy, state }: { hasProxy: boolean; state: ProxyCheckUiState }) {
+function ProxyCheckFeedback({ hasProxy, state, showOffer = true }: { hasProxy: boolean; state: ProxyCheckUiState; showOffer?: boolean }) {
   const { t } = useTranslation();
-  if (!hasProxy) return <ProxyProviderOffer placement="profile-dialog" />;
+  if (!hasProxy) return showOffer ? <ProxyProviderOffer placement="profile-dialog" /> : null;
   if (state.error) {
     const invalid = state.error === "invalid";
     return (
@@ -1872,15 +1872,15 @@ function ProxyCheckFeedback({ hasProxy, state }: { hasProxy: boolean; state: Pro
             ? t("Proxy details are invalid. Check them and try again.")
             : t("Proxy check is unavailable. Try again later.")}</span>
         </div>
-        {invalid
+        {showOffer && (invalid
           ? <ProxyProviderOffer placement="profile-dialog-check-failed" replacement />
-          : <ProxyProviderOffer placement="profile-dialog" />}
+          : <ProxyProviderOffer placement="profile-dialog" />)}
       </>
     );
   }
   const result = state.result;
   // A profile that already has a proxy keeps the offer, so it also shows in Edit profile.
-  if (!result) return <ProxyProviderOffer placement="profile-dialog" />;
+  if (!result) return showOffer ? <ProxyProviderOffer placement="profile-dialog" /> : null;
   const location = [result.city, result.region, result.country].filter(Boolean).join(", ");
   const exit = [result.ip ? `Exit IP: ${result.ip}` : "", location].filter(Boolean).join(" · ");
   if (result.status === "working") {
@@ -1890,7 +1890,7 @@ function ProxyCheckFeedback({ hasProxy, state }: { hasProxy: boolean; state: Pro
           <Icon name="check" className="sm" />
           <span><strong>{t("Proxy is working.")}</strong>{exit && <> {exit}.</>}{result.rotating && <> Rotating exit IPs detected.</>}{result.fallbackUsed && result.channel && <> ({t("Fallback channel used: {channel}", { channel: IP_CHANNEL_OPTIONS.find((opt) => opt.value === result.channel)?.label ?? result.channel })})</>}</span>
         </div>
-        <ProxyProviderOffer placement="profile-dialog" />
+        {showOffer && <ProxyProviderOffer placement="profile-dialog" />}
       </>
     );
   }
@@ -1901,7 +1901,7 @@ function ProxyCheckFeedback({ hasProxy, state }: { hasProxy: boolean; state: Pro
           <Icon name="warning" className="sm" />
           <span><strong>{t("Proxy checks were mixed.")}</strong> {result.successes} of {result.attempts} succeeded.</span>
         </div>
-        <ProxyProviderOffer placement="profile-dialog-check-failed" replacement />
+        {showOffer && <ProxyProviderOffer placement="profile-dialog-check-failed" replacement />}
       </>
     );
   }
@@ -1912,7 +1912,7 @@ function ProxyCheckFeedback({ hasProxy, state }: { hasProxy: boolean; state: Pro
           <Icon name="alert" className="sm" />
           <span>{proxyFailureMessage(t, result.reason)}</span>
         </div>
-        <ProxyProviderOffer placement="profile-dialog-check-failed" replacement />
+        {showOffer && <ProxyProviderOffer placement="profile-dialog-check-failed" replacement />}
       </>
     );
   }
@@ -1922,7 +1922,7 @@ function ProxyCheckFeedback({ hasProxy, state }: { hasProxy: boolean; state: Pro
         <Icon name="activity" className="sm" />
         <span>{t("Proxy check is unavailable. Try again later.")}</span>
       </div>
-      <ProxyProviderOffer placement="profile-dialog" />
+      {showOffer && <ProxyProviderOffer placement="profile-dialog" />}
     </>
   );
 }
@@ -2133,6 +2133,30 @@ function App() {
   const batchProxyCheckAbort = useRef<AbortController | null>(null);
   const [rowProxyChecks, setRowProxyChecks] = useState<Record<string, { status: "checking" | "working" | "unstable" | "failed" | "unavailable"; ip?: string; country?: string; region?: string; city?: string; detail?: string }>>({});
   const [proxyHoverTip, setProxyHoverTip] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [rowActionTip, setRowActionTip] = useState<{ text: string; x: number; y: number; placement: "above" | "below" } | null>(null);
+  const showRowActionTip = useCallback((el: HTMLElement, text: string) => {
+    if (!text) return;
+    const r = el.getBoundingClientRect();
+    const pad = 12;
+    const x = Math.max(pad + 40, Math.min(r.left + r.width / 2, window.innerWidth - pad - 40));
+    const showBelow = r.bottom + 36 <= window.innerHeight - pad;
+    setRowActionTip(
+      showBelow
+        ? { text, x, y: r.bottom + 8, placement: "below" }
+        : { text, x, y: r.top - 8, placement: "above" },
+    );
+  }, []);
+  const hideRowActionTip = useCallback(() => setRowActionTip(null), []);
+  useEffect(() => {
+    if (!rowActionTip) return;
+    const clearTip = () => setRowActionTip(null);
+    window.addEventListener("scroll", clearTip, true);
+    window.addEventListener("resize", clearTip);
+    return () => {
+      window.removeEventListener("scroll", clearTip, true);
+      window.removeEventListener("resize", clearTip);
+    };
+  }, [rowActionTip]);
   // F7: Post-close brief "Archiving…" (存档中…) state per profile
   const [archivingIds, setArchivingIds] = useState<Record<string, boolean>>({});
   const prevRunningIdsRef = useRef<Set<string> | null>(null);
@@ -6905,25 +6929,40 @@ function App() {
                             className={`btn sm lifecycle-btn is-running${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
                             aria-label={`Close ${p.name}`}
                             disabled={!!busy[p.id]}
-                            onClick={() => act(p.id, closeAndArchiveProfile, "closing")}
+                            onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Close"))}
+                            onMouseLeave={hideRowActionTip}
+                            onFocus={(e) => showRowActionTip(e.currentTarget, t("Close"))}
+                            onBlur={hideRowActionTip}
+                            onClick={() => { hideRowActionTip(); void act(p.id, closeAndArchiveProfile, "closing"); }}
                           >
                             <LifecycleIcon icon="stop" spinning={false} />
                             <span className="lifecycle-label">{t("Close")}</span>
                           </button>
                         ) : p.mobilePersona ? (
                           !p.lockedBy && (!isCloudMode || p.permission === "edit") ? (
-                            <button className="btn sm warn" disabled={!!busy[p.id]} title={t("Convert this mobile persona to a desktop device")} onClick={() => openEdit(p.id)}>
+                            <button
+                              className="btn sm warn"
+                              disabled={!!busy[p.id]}
+                              onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Convert this mobile persona to a desktop device"))}
+                              onMouseLeave={hideRowActionTip}
+                              onFocus={(e) => showRowActionTip(e.currentTarget, t("Convert this mobile persona to a desktop device"))}
+                              onBlur={hideRowActionTip}
+                              onClick={() => { hideRowActionTip(); openEdit(p.id); }}
+                            >
                               <Icon name="laptop" className="sm" />{t("Convert")}
                             </button>
                           ) : null
                         ) : p.parkedSession && p.permission === "edit" ? (
                           <>
                             <button
-                              className="btn sm warn tip"
-                              data-tip={t("Saved on this device {time}", { time: new Date(p.parkedSession.savedAt).toLocaleString() })}
+                              className="btn sm warn"
                               aria-label={`Restore the saved session of ${p.name}`}
                               disabled={!!busy[p.id]}
-                              onClick={() => restoreSession(p)}
+                              onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Saved on this device {time}", { time: new Date(p.parkedSession!.savedAt).toLocaleString() }))}
+                              onMouseLeave={hideRowActionTip}
+                              onFocus={(e) => showRowActionTip(e.currentTarget, t("Saved on this device {time}", { time: new Date(p.parkedSession!.savedAt).toLocaleString() }))}
+                              onBlur={hideRowActionTip}
+                              onClick={() => { hideRowActionTip(); void restoreSession(p); }}
                             >
                               <Icon name="refresh" className="sm" />{t("Restore session")}
                             </button>
@@ -6931,7 +6970,11 @@ function App() {
                               className={`btn sm lifecycle-btn is-idle${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
                               aria-label={`Open ${p.name}`}
                               disabled={!!busy[p.id]}
-                              onClick={() => act(p.id, openCountedProfile, "opening")}
+                              onMouseEnter={(e) => showRowActionTip(e.currentTarget, openLabel(p))}
+                              onMouseLeave={hideRowActionTip}
+                              onFocus={(e) => showRowActionTip(e.currentTarget, openLabel(p))}
+                              onBlur={hideRowActionTip}
+                              onClick={() => { hideRowActionTip(); void act(p.id, openCountedProfile, "opening"); }}
                             >
                               <LifecycleIcon icon="play" spinning={false} />
                               <span className="lifecycle-label" key={openLabel(p)}>{openLabel(p)}</span>
@@ -6941,61 +6984,107 @@ function App() {
                           <button
                             className={`btn sm lifecycle-btn is-idle${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
                             aria-label={`Open ${p.name}`}
-                            title={p.lockedBy ? `Open — session writer: ${p.lockedBy}; this browser will not save its session back` : undefined}
                             disabled={!!busy[p.id]}
-                            onClick={() => act(p.id, openCountedProfile, "opening")}
+                            onMouseEnter={(e) => showRowActionTip(
+                              e.currentTarget,
+                              p.lockedBy
+                                ? `Open — session writer: ${p.lockedBy}; this browser will not save its session back`
+                                : openLabel(p),
+                            )}
+                            onMouseLeave={hideRowActionTip}
+                            onFocus={(e) => showRowActionTip(
+                              e.currentTarget,
+                              p.lockedBy
+                                ? `Open — session writer: ${p.lockedBy}; this browser will not save its session back`
+                                : openLabel(p),
+                            )}
+                            onBlur={hideRowActionTip}
+                            onClick={() => { hideRowActionTip(); void act(p.id, openCountedProfile, "opening"); }}
                           >
                             <LifecycleIcon icon="play" spinning={false} />
                             <span className="lifecycle-label" key={openLabel(p)}>{openLabel(p)}</span>
                           </button>
                         )}
                         {canEditRow && (
-                          <button className="iconbtn tip" data-tip={t("Edit profile")} aria-label={`Edit ${p.name}`} onClick={() => openEdit(p.id)}>
+                          <button
+                            className="iconbtn"
+                            aria-label={`Edit ${p.name}`}
+                            onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Edit profile"))}
+                            onMouseLeave={hideRowActionTip}
+                            onFocus={(e) => showRowActionTip(e.currentTarget, t("Edit profile"))}
+                            onBlur={hideRowActionTip}
+                            onClick={() => { hideRowActionTip(); openEdit(p.id); }}
+                          >
                             <Icon name="edit" className="sm" />
                           </button>
                         )}
                         {canEditRow && (
                           <button
-                            className="iconbtn tip"
-                            data-tip={t("Cookie Robot")}
+                            className="iconbtn"
                             aria-label={t("Open Cookie Robot for {profile}", { profile: p.name })}
-                            onClick={() => openCookieBot([p])}
+                            onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Cookie Robot"))}
+                            onMouseLeave={hideRowActionTip}
+                            onFocus={(e) => showRowActionTip(e.currentTarget, t("Cookie Robot"))}
+                            onBlur={hideRowActionTip}
+                            onClick={() => { hideRowActionTip(); openCookieBot([p]); }}
                           ><Icon name="robot" className="sm" /></button>
                         )}
                         {canEditRow && (
                           <button
-                            className="iconbtn tip"
-                            data-tip={t("Clear cache")}
+                            className="iconbtn"
                             aria-label={t("Clear cache for {profile}", { profile: p.name })}
-                            onClick={() => openClearCache([p])}
+                            onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Clear cache"))}
+                            onMouseLeave={hideRowActionTip}
+                            onFocus={(e) => showRowActionTip(e.currentTarget, t("Clear cache"))}
+                            onBlur={hideRowActionTip}
+                            onClick={() => { hideRowActionTip(); openClearCache([p]); }}
                           ><Icon name="clearCache" className="sm" /></button>
                         )}
                         {!isCloudMode && p.has2fa && (
                           <button
-                            className={`iconbtn twofa tip${twoFaFlash?.id === p.id ? " flash" : ""}`}
-                            data-tip={twoFaFlash?.id === p.id ? t("Copied {code}", { code: twoFaFlash.code }) : t("Copy current 2FA code")}
+                            className={`iconbtn twofa${twoFaFlash?.id === p.id ? " flash" : ""}`}
                             aria-label={t("Copy current 2FA code")}
+                            onMouseEnter={(e) => showRowActionTip(e.currentTarget, twoFaFlash?.id === p.id ? t("Copied {code}", { code: twoFaFlash.code }) : t("Copy current 2FA code"))}
+                            onMouseLeave={hideRowActionTip}
+                            onFocus={(e) => showRowActionTip(e.currentTarget, twoFaFlash?.id === p.id ? t("Copied {code}", { code: twoFaFlash.code }) : t("Copy current 2FA code"))}
+                            onBlur={hideRowActionTip}
                             onClick={() => copy2fa(p.id)}
                           >
                             <Icon name={twoFaFlash?.id === p.id ? "check" : "key"} className="sm" />
                           </button>
                         )}
-                        {isCloudMode && canManageCloudFolders && <button className="iconbtn tip" data-tip={t("Manage access")} aria-label={t("Manage access for {profile}", { profile: p.name })} onClick={() => openAccess({ kind: "profile", id: p.id, name: p.name, folder: p.group })}><Icon name="user" className="sm" /></button>}
+                        {isCloudMode && canManageCloudFolders && (
+                          <button
+                            className="iconbtn"
+                            aria-label={t("Manage access for {profile}", { profile: p.name })}
+                            onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Manage access"))}
+                            onMouseLeave={hideRowActionTip}
+                            onFocus={(e) => showRowActionTip(e.currentTarget, t("Manage access"))}
+                            onBlur={hideRowActionTip}
+                            onClick={() => { hideRowActionTip(); openAccess({ kind: "profile", id: p.id, name: p.name, folder: p.group }); }}
+                          ><Icon name="user" className="sm" /></button>
+                        )}
                         {p.running && (
                           <>
                             <button
-                              className="iconbtn tip run-extra"
-                              data-tip={t("Bring to front")}
+                              className="iconbtn run-extra"
                               aria-label={t("Bring this browser window to the front")}
                               disabled={!!busy[p.id]}
-                              onClick={() => act(p.id, bringToFront)}
+                              onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Bring to front"))}
+                              onMouseLeave={hideRowActionTip}
+                              onFocus={(e) => showRowActionTip(e.currentTarget, t("Bring to front"))}
+                              onBlur={hideRowActionTip}
+                              onClick={() => { hideRowActionTip(); void act(p.id, bringToFront); }}
                             ><Icon name="raise" className="sm" /></button>
                             <button
-                              className="iconbtn tip run-extra"
-                              data-tip={t("Check fingerprint")}
+                              className="iconbtn run-extra"
                               aria-label={t("Open the fingerprint test in {profile}", { profile: p.name })}
                               disabled={!!busy[p.id]}
-                              onClick={() => act(p.id, (id) => checkFingerprint(id, fingerprintPage))}
+                              onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Check fingerprint"))}
+                              onMouseLeave={hideRowActionTip}
+                              onFocus={(e) => showRowActionTip(e.currentTarget, t("Check fingerprint"))}
+                              onBlur={hideRowActionTip}
+                              onClick={() => { hideRowActionTip(); void act(p.id, (id) => checkFingerprint(id, fingerprintPage)); }}
                             ><Icon name="fingerprint" className="sm" /></button>
                           </>
                         )}
@@ -9532,7 +9621,7 @@ function App() {
                   {proxyEditCheck.checking ? t("Checking…") : t("Check proxy")}
                 </button>
               </div>
-              <ProxyCheckFeedback hasProxy={!!proxyEditVal.trim()} state={proxyEditCheck} />
+              <ProxyCheckFeedback hasProxy={!!proxyEditVal.trim()} state={proxyEditCheck} showOffer={false} />
               {proxyEditErr && <div className="modal-err" role="alert">{proxyEditErr}</div>}
             </div>
             <div className="modal-foot">
@@ -9866,6 +9955,16 @@ function App() {
           </div>
         );
       })()}
+      {rowActionTip && createPortal(
+        <div
+          className={`row-action-float-tip ${rowActionTip.placement}`}
+          role="tooltip"
+          style={{ left: rowActionTip.x, top: rowActionTip.y }}
+        >
+          {rowActionTip.text}
+        </div>,
+        document.body,
+      )}
     </div>
     </ProxyStoreContext.Provider>
   );

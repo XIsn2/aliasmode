@@ -578,6 +578,12 @@ describe("F8: Roster quick edit, Columns cleanup, Unified font, Clear Cache conf
     expect(appSrc).not.toContain("Math.max(60, Math.round(");
     const colsBlock = appSrc.slice(appSrc.indexOf("const COLUMNS = ["), appSrc.indexOf("const COLUMN_MIN_WIDTHS"));
     expect(colsBlock.match(/minWidth:/g)?.length).toBe(8);
+    expect(colsBlock).toContain('key: "no", label: "No.", sort: true, width: 76, minWidth: 40');
+    expect(colsBlock).toContain('key: "name", label: "Name", sort: true, width: 220, minWidth: 63');
+    expect(colsBlock).toContain('key: "action", label: "Action", sort: false, width: 276, minWidth: 176');
+    expect(appSrc).toContain("row-action-float-tip");
+    expect(appSrc).toContain("showOffer={false}");
+    expect(cssSrc).toContain(".row-action-float-tip {");
   });
 });
 

@@ -471,6 +471,54 @@ button:disabled { cursor: default; }
 .tip:hover::after, .tip:hover::before { opacity: 1; transform: translate(-50%, 0); }
 .tip:disabled::after, .tip:disabled::before { display: none; }
 
+.row-action-float-tip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  padding: 5px 9px;
+  border-radius: var(--r-sm);
+  background: var(--ink);
+  color: var(--on-accent);
+  font-family: "Microsoft YaHei UI", "Segoe UI", Arial, sans-serif;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.35;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(27, 26, 24, .22);
+}
+.row-action-float-tip.below { transform: translate(-50%, 0); }
+.row-action-float-tip.above { transform: translate(-50%, -100%); }
+.row-action-float-tip::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+}
+.row-action-float-tip.below::after {
+  bottom: 100%;
+  border-bottom-color: var(--ink);
+  border-top-width: 0;
+}
+.row-action-float-tip.above::after {
+  top: 100%;
+  border-top-color: var(--ink);
+  border-bottom-width: 0;
+}
+:root[data-theme="dark"] .row-action-float-tip,
+:root[data-color-scheme="dark"] .row-action-float-tip {
+  background: var(--surface-active);
+  color: var(--ink);
+}
+:root[data-theme="dark"] .row-action-float-tip.below::after,
+:root[data-color-scheme="dark"] .row-action-float-tip.below::after {
+  border-bottom-color: var(--surface-active);
+}
+:root[data-theme="dark"] .row-action-float-tip.above::after,
+:root[data-color-scheme="dark"] .row-action-float-tip.above::after {
+  border-top-color: var(--surface-active);
+}
+
 /* Popover surface shared by the export, column and health menus. */
 .popover {
   position: absolute; z-index: 40; min-width: 200px; padding: 5px;
