@@ -2487,3 +2487,414 @@ export async function checkNetworkConnection(
     path,
   );
 }
+
+// ---- Ephemeral Environments & Burn-After-Reading SecretBroker ----
+
+export type EphemeralStatus =
+  | "REQUESTED"
+  | "CREATING"
+  | "RUNNING"
+  | "STOPPED"
+  | "STOP_REQUESTED"
+  | "STOPPING"
+  | "PURGING"
+  | "VERIFYING"
+  | "PURGED"
+  | "EXPIRED"
+  | "ORPHAN_SUSPECTED"
+  | "CLEANUP_RETRY"
+  | "FAILED_CLEANUP";
+
+export interface UiEphemeralSession {
+  sessionId: string;
+  profileId: string;
+  name: string;
+  taskId: string;
+  engine: "chromium" | "firefox";
+  backingType: "isolated_disk";
+  storageRoot: string;
+  status: EphemeralStatus;
+  deleteOnStop: boolean;
+  ttlSeconds: number;
+  createdAt: number;
+  expiresAt: number;
+  stoppedAt: number;
+  purgedAt: number;
+  pid: number;
+  debugPort: number;
+  proxyLabel: string;
+  attachedSecretCount: number;
+  retryCount: number;
+  lastError: string;
+  receiptId: string;
+}
+
+export interface UiCleanupReceipt {
+  receiptId: string;
+  sessionId: string;
+  status: "purged" | "cleanup_retry" | "failed_cleanup";
+  purgedAt: number;
+  residueScan: "clean" | "residual_detected";
+  deletedCategories: string[];
+  failedCategories: string[];
+  residualPathsCount: number;
+  backingType: "isolated_disk";
+  createdAt: number;
+}
+
+export type BurnSecretType =
+  | "cookie"
+  | "login_token"
+  | "api_token"
+  | "proxy_credential"
+  | "import_file";
+
+export type BurnPolicy =
+  | "after_read"
+  | "after_success"
+  | "after_close"
+  | "after_expire";
+
+export type BurnSecretStatus =
+  | "AVAILABLE"
+  | "RESERVED"
+  | "CONSUMED"
+  | "BURN_PENDING"
+  | "BURNED"
+  | "EXPIRED"
+  | "BURN_RETRY"
+  | "BURN_FAILED";
+
+export interface UiBurnSecret {
+  secretId: string;
+  type: BurnSecretType;
+  label: string;
+  scope: string;
+  ownerTaskId: string;
+  targetKind: "none" | "main" | "ephemeral";
+  targetId: string;
+  burnPolicy: BurnPolicy;
+  maxReads: number;
+  readCount: number;
+  status: BurnSecretStatus;
+  version: number;
+  createdAt: number;
+  expiresAt: number;
+  consumedAt: number;
+  burnedAt: number;
+  burnReason: string;
+  receiptId: string;
+}
+
+export interface UiBurnAuditEvent {
+  eventId: string;
+  resourceKind: "ephemeral" | "secret";
+  resourceId: string;
+  action: string;
+  actor: string;
+  requestId: string;
+  idempotencyKey: string;
+  result: string;
+  detailCode: string;
+  receiptId: string;
+  createdAt: number;
+}
+
+export async function listEphemeralSessions(): Promise<{
+  ok: boolean;
+  sessions: UiEphemeralSession[];
+  runningCount: number;
+}> {
+  const path = "/ui/api/ephemeral";
+  return apiJson(await fetch(path), path);
+}
+
+export async function createEphemeralSession(input: {
+  name?: string;
+  engine?: "chromium" | "firefox";
+  ttlSeconds?: number;
+  deleteOnStop?: boolean;
+  savedProxyId?: string;
+  proxySecretId?: string;
+  cookieSecretIds?: string[];
+  autoStart?: boolean;
+}): Promise<{ ok: boolean; session: UiEphemeralSession; error?: string }> {
+  const path = "/ui/api/ephemeral";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+    path,
+  );
+}
+
+export async function startEphemeralSession(
+  sessionId: string,
+): Promise<{ ok: boolean; session: UiEphemeralSession; error?: string }> {
+  const path = `/ui/api/ephemeral/${encodeURIComponent(sessionId)}/start`;
+  return apiJson(
+    await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }),
+    path,
+  );
+}
+
+export async function completeEphemeralSession(
+  sessionId: string,
+): Promise<{ ok: boolean; receipt: UiCleanupReceipt; error?: string }> {
+  const path = `/ui/api/ephemeral/${encodeURIComponent(sessionId)}/complete`;
+  return apiJson(
+    await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }),
+    path,
+  );
+}
+
+export async function getEphemeralReceipt(
+  sessionId: string,
+): Promise<{ ok: boolean; receipt: UiCleanupReceipt; error?: string }> {
+  const path = `/ui/api/ephemeral/${encodeURIComponent(sessionId)}/receipt`;
+  return apiJson(await fetch(path), path);
+}
+
+export async function sweepEphemeralSessions(): Promise<{
+  ok: boolean;
+  purged: number;
+  failed: number;
+}> {
+  const path = "/ui/api/ephemeral/sweep";
+  return apiJson(
+    await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }),
+    path,
+  );
+}
+
+export async function listBurnSecrets(): Promise<{
+  ok: boolean;
+  secrets: UiBurnSecret[];
+  availableCount: number;
+}> {
+  const path = "/ui/api/secrets";
+  return apiJson(await fetch(path), path);
+}
+
+export async function createBurnSecret(input: {
+  type: BurnSecretType;
+  label?: string;
+  scope?: string;
+  burnPolicy: BurnPolicy;
+  maxReads?: number;
+  expiresInSeconds?: number;
+  payload: unknown;
+  proxyType?: string;
+  fileName?: string;
+}): Promise<{ ok: boolean; secret: UiBurnSecret; error?: string }> {
+  const path = "/ui/api/secrets";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+    path,
+  );
+}
+
+export async function injectBurnSecret(
+  secretId: string,
+  targetKind: "main" | "ephemeral",
+  targetId: string,
+): Promise<{ ok: boolean; secret?: UiBurnSecret | null; error?: string }> {
+  const path = `/ui/api/secrets/${encodeURIComponent(secretId)}/inject`;
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ targetKind, targetId }),
+    }),
+    path,
+  );
+}
+
+export async function burnSecretNow(
+  secretId: string,
+): Promise<{ ok: boolean; secretId: string; status: string; receiptId: string; alreadyBurned?: boolean }> {
+  const path = `/ui/api/secrets/${encodeURIComponent(secretId)}/burn`;
+  return apiJson(
+    await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }),
+    path,
+  );
+}
+
+export async function getBurnSecretAudit(
+  secretId: string,
+): Promise<{ ok: boolean; events: UiBurnAuditEvent[] }> {
+  const path = `/ui/api/secrets/${encodeURIComponent(secretId)}/audit`;
+  return apiJson(await fetch(path), path);
+}
+
+// ---- Developer & AI Agent Governance (/ui/api/dev/*) -----------------------
+
+export interface UiRateLimitBucket {
+  bucket: "read" | "lifecycle" | "mutate" | "high_risk";
+  label: string;
+  limit: number;
+  windowMs: number;
+}
+
+export interface UiMcpPolicy {
+  readOnly: true;
+  lifecycle: boolean;
+  pageActions: boolean;
+  highRisk: boolean;
+  allowCookieExportApi: boolean;
+  updatedAt: number;
+}
+
+export interface UiLocalApiAuthStatus {
+  authRequired: boolean;
+  legacyCompatNoAuth: boolean;
+  revoked: boolean;
+  hasToken: boolean;
+  tokenMask: string;
+  tokenFilePath: string;
+}
+
+export interface UiClientConfigPreview {
+  id: "cursor" | "claude-desktop" | "claude" | "codex" | "cline" | "openclaw" | "hermes" | "generic";
+  name: string;
+  mode: "file" | "cli" | "snippet";
+  configPath: string;
+  json: string;
+  commandSnippet: string;
+}
+
+export interface UiDevAuditEvent {
+  eventId: string;
+  source: "local_api" | "mcp" | "cli";
+  actor: string;
+  action: string;
+  resource: string;
+  status: "ok" | "denied" | "error";
+  errorCode: string;
+  requestId: string;
+  idempotencyKey: string;
+  detailJson: string;
+  createdAt: number;
+}
+
+export interface UiDevOverview {
+  ok: boolean;
+  version: string;
+  baseUrl: string;
+  auth: UiLocalApiAuthStatus;
+  rateLimits: UiRateLimitBucket[];
+  mcpPolicy: UiMcpPolicy;
+  helperPath: string;
+  cliShim: {
+    supported: boolean;
+    path: string;
+    binDir: string;
+    installed: boolean;
+    inPath: boolean;
+  };
+  clients: UiClientConfigPreview[];
+  skills: { openclawSkillMd: string; hermesSkillJs: string };
+  installPrompt: string;
+  quickstart: { curl: string; node: string; python: string };
+  openApiSpec: Record<string, unknown>;
+  llmsTxt: string;
+  llmsFullTxt: string;
+  audit: UiDevAuditEvent[];
+}
+
+export interface UiClientInitResult {
+  ok: boolean;
+  result: {
+    helper: string;
+    dryRun: boolean;
+    clients: Array<{
+      client: string;
+      status: "configured" | "not_installed" | "failed" | "dry_run";
+      restartRequired: boolean;
+      reason?: string;
+      targetPath?: string;
+      previewJson?: string;
+    }>;
+  };
+}
+
+export async function fetchDevOverview(): Promise<UiDevOverview> {
+  const path = "/ui/api/dev/overview";
+  return apiJson(await fetch(path), path);
+}
+
+export async function revealDevToken(): Promise<{ ok: boolean; token: string }> {
+  const path = "/ui/api/dev/token/reveal";
+  return apiJson(await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }), path);
+}
+
+export async function rotateDevToken(): Promise<{ ok: boolean; token: string; auth: UiLocalApiAuthStatus }> {
+  const path = "/ui/api/dev/token/rotate";
+  return apiJson(await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }), path);
+}
+
+export async function revokeDevToken(): Promise<{ ok: boolean; auth: UiLocalApiAuthStatus }> {
+  const path = "/ui/api/dev/token/revoke";
+  return apiJson(await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }), path);
+}
+
+export async function setDevAuthMode(legacyCompatNoAuth: boolean): Promise<{ ok: boolean; auth: UiLocalApiAuthStatus }> {
+  const path = "/ui/api/dev/auth-mode";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ legacyCompatNoAuth }),
+    }),
+    path,
+  );
+}
+
+export async function updateDevMcpPolicy(
+  patch: Partial<Pick<UiMcpPolicy, "lifecycle" | "pageActions" | "highRisk" | "allowCookieExportApi">>,
+): Promise<{ ok: boolean; mcpPolicy: UiMcpPolicy }> {
+  const path = "/ui/api/dev/mcp-policy";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }),
+    path,
+  );
+}
+
+export async function runDevClientInit(target: string, dryRun = true): Promise<UiClientInitResult> {
+  const path = "/ui/api/dev/client-init";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target, dryRun }),
+    }),
+    path,
+  );
+}
+
+export async function installDevCliShim(): Promise<{
+  ok: boolean;
+  shimPath: string;
+  binDir: string;
+  installed: boolean;
+  inPath: boolean;
+  pathUpdated: boolean;
+}> {
+  const path = "/ui/api/dev/cli-shim";
+  return apiJson(await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }), path);
+}
+
+export async function fetchDevAudit(source = "all", limit = 40): Promise<{ ok: boolean; events: UiDevAuditEvent[] }> {
+  const path = `/ui/api/dev/audit?source=${encodeURIComponent(source)}&limit=${limit}`;
+  return apiJson(await fetch(path), path);
+}

@@ -20,7 +20,7 @@ export async function connectInProcess(session) {
       void session.disconnect();
     },
   };
-  const host = await createMlioNixMcp({ discovered: { client: runtime } });
+  const host = await createMlioNixMcp({ discovered: { client: runtime }, internalAgent: true });
   const client = new Client({ name: "mlionix-agent", version: "1" });
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([host.server.connect(serverTransport), client.connect(clientTransport)]);

@@ -13,7 +13,21 @@ import { BrowserLaunchError, defaultSetCookies, launchIdentityChanged, type Laun
 import { CookieBotController, CookieBotError, type CookieBotConfigInput, type CookieBotStartInput } from "./cookie-bot.ts";
 import { RpaController, RpaError } from "./rpa-engine.ts";
 import type { RpaStartRunInput } from "./rpa-types.ts";
-import type { ProfileStore } from "./store.ts";
+import { SecretBroker, SecretBrokerError } from "./secret-broker.ts";
+import {
+  EphemeralManager,
+  EphemeralManagerError,
+  getOrCreateEphemeralManager,
+  getOrCreateSecretBroker,
+} from "./ephemeral-manager.ts";
+import {
+  RATE_LIMIT_BUCKETS,
+  getOrCreateDevGovernance,
+  type DevGovernance,
+} from "./dev-governance.ts";
+import { ALL_SETUP_CLIENTS, configureClients, type SetupClient } from "./agent/setup.ts";
+import { MLIONIX_VERSION } from "./version.ts";
+import type { BurnPolicy, BurnSecretType, ProfileStore } from "./store.ts";
 import type { AutomationHealthStatus } from "./remote-types.ts";
 import type { RemoteCoordinator } from "./remote.ts";
 import type { AppConfigStore } from "./app-config.ts";
@@ -93,7 +107,7 @@ import { convertMobilePersonaToDesktop, editedProfileHardware, generateProfileHa
 import { setFirefoxScreen, syncFirefoxTimezone } from "./firefox-config.ts";
 import { join, resolve, dirname } from "node:path";
 import { spawn as spawnChild } from "node:child_process";
-import { readdirSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { getSystemErrorLogsSnapshot, recordSystemError, resolveErrorLogDir } from "./error-log.ts";
 import { validAgentAuthorization } from "./agent-control.ts";
 import { ScriptError, prefetchPythonFor, type ScriptLibrary, type ScriptSupervisor } from "./scripts.ts";
@@ -804,6 +818,12 @@ export interface UiRuntimeOptions {
   cookieBot?: CookieBotController;
   /** Automated visual RPA workflow engine & controller. */
   rpa?: RpaController;
+  /** Ephemeral isolated browser container manager. */
+  ephemeral?: EphemeralManager;
+  /** RAM-only Burn-After-Reading SecretBroker. */
+  secrets?: SecretBroker;
+  /** Local API / MCP / CLI developer governance controller. */
+  governance?: DevGovernance;
 }
 
 const defaultSyncControllers = new WeakMap<ProfileStore, WindowSyncController>();
@@ -2563,6 +2583,322 @@ export async function handleUiRequest(
     }
   }
 
+  // ---- Ephemeral Environments (/ui/api/ephemeral*) & Burn Secrets (/ui/api/secrets*) ----
+  if (pathname === "/ui/api/ephemeral" || pathname.startsWith("/ui/api/ephemeral/")) {
+    const broker = getOrCreateSecretBroker(store, undefined, options.secrets);
+    const eph = getOrCreateEphemeralManager(store, launcher, broker, undefined, options.ephemeral);
+    try {
+      if (pathname === "/ui/api/ephemeral" && req.method === "GET") {
+        await eph.runPeriodicSweep().catch(() => {});
+        const sessions = eph.listSessions();
+        const runningCount = sessions.filter((s) => s.status === "RUNNING" || s.status === "CREATING").length;
+        return noStoreJson({ ok: true, sessions, runningCount });
+      }
+      if (pathname === "/ui/api/ephemeral" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json()) as Record<string, unknown>;
+        const session = await eph.createSession({
+          name: typeof body.name === "string" ? body.name : undefined,
+          taskId: typeof body.taskId === "string" ? body.taskId : undefined,
+          engine: body.engine === "firefox" ? "firefox" : "chromium",
+          ttlSeconds: typeof body.ttlSeconds === "number" ? body.ttlSeconds : undefined,
+          deleteOnStop: typeof body.deleteOnStop === "boolean" ? body.deleteOnStop : true,
+          savedProxyId: typeof body.savedProxyId === "string" ? body.savedProxyId : undefined,
+          proxySecretId: typeof body.proxySecretId === "string" ? body.proxySecretId : undefined,
+          cookieSecretIds: Array.isArray(body.cookieSecretIds) ? body.cookieSecretIds.map(String) : undefined,
+          autoStart: typeof body.autoStart === "boolean" ? body.autoStart : true,
+          headless: typeof body.headless === "boolean" ? body.headless : undefined,
+          actor: "ui",
+          idempotencyKey: req.headers.get("Idempotency-Key") ?? undefined,
+        });
+        return noStoreJson({ ok: true, session });
+      }
+      if (pathname === "/ui/api/ephemeral/sweep" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const result = await eph.runPeriodicSweep();
+        return noStoreJson({ ok: true, ...result });
+      }
+      const startMatch = pathname.match(/^\/ui\/api\/ephemeral\/([^/]+)\/start$/);
+      if (startMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const sessionId = decodeURIComponent(startMatch[1]!);
+        const session = await eph.startSession(sessionId);
+        return noStoreJson({ ok: true, session });
+      }
+      const completeMatch = pathname.match(/^\/ui\/api\/ephemeral\/([^/]+)\/complete$/);
+      if (completeMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const sessionId = decodeURIComponent(completeMatch[1]!);
+        const receipt = await eph.completeSession(sessionId, {
+          reason: "user_manual_complete",
+          actor: "ui",
+          idempotencyKey: req.headers.get("Idempotency-Key") ?? undefined,
+        });
+        return noStoreJson({ ok: true, receipt });
+      }
+      const receiptMatch = pathname.match(/^\/ui\/api\/ephemeral\/([^/]+)\/receipt$/);
+      if (receiptMatch && req.method === "GET") {
+        const sessionId = decodeURIComponent(receiptMatch[1]!);
+        const receipt = eph.getCleanupReceipt(sessionId);
+        if (!receipt) return noStoreJson({ ok: false, error: "清理回执尚未生成" }, 404);
+        return noStoreJson({ ok: true, receipt });
+      }
+    } catch (error) {
+      const status = error instanceof EphemeralManagerError || error instanceof SecretBrokerError ? error.httpStatus : 400;
+      const code = error instanceof EphemeralManagerError || error instanceof SecretBrokerError ? error.errorClass : "INTERNAL_ERROR";
+      return noStoreJson({ ok: false, code, error: msg(error) }, status);
+    }
+    return noStoreJson({ ok: false, error: `unknown ephemeral route: ${pathname}` }, 404);
+  }
+
+  if (pathname === "/ui/api/secrets" || pathname.startsWith("/ui/api/secrets/")) {
+    const broker = getOrCreateSecretBroker(store, undefined, options.secrets);
+    const eph = getOrCreateEphemeralManager(store, launcher, broker, undefined, options.ephemeral);
+    try {
+      if (pathname === "/ui/api/secrets" && req.method === "GET") {
+        const secrets = broker.listSecrets();
+        const availableCount = secrets.filter((s) => s.status === "AVAILABLE").length;
+        return noStoreJson({ ok: true, secrets, availableCount });
+      }
+      if (pathname === "/ui/api/secrets" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json()) as Record<string, unknown>;
+        const secret = broker.createSecret({
+          type: String(body.type ?? "cookie") as BurnSecretType,
+          label: typeof body.label === "string" ? body.label : undefined,
+          scope: typeof body.scope === "string" ? body.scope : undefined,
+          ownerTaskId: typeof body.ownerTaskId === "string" ? body.ownerTaskId : undefined,
+          burnPolicy: (typeof body.burnPolicy === "string" ? body.burnPolicy : "after_success") as BurnPolicy,
+          maxReads: typeof body.maxReads === "number" ? body.maxReads : 1,
+          expiresInSeconds: typeof body.expiresInSeconds === "number" ? body.expiresInSeconds : 600,
+          payload: body.payload,
+          proxyType: typeof body.proxyType === "string" ? body.proxyType : undefined,
+          fileName: typeof body.fileName === "string" ? body.fileName : undefined,
+          actor: "ui",
+          idempotencyKey: req.headers.get("Idempotency-Key") ?? undefined,
+        });
+        return noStoreJson({ ok: true, secret });
+      }
+      const injectMatch = pathname.match(/^\/ui\/api\/secrets\/([^/]+)\/inject$/);
+      if (injectMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const secretId = decodeURIComponent(injectMatch[1]!);
+        const body = (await req.json()) as { targetKind?: unknown; targetId?: unknown };
+        const targetKind = body.targetKind === "main" ? "main" : body.targetKind === "ephemeral" ? "ephemeral" : null;
+        const targetId = typeof body.targetId === "string" ? body.targetId.trim() : "";
+        if (!targetKind || !targetId) {
+          return noStoreJson({ ok: false, code: "INVALID_ARGUMENT", error: "targetKind and targetId are required" }, 400);
+        }
+        if (targetKind === "ephemeral") {
+          await eph.injectBurnSecret(targetId, secretId, "ui");
+        } else {
+          await eph.injectBurnSecretIntoMainProfile(targetId, secretId, "ui");
+        }
+        return noStoreJson({ ok: true, secret: broker.getSecret(secretId) });
+      }
+      const burnMatch = pathname.match(/^\/ui\/api\/secrets\/([^/]+)\/burn$/);
+      if (burnMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const secretId = decodeURIComponent(burnMatch[1]!);
+        const res = broker.burnSecret(secretId, "manual_burn", {
+          actor: "ui",
+          idempotencyKey: req.headers.get("Idempotency-Key") ?? undefined,
+        });
+        return noStoreJson(res);
+      }
+      const auditMatch = pathname.match(/^\/ui\/api\/secrets\/([^/]+)\/audit$/);
+      if (auditMatch && req.method === "GET") {
+        const secretId = decodeURIComponent(auditMatch[1]!);
+        const events = broker.getAudit(secretId);
+        return noStoreJson({ ok: true, events });
+      }
+    } catch (error) {
+      const status = error instanceof SecretBrokerError || error instanceof EphemeralManagerError ? error.httpStatus : 400;
+      const code = error instanceof SecretBrokerError || error instanceof EphemeralManagerError ? error.errorClass : "INTERNAL_ERROR";
+      return noStoreJson({ ok: false, code, error: msg(error) }, status);
+    }
+    return noStoreJson({ ok: false, error: `unknown secrets route: ${pathname}` }, 404);
+  }
+
+  // ---- Developer & AI Agent Governance (/ui/api/dev/*) ----
+  if (pathname === "/ui/api/dev" || pathname.startsWith("/ui/api/dev/")) {
+    const tokenFilePath = options.paths ? join(options.paths.root, ".mlionix-local-token") : undefined;
+    const gov = options.governance ?? getOrCreateDevGovernance(store, { tokenFilePath });
+    const reqOriginUrl = new URL(req.url);
+    const livePort = Number(reqOriginUrl.port || process.env.MLIONIX_DASHBOARD_PORT || gov.getPort() || 50400) || 50400;
+    gov.setRuntimeInfo({ port: livePort });
+    const cliBinDir = process.env.LOCALAPPDATA
+      ? join(process.env.LOCALAPPDATA, "MlioNix", "bin")
+      : "";
+    const cliShimPath = cliBinDir ? join(cliBinDir, "mlionix-cli.cmd") : "";
+    const checkCliInPath = (): boolean => {
+      if (!cliBinDir) return false;
+      const curPath = (process.env.PATH || "").toLowerCase();
+      return curPath.includes(cliBinDir.toLowerCase());
+    };
+
+    try {
+      if (pathname === "/ui/api/dev/overview" && req.method === "GET") {
+        const baseUrl = gov.getBaseUrl();
+        return noStoreJson({
+          ok: true,
+          version: MLIONIX_VERSION,
+          baseUrl,
+          auth: gov.getAuthStatus(),
+          rateLimits: Object.values(RATE_LIMIT_BUCKETS),
+          mcpPolicy: gov.getMcpPolicy(),
+          helperPath: gov.getHelperPath(),
+          cliShim: {
+            supported: process.platform === "win32" && Boolean(cliShimPath),
+            path: cliShimPath,
+            binDir: cliBinDir,
+            installed: Boolean(cliShimPath && existsSync(cliShimPath)),
+            inPath: checkCliInPath(),
+          },
+          clients: gov.buildClientConfigs(),
+          skills: gov.buildSkillBundles(baseUrl),
+          installPrompt: gov.buildInstallPrompt(baseUrl),
+          quickstart: gov.buildQuickstartSnippets(baseUrl),
+          openApiSpec: gov.buildOpenApiSpec(baseUrl),
+          llmsTxt: gov.buildLlmsTxt(baseUrl),
+          llmsFullTxt: gov.buildLlmsFullTxt(baseUrl),
+          audit: gov.listAudit({ limit: 40 }),
+        });
+      }
+      if (pathname === "/ui/api/dev/token/reveal" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const token = gov.revealToken("ui");
+        return noStoreJson({ ok: true, token });
+      }
+      if (pathname === "/ui/api/dev/token/rotate" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const rotated = gov.rotateToken("ui");
+        return noStoreJson({ ok: true, token: rotated.token, auth: rotated.status });
+      }
+      if (pathname === "/ui/api/dev/token/revoke" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const auth = gov.revokeToken("ui");
+        return noStoreJson({ ok: true, auth });
+      }
+      if (pathname === "/ui/api/dev/auth-mode" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json()) as { legacyCompatNoAuth?: unknown };
+        const auth = gov.setLegacyCompatNoAuth(body.legacyCompatNoAuth === true, "ui");
+        return noStoreJson({ ok: true, auth });
+      }
+      if (pathname === "/ui/api/dev/mcp-policy" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json()) as Record<string, unknown>;
+        const mcpPolicy = gov.updateMcpPolicy(
+          {
+            ...(typeof body.lifecycle === "boolean" ? { lifecycle: body.lifecycle } : {}),
+            ...(typeof body.pageActions === "boolean" ? { pageActions: body.pageActions } : {}),
+            ...(typeof body.highRisk === "boolean" ? { highRisk: body.highRisk } : {}),
+            ...(typeof body.allowCookieExportApi === "boolean" ? { allowCookieExportApi: body.allowCookieExportApi } : {}),
+          },
+          "ui",
+        );
+        return noStoreJson({ ok: true, mcpPolicy });
+      }
+      if (pathname === "/ui/api/dev/client-init" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json()) as { target?: unknown; dryRun?: unknown };
+        const target = typeof body.target === "string" ? body.target.trim() : "all";
+        const dryRun = body.dryRun !== false;
+        const clients: SetupClient[] = target === "all"
+          ? ALL_SETUP_CLIENTS
+          : ALL_SETUP_CLIENTS.includes(target as SetupClient)
+            ? [target as SetupClient]
+            : [];
+        if (clients.length === 0) {
+          return noStoreJson({ ok: false, error: `unsupported client target: ${target}` }, 400);
+        }
+        const result = await configureClients({
+          helper: gov.getHelperPath(),
+          clients,
+          dryRun,
+        });
+        gov.recordAudit({
+          source: "cli",
+          actor: "ui",
+          action: dryRun ? "client_init.dry_run" : "client_init.write",
+          resource: target,
+          status: result.clients.some((c) => c.status === "failed") ? "error" : "ok",
+          detail: { dryRun, count: result.clients.length },
+        });
+        return noStoreJson({ ok: true, result });
+      }
+      if (pathname === "/ui/api/dev/cli-shim" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        if (process.platform !== "win32" || !cliBinDir || !cliShimPath) {
+          return noStoreJson({ ok: false, error: "mlionix-cli shim installer is currently supported on Windows" }, 400);
+        }
+        mkdirSync(cliBinDir, { recursive: true });
+        writeFileSync(cliShimPath, `@echo off\r\n"${gov.getHelperPath()}" %*\r\n`, "utf8");
+        let pathUpdated = false;
+        try {
+          const psScript = [
+            `$dir = ${JSON.stringify(cliBinDir)}`,
+            `$cur = [Environment]::GetEnvironmentVariable("Path", "User")`,
+            `if (-not $cur) { $cur = "" }`,
+            `$parts = $cur -split ";" | Where-Object { $_ -and $_.Trim() -ne "" }`,
+            `if ($parts -notcontains $dir) {`,
+            `  $next = ($parts + $dir) -join ";"`,
+            `  [Environment]::SetEnvironmentVariable("Path", $next, "User")`,
+            `  Write-Output "ADDED"`,
+            `} else {`,
+            `  Write-Output "EXISTS"`,
+            `}`,
+          ].join("\n");
+          const out = Bun.spawnSync(["powershell", "-NoProfile", "-Command", psScript]);
+          pathUpdated = out.stdout.toString("utf8").includes("ADDED") || out.stdout.toString("utf8").includes("EXISTS");
+          if (!process.env.PATH?.toLowerCase().includes(cliBinDir.toLowerCase())) {
+            process.env.PATH = `${cliBinDir};${process.env.PATH || ""}`;
+          }
+        } catch {}
+        gov.recordAudit({
+          source: "cli",
+          actor: "ui",
+          action: "cli.register_shim",
+          resource: cliShimPath,
+          status: "ok",
+          detail: { pathUpdated },
+        });
+        return noStoreJson({
+          ok: true,
+          shimPath: cliShimPath,
+          binDir: cliBinDir,
+          installed: true,
+          inPath: true,
+          pathUpdated,
+        });
+      }
+      if (pathname === "/ui/api/dev/audit" && req.method === "GET") {
+        const urlObj = new URL(req.url);
+        const source = urlObj.searchParams.get("source") ?? "all";
+        const limit = Number(urlObj.searchParams.get("limit") ?? 50) || 50;
+        return noStoreJson({ ok: true, events: gov.listAudit({ source, limit }) });
+      }
+      return noStoreJson({ ok: false, error: `unknown dev route: ${pathname}` }, 404);
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 400);
+    }
+  }
+
   if (pathname === "/ui/api/profiles/batch-proxy" && req.method === "POST") {
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) return rejected;
@@ -2989,7 +3325,13 @@ export async function handleUiRequest(
     !remote &&
     !cloudLifecycleRoute &&
     !cloudEditorRoute &&
-    !cloudExtensionRoute
+    !cloudExtensionRoute &&
+    pathname !== "/ui/api/ephemeral" &&
+    !pathname.startsWith("/ui/api/ephemeral/") &&
+    pathname !== "/ui/api/secrets" &&
+    !pathname.startsWith("/ui/api/secrets/") &&
+    pathname !== "/ui/api/dev" &&
+    !pathname.startsWith("/ui/api/dev/")
   ) {
     return Response.json(
       { ok: false, error: "This Cloud profile operation is not available yet" },

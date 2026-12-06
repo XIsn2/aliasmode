@@ -22,6 +22,9 @@ import type { LifecycleAdmissionController } from "./lifecycle-admission.ts";
 import type { RemoteCoordinator } from "./remote.ts";
 import { ProxyReplacementInputError, runProxyReplacements } from "./proxy-replacements.ts";
 import type { ProfileStore } from "./store.ts";
+import type { DevGovernance } from "./dev-governance.ts";
+import type { EphemeralManager } from "./ephemeral-manager.ts";
+import type { SecretBroker } from "./secret-broker.ts";
 
 export const AGENT_CONTROL_PROTOCOL = "mlionix-agent-v1";
 export const AGENT_CONTROL_PATH = "/api/agent/v1/connect";
@@ -50,6 +53,9 @@ export interface AgentControlDeps {
   remote?: RemoteCoordinator | null;
   cloudBrowser?: CloudBrowserLifecycle;
   cloudConnection?: CloudConnectionRuntime;
+  governance?: DevGovernance;
+  ephemeral?: EphemeralManager;
+  secrets?: SecretBroker;
   log?: (message: string) => void;
 }
 
@@ -227,6 +233,110 @@ export class AgentControlSession {
     switch (method) {
       case "profiles.list":
         return { profiles: await this.listProfiles() };
+      case "profiles.find": {
+        const keyword = stringParam(params, "keyword").trim();
+        const kwLower = keyword.toLowerCase();
+        const all = await this.listProfiles();
+        const exact = all.filter((p) => p.id === keyword || p.name.toLowerCase() === kwLower);
+        const matches = exact.length > 0
+          ? exact
+          : all.filter((p) =>
+              p.id.toLowerCase().includes(kwLower)
+              || p.name.toLowerCase().includes(kwLower)
+              || p.platform.toLowerCase().includes(kwLower));
+        return {
+          keyword,
+          matches,
+          total: matches.length,
+          uniqueMatch: matches.length === 1,
+          match: matches.length === 1 ? matches[0] : null,
+        };
+      }
+      case "profiles.get": {
+        const profileId = stringParam(params, "profileId");
+        const found = (await this.listProfiles()).find((p) => p.id === profileId);
+        if (!found) throw agentError("profile_not_found", `profile ${profileId} was not found`);
+        return { profile: found };
+      }
+      case "groups.list": {
+        const list = await this.listProfiles();
+        const counts = new Map<string, number>();
+        for (const p of list) if (p.group) counts.set(p.group, (counts.get(p.group) ?? 0) + 1);
+        const names = [...new Set([...this.deps.store.listGroups(), ...counts.keys()])].sort();
+        return { groups: names.map((name) => ({ name, profileCount: counts.get(name) ?? 0 })) };
+      }
+      case "tags.list": {
+        const list = await this.listProfiles();
+        const counts = new Map<string, number>();
+        for (const p of list) {
+          for (const tag of p.tags ?? []) {
+            const clean = tag.trim();
+            if (clean) counts.set(clean, (counts.get(clean) ?? 0) + 1);
+          }
+        }
+        return { tags: [...counts.entries()].map(([tag, profileCount]) => ({ tag, profileCount })) };
+      }
+      case "proxies.list": {
+        const proxies = this.deps.store.listSavedProxies().map((p) => ({
+          id: p.id,
+          type: p.type,
+          host: p.host,
+          port: p.port,
+          hasAuth: Boolean(p.user || p.pass),
+          status: p.status,
+          ...(p.country ? { country: p.country } : {}),
+        }));
+        return { proxies };
+      }
+      case "ephemeral.list": {
+        if (!this.deps.ephemeral) return { sessions: [] };
+        await this.deps.ephemeral.runPeriodicSweep().catch(() => {});
+        return { sessions: this.deps.ephemeral.listSessions() };
+      }
+      case "ephemeral.create": {
+        if (!this.deps.ephemeral) throw agentError("unavailable", "Ephemeral manager is unavailable");
+        const session = await this.deps.ephemeral.createSession({
+          name: typeof params.name === "string" ? params.name : undefined,
+          engine: params.engine === "firefox" ? "firefox" : "chromium",
+          ttlSeconds: typeof params.ttlSeconds === "number" ? params.ttlSeconds : 1800,
+          deleteOnStop: params.deleteOnStop !== false,
+          autoStart: params.autoStart !== false,
+          headless: typeof params.headless === "boolean" ? params.headless : undefined,
+          actor: "mcp",
+        });
+        return { session };
+      }
+      case "ephemeral.complete": {
+        if (!this.deps.ephemeral) throw agentError("unavailable", "Ephemeral manager is unavailable");
+        const sessionId = stringParam(params, "sessionId");
+        const receipt = await this.deps.ephemeral.completeSession(sessionId, {
+          reason: "mcp_complete",
+          actor: "mcp",
+        });
+        return { receipt };
+      }
+      case "dev.policy.get": {
+        return this.deps.governance
+          ? this.deps.governance.getMcpPolicy()
+          : { readOnly: true, lifecycle: true, pageActions: false, highRisk: false, allowCookieExportApi: false, updatedAt: 0 };
+      }
+      case "dev.audit.log": {
+        this.deps.governance?.recordAudit({
+          source: "mcp",
+          actor: typeof params.actor === "string" ? params.actor : "mcp_client",
+          action: typeof params.action === "string" ? params.action : "mcp_call",
+          resource: typeof params.resource === "string" ? params.resource : "",
+          status: params.status === "denied" || params.status === "error" ? params.status : "ok",
+          errorCode: typeof params.errorCode === "string" ? params.errorCode : "",
+          detail: params.detail,
+        });
+        return { ok: true };
+      }
+      case "dev.audit.query": {
+        const limit = typeof params.limit === "number" ? Math.max(1, Math.min(50, params.limit)) : 20;
+        const events = this.deps.governance?.listAudit({ limit }) ?? [];
+        return { events };
+      }
       case "profiles.replaceProxies":
         return await this.replaceProfileProxies(params);
       case "profiles.create":

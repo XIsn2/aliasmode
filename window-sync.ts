@@ -441,6 +441,7 @@ export class WindowSyncController {
   private readonly hostPlatform: NodeJS.Platform;
   private readonly parentPid: number;
   private apiBaseUrl: string;
+  private apiTokenProvider?: () => string;
   private readonly readyTimeoutMs: number;
   private readonly commandTimeoutMs: number;
   private readonly log: (msg: string) => void;
@@ -1267,6 +1268,10 @@ export class WindowSyncController {
     if (trimmed) this.apiBaseUrl = trimmed;
   }
 
+  setApiTokenProvider(provider: () => string): void {
+    this.apiTokenProvider = provider;
+  }
+
   /** Opens the synchronizer as its own window, or wakes the one already running. */
   async openStandaloneWindow(selectedIds?: string[]): Promise<void> {
     if (this.hostPlatform !== "win32") {
@@ -1294,6 +1299,7 @@ export class WindowSyncController {
         windowsHide: false,
         env: {
           ...process.env,
+          ...(this.apiTokenProvider ? { MLIONIX_LOCAL_API_TOKEN: this.apiTokenProvider() } : {}),
           ...(runViaBun ? { BUN_BE_BUN: "1" } : {}),
         },
       }) as { unref?: () => void };
@@ -1370,6 +1376,7 @@ export class WindowSyncController {
         windowsHide: true,
         env: {
           ...process.env,
+          ...(this.apiTokenProvider ? { MLIONIX_LOCAL_API_TOKEN: this.apiTokenProvider() } : {}),
           ...(runViaBun ? { BUN_BE_BUN: "1" } : {}),
         },
       }) as unknown as SidecarProcessHandle;

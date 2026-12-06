@@ -92,6 +92,90 @@ const ALIAS_TOOLS = [
     inputSchema: EMPTY_SCHEMA,
   },
   {
+    name: "mlionix_profile_find",
+    description: "Find MlioNix profiles by keyword, name, or ID. Always check uniqueMatch before acting on a profile by name.",
+    annotations: toolAnnotations("Find MlioNix profiles", { readOnly: true }),
+    inputSchema: {
+      type: "object",
+      properties: { keyword: { type: "string", minLength: 1 } },
+      required: ["keyword"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mlionix_profile_get",
+    description: "Get sanitized details for a single MlioNix profile by ID (never returns passwords or cookies).",
+    annotations: toolAnnotations("Get MlioNix profile detail", { readOnly: true }),
+    inputSchema: {
+      type: "object",
+      properties: { profileId: PROFILE_ID },
+      required: ["profileId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mlionix_groups_list",
+    description: "List MlioNix profile groups with profile counts.",
+    annotations: toolAnnotations("List MlioNix groups", { readOnly: true }),
+    inputSchema: EMPTY_SCHEMA,
+  },
+  {
+    name: "mlionix_tags_list",
+    description: "List tags used across MlioNix profiles.",
+    annotations: toolAnnotations("List MlioNix tags", { readOnly: true }),
+    inputSchema: EMPTY_SCHEMA,
+  },
+  {
+    name: "mlionix_proxies_list",
+    description: "List saved proxies in MlioNix proxy library (credentials masked).",
+    annotations: toolAnnotations("List MlioNix saved proxies", { readOnly: true }),
+    inputSchema: EMPTY_SCHEMA,
+  },
+  {
+    name: "mlionix_ephemeral_list",
+    description: "List isolated single-use MlioNix ephemeral browser sessions.",
+    annotations: toolAnnotations("List ephemeral sessions", { readOnly: true }),
+    inputSchema: EMPTY_SCHEMA,
+  },
+  {
+    name: "mlionix_ephemeral_create",
+    description: "Create and launch an isolated MlioNix ephemeral browser container with TTL and automatic purge.",
+    annotations: toolAnnotations("Create ephemeral session", { destructive: true, openWorld: true }),
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        engine: { type: "string", enum: ["chromium", "firefox"] },
+        ttlSeconds: { type: "integer", minimum: 30, maximum: 86400 },
+        deleteOnStop: { type: "boolean", default: true },
+        autoStart: { type: "boolean", default: true },
+        headless: { type: "boolean", default: false },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mlionix_ephemeral_complete",
+    description: "Stop and purge an isolated ephemeral session directory and return its cleanup receipt.",
+    annotations: toolAnnotations("Complete and purge ephemeral session", { destructive: true }),
+    inputSchema: {
+      type: "object",
+      properties: { sessionId: { type: "string", minLength: 1 } },
+      required: ["sessionId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mlionix_audit_query",
+    description: "Query recent redacted MlioNix developer and MCP audit events.",
+    annotations: toolAnnotations("Query MlioNix audit log", { readOnly: true }),
+    inputSchema: {
+      type: "object",
+      properties: { limit: { type: "integer", minimum: 1, maximum: 50 } },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "mlionix_profiles_replace_proxies",
     description: "Dry-run or apply bulk proxy replacements to closed MlioNix Cloud profiles. Apply always preflights first.",
     annotations: toolAnnotations("Replace MlioNix profile proxies", { destructive: true }),
@@ -255,10 +339,82 @@ const ALIAS_TOOLS = [
   },
 ];
 
-function toolResult(value) {
+const READ_TIER_TOOLS = new Set([
+  "mlionix_profiles_list",
+  "mlionix_profile_find",
+  "mlionix_profile_get",
+  "mlionix_browser_status",
+  "mlionix_groups_list",
+  "mlionix_tags_list",
+  "mlionix_proxies_list",
+  "mlionix_ephemeral_list",
+  "mlionix_audit_query",
+]);
+
+const LIFECYCLE_TIER_TOOLS = new Set([
+  "mlionix_profile_create",
+  "mlionix_profile_update",
+  "mlionix_browser_open",
+  "mlionix_browser_select",
+  "mlionix_browser_close",
+  "browser_close",
+  "mlionix_ephemeral_create",
+  "mlionix_ephemeral_complete",
+  "browser_navigate",
+  "browser_navigate_back",
+  "browser_snapshot",
+  "browser_wait_for",
+  "browser_console_messages",
+  "browser_network_requests",
+  "browser_tabs",
+]);
+
+const HIGH_RISK_TIER_TOOLS = new Set([
+  "mlionix_profile_delete",
+  "mlionix_profiles_replace_proxies",
+  "browser_evaluate",
+  "browser_run_code",
+  "browser_file_upload",
+  "browser_install",
+]);
+
+export function classifyToolTier(name) {
+  if (READ_TIER_TOOLS.has(name)) return "read";
+  if (LIFECYCLE_TIER_TOOLS.has(name)) return "lifecycle";
+  if (HIGH_RISK_TIER_TOOLS.has(name)) return "high_risk";
+  return "page_actions";
+}
+
+function isTierAllowed(tier, policy) {
+  if (!policy) return true;
+  if (tier === "read") return true;
+  if (tier === "lifecycle") return policy.lifecycle !== false;
+  if (tier === "page_actions") return policy.pageActions === true;
+  if (tier === "high_risk") return policy.highRisk === true;
+  return false;
+}
+
+const MAX_LIST_ITEMS = 120;
+function compactToolValue(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const listKey = ["profiles", "matches", "groups", "tags", "proxies", "sessions", "events"].find(
+    (k) => Array.isArray(value[k]) && value[k].length > MAX_LIST_ITEMS,
+  );
+  if (!listKey) return value;
+  const total = value[listKey].length;
   return {
-    content: [{ type: "text", text: JSON.stringify(value) }],
-    structuredContent: value,
+    ...value,
+    [listKey]: value[listKey].slice(0, MAX_LIST_ITEMS),
+    truncated: true,
+    omittedCount: total - MAX_LIST_ITEMS,
+  };
+}
+
+function toolResult(value) {
+  const compacted = compactToolValue(value);
+  return {
+    content: [{ type: "text", text: JSON.stringify(compacted) }],
+    structuredContent: compacted,
   };
 }
 
@@ -267,10 +423,13 @@ function safeError(error) {
   return message.replace(/wss?:\/\/\S+/gi, "CDP endpoint").slice(0, 500);
 }
 
-function errorResult(error) {
+function errorResult(error, code) {
+  const payload = code
+    ? JSON.stringify({ error: { code, message: safeError(error) } })
+    : safeError(error);
   return {
     isError: true,
-    content: [{ type: "text", text: safeError(error) }],
+    content: [{ type: "text", text: payload }],
   };
 }
 
@@ -280,6 +439,7 @@ function profileInput(args) {
 }
 
 export async function createMlioNixMcp(options = {}) {
+  const isInternalAgent = options.internalAgent === true || process.env.MLIONIX_INTERNAL_AGENT === "1";
   const playwright = options.playwright ?? new PlaywrightToolProxy(VERSION);
   await playwright.initialize();
   const discovered = options.discovered ?? await discoverRuntime(options.runtime);
@@ -293,6 +453,41 @@ export async function createMlioNixMcp(options = {}) {
   let selectedFirefoxTools = [];
   const ownedProfileIds = new Set();
   let closing;
+  let supportsGovernance = false;
+
+  const resolvePolicy = async () => {
+    if (isInternalAgent) {
+      return { readOnly: true, lifecycle: true, pageActions: true, highRisk: true };
+    }
+    if (options.policy) {
+      supportsGovernance = true;
+      return options.policy;
+    }
+    try {
+      const policy = await runtime.call("dev.policy.get");
+      if (policy && typeof policy === "object") {
+        supportsGovernance = true;
+        return policy;
+      }
+    } catch (error) {
+      const msg = String(error?.message ?? "");
+      if (!options.enforcePolicy && (msg.includes("unexpected runtime method") || msg.includes("unknown agent method"))) {
+        return null;
+      }
+    }
+    return { readOnly: true, lifecycle: true, pageActions: false, highRisk: false };
+  };
+
+  const logMcpAudit = (action, resource, status, errorCode = "") => {
+    if (isInternalAgent || !supportsGovernance) return;
+    void runtime.call("dev.audit.log", {
+      actor: "mcp_client",
+      action,
+      resource: String(resource ?? ""),
+      status,
+      errorCode,
+    }).catch(() => {});
+  };
 
   const selectedTools = () => selectedEngine === "firefox" ? selectedFirefoxTools : playwright.listTools();
 
@@ -351,28 +546,97 @@ export async function createMlioNixMcp(options = {}) {
     }
   };
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...ALIAS_TOOLS, ...selectedTools()],
-  }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const policy = await resolvePolicy();
+    const all = [...ALIAS_TOOLS, ...selectedTools()];
+    return {
+      tools: policy ? all.filter((t) => isTierAllowed(classifyToolTier(t.name), policy)) : all,
+    };
+  });
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const name = request.params.name;
     const args = request.params.arguments ?? {};
+    const resourceHint = args.profileId || args.sessionId || args.keyword || selectedProfileId || "";
     try {
+      const policy = await resolvePolicy();
+      const tier = classifyToolTier(name);
+      if (policy && !isTierAllowed(tier, policy)) {
+        logMcpAudit(name, resourceHint, "denied", "TOOL_DISABLED_BY_POLICY");
+        return errorResult(
+          new Error(`Tool "${name}" (tier=${tier}) is disabled by MlioNix MCP security policy. Enable it in MlioNix Agent -> AI Connect.`),
+          "TOOL_DISABLED_BY_POLICY",
+        );
+      }
+
       if (name === "mlionix_profiles_list") {
-        return toolResult(await runtime.call("profiles.list"));
+        const res = await runtime.call("profiles.list");
+        logMcpAudit(name, resourceHint, "ok");
+        return toolResult(res);
+      }
+      if (name === "mlionix_profile_find") {
+        const res = await runtime.call("profiles.find", { keyword: args.keyword });
+        logMcpAudit(name, resourceHint, "ok");
+        return toolResult(res);
+      }
+      if (name === "mlionix_profile_get") {
+        const res = await runtime.call("profiles.get", { profileId: args.profileId });
+        logMcpAudit(name, resourceHint, "ok");
+        return toolResult(res);
+      }
+      if (name === "mlionix_groups_list") {
+        const res = await runtime.call("groups.list");
+        logMcpAudit(name, resourceHint, "ok");
+        return toolResult(res);
+      }
+      if (name === "mlionix_tags_list") {
+        const res = await runtime.call("tags.list");
+        logMcpAudit(name, resourceHint, "ok");
+        return toolResult(res);
+      }
+      if (name === "mlionix_proxies_list") {
+        const res = await runtime.call("proxies.list");
+        logMcpAudit(name, resourceHint, "ok");
+        return toolResult(res);
+      }
+      if (name === "mlionix_ephemeral_list") {
+        const res = await runtime.call("ephemeral.list");
+        logMcpAudit(name, resourceHint, "ok");
+        return toolResult(res);
+      }
+      if (name === "mlionix_ephemeral_create") {
+        const res = await runtime.call("ephemeral.create", args);
+        logMcpAudit(name, res?.session?.sessionId || resourceHint, "ok");
+        return toolResult(res);
+      }
+      if (name === "mlionix_ephemeral_complete") {
+        const res = await runtime.call("ephemeral.complete", { sessionId: args.sessionId });
+        logMcpAudit(name, args.sessionId, "ok");
+        return toolResult(res);
+      }
+      if (name === "mlionix_audit_query") {
+        const res = await runtime.call("dev.audit.query", { limit: args.limit });
+        return toolResult(res);
       }
       if (name === "mlionix_profiles_replace_proxies") {
-        return toolResult(await runtime.call("profiles.replaceProxies", args));
+        const res = await runtime.call("profiles.replaceProxies", args);
+        logMcpAudit(name, "bulk_proxies", "ok");
+        return toolResult(res);
       }
       if (name === "mlionix_profile_create") {
-        return toolResult(await runtime.call("profiles.create", profileInput(args)));
+        const res = await runtime.call("profiles.create", profileInput(args));
+        logMcpAudit(name, res?.id || resourceHint, "ok");
+        return toolResult(res);
       }
       if (name === "mlionix_profile_update") {
-        return toolResult(await runtime.call("profiles.update", args));
+        const res = await runtime.call("profiles.update", args);
+        logMcpAudit(name, args.profileId, "ok");
+        return toolResult(res);
       }
       if (name === "mlionix_profile_delete") {
-        return toolResult(await runtime.call("profiles.delete", { profileId: args.profileId }));
+        const res = await runtime.call("profiles.delete", { profileId: args.profileId });
+        logMcpAudit(name, args.profileId, "ok");
+        return toolResult(res);
       }
       if (name === "mlionix_browser_open") {
         const opened = await runtime.call("browser.open", {
@@ -398,6 +662,7 @@ export async function createMlioNixMcp(options = {}) {
             throw error;
           }
         }
+        logMcpAudit(name, args.profileId, "ok");
         return toolResult(safeBrowserResult({
           profileId: opened.profileId,
           ...(opened.engine === "firefox"
@@ -409,7 +674,9 @@ export async function createMlioNixMcp(options = {}) {
         }));
       }
       if (name === "mlionix_browser_select") {
-        return toolResult(await selectBrowser(args.profileId));
+        const res = await selectBrowser(args.profileId);
+        logMcpAudit(name, args.profileId, "ok");
+        return toolResult(res);
       }
       if (name === "mlionix_browser_status") {
         const profileId = args.profileId || selectedProfileId;
@@ -419,21 +686,28 @@ export async function createMlioNixMcp(options = {}) {
         return toolResult({ ...safeStatus, selected: profileId === selectedProfileId });
       }
       if (name === "mlionix_browser_close" || name === "browser_close") {
-        return toolResult(await closeBrowser(args.profileId));
+        const res = await closeBrowser(args.profileId);
+        logMcpAudit(name, args.profileId || selectedProfileId, "ok");
+        return toolResult(res);
       }
       if (!selectedProfileId) throw new Error("select an open MlioNix browser first");
       if (!selectedTools().some((tool) => tool.name === name)) {
         throw new Error(`unknown MlioNix tool: ${name}`);
       }
       if (selectedEngine === "firefox") {
-        return await runtime.call("firefox.tools.call", {
+        const res = await runtime.call("firefox.tools.call", {
           profileId: selectedProfileId,
           name,
           arguments: args,
         });
+        logMcpAudit(name, selectedProfileId, "ok");
+        return res;
       }
-      return await playwright.callTool(name, args);
+      const res = await playwright.callTool(name, args);
+      logMcpAudit(name, selectedProfileId, "ok");
+      return res;
     } catch (error) {
+      logMcpAudit(name, resourceHint, "error", String(error?.code || "INTERNAL_ERROR"));
       return errorResult(error);
     }
   });
@@ -464,7 +738,7 @@ export function sanitizeEnvironment(env = process.env) {
   const allowed = new Set([
     "APPDATA", "HOME", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH",
     "MLIONIX_APP_VERSION", "MLIONIX_DESKTOP_EXE", "MLIONIX_MCP_DIAGNOSTICS",
-    "MLIONIX_RUNTIME_DESCRIPTOR",
+    "MLIONIX_RUNTIME_DESCRIPTOR", "MLIONIX_INTERNAL_AGENT",
     "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE",
     // Linux: the app that the host may start needs the desktop session, and the data folder.
     "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",

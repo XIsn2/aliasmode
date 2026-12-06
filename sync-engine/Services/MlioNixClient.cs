@@ -20,6 +20,12 @@ public class MlioNixClient
         {
             Timeout = TimeSpan.FromSeconds(90),
         };
+        var token = Environment.GetEnvironmentVariable("MLIONIX_LOCAL_API_TOKEN")?.Trim();
+        if (!string.IsNullOrEmpty(token))
+        {
+            _http.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        }
     }
 
     public async Task<bool> CheckHealthAsync(CancellationToken ct = default)

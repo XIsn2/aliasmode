@@ -1,0 +1,708 @@
+import { randomUUID } from "node:crypto";
+import { rmSync, statSync, writeFileSync } from "node:fs";
+import type {
+  BurnAuditEvent,
+  BurnPolicy,
+  BurnSecretMetadata,
+  BurnSecretType,
+  ProfileStore,
+} from "./store.ts";
+import { normalizeCookies, parseCookieText, parseStrictProxy } from "./parse.ts";
+import type { CookieRecord, ProxySpec } from "./types.ts";
+
+export interface SecretCreateInput {
+  type: BurnSecretType;
+  label?: string;
+  scope?: string;
+  ownerTaskId?: string;
+  burnPolicy?: BurnPolicy;
+  maxReads?: number;
+  expiresInSeconds?: number;
+  /** Raw sensitive content: cookie text/JSON, token string, proxy string/spec, or file text/base64. Never persisted! */
+  payload: unknown;
+  /** Optional proxy type when payload is host:port:user:pass string. */
+  proxyType?: string;
+  /** Optional filename when type === "import_file". */
+  fileName?: string;
+  /** Optional staging file path to wipe immediately after ingesting into RAM. */
+  stagedFilePath?: string;
+  actor?: string;
+  requestId?: string;
+  idempotencyKey?: string;
+}
+
+export interface SecretConsumeResult {
+  secretId: string;
+  type: BurnSecretType;
+  label: string;
+  scope: string;
+  burnPolicy: BurnPolicy;
+  status: BurnSecretMetadata["status"];
+  readCount: number;
+  maxReads: number;
+  receiptId?: string;
+  payload: string;
+  cookies?: CookieRecord[];
+  proxy?: ProxySpec;
+  fileName?: string;
+}
+
+export interface SecretBurnResult {
+  ok: true;
+  secretId: string;
+  status: "BURNED";
+  receiptId: string;
+  alreadyBurned: boolean;
+  burnedAt: number;
+}
+
+export class SecretBrokerError extends Error {
+  constructor(
+    public readonly errorClass:
+      | "INVALID_ARGUMENT"
+      | "NOT_FOUND"
+      | "SECRET_EXPIRED"
+      | "SECRET_ALREADY_CONSUMED"
+      | "SECRET_BURNED"
+      | "SECRET_POLICY_VIOLATION"
+      | "INJECT_FAILED",
+    message: string,
+    public readonly httpStatus = 400,
+  ) {
+    super(message);
+    this.name = "SecretBrokerError";
+  }
+}
+
+interface RamVaultEntry {
+  payloadBuf: Buffer;
+  type: BurnSecretType;
+  parsedCookies?: CookieRecord[];
+  parsedProxy?: ProxySpec;
+  fileName?: string;
+}
+
+const VALID_TYPES = new Set<BurnSecretType>([
+  "cookie",
+  "login_token",
+  "api_token",
+  "proxy_credential",
+  "import_file",
+]);
+
+const VALID_POLICIES = new Set<BurnPolicy>([
+  "after_read",
+  "after_success",
+  "after_close",
+  "after_expire",
+]);
+
+/**
+ * RAM-only Burn-After-Reading SecretBroker & BurnManager.
+ * - Sensitive plaintext NEVER touches SQLite, disk manifests, logs, error messages, or API list responses.
+ * - All buffers are overwritten via Buffer.fill(0) immediately on burn, expiry, or process exit.
+ * - Read gating (max_reads=1) is enforced inside synchronous SQLite transactions to prevent concurrent races.
+ */
+export class SecretBroker {
+  private readonly vault = new Map<string, RamVaultEntry>();
+  private readonly idempotencyCache = new Map<string, { createdAt: number; value: unknown }>();
+  private readonly log: (msg: string) => void;
+
+  constructor(
+    private readonly store: ProfileStore,
+    opts?: { log?: (msg: string) => void },
+  ) {
+    this.log = opts?.log ?? ((m) => console.log(`[mlionix-secret] ${m}`));
+  }
+
+  /** On process startup, any prior unfinished secrets lost their RAM plaintext and must be marked EXPIRED. */
+  reconcileOnStartup(): number {
+    const now = Date.now();
+    const expired = this.store.expireUnfinishedBurnSecretsOnStartup(now);
+    for (const meta of expired) {
+      this.appendAudit("secret", meta.secretId, "startup_ram_cleared", "system", "", "", "EXPIRED", "process_restart_ram_cleared", meta.receiptId, now);
+    }
+    if (expired.length > 0) {
+      this.log(`startup RAM clear marked ${expired.length} unfinished burn secret(s) as EXPIRED`);
+    }
+    return expired.length;
+  }
+
+  createSecret(input: SecretCreateInput): BurnSecretMetadata {
+    const idemKey = input.idempotencyKey?.trim() ?? "";
+    if (idemKey) {
+      const cached = this.getCachedIdempotency<BurnSecretMetadata>(`create:${idemKey}`);
+      if (cached) return cached;
+    }
+
+    const type = input.type;
+    if (!VALID_TYPES.has(type)) {
+      throw new SecretBrokerError("INVALID_ARGUMENT", `Unsupported secret type: ${String(type)}`, 400);
+    }
+
+    const burnPolicy: BurnPolicy = input.burnPolicy ?? "after_success";
+    if (!VALID_POLICIES.has(burnPolicy)) {
+      throw new SecretBrokerError("INVALID_ARGUMENT", `Unsupported burn policy: ${String(burnPolicy)}`, 400);
+    }
+
+    const maxReadsRaw = typeof input.maxReads === "number" && Number.isFinite(input.maxReads) ? Math.floor(input.maxReads) : 1;
+    const maxReads = Math.max(1, Math.min(10, maxReadsRaw));
+    const ttlRaw = typeof input.expiresInSeconds === "number" && Number.isFinite(input.expiresInSeconds)
+      ? Math.floor(input.expiresInSeconds)
+      : 600;
+    const expiresInSeconds = Math.max(30, Math.min(86_400, ttlRaw));
+
+    let rawText = "";
+    let parsedCookies: CookieRecord[] | undefined;
+    let parsedProxy: ProxySpec | undefined;
+    let derivedScope = (input.scope ?? "").trim();
+
+    if (type === "cookie") {
+      if (typeof input.payload === "string") {
+        const trimmed = input.payload.trim();
+        if (!trimmed) throw new SecretBrokerError("INVALID_ARGUMENT", "Cookie payload cannot be empty", 400);
+        if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+          try {
+            const parsed = JSON.parse(trimmed);
+            const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.cookies) ? parsed.cookies : [parsed];
+            parsedCookies = normalizeCookies(arr).cookies;
+          } catch {
+            parsedCookies = parseCookieText(trimmed);
+          }
+        } else {
+          parsedCookies = parseCookieText(trimmed);
+        }
+        rawText = trimmed;
+      } else if (Array.isArray(input.payload)) {
+        parsedCookies = normalizeCookies(input.payload).cookies;
+        rawText = JSON.stringify(parsedCookies);
+      } else if (input.payload && typeof input.payload === "object") {
+        parsedCookies = normalizeCookies([input.payload]).cookies;
+        rawText = JSON.stringify(parsedCookies);
+      }
+      if (!parsedCookies || parsedCookies.length === 0) {
+        throw new SecretBrokerError("INVALID_ARGUMENT", "No valid cookies found in payload", 400);
+      }
+      if (!derivedScope) {
+        const domains = [...new Set(parsedCookies.map((c) => c.domain).filter(Boolean))];
+        derivedScope = domains.slice(0, 3).join(", ");
+      }
+    } else if (type === "proxy_credential") {
+      if (typeof input.payload === "string") {
+        const trimmed = input.payload.trim();
+        if (!trimmed) throw new SecretBrokerError("INVALID_ARGUMENT", "Proxy payload cannot be empty", 400);
+        parsedProxy = parseStrictProxy(input.proxyType ?? "http", trimmed) ?? undefined;
+        rawText = trimmed;
+      } else if (input.payload && typeof input.payload === "object") {
+        const obj = input.payload as Record<string, unknown>;
+        const host = String(obj.host ?? "").trim();
+        const port = String(obj.port ?? "").trim();
+        const pType = String(obj.type ?? input.proxyType ?? "http").toLowerCase();
+        const user = obj.user != null ? String(obj.user) : "";
+        const pass = obj.pass != null ? String(obj.pass) : "";
+        if (!host || !port) {
+          throw new SecretBrokerError("INVALID_ARGUMENT", "Proxy host and port are required", 400);
+        }
+        parsedProxy = parseStrictProxy(pType, `${pType}://${user ? `${encodeURIComponent(user)}:${encodeURIComponent(pass)}@` : ""}${host}:${port}`) ?? {
+          type: pType === "socks5" ? "socks5" : pType === "https" ? "https" : "http",
+          host,
+          port,
+          user,
+          pass,
+        };
+        rawText = JSON.stringify(parsedProxy);
+      }
+      if (!parsedProxy) {
+        throw new SecretBrokerError("INVALID_ARGUMENT", "Invalid proxy credential format", 400);
+      }
+      // Redact credentials from metadata label & scope
+      if (!derivedScope) {
+        derivedScope = `${parsedProxy.type}://${parsedProxy.host}:${parsedProxy.port}`;
+      }
+    } else {
+      rawText = typeof input.payload === "string"
+        ? input.payload
+        : input.payload != null
+          ? JSON.stringify(input.payload)
+          : "";
+      if (!rawText.trim()) {
+        throw new SecretBrokerError("INVALID_ARGUMENT", "Secret payload cannot be empty", 400);
+      }
+    }
+
+    // If a staged import file path was provided, wipe & remove original source file immediately after loading to RAM.
+    if (input.stagedFilePath) {
+      this.wipeAndDeleteFile(input.stagedFilePath);
+    }
+
+    const now = Date.now();
+    const secretId = `sec_${randomUUID().replace(/-/g, "").slice(0, 14)}`;
+    const redactedDefaultLabel =
+      type === "proxy_credential" && parsedProxy
+        ? `${parsedProxy.type}://${parsedProxy.host}:${parsedProxy.port}`
+        : type === "import_file" && input.fileName
+          ? input.fileName
+          : `${type}#${secretId.slice(4, 10)}`;
+
+    const meta: BurnSecretMetadata = {
+      secretId,
+      type,
+      label: (input.label ?? "").trim() || redactedDefaultLabel,
+      scope: derivedScope,
+      ownerTaskId: (input.ownerTaskId ?? "").trim(),
+      targetKind: "none",
+      targetId: "",
+      burnPolicy,
+      maxReads,
+      readCount: 0,
+      status: "AVAILABLE",
+      version: 1,
+      createdAt: now,
+      expiresAt: now + expiresInSeconds * 1000,
+      consumedAt: 0,
+      burnedAt: 0,
+      burnReason: "",
+      receiptId: "",
+    };
+
+    const payloadBuf = Buffer.from(rawText, "utf8");
+    rawText = "";
+
+    this.vault.set(secretId, {
+      payloadBuf,
+      type,
+      parsedCookies,
+      parsedProxy,
+      fileName: input.fileName?.trim() || undefined,
+    });
+    this.store.insertBurnSecretMeta(meta);
+    this.appendAudit("secret", secretId, "created", input.actor ?? "ui", input.requestId ?? "", idemKey, "AVAILABLE", "", "", now);
+    this.log(`created secret ${secretId} (type=${type}, policy=${burnPolicy}, maxReads=${maxReads})`);
+
+    if (idemKey) this.setCachedIdempotency(`create:${idemKey}`, meta);
+    return meta;
+  }
+
+  listSecrets(): BurnSecretMetadata[] {
+    this.sweepExpired();
+    return this.store.listBurnSecretMetas();
+  }
+
+  getSecret(secretId: string): BurnSecretMetadata | null {
+    this.sweepExpired();
+    return this.store.getBurnSecretMeta(secretId);
+  }
+
+  getAudit(secretId?: string): BurnAuditEvent[] {
+    return this.store.listBurnAuditEvents("secret", secretId);
+  }
+
+  /**
+   * Atomically consume a secret up to `maxReads`.
+   * Under concurrent requests for a `max_reads=1` object, strictly ONE wins and others receive `SECRET_ALREADY_CONSUMED`.
+   */
+  consumeSecret(
+    secretId: string,
+    opts?: {
+      actor?: string;
+      requestId?: string;
+      idempotencyKey?: string;
+      targetKind?: "main" | "ephemeral";
+      targetId?: string;
+    },
+  ): SecretConsumeResult {
+    const idemKey = opts?.idempotencyKey?.trim() ?? "";
+    if (idemKey) {
+      const cached = this.getCachedIdempotency<SecretConsumeResult>(`consume:${secretId}:${idemKey}`);
+      if (cached) return cached;
+    }
+
+    const now = Date.now();
+    const res = this.store.reserveSecretAtomically(secretId, now);
+    if (!res.ok) {
+      if (res.code === "NOT_FOUND") {
+        throw new SecretBrokerError("NOT_FOUND", `Secret not found: ${secretId}`, 404);
+      }
+      if (res.code === "SECRET_EXPIRED") {
+        this.wipeVaultEntry(secretId);
+        throw new SecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} has expired`, 410);
+      }
+      if (res.code === "SECRET_BURNED") {
+        this.wipeVaultEntry(secretId);
+        throw new SecretBrokerError("SECRET_BURNED", `Secret ${secretId} has already been burned`, 410);
+      }
+      throw new SecretBrokerError("SECRET_ALREADY_CONSUMED", `Secret ${secretId} has already been consumed`, 409);
+    }
+
+    const entry = this.vault.get(secretId);
+    if (!entry || entry.payloadBuf.length === 0) {
+      this.store.updateBurnSecretMeta(secretId, {
+        status: "EXPIRED",
+        burnedAt: now,
+        burnReason: "ram_entry_missing",
+      });
+      throw new SecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} is no longer in RAM`, 410);
+    }
+
+    // Copy sensitive material for the authorized single caller before burning if policy === "after_read".
+    const payloadCopy = entry.payloadBuf.toString("utf8");
+    const cookiesCopy = entry.parsedCookies ? entry.parsedCookies.map((c) => ({ ...c })) : undefined;
+    const proxyCopy = entry.parsedProxy ? { ...entry.parsedProxy } : undefined;
+    const fileName = entry.fileName;
+
+    let finalMeta = this.store.updateBurnSecretMeta(secretId, {
+      status: "CONSUMED",
+      ...(opts?.targetKind ? { targetKind: opts.targetKind } : {}),
+      ...(opts?.targetId ? { targetId: opts.targetId } : {}),
+    }) ?? res.meta;
+
+    this.appendAudit(
+      "secret",
+      secretId,
+      "consumed",
+      opts?.actor ?? "api",
+      opts?.requestId ?? "",
+      idemKey,
+      "CONSUMED",
+      "",
+      "",
+      now,
+    );
+
+    let receiptId: string | undefined;
+    if (finalMeta.burnPolicy === "after_read") {
+      const burned = this.burnSecret(secretId, "after_read", {
+        actor: opts?.actor ?? "api",
+        requestId: opts?.requestId,
+      });
+      finalMeta = this.store.getBurnSecretMeta(secretId) ?? finalMeta;
+      receiptId = burned.receiptId;
+    }
+
+    const result: SecretConsumeResult = {
+      secretId,
+      type: finalMeta.type,
+      label: finalMeta.label,
+      scope: finalMeta.scope,
+      burnPolicy: finalMeta.burnPolicy,
+      status: finalMeta.status,
+      readCount: finalMeta.readCount,
+      maxReads: finalMeta.maxReads,
+      ...(receiptId ? { receiptId } : {}),
+      payload: payloadCopy,
+      ...(cookiesCopy ? { cookies: cookiesCopy } : {}),
+      ...(proxyCopy ? { proxy: proxyCopy } : {}),
+      ...(fileName ? { fileName } : {}),
+    };
+
+    if (idemKey) this.setCachedIdempotency(`consume:${secretId}:${idemKey}`, result);
+    return result;
+  }
+
+  /**
+   * Inject a Burn-After-Reading Secret into a Main or Ephemeral browser target, enforcing
+   * atomic consumption before delivery and executing the configured post-delivery burn policy.
+   */
+  async consumeForInjection(
+    secretId: string,
+    target: { targetKind: "main" | "ephemeral"; targetId: string },
+    injector: (consumed: SecretConsumeResult) => Promise<void>,
+    opts?: { actor?: string; requestId?: string; idempotencyKey?: string; burnOnFailure?: boolean },
+  ): Promise<{ meta: BurnSecretMetadata; receiptId?: string }> {
+    const now = Date.now();
+    const res = this.store.reserveSecretAtomically(secretId, now);
+    if (!res.ok) {
+      if (res.code === "NOT_FOUND") throw new SecretBrokerError("NOT_FOUND", `Secret not found: ${secretId}`, 404);
+      if (res.code === "SECRET_EXPIRED") {
+        this.wipeVaultEntry(secretId);
+        throw new SecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} has expired`, 410);
+      }
+      if (res.code === "SECRET_BURNED") {
+        this.wipeVaultEntry(secretId);
+        throw new SecretBrokerError("SECRET_BURNED", `Secret ${secretId} has already been burned`, 410);
+      }
+      throw new SecretBrokerError("SECRET_ALREADY_CONSUMED", `Secret ${secretId} has already been consumed`, 409);
+    }
+
+    const entry = this.vault.get(secretId);
+    if (!entry || entry.payloadBuf.length === 0) {
+      this.store.updateBurnSecretMeta(secretId, { status: "EXPIRED", burnedAt: now, burnReason: "ram_entry_missing" });
+      throw new SecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} is no longer in RAM`, 410);
+    }
+
+    const consumed: SecretConsumeResult = {
+      secretId,
+      type: res.meta.type,
+      label: res.meta.label,
+      scope: res.meta.scope,
+      burnPolicy: res.meta.burnPolicy,
+      status: "RESERVED",
+      readCount: res.meta.readCount,
+      maxReads: res.meta.maxReads,
+      payload: entry.payloadBuf.toString("utf8"),
+      ...(entry.parsedCookies ? { cookies: entry.parsedCookies.map((c) => ({ ...c })) } : {}),
+      ...(entry.parsedProxy ? { proxy: { ...entry.parsedProxy } } : {}),
+      ...(entry.fileName ? { fileName: entry.fileName } : {}),
+    };
+
+    try {
+      await injector(consumed);
+    } catch (error) {
+      if (opts?.burnOnFailure || res.meta.burnPolicy === "after_read") {
+        this.burnSecret(secretId, "inject_failed_burn", { actor: opts?.actor ?? "ui", requestId: opts?.requestId });
+      } else {
+        this.store.restoreSecretOnPreDeliveryFailure(secretId);
+      }
+      this.appendAudit(
+        "secret",
+        secretId,
+        "inject_failed",
+        opts?.actor ?? "ui",
+        opts?.requestId ?? "",
+        opts?.idempotencyKey ?? "",
+        "FAILED",
+        "INJECT_FAILED",
+        "",
+        Date.now(),
+      );
+      const errMsg = error instanceof Error ? error.message : String(error);
+      throw new SecretBrokerError("INJECT_FAILED", `Injection failed for ${secretId}: ${errMsg}`, 409);
+    }
+
+    const updated = this.store.updateBurnSecretMeta(secretId, {
+      status: "CONSUMED",
+      targetKind: target.targetKind,
+      targetId: target.targetId,
+    }) ?? res.meta;
+    this.appendAudit(
+      "secret",
+      secretId,
+      "injected",
+      opts?.actor ?? "ui",
+      opts?.requestId ?? "",
+      opts?.idempotencyKey ?? "",
+      "CONSUMED",
+      `${target.targetKind}:${target.targetId}`,
+      "",
+      Date.now(),
+    );
+
+    if (updated.burnPolicy === "after_read" || updated.burnPolicy === "after_success") {
+      const burned = this.burnSecret(secretId, "inject_success", {
+        actor: opts?.actor ?? "ui",
+        requestId: opts?.requestId,
+      });
+      return {
+        meta: this.store.getBurnSecretMeta(secretId) ?? updated,
+        receiptId: burned.receiptId,
+      };
+    }
+
+    // Even when burnPolicy === "after_close" for Cookie imports, purge the raw RAM copy
+    // so the secret material cannot be re-extracted while bound to the running session.
+    if (updated.type === "cookie" && updated.readCount >= updated.maxReads) {
+      this.wipeVaultEntry(secretId);
+    }
+
+    return { meta: updated };
+  }
+
+  burnSecret(
+    secretId: string,
+    reason = "manual_burn",
+    opts?: { actor?: string; requestId?: string; idempotencyKey?: string },
+  ): SecretBurnResult {
+    const cur = this.store.getBurnSecretMeta(secretId);
+    if (!cur) {
+      throw new SecretBrokerError("NOT_FOUND", `Secret not found: ${secretId}`, 404);
+    }
+    if (cur.status === "BURNED") {
+      return {
+        ok: true,
+        secretId,
+        status: "BURNED",
+        receiptId: cur.receiptId || `burn_${secretId}`,
+        alreadyBurned: true,
+        burnedAt: cur.burnedAt,
+      };
+    }
+
+    this.store.updateBurnSecretMeta(secretId, { status: "BURN_PENDING" });
+    this.wipeVaultEntry(secretId);
+
+    const now = Date.now();
+    const receiptId = cur.receiptId || `rcpt_sec_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const burned = this.store.updateBurnSecretMeta(secretId, {
+      status: "BURNED",
+      burnedAt: now,
+      burnReason: reason,
+      receiptId,
+    })!;
+
+    this.appendAudit(
+      "secret",
+      secretId,
+      "burned",
+      opts?.actor ?? "ui",
+      opts?.requestId ?? "",
+      opts?.idempotencyKey ?? "",
+      "BURNED",
+      reason,
+      receiptId,
+      now,
+    );
+    this.log(`burned secret ${secretId} (reason=${reason}, receipt=${receiptId})`);
+
+    return {
+      ok: true,
+      secretId,
+      status: "BURNED",
+      receiptId,
+      alreadyBurned: false,
+      burnedAt: burned.burnedAt,
+    };
+  }
+
+  /** Burn all non-terminal secrets bound to an ephemeral session when the browser closes. */
+  onSessionClosed(sessionId: string): number {
+    const bound = this.store.listBurnSecretsByTarget("ephemeral", sessionId);
+    let burnedCount = 0;
+    for (const meta of bound) {
+      if (meta.status !== "BURNED" && meta.status !== "EXPIRED") {
+        try {
+          this.burnSecret(meta.secretId, "session_closed", { actor: "janitor" });
+          burnedCount++;
+        } catch {
+          /* already terminal */
+        }
+      }
+    }
+    return burnedCount;
+  }
+
+  /** Burn all expired secrets whose TTL elapsed. Returns count expired/burned. */
+  sweepExpired(now = Date.now()): number {
+    const all = this.store.listBurnSecretMetas();
+    let count = 0;
+    for (const meta of all) {
+      if ((meta.status === "AVAILABLE" || meta.status === "RESERVED") && meta.expiresAt <= now) {
+        this.wipeVaultEntry(meta.secretId);
+        const receiptId = meta.receiptId || `rcpt_sec_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+        this.store.updateBurnSecretMeta(meta.secretId, {
+          status: meta.burnPolicy === "after_expire" ? "BURNED" : "EXPIRED",
+          burnedAt: now,
+          burnReason: "ttl_expired",
+          receiptId,
+        });
+        this.appendAudit(
+          "secret",
+          meta.secretId,
+          meta.burnPolicy === "after_expire" ? "burned" : "expired",
+          "janitor",
+          "",
+          "",
+          meta.burnPolicy === "after_expire" ? "BURNED" : "EXPIRED",
+          "ttl_expired",
+          receiptId,
+          now,
+        );
+        count++;
+      }
+    }
+    return count;
+  }
+
+  /** True only while sensitive material still resides in process RAM. */
+  hasInMemoryPayload(secretId: string): boolean {
+    const entry = this.vault.get(secretId);
+    return !!entry && entry.payloadBuf.length > 0;
+  }
+
+  dispose(): void {
+    for (const key of [...this.vault.keys()]) {
+      this.wipeVaultEntry(key);
+    }
+    this.vault.clear();
+    this.idempotencyCache.clear();
+  }
+
+  private wipeVaultEntry(secretId: string): void {
+    const entry = this.vault.get(secretId);
+    if (!entry) return;
+    try {
+      entry.payloadBuf.fill(0);
+    } catch {
+      /* ignore */
+    }
+    if (entry.parsedProxy) {
+      entry.parsedProxy.user = "";
+      entry.parsedProxy.pass = "";
+      entry.parsedProxy = undefined;
+    }
+    if (entry.parsedCookies) {
+      for (const c of entry.parsedCookies) {
+        c.value = "";
+      }
+      entry.parsedCookies = undefined;
+    }
+    this.vault.delete(secretId);
+  }
+
+  private wipeAndDeleteFile(filePath: string): void {
+    try {
+      const st = statSync(filePath);
+      if (st.isFile() && st.size > 0 && st.size <= 16 * 1024 * 1024) {
+        writeFileSync(filePath, Buffer.alloc(st.size, 0));
+      }
+      rmSync(filePath, { force: true });
+    } catch {
+      /* best-effort wipe of staging file */
+    }
+  }
+
+  private appendAudit(
+    resourceKind: "ephemeral" | "secret",
+    resourceId: string,
+    action: string,
+    actor: string,
+    requestId: string,
+    idempotencyKey: string,
+    result: string,
+    detailCode: string,
+    receiptId: string,
+    createdAt: number,
+  ): void {
+    this.store.appendBurnAuditEvent({
+      eventId: `evt_${randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      resourceKind,
+      resourceId,
+      action,
+      actor,
+      requestId,
+      idempotencyKey,
+      result,
+      detailCode,
+      receiptId,
+      createdAt,
+    });
+  }
+
+  private getCachedIdempotency<T>(key: string): T | null {
+    const now = Date.now();
+    const hit = this.idempotencyCache.get(key);
+    if (!hit) return null;
+    if (now - hit.createdAt > 10 * 60_000) {
+      this.idempotencyCache.delete(key);
+      return null;
+    }
+    return hit.value as T;
+  }
+
+  private setCachedIdempotency(key: string, value: unknown): void {
+    if (this.idempotencyCache.size > 500) {
+      const oldest = this.idempotencyCache.keys().next().value;
+      if (oldest) this.idempotencyCache.delete(oldest);
+    }
+    this.idempotencyCache.set(key, { createdAt: Date.now(), value });
+  }
+}

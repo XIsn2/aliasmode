@@ -53,6 +53,13 @@ import {
   type LifecycleAdmissionOptions,
 } from "./lifecycle-admission.ts";
 import { WindowSyncController } from "./window-sync.ts";
+import {
+  EphemeralManager,
+  getOrCreateEphemeralManager,
+  getOrCreateSecretBroker,
+} from "./ephemeral-manager.ts";
+import type { SecretBroker } from "./secret-broker.ts";
+import { getOrCreateDevGovernance, type DevGovernance } from "./dev-governance.ts";
 
 export interface DashboardServerOptions {
   launcher: Launcher;
@@ -82,6 +89,9 @@ export interface DashboardServerOptions {
   agentNonce?: string;
   /** Optional custom multi-window synchronizer controller; defaults to a shared per-server instance. */
   sync?: WindowSyncController;
+  ephemeral?: EphemeralManager;
+  secrets?: SecretBroker;
+  governance?: DevGovernance;
 }
 
 type AgentSocketData = {
@@ -183,6 +193,14 @@ async function handleAutomationRequest(
   lifecycle: BrowserLifecycleContext,
 ): Promise<Response> {
   const { launcher, store } = opts;
+  const pathname = new URL(req.url).pathname;
+  const isPublicDoc =
+    req.method === "GET" &&
+    (pathname === "/api/openapi.json" || pathname === "/llms.txt" || pathname === "/llms-full.txt");
+  if (lifecycle.governance) {
+    const auth = lifecycle.governance.authorizeAndThrottle(req, { allowPublicDoc: isPublicDoc });
+    if (!auth.ok) return auth.response;
+  }
   if (!opts.remote && opts.cloudBrowser && isCloudProfileRoute(req)) {
     const cloudBrowser = opts.cloudBrowser;
     try {
@@ -226,7 +244,6 @@ async function handleAutomationRequest(
   }
   const users = await handleUserApi(req, launcher, store, opts.remote);
   if (users) return users;
-  const pathname = new URL(req.url).pathname;
   if (opts.remote && isAdsPowerBrowserControl(pathname)) {
     return handleRemoteBrowserControl(req, opts.remote, launcher, store, lifecycle);
   }
@@ -241,7 +258,11 @@ export function serveAutomationApi(opts: Omit<DashboardServerOptions, "hostname"
   const hostname = "127.0.0.1";
   const log = opts.log ?? ((m) => console.log(`[mlionix] ${m}`));
   const admission = opts.lifecycleAdmission ?? new LifecycleAdmissionController(opts.lifecycleAdmissionOptions);
-  const lifecycle = { admission };
+  const governance = opts.governance ?? getOrCreateDevGovernance(opts.store, {
+    tokenFilePath: opts.paths ? join(opts.paths.root, ".mlionix-local-token") : undefined,
+    port,
+  });
+  const lifecycle: BrowserLifecycleContext = { admission, governance };
   try {
     const server = Bun.serve({
       port,
@@ -257,6 +278,7 @@ export function serveAutomationApi(opts: Omit<DashboardServerOptions, "hostname"
         });
       },
     });
+    if (server.port) governance.setRuntimeInfo({ port: server.port });
     log(`automation API on http://${hostname}:${server.port}`);
     return server;
   } catch (error) {
@@ -281,8 +303,18 @@ export function serveDashboard(opts: DashboardServerOptions) {
   const runtimeMode = opts.appConfig?.read().mode;
   const log = opts.log ?? ((m) => console.log(`[mlionix] ${m}`));
   const sync = opts.sync ?? new WindowSyncController({ store, log, apiBaseUrl: `http://127.0.0.1:${port}` });
+  const secretBroker = getOrCreateSecretBroker(store, log, opts.secrets);
+  const ephemeralManager = getOrCreateEphemeralManager(store, launcher, secretBroker, log, opts.ephemeral);
+  const governance = opts.governance ?? getOrCreateDevGovernance(store, {
+    tokenFilePath: opts.paths ? join(opts.paths.root, ".mlionix-local-token") : undefined,
+    port,
+  });
+  sync.setApiTokenProvider(() => governance.getRawToken());
+  secretBroker.reconcileOnStartup();
+  ephemeralManager.startJanitor();
+  void ephemeralManager.runStartupSweep();
   const admission = opts.lifecycleAdmission ?? new LifecycleAdmissionController(opts.lifecycleAdmissionOptions);
-  const lifecycle = { admission };
+  const lifecycle: BrowserLifecycleContext = { admission, ephemeral: ephemeralManager, secrets: secretBroker, governance };
   const agentNonce = opts.agentNonce;
   const agentControlDeps = {
     launcher,
@@ -291,6 +323,9 @@ export function serveDashboard(opts: DashboardServerOptions) {
     remote: opts.remote,
     cloudBrowser: opts.cloudBrowser,
     cloudConnection: opts.cloudConnection,
+    governance,
+    ephemeral: ephemeralManager,
+    secrets: secretBroker,
     log,
   };
   const agentHub = agentNonce ? new AgentControlHub(agentControlDeps) : undefined;
@@ -369,7 +404,10 @@ export function serveDashboard(opts: DashboardServerOptions) {
     fetch: async (req, server) => {
       const reqUrl = new URL(req.url);
       if ((reqUrl.pathname === "/ui/api/scripts" || reqUrl.pathname.startsWith("/ui/api/scripts/")
-        || reqUrl.pathname === "/ui/api/agent" || reqUrl.pathname.startsWith("/ui/api/agent/"))
+        || reqUrl.pathname === "/ui/api/agent" || reqUrl.pathname.startsWith("/ui/api/agent/")
+        || reqUrl.pathname === "/ui/api/dev" || reqUrl.pathname.startsWith("/ui/api/dev/")
+        || reqUrl.pathname === "/api/v1/ephemeral/profiles" || reqUrl.pathname.startsWith("/api/v1/sessions/")
+        || reqUrl.pathname === "/api/v1/secrets" || reqUrl.pathname.startsWith("/api/v1/secrets/"))
         && !isLoopbackAddress(server.requestIP(req)?.address)) {
         return Response.json({ ok: false, error: "loopback access only" }, { status: 403 });
       }
@@ -421,6 +459,9 @@ export function serveDashboard(opts: DashboardServerOptions) {
           agent,
           runtimeMode,
           sync,
+          ephemeral: ephemeralManager,
+          secrets: secretBroker,
+          governance,
         });
         if (ui) return ui;
         const cloudError = cloudAutomationError(req, opts);
@@ -435,6 +476,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
   if (server.port) {
     process.env.MLIONIX_DASHBOARD_PORT = String(server.port);
     sync.setApiBaseUrl(`http://${hostname}:${server.port}`);
+    governance.setRuntimeInfo({ port: server.port });
   }
   void agentHub?.cleanupTemporaryProfiles();
   log(`dashboard + API on http://${hostname}:${server.port}  (UI at /, MlioNix Local API under /api; AdsPower-compatible)`);
@@ -447,8 +489,8 @@ export function serveDashboard(opts: DashboardServerOptions) {
     stop: (closeActiveConnections?: boolean): Promise<void> => {
       clearInterval(walMaintenanceTimer);
       store.checkpointWal("TRUNCATE");
-      return Promise.all([Promise.resolve(originalStop(closeActiveConnections)), sync.dispose()]).then(() => {});
+      return Promise.all([Promise.resolve(originalStop(closeActiveConnections)), sync.dispose(), ephemeralManager.shutdownAll()]).then(() => {});
     },
-    stopScripts: () => Promise.all([scripts?.runner.shutdown(), agent?.shutdown(), sync.dispose()]).then(() => {}),
+    stopScripts: () => Promise.all([scripts?.runner.shutdown(), agent?.shutdown(), sync.dispose(), ephemeralManager.shutdownAll()]).then(() => {}),
   });
 }

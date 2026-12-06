@@ -36,6 +36,141 @@ import { mergeCookies } from "./parse.ts";
 const MAX_AUTO_BACKUPS = 5;
 const AUTO_BACKUP_INTERVAL_MS = 30 * 60 * 1000;
 
+export type EphemeralStatus =
+  | "REQUESTED"
+  | "CREATING"
+  | "RUNNING"
+  | "STOPPED"
+  | "STOP_REQUESTED"
+  | "STOPPING"
+  | "PURGING"
+  | "VERIFYING"
+  | "PURGED"
+  | "EXPIRED"
+  | "ORPHAN_SUSPECTED"
+  | "CLEANUP_RETRY"
+  | "FAILED_CLEANUP";
+
+export interface EphemeralSessionRecord {
+  sessionId: string;
+  profileId: string;
+  name: string;
+  taskId: string;
+  engine: "chromium" | "firefox";
+  backingType: "isolated_disk";
+  storageRoot: string;
+  status: EphemeralStatus;
+  deleteOnStop: boolean;
+  ttlSeconds: number;
+  createdAt: number;
+  expiresAt: number;
+  stoppedAt: number;
+  purgedAt: number;
+  pid: number;
+  debugPort: number;
+  proxyLabel: string;
+  attachedSecretCount: number;
+  retryCount: number;
+  lastError: string;
+  receiptId: string;
+}
+
+export interface EphemeralCleanupReceipt {
+  receiptId: string;
+  sessionId: string;
+  status: "purged" | "cleanup_retry" | "failed_cleanup";
+  purgedAt: number;
+  residueScan: "clean" | "residual_detected";
+  deletedCategories: string[];
+  failedCategories: string[];
+  residualPathsCount: number;
+  backingType: "isolated_disk";
+  createdAt: number;
+}
+
+export type BurnSecretType =
+  | "cookie"
+  | "login_token"
+  | "api_token"
+  | "proxy_credential"
+  | "import_file";
+
+export type BurnPolicy =
+  | "after_read"
+  | "after_success"
+  | "after_close"
+  | "after_expire";
+
+export type BurnSecretStatus =
+  | "AVAILABLE"
+  | "RESERVED"
+  | "CONSUMED"
+  | "BURN_PENDING"
+  | "BURNED"
+  | "EXPIRED"
+  | "BURN_RETRY"
+  | "BURN_FAILED";
+
+export interface BurnSecretMetadata {
+  secretId: string;
+  type: BurnSecretType;
+  label: string;
+  scope: string;
+  ownerTaskId: string;
+  targetKind: "none" | "main" | "ephemeral";
+  targetId: string;
+  burnPolicy: BurnPolicy;
+  maxReads: number;
+  readCount: number;
+  status: BurnSecretStatus;
+  version: number;
+  createdAt: number;
+  expiresAt: number;
+  consumedAt: number;
+  burnedAt: number;
+  burnReason: string;
+  receiptId: string;
+}
+
+export interface BurnAuditEvent {
+  eventId: string;
+  resourceKind: "ephemeral" | "secret";
+  resourceId: string;
+  action: string;
+  actor: string;
+  requestId: string;
+  idempotencyKey: string;
+  result: string;
+  detailCode: string;
+  receiptId: string;
+  createdAt: number;
+}
+
+export interface DevIdempotencyReceipt {
+  idempotencyKey: string;
+  method: string;
+  path: string;
+  bodyHash: string;
+  statusCode: number;
+  responseJson: string;
+  retrySafe: boolean;
+  createdAt: number;
+}
+
+export interface DevAuditEvent {
+  eventId: string;
+  source: "local_api" | "mcp" | "cli";
+  actor: string;
+  action: string;
+  resource: string;
+  status: "ok" | "denied" | "error";
+  errorCode: string;
+  requestId: string;
+  idempotencyKey: string;
+  detailJson: string;
+  createdAt: number;
+}
+
 export class ProfileStore {
   private db: Database;
   private readonly dbPath: string;
@@ -422,6 +557,99 @@ export class ProfileStore {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL DEFAULT ''
       );
+      CREATE TABLE IF NOT EXISTS ephemeral_sessions (
+        session_id TEXT PRIMARY KEY,
+        profile_id TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        task_id TEXT NOT NULL DEFAULT '',
+        engine TEXT NOT NULL DEFAULT 'chromium',
+        backing_type TEXT NOT NULL DEFAULT 'isolated_disk',
+        storage_root TEXT NOT NULL,
+        status TEXT NOT NULL,
+        delete_on_stop INTEGER NOT NULL DEFAULT 1,
+        ttl_seconds INTEGER NOT NULL DEFAULT 1800,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        stopped_at INTEGER NOT NULL DEFAULT 0,
+        purged_at INTEGER NOT NULL DEFAULT 0,
+        pid INTEGER NOT NULL DEFAULT 0,
+        debug_port INTEGER NOT NULL DEFAULT 0,
+        proxy_label TEXT NOT NULL DEFAULT '',
+        attached_secret_count INTEGER NOT NULL DEFAULT 0,
+        retry_count INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT NOT NULL DEFAULT '',
+        receipt_id TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE IF NOT EXISTS ephemeral_cleanup_receipts (
+        receipt_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        purged_at INTEGER NOT NULL,
+        residue_scan TEXT NOT NULL,
+        deleted_categories_json TEXT NOT NULL DEFAULT '[]',
+        failed_categories_json TEXT NOT NULL DEFAULT '[]',
+        residual_paths_count INTEGER NOT NULL DEFAULT 0,
+        backing_type TEXT NOT NULL DEFAULT 'isolated_disk',
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS burn_secrets (
+        secret_id TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        scope TEXT NOT NULL DEFAULT '',
+        owner_task_id TEXT NOT NULL DEFAULT '',
+        target_kind TEXT NOT NULL DEFAULT 'none',
+        target_id TEXT NOT NULL DEFAULT '',
+        burn_policy TEXT NOT NULL DEFAULT 'after_success',
+        max_reads INTEGER NOT NULL DEFAULT 1,
+        read_count INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'AVAILABLE',
+        version INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        consumed_at INTEGER NOT NULL DEFAULT 0,
+        burned_at INTEGER NOT NULL DEFAULT 0,
+        burn_reason TEXT NOT NULL DEFAULT '',
+        receipt_id TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE IF NOT EXISTS burn_audit_events (
+        event_id TEXT PRIMARY KEY,
+        resource_kind TEXT NOT NULL,
+        resource_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        actor TEXT NOT NULL DEFAULT 'ui',
+        request_id TEXT NOT NULL DEFAULT '',
+        idempotency_key TEXT NOT NULL DEFAULT '',
+        result TEXT NOT NULL,
+        detail_code TEXT NOT NULL DEFAULT '',
+        receipt_id TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS dev_idempotency_receipts (
+        idempotency_key TEXT PRIMARY KEY,
+        method TEXT NOT NULL,
+        path TEXT NOT NULL,
+        body_hash TEXT NOT NULL,
+        status_code INTEGER NOT NULL,
+        response_json TEXT NOT NULL,
+        retry_safe INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS dev_audit_events (
+        event_id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        actor TEXT NOT NULL DEFAULT '',
+        action TEXT NOT NULL,
+        resource TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        error_code TEXT NOT NULL DEFAULT '',
+        request_id TEXT NOT NULL DEFAULT '',
+        idempotency_key TEXT NOT NULL DEFAULT '',
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_dev_audit_created ON dev_audit_events(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_dev_audit_source_created ON dev_audit_events(source, created_at DESC);
     `);
     for (const col of [
       "last_region TEXT NOT NULL DEFAULT ''",
@@ -1515,6 +1743,378 @@ export class ProfileStore {
       return deleted;
     })();
   }
+
+  // ---- Isolated Ephemeral Session & Burn-After-Reading Secret Store ----
+
+  upsertEphemeralSession(record: EphemeralSessionRecord): void {
+    this.db.query(`
+      INSERT INTO ephemeral_sessions (
+        session_id, profile_id, name, task_id, engine, backing_type, storage_root, status,
+        delete_on_stop, ttl_seconds, created_at, expires_at, stopped_at, purged_at,
+        pid, debug_port, proxy_label, attached_secret_count, retry_count, last_error, receipt_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET
+        name = excluded.name,
+        task_id = excluded.task_id,
+        engine = excluded.engine,
+        status = excluded.status,
+        delete_on_stop = excluded.delete_on_stop,
+        ttl_seconds = excluded.ttl_seconds,
+        expires_at = excluded.expires_at,
+        stopped_at = excluded.stopped_at,
+        purged_at = excluded.purged_at,
+        pid = excluded.pid,
+        debug_port = excluded.debug_port,
+        proxy_label = excluded.proxy_label,
+        attached_secret_count = excluded.attached_secret_count,
+        retry_count = excluded.retry_count,
+        last_error = excluded.last_error,
+        receipt_id = excluded.receipt_id
+    `).run(
+      record.sessionId,
+      record.profileId,
+      record.name,
+      record.taskId,
+      record.engine,
+      record.backingType,
+      record.storageRoot,
+      record.status,
+      record.deleteOnStop ? 1 : 0,
+      record.ttlSeconds,
+      record.createdAt,
+      record.expiresAt,
+      record.stoppedAt,
+      record.purgedAt,
+      record.pid,
+      record.debugPort,
+      record.proxyLabel,
+      record.attachedSecretCount,
+      record.retryCount,
+      record.lastError,
+      record.receiptId,
+    );
+  }
+
+  getEphemeralSession(sessionId: string): EphemeralSessionRecord | null {
+    const row = this.db.query<any, [string]>(
+      `SELECT * FROM ephemeral_sessions WHERE session_id = ?`,
+    ).get(sessionId);
+    return row ? rowToEphemeralSession(row) : null;
+  }
+
+  listEphemeralSessions(limit = 200): EphemeralSessionRecord[] {
+    return this.db.query<any, [number]>(
+      `SELECT * FROM ephemeral_sessions ORDER BY created_at DESC LIMIT ?`,
+    ).all(limit).map(rowToEphemeralSession);
+  }
+
+  updateEphemeralSession(
+    sessionId: string,
+    patch: Partial<Omit<EphemeralSessionRecord, "sessionId" | "profileId" | "storageRoot" | "backingType" | "createdAt">>,
+  ): EphemeralSessionRecord | null {
+    const cur = this.getEphemeralSession(sessionId);
+    if (!cur) return null;
+    const next: EphemeralSessionRecord = { ...cur, ...patch };
+    this.upsertEphemeralSession(next);
+    return next;
+  }
+
+  saveEphemeralCleanupReceipt(receipt: EphemeralCleanupReceipt): void {
+    this.db.query(`
+      INSERT INTO ephemeral_cleanup_receipts (
+        receipt_id, session_id, status, purged_at, residue_scan,
+        deleted_categories_json, failed_categories_json, residual_paths_count, backing_type, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(receipt_id) DO UPDATE SET
+        status = excluded.status,
+        purged_at = excluded.purged_at,
+        residue_scan = excluded.residue_scan,
+        deleted_categories_json = excluded.deleted_categories_json,
+        failed_categories_json = excluded.failed_categories_json,
+        residual_paths_count = excluded.residual_paths_count
+    `).run(
+      receipt.receiptId,
+      receipt.sessionId,
+      receipt.status,
+      receipt.purgedAt,
+      receipt.residueScan,
+      JSON.stringify(receipt.deletedCategories),
+      JSON.stringify(receipt.failedCategories),
+      receipt.residualPathsCount,
+      receipt.backingType,
+      receipt.createdAt,
+    );
+  }
+
+  getEphemeralCleanupReceiptBySession(sessionId: string): EphemeralCleanupReceipt | null {
+    const row = this.db.query<any, [string]>(
+      `SELECT * FROM ephemeral_cleanup_receipts WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`,
+    ).get(sessionId);
+    return row ? rowToEphemeralReceipt(row) : null;
+  }
+
+  insertBurnSecretMeta(meta: BurnSecretMetadata): void {
+    this.db.query(`
+      INSERT INTO burn_secrets (
+        secret_id, type, label, scope, owner_task_id, target_kind, target_id,
+        burn_policy, max_reads, read_count, status, version,
+        created_at, expires_at, consumed_at, burned_at, burn_reason, receipt_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      meta.secretId,
+      meta.type,
+      meta.label,
+      meta.scope,
+      meta.ownerTaskId,
+      meta.targetKind,
+      meta.targetId,
+      meta.burnPolicy,
+      meta.maxReads,
+      meta.readCount,
+      meta.status,
+      meta.version,
+      meta.createdAt,
+      meta.expiresAt,
+      meta.consumedAt,
+      meta.burnedAt,
+      meta.burnReason,
+      meta.receiptId,
+    );
+  }
+
+  getBurnSecretMeta(secretId: string): BurnSecretMetadata | null {
+    const row = this.db.query<any, [string]>(
+      `SELECT * FROM burn_secrets WHERE secret_id = ?`,
+    ).get(secretId);
+    return row ? rowToBurnSecretMeta(row) : null;
+  }
+
+  listBurnSecretMetas(limit = 200): BurnSecretMetadata[] {
+    return this.db.query<any, [number]>(
+      `SELECT * FROM burn_secrets ORDER BY created_at DESC LIMIT ?`,
+    ).all(limit).map(rowToBurnSecretMeta);
+  }
+
+  listBurnSecretsByTarget(targetKind: "main" | "ephemeral", targetId: string): BurnSecretMetadata[] {
+    return this.db.query<any, [string, string]>(
+      `SELECT * FROM burn_secrets WHERE target_kind = ? AND target_id = ? ORDER BY created_at DESC`,
+    ).all(targetKind, targetId).map(rowToBurnSecretMeta);
+  }
+
+  updateBurnSecretMeta(
+    secretId: string,
+    patch: Partial<Omit<BurnSecretMetadata, "secretId" | "type" | "createdAt">>,
+  ): BurnSecretMetadata | null {
+    const cur = this.getBurnSecretMeta(secretId);
+    if (!cur) return null;
+    const next: BurnSecretMetadata = {
+      ...cur,
+      ...patch,
+      version: cur.version + 1,
+    };
+    this.db.query(`
+      UPDATE burn_secrets SET
+        label = ?, scope = ?, owner_task_id = ?, target_kind = ?, target_id = ?,
+        burn_policy = ?, max_reads = ?, read_count = ?, status = ?, version = ?,
+        expires_at = ?, consumed_at = ?, burned_at = ?, burn_reason = ?, receipt_id = ?
+      WHERE secret_id = ?
+    `).run(
+      next.label,
+      next.scope,
+      next.ownerTaskId,
+      next.targetKind,
+      next.targetId,
+      next.burnPolicy,
+      next.maxReads,
+      next.readCount,
+      next.status,
+      next.version,
+      next.expiresAt,
+      next.consumedAt,
+      next.burnedAt,
+      next.burnReason,
+      next.receiptId,
+      secretId,
+    );
+    return next;
+  }
+
+  reserveSecretAtomically(
+    secretId: string,
+    now: number,
+  ):
+    | { ok: true; meta: BurnSecretMetadata }
+    | { ok: false; code: "NOT_FOUND" | "SECRET_EXPIRED" | "SECRET_ALREADY_CONSUMED" | "SECRET_BURNED" } {
+    return this.transaction(() => {
+      const row = this.db.query<any, [string]>(
+        `SELECT * FROM burn_secrets WHERE secret_id = ?`,
+      ).get(secretId);
+      if (!row) return { ok: false as const, code: "NOT_FOUND" as const };
+      const meta = rowToBurnSecretMeta(row);
+      if (meta.status === "BURNED" || meta.status === "BURN_PENDING") {
+        return { ok: false as const, code: "SECRET_BURNED" as const };
+      }
+      if (meta.status === "EXPIRED" || meta.expiresAt <= now) {
+        if (meta.status !== "EXPIRED") {
+          this.db.query(`UPDATE burn_secrets SET status = 'EXPIRED', version = version + 1, burn_reason = 'expired' WHERE secret_id = ?`).run(secretId);
+        }
+        return { ok: false as const, code: "SECRET_EXPIRED" as const };
+      }
+      if ((meta.status !== "AVAILABLE" && meta.status !== "CONSUMED") || meta.readCount >= meta.maxReads) {
+        return { ok: false as const, code: "SECRET_ALREADY_CONSUMED" as const };
+      }
+      const res = this.db.query(`
+        UPDATE burn_secrets
+        SET status = 'RESERVED',
+            read_count = read_count + 1,
+            version = version + 1,
+            consumed_at = ?
+        WHERE secret_id = ?
+          AND (status = 'AVAILABLE' OR status = 'CONSUMED')
+          AND read_count < max_reads
+          AND expires_at > ?
+          AND version = ?
+      `).run(now, secretId, now, meta.version);
+      if (res.changes !== 1) {
+        return { ok: false as const, code: "SECRET_ALREADY_CONSUMED" as const };
+      }
+      const updated = this.getBurnSecretMeta(secretId)!;
+      return { ok: true as const, meta: updated };
+    })();
+  }
+
+  restoreSecretOnPreDeliveryFailure(secretId: string): BurnSecretMetadata | null {
+    return this.transaction(() => {
+      const cur = this.getBurnSecretMeta(secretId);
+      if (!cur || cur.status !== "RESERVED") return cur;
+      const nextReads = Math.max(0, cur.readCount - 1);
+      const nextStatus: BurnSecretStatus = nextReads > 0 ? "CONSUMED" : "AVAILABLE";
+      this.db.query(`
+        UPDATE burn_secrets
+        SET status = ?, read_count = ?, version = version + 1
+        WHERE secret_id = ? AND status = 'RESERVED'
+      `).run(nextStatus, nextReads, secretId);
+      return this.getBurnSecretMeta(secretId);
+    })();
+  }
+
+  expireUnfinishedBurnSecretsOnStartup(now: number): BurnSecretMetadata[] {
+    return this.transaction(() => {
+      const rows = this.db.query<any, []>(
+        `SELECT * FROM burn_secrets WHERE status IN ('AVAILABLE', 'RESERVED', 'CONSUMED', 'BURN_PENDING', 'BURN_RETRY')`,
+      ).all().map(rowToBurnSecretMeta);
+      if (rows.length > 0) {
+        this.db.query(`
+          UPDATE burn_secrets
+          SET status = 'EXPIRED',
+              burned_at = COALESCE(NULLIF(burned_at, 0), ?),
+              burn_reason = 'process_restart_ram_cleared',
+              version = version + 1
+          WHERE status IN ('AVAILABLE', 'RESERVED', 'CONSUMED', 'BURN_PENDING', 'BURN_RETRY')
+        `).run(now);
+      }
+      return rows;
+    })();
+  }
+
+  appendBurnAuditEvent(event: BurnAuditEvent): void {
+    this.db.query(`
+      INSERT INTO burn_audit_events (
+        event_id, resource_kind, resource_id, action, actor, request_id,
+        idempotency_key, result, detail_code, receipt_id, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      event.eventId,
+      event.resourceKind,
+      event.resourceId,
+      event.action,
+      event.actor,
+      event.requestId,
+      event.idempotencyKey,
+      event.result,
+      event.detailCode,
+      event.receiptId,
+      event.createdAt,
+    );
+  }
+
+  listBurnAuditEvents(resourceKind: "ephemeral" | "secret", resourceId?: string, limit = 100): BurnAuditEvent[] {
+    if (resourceId) {
+      return this.db.query<any, [string, string, number]>(
+        `SELECT * FROM burn_audit_events WHERE resource_kind = ? AND resource_id = ? ORDER BY created_at DESC LIMIT ?`,
+      ).all(resourceKind, resourceId, limit).map(rowToBurnAuditEvent);
+    }
+    return this.db.query<any, [string, number]>(
+      `SELECT * FROM burn_audit_events WHERE resource_kind = ? ORDER BY created_at DESC LIMIT ?`,
+    ).all(resourceKind, limit).map(rowToBurnAuditEvent);
+  }
+
+  getIdempotencyReceipt(key: string): DevIdempotencyReceipt | null {
+    const row = this.db.query<any, [string]>(
+      `SELECT * FROM dev_idempotency_receipts WHERE idempotency_key = ?`,
+    ).get(key);
+    return row ? rowToDevIdempotencyReceipt(row) : null;
+  }
+
+  saveIdempotencyReceipt(receipt: DevIdempotencyReceipt): void {
+    this.db.query(`
+      INSERT INTO dev_idempotency_receipts (
+        idempotency_key, method, path, body_hash, status_code, response_json, retry_safe, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(idempotency_key) DO UPDATE SET
+        status_code = excluded.status_code,
+        response_json = excluded.response_json,
+        retry_safe = excluded.retry_safe
+    `).run(
+      receipt.idempotencyKey,
+      receipt.method,
+      receipt.path,
+      receipt.bodyHash,
+      receipt.statusCode,
+      receipt.responseJson,
+      receipt.retrySafe ? 1 : 0,
+      receipt.createdAt,
+    );
+  }
+
+  pruneIdempotencyReceipts(olderThanMs: number): number {
+    const res = this.db.query(`DELETE FROM dev_idempotency_receipts WHERE created_at < ?`).run(olderThanMs);
+    return Number(res.changes ?? 0);
+  }
+
+  appendDevAuditEvent(event: DevAuditEvent): void {
+    this.db.query(`
+      INSERT INTO dev_audit_events (
+        event_id, source, actor, action, resource, status, error_code,
+        request_id, idempotency_key, detail_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      event.eventId,
+      event.source,
+      event.actor,
+      event.action,
+      event.resource,
+      event.status,
+      event.errorCode,
+      event.requestId,
+      event.idempotencyKey,
+      event.detailJson,
+      event.createdAt,
+    );
+  }
+
+  listDevAuditEvents(opts?: { source?: string; limit?: number }): DevAuditEvent[] {
+    const limit = Math.max(1, Math.min(500, opts?.limit ?? 100));
+    const source = opts?.source?.trim();
+    if (source && source !== "all") {
+      return this.db.query<any, [string, number]>(
+        `SELECT * FROM dev_audit_events WHERE source = ? ORDER BY created_at DESC LIMIT ?`,
+      ).all(source, limit).map(rowToDevAuditEvent);
+    }
+    return this.db.query<any, [number]>(
+      `SELECT * FROM dev_audit_events ORDER BY created_at DESC LIMIT ?`,
+    ).all(limit).map(rowToDevAuditEvent);
+  }
 }
 
 function normalizeExtensionIds(ids: string[]): string[] {
@@ -1700,6 +2300,115 @@ function rowToSavedProxy(row: any): SavedProxyRecord {
     ...(row.last_region ? { region: String(row.last_region) } : {}),
     ...(row.last_city ? { city: String(row.last_city) } : {}),
     ...(row.last_checked_at > 0 ? { checkedAt: Number(row.last_checked_at) } : {}),
+    createdAt: Number(row.created_at ?? 0),
+  };
+}
+
+function rowToEphemeralSession(row: any): EphemeralSessionRecord {
+  return {
+    sessionId: String(row.session_id),
+    profileId: String(row.profile_id),
+    name: String(row.name ?? ""),
+    taskId: String(row.task_id ?? ""),
+    engine: row.engine === "firefox" ? "firefox" : "chromium",
+    backingType: "isolated_disk",
+    storageRoot: String(row.storage_root ?? ""),
+    status: String(row.status) as EphemeralStatus,
+    deleteOnStop: Boolean(row.delete_on_stop),
+    ttlSeconds: Number(row.ttl_seconds ?? 1800),
+    createdAt: Number(row.created_at ?? 0),
+    expiresAt: Number(row.expires_at ?? 0),
+    stoppedAt: Number(row.stopped_at ?? 0),
+    purgedAt: Number(row.purged_at ?? 0),
+    pid: Number(row.pid ?? 0),
+    debugPort: Number(row.debug_port ?? 0),
+    proxyLabel: String(row.proxy_label ?? ""),
+    attachedSecretCount: Number(row.attached_secret_count ?? 0),
+    retryCount: Number(row.retry_count ?? 0),
+    lastError: String(row.last_error ?? ""),
+    receiptId: String(row.receipt_id ?? ""),
+  };
+}
+
+function rowToEphemeralReceipt(row: any): EphemeralCleanupReceipt {
+  return {
+    receiptId: String(row.receipt_id),
+    sessionId: String(row.session_id),
+    status: (row.status === "failed_cleanup" || row.status === "cleanup_retry" ? row.status : "purged") as EphemeralCleanupReceipt["status"],
+    purgedAt: Number(row.purged_at ?? 0),
+    residueScan: row.residue_scan === "residual_detected" ? "residual_detected" : "clean",
+    deletedCategories: safeParse<string[]>(row.deleted_categories_json, []),
+    failedCategories: safeParse<string[]>(row.failed_categories_json, []),
+    residualPathsCount: Number(row.residual_paths_count ?? 0),
+    backingType: "isolated_disk",
+    createdAt: Number(row.created_at ?? 0),
+  };
+}
+
+function rowToBurnSecretMeta(row: any): BurnSecretMetadata {
+  return {
+    secretId: String(row.secret_id),
+    type: String(row.type) as BurnSecretType,
+    label: String(row.label ?? ""),
+    scope: String(row.scope ?? ""),
+    ownerTaskId: String(row.owner_task_id ?? ""),
+    targetKind: (row.target_kind === "main" || row.target_kind === "ephemeral" ? row.target_kind : "none"),
+    targetId: String(row.target_id ?? ""),
+    burnPolicy: String(row.burn_policy) as BurnPolicy,
+    maxReads: Number(row.max_reads ?? 1),
+    readCount: Number(row.read_count ?? 0),
+    status: String(row.status) as BurnSecretStatus,
+    version: Number(row.version ?? 1),
+    createdAt: Number(row.created_at ?? 0),
+    expiresAt: Number(row.expires_at ?? 0),
+    consumedAt: Number(row.consumed_at ?? 0),
+    burnedAt: Number(row.burned_at ?? 0),
+    burnReason: String(row.burn_reason ?? ""),
+    receiptId: String(row.receipt_id ?? ""),
+  };
+}
+
+function rowToBurnAuditEvent(row: any): BurnAuditEvent {
+  return {
+    eventId: String(row.event_id),
+    resourceKind: row.resource_kind === "ephemeral" ? "ephemeral" : "secret",
+    resourceId: String(row.resource_id ?? ""),
+    action: String(row.action ?? ""),
+    actor: String(row.actor ?? ""),
+    requestId: String(row.request_id ?? ""),
+    idempotencyKey: String(row.idempotency_key ?? ""),
+    result: String(row.result ?? ""),
+    detailCode: String(row.detail_code ?? ""),
+    receiptId: String(row.receipt_id ?? ""),
+    createdAt: Number(row.created_at ?? 0),
+  };
+}
+
+function rowToDevIdempotencyReceipt(row: any): DevIdempotencyReceipt {
+  return {
+    idempotencyKey: String(row.idempotency_key ?? ""),
+    method: String(row.method ?? ""),
+    path: String(row.path ?? ""),
+    bodyHash: String(row.body_hash ?? ""),
+    statusCode: Number(row.status_code ?? 200),
+    responseJson: String(row.response_json ?? "{}"),
+    retrySafe: Boolean(row.retry_safe),
+    createdAt: Number(row.created_at ?? 0),
+  };
+}
+
+function rowToDevAuditEvent(row: any): DevAuditEvent {
+  return {
+    eventId: String(row.event_id ?? ""),
+    source: (row.source === "mcp" || row.source === "cli" ? row.source : "local_api"),
+    actor: String(row.actor ?? ""),
+    action: String(row.action ?? ""),
+    resource: String(row.resource ?? ""),
+    status: (row.status === "denied" || row.status === "error" ? row.status : "ok"),
+    errorCode: String(row.error_code ?? ""),
+    requestId: String(row.request_id ?? ""),
+    idempotencyKey: String(row.idempotency_key ?? ""),
+    detailJson: String(row.detail_json ?? "{}"),
     createdAt: Number(row.created_at ?? 0),
   };
 }

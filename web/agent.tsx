@@ -3,6 +3,8 @@ import { useExitTransition } from "./use-exit-transition.ts";
 import { useTranslation } from "./i18n.tsx";
 import { Markdown } from "./markdown.tsx";
 import { WalletPanel, formatUsd } from "./store.tsx";
+import { AiConnectPanel, DeveloperConsolePanel } from "./dev-hub.tsx";
+import "./dev-hub.css";
 import {
   deleteAgentConversation,
   fetchAgent,
@@ -317,6 +319,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
   const { t } = useTranslation();
   const [panelOpen, setPanelOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
+  const [agentTab, setAgentTab] = useState<"chat" | "ai-connect" | "developer">("chat");
   const panelExit = useExitTransition(panelOpen ? true : null, 180);
   const walletExit = useExitTransition(walletOpen ? true : null);
   const agent = useAgentController(active || panelOpen);
@@ -339,13 +342,50 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
 
   return <>
     {active && <div className="workspace agent-page view-in">
-      <aside className="agent-history" aria-label={t("Chats")}>
-        <button type="button" className="agent-newchat" onClick={() => agent.newChat()}>
-          <Glyph name="compose" />{t("New chat")}
-        </button>
-        <ChatList agent={agent} />
-      </aside>
-      <section className="agent-main">{chat(false)}</section>
+      <div className="agent-page-shell">
+        <header className="agent-top-tabs">
+          <div className="agent-top-seg" role="tablist" aria-label="智能体工作区模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={agentTab === "chat"}
+              className={`agent-top-tab${agentTab === "chat" ? " active" : ""}`}
+              onClick={() => setAgentTab("chat")}
+            >
+              对话助手
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={agentTab === "ai-connect"}
+              className={`agent-top-tab${agentTab === "ai-connect" ? " active" : ""}`}
+              onClick={() => setAgentTab("ai-connect")}
+            >
+              面向 AI 智能体接入
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={agentTab === "developer"}
+              className={`agent-top-tab${agentTab === "developer" ? " active" : ""}`}
+              onClick={() => setAgentTab("developer")}
+            >
+              开发者 API / CLI
+            </button>
+          </div>
+        </header>
+        <div className="agent-page-body">
+          {agentTab === "chat" ? <>
+            <aside className="agent-history" aria-label={t("Chats")}>
+              <button type="button" className="agent-newchat" onClick={() => agent.newChat()}>
+                <Glyph name="compose" />{t("New chat")}
+              </button>
+              <ChatList agent={agent} />
+            </aside>
+            <section className="agent-main">{chat(false)}</section>
+          </> : agentTab === "ai-connect" ? <AiConnectPanel /> : <DeveloperConsolePanel />}
+        </div>
+      </div>
     </div>}
 
     {!active && !panelOpen && <button ref={launcherRef} type="button" className="agent-launcher" data-tip={t("Agent")}

@@ -623,7 +623,13 @@ export class InProcessToolSession implements AgentToolSession {
 
 export function spawnMcpHelper(helperPath: string, env: NodeJS.ProcessEnv, cwd: string): HelperChild {
   // Playwright saves browser downloads under the working folder, so it is the agent's files folder.
-  return spawn(helperPath, ["serve"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, env, cwd });
+  // Built-in chat agent operates through an internal supervised host and keeps full page tools.
+  return spawn(helperPath, ["serve"], {
+    stdio: ["pipe", "pipe", "ignore"],
+    windowsHide: true,
+    env: { ...env, MLIONIX_INTERNAL_AGENT: "1" },
+    cwd,
+  });
 }
 
 /** OpenAI-compatible chat completions on the user's own server (Ollama, LM Studio, OpenRouter, OpenAI...). */

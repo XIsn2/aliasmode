@@ -122,7 +122,7 @@ function proxyFromUpdateConfig(px: any): ProxySpec | null {
   return proxy;
 }
 
-function editsFromUpdateBody(body: any): ProfileEdits {
+export function editsFromUpdateBody(body: any): ProfileEdits {
   const edits: ProfileEdits = {};
   if (typeof body?.name === "string") edits.name = body.name;
   if (typeof body?.username === "string") edits.username = body.username;

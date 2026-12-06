@@ -69,6 +69,7 @@ import {
 } from "./settings-presets.ts";
 import type { SearchProviderBootstrapOptions, SearchProviderSetupResult } from "./search-provider.ts";
 import { assertSafeProfileId } from "./profile-id.ts";
+import { buildNewProfile } from "./create.ts";
 import { dpapiKeysReadable, localStateDpapiKey } from "./dpapi.ts";
 import { captureFingerprint, recordCapture } from "./fingerprint-capture.ts";
 import type { FingerprintSample } from "./diagnose.ts";
@@ -424,18 +425,33 @@ export interface SpawnedProcess {
   /** Linux-only dedicated process-group ownership captured at spawn. */
   processGroupId?: number;
   rootStartTime?: string;
-  /**
-   * Resolves with a human-readable reason once the spawner can PROVE the browser
-   * never started (e.g. the Windows session helper exited nonzero because nobody is
-   * logged in), or null when the spawn looks healthy / cannot be judged.
-   *
-   * Load-bearing for diagnosis: without it every spawn-side outage — no interactive
-   * session, an unregistrable scheduled task, a missing helper — surfaces only as an
-   * indistinguishable "CDP endpoint not ready within 60000ms" a full minute later,
-   * which is how a fleet-wide launch failure can look identical to a slow browser.
-   * Never rejects.
-   */
   spawnFailed?: Promise<string | null>;
+}
+
+export interface EphemeralLaunchSpec {
+  sessionId: string;
+  profileId: string;
+  name?: string;
+  engine?: "chromium" | "firefox";
+  userDataDir: string;
+  downloadsDir: string;
+  crashDumpsDir: string;
+  proxy?: ProxySpec | null;
+  headless?: boolean;
+  launchArgs?: string[];
+}
+
+export interface EphemeralLaunchHandle {
+  pid: number;
+  port: number;
+  ws: string;
+  engine: "chromium" | "firefox";
+  userDataDir: string;
+  exited: Promise<number>;
+  injectCookies: (cookies: CookieRecord[]) => Promise<void>;
+  closeGracefully: () => Promise<boolean>;
+  forceKill: () => Promise<void>;
+  reapHolders: () => Promise<void>;
 }
 
 export type SpawnFn = (binary: string, args: string[], env?: Record<string, string>) => SpawnedProcess;
@@ -5390,6 +5406,310 @@ export class Launcher {
       await sleep(250);
     }
     throw new BrowserLaunchError("cdp_readiness");
+  }
+
+  /**
+   * Launch an isolated, short-lived ephemeral browser instance WITHOUT reading or writing
+   * `profiles` or `launches` in SQLite. Redirects downloads and crash dumps inside the
+   * caller-controlled ephemeral root so purge removes every artifact.
+   */
+  async launchEphemeralInstance(spec: EphemeralLaunchSpec): Promise<EphemeralLaunchHandle> {
+    assertSafeProfileId(spec.profileId);
+    const engine = spec.engine === "firefox" ? "firefox" : "chromium";
+    const headless = spec.headless ?? this.headless;
+    const baseProfile = buildNewProfile({
+      name: spec.name?.trim() || `Ephemeral ${spec.sessionId.slice(5, 11)}`,
+      engine,
+      proxy: spec.proxy
+        ? {
+            type: spec.proxy.type,
+            host: spec.proxy.host,
+            port: spec.proxy.port,
+            user: spec.proxy.user,
+            pass: spec.proxy.pass,
+          }
+        : null,
+    }, () => false);
+    const ephemeralProfile: Profile = {
+      ...baseProfile,
+      id: spec.profileId,
+      proxy: spec.proxy ?? null,
+    };
+
+    mkdirSync(spec.userDataDir, { recursive: true });
+    mkdirSync(spec.downloadsDir, { recursive: true });
+    mkdirSync(spec.crashDumpsDir, { recursive: true });
+
+    const binary = await this.verifyConfiguredBinary(false, binaryKind(ephemeralProfile), ephemeralProfile.chromiumVersion);
+
+    let relay: ProxyRelay | undefined;
+    if (ephemeralProfile.proxy && (needsProxyRelay(ephemeralProfile) || !this.unsafeDisableIdentityGates)) {
+      const p = ephemeralProfile.proxy;
+      relay = await startProxyRelay(
+        {
+          type: p.type === "socks5" ? "socks5" : "http",
+          host: p.host,
+          port: Number(p.port),
+          user: p.user,
+          pass: p.pass,
+        },
+        { shouldBypass: (host) => this.shouldBypassProxyHost(host) },
+      );
+    }
+
+    const closeLocalRelay = () => {
+      if (!relay) return;
+      try { relay.close(); } catch {}
+      relay = undefined;
+    };
+
+    if (engine === "firefox") {
+      try {
+        const fontPack = this.fontPack(ephemeralProfile);
+        const fontsDir = fontPack ? await this.installFontPack(fontPack) : undefined;
+        const reservation = await this.firefoxRuntime.reserve();
+        const owner: FirefoxOwner = { ...reservation, pid: 0, browserPid: 0 };
+        const proxy = relay
+          ? { server: `http://127.0.0.1:${relay.port}` }
+          : ephemeralProfile.proxy
+            ? { server: `${ephemeralProfile.proxy.type}://${ephemeralProfile.proxy.host}:${ephemeralProfile.proxy.port}` }
+            : undefined;
+        writeFirefoxStartupPage(spec.userDataDir, false);
+        const running = await this.firefoxRuntime.start({
+          profileId: spec.profileId,
+          executablePath: binary.path,
+          executableSha256: binary.sha256,
+          userDataDir: spec.userDataDir,
+          config: firefoxLaunchConfig(ephemeralProfile, ephemeralProfile.name, fontsDir),
+          proxy,
+          headless,
+          prefs: {
+            ...firefoxStartupPrefs(ephemeralProfile, this.hostPlatform, this.hostArch),
+            "browser.download.folderList": 2,
+            "browser.download.dir": spec.downloadsDir,
+            "browser.download.useDownloadDir": true,
+          },
+          sessionGeneration: `${Date.now()}`,
+          timeoutMs: this.cdpReadyTimeoutMs,
+        }, {
+          reservation,
+        });
+        const fullOwner: FirefoxOwner = { ...owner, ...running };
+        const ffPort = (() => {
+          try {
+            return Number(new URL(fullOwner.endpoint).port) || 0;
+          } catch {
+            return 0;
+          }
+        })();
+        let exitedResolved = false;
+        let resolveExit!: (code: number) => void;
+        const exited = new Promise<number>((r) => { resolveExit = r; });
+        const settleExit = (code = 0) => {
+          if (exitedResolved) return;
+          exitedResolved = true;
+          clearInterval(pollTimer);
+          closeLocalRelay();
+          resolveExit(code);
+        };
+        let consecutiveMisses = 0;
+        const pollTimer = setInterval(() => {
+          if (exitedResolved) return;
+          const trackedPids = [fullOwner.browserPid, fullOwner.pid].filter((p): p is number => typeof p === "number" && p > 0);
+          if (trackedPids.length === 0) return;
+          if (trackedPids.some((p) => this.isPidAliveFn(p))) {
+            consecutiveMisses = 0;
+            return;
+          }
+          consecutiveMisses += 1;
+          if (consecutiveMisses >= 2) settleExit(0);
+        }, 1000);
+        pollTimer.unref?.();
+
+        return {
+          pid: fullOwner.browserPid || fullOwner.pid || 0,
+          port: ffPort,
+          ws: running.endpoint,
+          engine: "firefox",
+          userDataDir: spec.userDataDir,
+          exited,
+          injectCookies: async (cookies) => {
+            await callFirefoxOwner(fullOwner, "cookie-add", { cookies: cookiesForEngine(cookies, "firefox") });
+          },
+          closeGracefully: async () => {
+            try { await this.firefoxRuntime.close(fullOwner, { timeoutMs: this.gracefulStopMs }); } catch {}
+            try { await closeFirefoxOwner(fullOwner); } catch {}
+            settleExit(0);
+            return true;
+          },
+          forceKill: async () => {
+            try { await this.firefoxRuntime.close(fullOwner, { timeoutMs: 1500 }); } catch {}
+            try { await closeFirefoxOwner(fullOwner); } catch {}
+            const killPid = fullOwner.browserPid || fullOwner.pid || 0;
+            if (killPid > 0 && this.isPidAliveFn(killPid)) {
+              try { process.kill(killPid, "SIGKILL"); } catch {}
+            }
+            settleExit(0);
+          },
+          reapHolders: async () => {
+            await this.reapForeignProfileDirHolders(spec.profileId, spec.userDataDir).catch(() => {});
+          },
+        };
+      } catch (error) {
+        closeLocalRelay();
+        throw error;
+      }
+    }
+
+    // Chromium ephemeral launch: ensure downloads resolve inside spec.downloadsDir.
+    const port = allocatePort({
+      ...this.portRange,
+      inUse: this.liveReserved,
+      ...(this.portProbeFn ? { probe: this.portProbeFn } : {}),
+    });
+    this.liveReserved.add(port);
+    try {
+      const defDir = join(spec.userDataDir, "Default");
+      mkdirSync(defDir, { recursive: true });
+      const prefPath = join(defDir, "Preferences");
+      let prefs: Record<string, any> = {};
+      if (existsSync(prefPath)) {
+        try { prefs = JSON.parse(readFileSync(prefPath, "utf8")); } catch { prefs = {}; }
+      }
+      prefs.download = {
+        ...(prefs.download && typeof prefs.download === "object" ? prefs.download : {}),
+        default_directory: spec.downloadsDir,
+        prompt_for_download: false,
+      };
+      if (ephemeralProfile.proxy) {
+        prefs.webrtc = {
+          ...(prefs.webrtc && typeof prefs.webrtc === "object" ? prefs.webrtc : {}),
+          ip_handling_policy: "disable_non_proxied_udp",
+        };
+      }
+      writeFileSync(prefPath, JSON.stringify(prefs), "utf8");
+
+      const args = this.buildArgs(
+        ephemeralProfile,
+        port,
+        spec.userDataDir,
+        spec.launchArgs ?? [],
+        relay?.port,
+        headless,
+        false,
+        undefined,
+        false,
+      );
+      args.push(`--crash-dumps-dir=${spec.crashDumpsDir}`);
+      const env = ephemeralProfile.chromiumRuntime ? { ...MLIONIX_CHROMIUM_ENV } : undefined;
+      const proc = this.spawnFn(binary.path, args, env);
+      const ws = await this.waitForCdp(port, proc);
+
+      let exitedResolved = false;
+      let resolveExit!: (code: number) => void;
+      const exited = new Promise<number>((r) => { resolveExit = r; });
+      const settleExit = (code = 0) => {
+        if (exitedResolved) return;
+        exitedResolved = true;
+        clearInterval(pollTimer);
+        closeLocalRelay();
+        this.liveReserved.delete(port);
+        resolveExit(code);
+      };
+
+      let consecutiveMisses = 0;
+      let checking = false;
+      const checkAlive = async (): Promise<boolean> => {
+        try {
+          const res = await this.fetchFn(`http://127.0.0.1:${port}/json/version`);
+          if (res.ok) {
+            consecutiveMisses = 0;
+            return true;
+          }
+        } catch {
+          // Fall through to PID check
+        }
+        if (proc.pid > 0 && this.isPidAliveFn(proc.pid)) {
+          consecutiveMisses = 0;
+          return true;
+        }
+        consecutiveMisses += 1;
+        return consecutiveMisses < 2;
+      };
+
+      const pollTimer = setInterval(() => {
+        if (checking || exitedResolved) return;
+        checking = true;
+        void checkAlive()
+          .then((alive) => {
+            if (!alive) settleExit(0);
+          })
+          .finally(() => {
+            checking = false;
+          });
+      }, 1000);
+      pollTimer.unref?.();
+
+      return {
+        pid: proc.pid,
+        port,
+        ws,
+        engine: "chromium",
+        userDataDir: spec.userDataDir,
+        exited,
+        injectCookies: async (cookies) => {
+          await this.setCookiesFn(ws, cookiesForEngine(cookies, "chromium"));
+        },
+        closeGracefully: async () => {
+          let closed = false;
+          try {
+            closed = await this.browserCloseFn(ws, 4000);
+          } catch {
+            closed = false;
+          }
+          if (!closed || (proc.pid > 0 && this.isPidAliveFn(proc.pid))) {
+            try { proc.kill(); } catch {}
+          }
+          settleExit(0);
+          return closed;
+        },
+        forceKill: async () => {
+          try { proc.kill(); } catch {}
+          if (proc.pid > 0 && this.isPidAliveFn(proc.pid)) {
+            if (IS_WINDOWS) {
+              try { Bun.spawnSync(["taskkill", "/F", "/T", "/PID", String(proc.pid)]); } catch {}
+            } else {
+              try { process.kill(proc.pid, "SIGKILL"); } catch {}
+            }
+          }
+          await this.reapForeignProfileDirHolders(spec.profileId, spec.userDataDir).catch(() => {});
+          settleExit(0);
+        },
+        reapHolders: async () => {
+          await this.reapForeignProfileDirHolders(spec.profileId, spec.userDataDir).catch(() => {});
+        },
+      };
+    } catch (error) {
+      closeLocalRelay();
+      this.liveReserved.delete(port);
+      throw error;
+    }
+  }
+
+  /** Inject cookies directly into a currently running Main profile (Chromium or Firefox). */
+  async injectCookiesToRunningProfile(profileId: string, cookies: CookieRecord[]): Promise<void> {
+    const launch = this.store.getLaunch(profileId);
+    if (!launch) {
+      throw new Error(`Main profile ${profileId} is not currently running`);
+    }
+    if (launch.engine === "firefox" && launch.firefoxOwner) {
+      await callFirefoxOwner(launch.firefoxOwner, "cookie-add", { cookies: cookiesForEngine(cookies, "firefox") });
+      return;
+    }
+    if (!launch.ws) {
+      throw new Error(`Main profile ${profileId} has no active browser endpoint`);
+    }
+    await this.setCookiesFn(launch.ws, cookiesForEngine(cookies, "chromium"));
   }
 }
 

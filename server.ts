@@ -10,7 +10,7 @@
  *   status -> data.code === 0 (health)
  */
 
-import { defaultSetCookies, type Launcher } from "./launcher.ts";
+import { defaultSetCookies, profileDisplayNo, type Launcher } from "./launcher.ts";
 import { buildNewProfile } from "./create.ts";
 import { mergeCookies, normalizeCookies, parseCookieText } from "./parse.ts";
 import type { CookieRecord } from "./types.ts";
@@ -26,6 +26,22 @@ import {
 import { harvestCookies, keepUnreadableOrigins, parseCapturedSessionBundle, sessionCaptureSeed, workerCaptureSeed } from "./session.ts";
 import { isSafeProfileId } from "./profile-id.ts";
 import type { AutomationHealthEntry } from "./remote-types.ts";
+import {
+  EphemeralManager,
+  EphemeralManagerError,
+  getOrCreateEphemeralManager,
+  getOrCreateSecretBroker,
+} from "./ephemeral-manager.ts";
+import { SecretBroker, SecretBrokerError } from "./secret-broker.ts";
+import type { BurnPolicy, BurnSecretType } from "./store.ts";
+import {
+  RATE_LIMIT_BUCKETS,
+  buildLocalApiErrorResponse,
+  getOrCreateDevGovernance,
+  type DevGovernance,
+} from "./dev-governance.ts";
+import { editsFromUpdateBody, profileWithEdits, exitTimezoneForEdit } from "./adspower-users.ts";
+import { MLIONIX_VERSION } from "./version.ts";
 
 function ok(data?: unknown) {
   return Response.json({ code: 0, msg: "success", data: data ?? {} });
@@ -86,6 +102,29 @@ async function captureFirefoxSession(store: ProfileStore, profileId: string, own
 export interface BrowserLifecycleContext {
   admission?: LifecycleAdmissionController;
   remote?: Pick<RemoteCoordinator, "lifecycleState" | "publishAutomationHealthSnapshot">;
+  ephemeral?: EphemeralManager;
+  secrets?: SecretBroker;
+  governance?: DevGovernance;
+}
+
+function structuredApiError(
+  errorClass: string,
+  message: string,
+  status = 400,
+  retryable = false,
+): Response {
+  return Response.json(
+    {
+      error: {
+        class: errorClass,
+        code: errorClass,
+        message,
+        retryable,
+        request_id: `req_${Date.now().toString(36)}`,
+      },
+    },
+    { status, headers: { "Cache-Control": "no-store" } },
+  );
 }
 
 function currentLifecycle(profileId: string, lifecycle?: BrowserLifecycleContext): LifecycleState | null {
@@ -232,6 +271,37 @@ async function readJsonBody(req: Request): Promise<Record<string, unknown>> {
   return parsed as Record<string, unknown>;
 }
 
+async function readJsonBodyWithRaw(req: Request): Promise<{ body: Record<string, unknown>; raw: string }> {
+  const raw = await req.text();
+  if (!raw.trim()) return { body: {}, raw: "" };
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("JSON object body is required");
+  }
+  return { body: parsed as Record<string, unknown>, raw };
+}
+
+function sanitizeEnvRow(store: ProfileStore, p: ReturnType<ProfileStore["listProfiles"]>[number], launch?: ReturnType<ProfileStore["getLaunch"]>) {
+  const customNo = p.customNo || "";
+  const serial = store.getSerial(p.id);
+  return {
+    profileId: p.id,
+    name: p.name,
+    displayNo: profileDisplayNo(customNo, serial) ?? "",
+    group: p.group,
+    platform: p.platform ?? "",
+    tags: p.tags ?? [],
+    notes: p.notes ?? "",
+    engine: p.engine ?? "chromium",
+    ...(p.chromiumRuntime ? { chromiumRuntime: p.chromiumRuntime } : {}),
+    running: !!launch,
+    ...(launch?.debugPort ? { debugPort: launch.debugPort } : {}),
+    proxy: p.proxy ? `${p.proxy.type}://${p.proxy.host}:${p.proxy.port}` : null,
+    screen: `${p.screenWidth}x${p.screenHeight}`,
+    cookieCount: p.cookies?.length ?? 0,
+  };
+}
+
 /** Handle one request. Exposed so the dashboard server (web.ts) and tests can call it directly. */
 export async function handleRequest(
   req: Request,
@@ -242,6 +312,42 @@ export async function handleRequest(
   const url = new URL(req.url);
   const { pathname, searchParams } = url;
   const userId = searchParams.get("user_id") ?? "";
+  const gov = lifecycle?.governance;
+  const isPublicDoc =
+    req.method === "GET" &&
+    (pathname === "/api/openapi.json" || pathname === "/llms.txt" || pathname === "/llms-full.txt");
+
+  let authRequestId = "";
+  if (gov) {
+    const auth = gov.authorizeAndThrottle(req, { allowPublicDoc: isPublicDoc });
+    if (!auth.ok) return auth.response;
+    authRequestId = auth.requestId;
+  }
+
+  // Public local developer documentation endpoints
+  if (req.method === "GET" && pathname === "/api/openapi.json") {
+    const docGov = gov ?? getOrCreateDevGovernance(store);
+    const origin = `${url.protocol}//${url.host}`;
+    return Response.json(docGov.buildOpenApiSpec(origin), {
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+  if (req.method === "GET" && pathname === "/llms.txt") {
+    const docGov = gov ?? getOrCreateDevGovernance(store);
+    const origin = `${url.protocol}//${url.host}`;
+    return new Response(docGov.buildLlmsTxt(origin), {
+      status: 200,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+  if (req.method === "GET" && pathname === "/llms-full.txt") {
+    const docGov = gov ?? getOrCreateDevGovernance(store);
+    const origin = `${url.protocol}//${url.host}`;
+    return new Response(docGov.buildLlmsFullTxt(origin), {
+      status: 200,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
 
   if (pathname === "/api/xactions/health-snapshot") {
     if (!lifecycle?.remote) {
@@ -251,11 +357,29 @@ export async function handleRequest(
   }
 
   // `/status` is the path AdsPower's own local API serves; `/api/v1/status`
-  // is accepted for compatibility, so any AdsPower REST client is a base-URL flip.
+  // keeps strict AdsPower shape compatibility, and `/api/status` adds MlioNix governance details.
+  if (pathname === "/api/status") {
+    return ok({
+      version: MLIONIX_VERSION,
+      ...(lifecycle?.admission ? { admission: lifecycle.admission.stats() } : {}),
+      ...(gov ? { auth: gov.getAuthStatus(), rateLimits: Object.values(RATE_LIMIT_BUCKETS) } : {}),
+    });
+  }
   if (pathname === "/api/v1/status" || pathname === "/status") {
     return lifecycle?.admission
       ? ok({ admission: lifecycle.admission.stats() })
       : ok();
+  }
+
+  const reqReceiptMatch = pathname.match(/^\/api\/requests\/([^/]+)$/);
+  if (reqReceiptMatch && req.method === "GET") {
+    const docGov = gov ?? getOrCreateDevGovernance(store);
+    const key = decodeURIComponent(reqReceiptMatch[1]!);
+    const receipt = docGov.getIdempotencyReceipt(key);
+    if (!receipt) {
+      return buildLocalApiErrorResponse("NOT_FOUND", `No idempotency receipt found for key: ${key}`, 404, { requestId: authRequestId || undefined });
+    }
+    return ok({ receipt });
   }
 
   if (pathname === "/api/v1/browser/start") {
@@ -292,6 +416,23 @@ export async function handleRequest(
   //   GET /api/v1/browser/cookies?user_id=<id>&urls=https://x.com,https://twitter.com
   //   -> { code:0, data:{ cookies:[{name,value,domain,path,httpOnly,secure,expires,sameSite}, ...] } }
   if (pathname === "/api/v1/browser/cookies") {
+    if (gov && !gov.getMcpPolicy().allowCookieExportApi) {
+      gov.recordAudit({
+        source: "local_api",
+        actor: "local_api_client",
+        action: "GET /api/v1/browser/cookies",
+        resource: userId || "unknown",
+        status: "denied",
+        errorCode: "AUTHORIZATION_DENIED",
+        requestId: authRequestId,
+      });
+      return buildLocalApiErrorResponse(
+        "AUTHORIZATION_DENIED",
+        "Cookie export API is disabled by security policy; enable it explicitly in MlioNix Developer Console",
+        403,
+        { requestId: authRequestId || undefined },
+      );
+    }
     if (!userId) return fail("missing user_id");
     if (!(await launcher.certifiedActive(userId))) return fail(`profile not safely running: ${userId}`);
     const launch = store.getLaunch(userId);
@@ -359,12 +500,100 @@ export async function handleRequest(
     return ok({ list });
   }
 
-  if (envPath === "/api/env/create") {
+  if (envPath === "/api/env/page") {
+    if (req.method !== "POST" && req.method !== "GET") return fail("GET or POST is required");
+    const body = req.method === "POST" ? await readJsonBody(req).catch(() => ({} as Record<string, unknown>)) : {};
+    const page = Math.max(1, Number(body.page ?? searchParams.get("page") ?? 1) || 1);
+    const pageSize = Math.max(1, Math.min(200, Number(body.pageSize ?? body.page_size ?? searchParams.get("pageSize") ?? 50) || 50));
+    const groupFilter = String(body.group ?? searchParams.get("group") ?? "").trim().toLowerCase();
+    const tagFilter = String(body.tag ?? searchParams.get("tag") ?? "").trim().toLowerCase();
+    const keyword = String(body.keyword ?? searchParams.get("keyword") ?? "").trim().toLowerCase();
+    const launches = new Map(store.listLaunches().map((l) => [l.profileId, l]));
+    const filtered = store.listProfiles().filter((p) => {
+      if (groupFilter && p.group.toLowerCase() !== groupFilter) return false;
+      if (tagFilter && !(p.tags ?? []).some((t) => t.toLowerCase() === tagFilter)) return false;
+      if (keyword) {
+        const displayNo = profileDisplayNo(p.customNo, store.getSerial(p.id)) ?? "";
+        const hay = `${p.id} ${p.name} ${p.group} ${p.platform ?? ""} ${displayNo} ${(p.tags ?? []).join(" ")}`.toLowerCase();
+        if (!hay.includes(keyword)) return false;
+      }
+      return true;
+    });
+    const slice = filtered.slice((page - 1) * pageSize, page * pageSize).map((p) => sanitizeEnvRow(store, p, launches.get(p.id)));
+    return ok({ list: slice, page, pageSize, total: filtered.length });
+  }
+
+  if (envPath === "/api/env/find") {
+    if (req.method !== "POST" && req.method !== "GET") return fail("GET or POST is required");
+    const body = req.method === "POST" ? await readJsonBody(req).catch(() => ({} as Record<string, unknown>)) : {};
+    const keyword = String(body.keyword ?? body.name ?? body.id ?? searchParams.get("keyword") ?? "").trim();
+    if (!keyword) {
+      return buildLocalApiErrorResponse("INVALID_ARGUMENT", "keyword is required", 400, { requestId: authRequestId || undefined });
+    }
+    const kwLower = keyword.toLowerCase();
+    const exactOnly = body.exact === true;
+    const launches = new Map(store.listLaunches().map((l) => [l.profileId, l]));
+    const profiles = store.listProfiles();
+    const exactMatches = profiles.filter((p) => {
+      const no = profileDisplayNo(p.customNo, store.getSerial(p.id)) ?? "";
+      return p.id === keyword || p.name.toLowerCase() === kwLower || (no !== "" && no === keyword);
+    });
+    const matches = (exactMatches.length > 0 || exactOnly
+      ? exactMatches
+      : profiles.filter((p) => {
+          const no = profileDisplayNo(p.customNo, store.getSerial(p.id)) ?? "";
+          return p.id.toLowerCase().includes(kwLower)
+            || p.name.toLowerCase().includes(kwLower)
+            || (p.platform ?? "").toLowerCase().includes(kwLower)
+            || (no !== "" && no.includes(keyword));
+        })).map((p) => sanitizeEnvRow(store, p, launches.get(p.id)));
+    return ok({
+      keyword,
+      matches,
+      total: matches.length,
+      uniqueMatch: matches.length === 1,
+      match: matches.length === 1 ? matches[0] : null,
+    });
+  }
+
+  if (envPath === "/api/env/detail") {
+    if (req.method !== "POST" && req.method !== "GET") return fail("GET or POST is required");
+    const body = req.method === "POST" ? await readJsonBody(req).catch(() => ({} as Record<string, unknown>)) : {};
+    const targetId = String(body.profileId ?? body.user_id ?? searchParams.get("profileId") ?? userId ?? "").trim();
+    if (!targetId) {
+      return buildLocalApiErrorResponse("INVALID_ARGUMENT", "profileId is required", 400, { requestId: authRequestId || undefined });
+    }
+    const profile = store.getProfile(targetId);
+    if (!profile) {
+      return buildLocalApiErrorResponse("NOT_FOUND", `no such profile: ${targetId}`, 404, { requestId: authRequestId || undefined });
+    }
+    const launch = store.getLaunch(targetId);
+    return ok({
+      profile: {
+        ...sanitizeEnvRow(store, profile, launch),
+        timezone: profile.timezone ?? "",
+        platformOs: profile.platformOs ?? "",
+        hasCredentials: Boolean(profile.username || profile.password || profile.email || profile.twofa),
+        extensions: profile.extensions ?? [],
+      },
+    });
+  }
+
+  if (envPath === "/api/env/create" || envPath === "/api/env/create/quick") {
     if (req.method !== "POST") return fail("POST is required");
     let body: Record<string, unknown>;
-    try { body = await readJsonBody(req); } catch (err) { return fail(err instanceof Error ? err.message : "Invalid JSON"); }
+    let rawBody = "";
     try {
-      const created = buildNewProfile(
+      const parsed = await readJsonBodyWithRaw(req);
+      body = parsed.body;
+      rawBody = parsed.raw;
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : "Invalid JSON");
+    }
+    const idem = gov ? gov.checkIdempotency(req, rawBody) : { hit: false as const, key: "", bodyHash: "" };
+    if (idem.hit) return idem.response;
+    try {
+      const built = buildNewProfile(
         {
           ...(typeof body.name === "string" ? { name: body.name } : {}),
           ...(typeof body.group === "string" ? { group: body.group } : {}),
@@ -379,11 +608,88 @@ export async function handleRequest(
         },
         (candidate) => !!store.getProfile(candidate),
       );
+      const created = Array.isArray(body.tags)
+        ? { ...built, tags: body.tags.map(String).map((t) => t.trim()).filter(Boolean) }
+        : built;
       store.upsertProfile(created);
-      return ok({ profileId: created.id, name: created.name, group: created.group });
+      const payload = { code: 0, msg: "success", data: { profileId: created.id, name: created.name, group: created.group } };
+      if (gov) {
+        gov.recordIdempotency(idem.key, req.method, pathname, idem.bodyHash, 200, payload);
+        gov.recordAudit({
+          source: "local_api",
+          actor: "local_api_client",
+          action: envPath,
+          resource: created.id,
+          status: "ok",
+          requestId: authRequestId,
+          idempotencyKey: idem.key,
+          detail: { name: created.name, engine: created.engine ?? "chromium" },
+        });
+      }
+      return Response.json(payload);
     } catch (err) {
       return fail(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  if (envPath === "/api/env/update") {
+    if (req.method !== "POST") return fail("POST is required");
+    let body: Record<string, unknown>;
+    let rawBody = "";
+    try {
+      const parsed = await readJsonBodyWithRaw(req);
+      body = parsed.body;
+      rawBody = parsed.raw;
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : "Invalid JSON");
+    }
+    const idem = gov ? gov.checkIdempotency(req, rawBody) : { hit: false as const, key: "", bodyHash: "" };
+    if (idem.hit) return idem.response;
+    const targetId = String(body.profileId ?? body.user_id ?? userId ?? "").trim();
+    if (!targetId) return buildLocalApiErrorResponse("INVALID_ARGUMENT", "profileId is required", 400, { requestId: authRequestId || undefined });
+    const existing = store.getProfile(targetId);
+    if (!existing) return buildLocalApiErrorResponse("NOT_FOUND", `no such profile: ${targetId}`, 404, { requestId: authRequestId || undefined });
+    if (store.getLaunch(targetId)) {
+      return buildLocalApiErrorResponse("CONFLICT_LOCKED", `profile ${targetId} is running; stop it before updating`, 409, { requestId: authRequestId || undefined });
+    }
+    try {
+      const edits = editsFromUpdateBody(body);
+      const timezone = await exitTimezoneForEdit(existing, edits);
+      const baseUpdated = profileWithEdits(existing, edits, timezone);
+      const updated = {
+        ...baseUpdated,
+        ...(typeof body.group === "string" ? { group: body.group.trim() } : {}),
+        ...(typeof body.notes === "string" ? { notes: body.notes } : {}),
+        ...(typeof body.platform === "string" ? { platform: body.platform.trim() } : {}),
+        ...(Array.isArray(body.tags) ? { tags: body.tags.map(String).map((t) => t.trim()).filter(Boolean) } : {}),
+      };
+      store.upsertProfile(updated);
+      const payload = { code: 0, msg: "success", data: { profileId: updated.id, updated: true, profile: sanitizeEnvRow(store, updated) } };
+      if (gov) {
+        gov.recordIdempotency(idem.key, req.method, pathname, idem.bodyHash, 200, payload);
+        gov.recordAudit({
+          source: "local_api",
+          actor: "local_api_client",
+          action: "/api/env/update",
+          resource: targetId,
+          status: "ok",
+          requestId: authRequestId,
+          idempotencyKey: idem.key,
+          detail: { keys: Object.keys(body) },
+        });
+      }
+      return Response.json(payload);
+    } catch (err) {
+      return buildLocalApiErrorResponse("INVALID_ARGUMENT", err instanceof Error ? err.message : String(err), 400, { requestId: authRequestId || undefined });
+    }
+  }
+
+  if (envPath === "/api/env/status") {
+    if (req.method !== "POST" && req.method !== "GET") return fail("GET or POST is required");
+    const body = req.method === "POST" ? await readJsonBody(req).catch(() => ({} as Record<string, unknown>)) : {};
+    const targetId = String(body.profileId ?? body.user_id ?? searchParams.get("profileId") ?? userId ?? "").trim();
+    if (!targetId) return buildLocalApiErrorResponse("INVALID_ARGUMENT", "profileId is required", 400, { requestId: authRequestId || undefined });
+    return activeResponse(targetId, launcher, store, lifecycle);
   }
 
   if (envPath === "/api/env/start") {
@@ -417,7 +723,7 @@ export async function handleRequest(
     }
   }
 
-  if (envPath === "/api/env/stop") {
+  if (envPath === "/api/env/stop" || envPath === "/api/env/close") {
     if (req.method !== "POST") return fail("POST is required");
     let body: Record<string, unknown>;
     try { body = await readJsonBody(req); } catch (err) { return fail(err instanceof Error ? err.message : "Invalid JSON"); }
@@ -429,7 +735,16 @@ export async function handleRequest(
     } else {
       await launcher.captureLocalSession(targetId);
     }
-    return (await launcher.stop(targetId, launch ?? undefined))
+    const stopped = await launcher.stop(targetId, launch ?? undefined);
+    gov?.recordAudit({
+      source: "local_api",
+      actor: "local_api_client",
+      action: envPath,
+      resource: targetId,
+      status: stopped ? "ok" : "error",
+      requestId: authRequestId,
+    });
+    return stopped
       ? ok({ profileId: targetId })
       : fail(`browser teardown unconfirmed: ${targetId}`);
   }
@@ -437,7 +752,16 @@ export async function handleRequest(
   if (envPath === "/api/env/delete") {
     if (req.method !== "POST") return fail("POST is required");
     let body: Record<string, unknown>;
-    try { body = await readJsonBody(req); } catch (err) { return fail(err instanceof Error ? err.message : "Invalid JSON"); }
+    let rawBody = "";
+    try {
+      const parsed = await readJsonBodyWithRaw(req);
+      body = parsed.body;
+      rawBody = parsed.raw;
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : "Invalid JSON");
+    }
+    const idem = gov ? gov.checkIdempotency(req, rawBody) : { hit: false as const, key: "", bodyHash: "" };
+    if (idem.hit) return idem.response;
     const targetId = String(body.profileId ?? body.user_id ?? userId ?? "").trim();
     if (!targetId) return fail("missing profileId");
     if (body.confirm !== true) return fail("delete requires confirm: true");
@@ -445,7 +769,71 @@ export async function handleRequest(
     if (store.getLaunch(targetId)) return fail(`profile is running; stop it before deleting: ${targetId}`);
     launcher.removeUserDataDir(targetId);
     store.deleteProfile(targetId);
-    return ok({ profileId: targetId, deleted: true });
+    const payload = { code: 0, msg: "success", data: { profileId: targetId, deleted: true } };
+    if (gov) {
+      gov.recordIdempotency(idem.key, req.method, pathname, idem.bodyHash, 200, payload);
+      gov.recordAudit({
+        source: "local_api",
+        actor: "local_api_client",
+        action: "/api/env/delete",
+        resource: targetId,
+        status: "ok",
+        requestId: authRequestId,
+        idempotencyKey: idem.key,
+      });
+    }
+    return Response.json(payload);
+  }
+
+  if (pathname === "/api/proxy/page") {
+    if (req.method !== "POST" && req.method !== "GET") return fail("GET or POST is required");
+    const body = req.method === "POST" ? await readJsonBody(req).catch(() => ({} as Record<string, unknown>)) : {};
+    const page = Math.max(1, Number(body.page ?? searchParams.get("page") ?? 1) || 1);
+    const pageSize = Math.max(1, Math.min(200, Number(body.pageSize ?? body.page_size ?? 50) || 50));
+    const all = store.listSavedProxies().map((p) => ({
+      id: p.id,
+      type: p.type,
+      host: p.host,
+      port: p.port,
+      hasAuth: Boolean(p.user || p.pass),
+      status: p.status,
+      ...(p.country ? { country: p.country } : {}),
+      ...(p.notes ? { notes: p.notes } : {}),
+    }));
+    return ok({
+      list: all.slice((page - 1) * pageSize, page * pageSize),
+      page,
+      pageSize,
+      total: all.length,
+    });
+  }
+
+  if (pathname === "/api/group/page") {
+    if (req.method !== "POST" && req.method !== "GET") return fail("GET or POST is required");
+    const counts = new Map<string, number>();
+    for (const p of store.listProfiles()) {
+      if (p.group) counts.set(p.group, (counts.get(p.group) ?? 0) + 1);
+    }
+    const groups = [...new Set([...store.listGroups(), ...counts.keys()])].sort().map((name) => ({
+      name,
+      profileCount: counts.get(name) ?? 0,
+    }));
+    return ok({ list: groups, total: groups.length });
+  }
+
+  if (pathname === "/api/tag/page") {
+    if (req.method !== "POST" && req.method !== "GET") return fail("GET or POST is required");
+    const counts = new Map<string, number>();
+    for (const p of store.listProfiles()) {
+      for (const tag of p.tags ?? []) {
+        const clean = tag.trim();
+        if (clean) counts.set(clean, (counts.get(clean) ?? 0) + 1);
+      }
+    }
+    const tags = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([tag, profileCount]) => ({ tag, profileCount }));
+    return ok({ list: tags, total: tags.length });
   }
 
   if (envPath === "/api/env/cookies/import") {
@@ -477,6 +865,23 @@ export async function handleRequest(
 
   if (envPath === "/api/env/cookies/export") {
     if (req.method !== "GET") return fail("GET is required");
+    if (gov && !gov.getMcpPolicy().allowCookieExportApi) {
+      gov.recordAudit({
+        source: "local_api",
+        actor: "local_api_client",
+        action: "GET /api/env/cookies/export",
+        resource: searchParams.get("profileId") ?? userId ?? "",
+        status: "denied",
+        errorCode: "AUTHORIZATION_DENIED",
+        requestId: authRequestId,
+      });
+      return buildLocalApiErrorResponse(
+        "AUTHORIZATION_DENIED",
+        "Cookie export API is disabled by security policy; enable it explicitly in MlioNix Developer Console",
+        403,
+        { requestId: authRequestId || undefined },
+      );
+    }
     const targetId = (searchParams.get("profileId") ?? userId ?? "").trim();
     if (!targetId) return fail("missing profileId");
     const profile = store.getProfile(targetId);
@@ -496,6 +901,170 @@ export async function handleRequest(
       });
     }
     return ok({ profileId: targetId, cookies });
+  }
+
+  // ---- Local Ephemeral Profiles & SecretBroker API (/api/v1/ephemeral*, /api/v1/sessions*, /api/v1/secrets*) ----
+  if (
+    pathname === "/api/v1/ephemeral/profiles" ||
+    pathname.startsWith("/api/v1/sessions/") ||
+    pathname === "/api/v1/secrets" ||
+    pathname.startsWith("/api/v1/secrets/")
+  ) {
+    const broker = getOrCreateSecretBroker(store, undefined, lifecycle?.secrets);
+    const eph = getOrCreateEphemeralManager(store, launcher, broker, undefined, lifecycle?.ephemeral);
+    const idemKey = req.headers.get("Idempotency-Key") ?? undefined;
+    try {
+      if (pathname === "/api/v1/ephemeral/profiles" && req.method === "GET") {
+        await eph.runPeriodicSweep().catch(() => {});
+        return Response.json({ sessions: eph.listSessions() }, { headers: { "Cache-Control": "no-store" } });
+      }
+      if (pathname === "/api/v1/ephemeral/profiles" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const session = await eph.createSession({
+          name: typeof body.name === "string" ? body.name : undefined,
+          taskId: typeof body.task_id === "string" ? body.task_id : typeof body.taskId === "string" ? body.taskId : undefined,
+          engine: body.engine === "firefox" ? "firefox" : "chromium",
+          ttlSeconds: typeof body.ttl_seconds === "number" ? body.ttl_seconds : typeof body.ttlSeconds === "number" ? body.ttlSeconds : 1800,
+          deleteOnStop: body.delete_on_stop !== false && body.deleteOnStop !== false,
+          proxySecretId: typeof body.proxy_secret_id === "string" ? body.proxy_secret_id : undefined,
+          cookieSecretIds: Array.isArray(body.cookie_secret_ids) ? body.cookie_secret_ids.map(String) : undefined,
+          autoStart: body.auto_start !== false && body.autoStart !== false,
+          headless: typeof body.headless === "boolean" ? body.headless : undefined,
+          actor: "local_api",
+          idempotencyKey: idemKey,
+        });
+        return Response.json(
+          {
+            profile_id: session.profileId,
+            session_id: session.sessionId,
+            expires_at: new Date(session.expiresAt).toISOString(),
+            backing_type: session.backingType,
+            status: session.status,
+            delete_on_stop: session.deleteOnStop,
+          },
+          { status: 201, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      const completeMatch = pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/complete$/);
+      if (completeMatch && req.method === "POST") {
+        const sessionId = decodeURIComponent(completeMatch[1]!);
+        const receipt = await eph.completeSession(sessionId, {
+          reason: "api_complete",
+          actor: "local_api",
+          idempotencyKey: idemKey,
+        });
+        return Response.json(
+          {
+            session_id: receipt.sessionId,
+            receipt_id: receipt.receiptId,
+            status: receipt.status,
+            purged_at: receipt.purgedAt ? new Date(receipt.purgedAt).toISOString() : null,
+            residue_scan: receipt.residueScan,
+            deleted_categories: receipt.deletedCategories,
+            failed_categories: receipt.failedCategories,
+            backing_type: receipt.backingType,
+          },
+          { headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      const rcptMatch = pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/cleanup-receipt$/);
+      if (rcptMatch && req.method === "GET") {
+        const sessionId = decodeURIComponent(rcptMatch[1]!);
+        const receipt = eph.getCleanupReceipt(sessionId);
+        if (!receipt) return structuredApiError("NOT_FOUND", `No cleanup receipt for session ${sessionId}`, 404);
+        return Response.json(
+          {
+            session_id: receipt.sessionId,
+            receipt_id: receipt.receiptId,
+            status: receipt.status,
+            purged_at: receipt.purgedAt ? new Date(receipt.purgedAt).toISOString() : null,
+            residue_scan: receipt.residueScan,
+            deleted_categories: receipt.deletedCategories,
+            failed_categories: receipt.failedCategories,
+            backing_type: receipt.backingType,
+          },
+          { headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      if (pathname === "/api/v1/secrets" && req.method === "GET") {
+        return Response.json({ secrets: broker.listSecrets() }, { headers: { "Cache-Control": "no-store" } });
+      }
+      if (pathname === "/api/v1/secrets" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const meta = broker.createSecret({
+          type: String(body.type ?? "cookie") as BurnSecretType,
+          label: typeof body.label === "string" ? body.label : undefined,
+          scope: typeof body.scope === "string" ? body.scope : undefined,
+          ownerTaskId: typeof body.owner_task_id === "string" ? body.owner_task_id : typeof body.ownerTaskId === "string" ? body.ownerTaskId : undefined,
+          burnPolicy: (typeof body.burn_policy === "string" ? body.burn_policy : typeof body.burnPolicy === "string" ? body.burnPolicy : "after_success") as BurnPolicy,
+          maxReads: typeof body.max_reads === "number" ? body.max_reads : typeof body.maxReads === "number" ? body.maxReads : 1,
+          expiresInSeconds: typeof body.expires_in_seconds === "number" ? body.expires_in_seconds : typeof body.expiresInSeconds === "number" ? body.expiresInSeconds : 600,
+          payload: body.payload,
+          proxyType: typeof body.proxy_type === "string" ? body.proxy_type : undefined,
+          fileName: typeof body.file_name === "string" ? body.file_name : undefined,
+          actor: "local_api",
+          idempotencyKey: idemKey,
+        });
+        return Response.json(
+          {
+            secret_id: meta.secretId,
+            type: meta.type,
+            status: meta.status,
+            burn_policy: meta.burnPolicy,
+            expires_at: new Date(meta.expiresAt).toISOString(),
+          },
+          { status: 201, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      const consumeMatch = pathname.match(/^\/api\/v1\/secrets\/([^/]+)\/consume$/);
+      if (consumeMatch && req.method === "POST") {
+        const secretId = decodeURIComponent(consumeMatch[1]!);
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
+        const consumed = broker.consumeSecret(secretId, {
+          actor: typeof body.actor === "string" ? body.actor : "local_api",
+          requestId: typeof body.request_id === "string" ? body.request_id : undefined,
+          idempotencyKey: idemKey,
+          targetKind: body.target_kind === "main" || body.target_kind === "ephemeral" ? body.target_kind : undefined,
+          targetId: typeof body.target_id === "string" ? body.target_id : undefined,
+        });
+        return Response.json(consumed, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      const burnMatch = pathname.match(/^\/api\/v1\/secrets\/([^/]+)\/burn$/);
+      if (burnMatch && req.method === "POST") {
+        const secretId = decodeURIComponent(burnMatch[1]!);
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
+        const res = broker.burnSecret(
+          secretId,
+          typeof body.reason === "string" ? body.reason : "api_burn",
+          {
+            actor: "local_api",
+            requestId: typeof body.request_id === "string" ? body.request_id : undefined,
+            idempotencyKey: idemKey ?? (typeof body.idempotency_key === "string" ? body.idempotency_key : undefined),
+          },
+        );
+        return Response.json(
+          {
+            ok: true,
+            secret_id: res.secretId,
+            status: res.status,
+            receipt_id: res.receiptId,
+            already_burned: res.alreadyBurned,
+          },
+          { headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      return structuredApiError("NOT_FOUND", `Unknown endpoint: ${pathname}`, 404);
+    } catch (error) {
+      if (error instanceof SecretBrokerError || error instanceof EphemeralManagerError) {
+        return structuredApiError(error.errorClass, error.message, error.httpStatus, error.errorClass === "CLEANUP_IN_PROGRESS");
+      }
+      return structuredApiError("INVALID_ARGUMENT", error instanceof Error ? error.message : String(error), 400);
+    }
   }
 
   return fail(`unknown route: ${pathname}`);
