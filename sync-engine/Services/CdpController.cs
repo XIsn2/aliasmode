@@ -367,6 +367,7 @@ public class CdpController : IDisposable
         public ConcurrentDictionary<string, ChildTargetSession> ChildSessions { get; } = new(StringComparer.Ordinal);
         public volatile string? ActiveChildSessionId;
         public int NextId;
+        public int ConsecutiveTimeouts;
         public int MasterMainIsolatedCtxId { get; set; }
         public int CachedDomRootNodeId { get; set; }
         public double CssViewportWidth { get; set; } = 1280;
@@ -3279,8 +3280,21 @@ public class CdpController : IDisposable
                 pending.TrySetCanceled();
         });
 
-        try { return await tcs.Task; }
-        catch { return null; }
+        try
+        {
+            var result = await tcs.Task;
+            Interlocked.Exchange(ref conn.ConsecutiveTimeouts, 0);
+            return result;
+        }
+        catch
+        {
+            if (Interlocked.Increment(ref conn.ConsecutiveTimeouts) >= 3)
+            {
+                try { conn.Cts.Cancel(); } catch { }
+                try { conn.Socket.Abort(); } catch { }
+            }
+            return null;
+        }
     }
 
     private static async Task SendFireAndForgetAsync(PageConnection conn, string method, object parameters, string? sessionId = null)

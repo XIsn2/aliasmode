@@ -20,5 +20,6 @@
   <ItemGroup>
     <Resource Include="Assets\app.ico" />
     <Resource Include="Assets\preview.png" />
+    <Resource Include="Assets\drag-resize-guide.jpg" />
   </ItemGroup>
 </Project>

@@ -242,7 +242,7 @@ export class PendingSyncQueue {
     }
     const id = randomUUID();
     const nonce = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", this.key, nonce);
+    const cipher = createCipheriv("aes-256-gcm", this.key, nonce, { authTagLength: 16 });
     cipher.setAAD(aad(id, input.accountId, input.profileId, input.expectedVersion));
     const plaintext = Buffer.from(JSON.stringify({
       registrationId: input.registrationId,
@@ -306,7 +306,7 @@ export class PendingSyncQueue {
       "SELECT * FROM pending_closes WHERE id = ? AND account_id = ?",
     ).get(id, accountId);
     if (!row) return null;
-    const decipher = createDecipheriv("aes-256-gcm", this.key, asBuffer(row.nonce));
+    const decipher = createDecipheriv("aes-256-gcm", this.key, asBuffer(row.nonce), { authTagLength: 16 });
     decipher.setAAD(aad(row.id, row.account_id, row.profile_id, row.expected_version));
     decipher.setAuthTag(asBuffer(row.auth_tag));
     const plaintext = Buffer.concat([
@@ -393,7 +393,7 @@ export class PendingSyncQueue {
       throw new Error("expectedVersion must be a non-negative safe integer");
     }
     const nonce = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", this.key, nonce);
+    const cipher = createCipheriv("aes-256-gcm", this.key, nonce, { authTagLength: 16 });
     cipher.setAAD(openAad(input.accountId, input.profileId, input.expectedVersion));
     const plaintext = Buffer.from(JSON.stringify({
       registrationId: input.registrationId,
@@ -433,7 +433,7 @@ export class PendingSyncQueue {
       SELECT * FROM pending_open_sessions WHERE profile_id = ? AND account_id = ?
     `).get(profileId, accountId);
     if (!row) return null;
-    const decipher = createDecipheriv("aes-256-gcm", this.key, asBuffer(row.nonce));
+    const decipher = createDecipheriv("aes-256-gcm", this.key, asBuffer(row.nonce), { authTagLength: 16 });
     decipher.setAAD(openAad(row.account_id, row.profile_id, row.expected_version));
     decipher.setAuthTag(asBuffer(row.auth_tag));
     const plaintext = Buffer.concat([
@@ -600,7 +600,7 @@ export class PendingSyncQueue {
     expectedVersion = open.expectedVersion,
   ): boolean {
     const nonce = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", this.key, nonce);
+    const cipher = createCipheriv("aes-256-gcm", this.key, nonce, { authTagLength: 16 });
     cipher.setAAD(openAad(open.accountId, open.profileId, expectedVersion));
     const plaintext = Buffer.from(JSON.stringify(secret));
     const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);

@@ -7,7 +7,7 @@ use std::sync::{
     Arc,
 };
 use std::time::Duration;
-use tauri::{AppHandle, WebviewWindow, WindowEvent};
+use tauri::{webview::PageLoadEvent, AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 const TRAY_PREF_FILE: &str = "tray-close-pref.json";
@@ -265,7 +265,7 @@ pub fn restart_after_mode_change(
     finish_after_cleanup(app, window, sidecar.inner().clone(), CleanupAction::Restart);
 }
 
-fn ask_to_close(
+fn ask_to_close_fallback_dialog(
     app: AppHandle,
     window: WebviewWindow,
     sidecar: SidecarSupervisor,
@@ -290,6 +290,171 @@ fn ask_to_close(
                 state.in_progress.store(false, Ordering::Release);
             }
         });
+}
+
+#[cfg(windows)]
+fn play_warning_alert_sound() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBeep(u_type: u32) -> i32;
+    }
+    const MB_ICONEXCLAMATION: u32 = 0x00000030;
+    unsafe {
+        let _ = MessageBeep(MB_ICONEXCLAMATION);
+    }
+}
+
+#[cfg(windows)]
+fn apply_native_rounded_frame(win: &WebviewWindow) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut std::ffi::c_void,
+            dw_attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: u32 = 2;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    // Crisp 1px native Windows 11 border matching MlioNix --line-strong (#D3CFC7 -> BGR 0x00C7CFD3)
+    const BORDER_BGR: u32 = 0x00C7_CFD3;
+    if let Ok(hwnd) = win.hwnd() {
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0 as *mut std::ffi::c_void,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &DWMWCP_ROUND as *const u32 as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd.0 as *mut std::ffi::c_void,
+                DWMWA_BORDER_COLOR,
+                &BORDER_BGR as *const u32 as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+fn ask_to_close(
+    app: AppHandle,
+    window: WebviewWindow,
+    sidecar: SidecarSupervisor,
+    state: Arc<CloseState>,
+    active: Result<usize, String>,
+) {
+    let app_main = app.clone();
+    let dispatch_state = Arc::clone(&state);
+    if app
+        .run_on_main_thread(move || {
+            if let Some(existing) = app_main.get_webview_window("quit-confirm") {
+                #[cfg(windows)]
+                {
+                    apply_native_rounded_frame(&existing);
+                    play_warning_alert_sound();
+                }
+                let _ = existing.unminimize();
+                let _ = existing.show();
+                let _ = existing.set_focus();
+                return;
+            }
+
+            let query = match &active {
+                Ok(count) if *count > 0 => format!("count={count}"),
+                _ => "count=unknown".to_owned(),
+            };
+            let decided = Arc::new(AtomicBool::new(false));
+            let beeped = Arc::new(AtomicBool::new(false));
+            let load_beeped = Arc::clone(&beeped);
+            let nav_decided = Arc::clone(&decided);
+            let nav_app = app_main.clone();
+            let nav_window = window.clone();
+            let nav_sidecar = sidecar.clone();
+            let nav_state = Arc::clone(&state);
+
+            let builder = WebviewWindowBuilder::new(
+                &app_main,
+                "quit-confirm",
+                WebviewUrl::App(format!("quit-confirm.html?{query}").into()),
+            )
+            .title("退出 MlioNix")
+            .inner_size(420.0, 210.0)
+            .resizable(false)
+            .decorations(false)
+            .shadow(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .center()
+            .visible(false)
+            .on_page_load(move |win, payload| {
+                if matches!(payload.event(), PageLoadEvent::Finished) {
+                    #[cfg(windows)]
+                    apply_native_rounded_frame(&win);
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                    #[cfg(windows)]
+                    if !load_beeped.swap(true, Ordering::AcqRel) {
+                        play_warning_alert_sound();
+                    }
+                }
+            })
+            .on_navigation(move |url| {
+                if url.scheme() == "mlionix-quit" {
+                    if !nav_decided.swap(true, Ordering::AcqRel) {
+                        let confirmed = url.host_str() == Some("confirm");
+                        if let Some(dlg) = nav_app.get_webview_window("quit-confirm") {
+                            let _ = dlg.destroy();
+                        }
+                        if confirmed {
+                            finish_after_cleanup(
+                                nav_app.clone(),
+                                nav_window.clone(),
+                                nav_sidecar.clone(),
+                                CleanupAction::Exit,
+                            );
+                        } else {
+                            nav_state.in_progress.store(false, Ordering::Release);
+                        }
+                    }
+                    return false;
+                }
+                let is_quit_page = matches!(url.scheme(), "tauri" | "http" | "https")
+                    && url.host_str() == Some("tauri.localhost")
+                    && url.path() == "/quit-confirm.html";
+                is_quit_page || url.as_str().starts_with("tauri://")
+            });
+
+            match builder.build() {
+                Ok(dlg) => {
+                    #[cfg(windows)]
+                    apply_native_rounded_frame(&dlg);
+                    let close_decided = Arc::clone(&decided);
+                    let close_state = Arc::clone(&state);
+                    dlg.on_window_event(move |event| {
+                        if matches!(event, WindowEvent::Destroyed)
+                            && !close_decided.swap(true, Ordering::AcqRel)
+                        {
+                            close_state.in_progress.store(false, Ordering::Release);
+                        }
+                    });
+                }
+                Err(_) => {
+                    ask_to_close_fallback_dialog(
+                        app_main,
+                        window,
+                        sidecar,
+                        state,
+                        active,
+                    );
+                }
+            }
+        })
+        .is_err()
+    {
+        dispatch_state.in_progress.store(false, Ordering::Release);
+    }
 }
 
 /// Triggered ONLY by explicit "退出 MlioNix" from the system tray menu.

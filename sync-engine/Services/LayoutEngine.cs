@@ -22,6 +22,27 @@ public static class LayoutEngine
         return compressed >= 12 ? compressed : 0;
     }
 
+    public static bool TryGetVisibleFrameRect(IntPtr hwnd, out System.Drawing.Rectangle rect)
+    {
+        rect = default;
+        if (hwnd == IntPtr.Zero || !Win32.IsWindow(hwnd)) return false;
+
+        if (Win32.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out var frame, Marshal.SizeOf<Win32.RECT>()) == 0
+            && frame.Width > 0 && frame.Height > 0)
+        {
+            rect = new System.Drawing.Rectangle(frame.Left, frame.Top, frame.Width, frame.Height);
+            return true;
+        }
+
+        if (Win32.GetWindowRect(hwnd, out frame) && frame.Width > 0 && frame.Height > 0)
+        {
+            rect = new System.Drawing.Rectangle(frame.Left, frame.Top, frame.Width, frame.Height);
+            return true;
+        }
+
+        return false;
+    }
+
     public static System.Drawing.Rectangle GetPrimaryWorkingArea()
     {
         var screen = System.Windows.Forms.Screen.PrimaryScreen;
@@ -156,6 +177,191 @@ public static class LayoutEngine
 
         var placements = BuildGridPlacements(ordered, sx, sy, totalW, totalH, rows, cols, gapPx, gapYPx >= 0 ? gapYPx : gapPx);
         ApplyPlacementsMoreLoginStyle(placements, floatingBarHwnd);
+    }
+
+    /// <summary>
+    /// 默认自定义排列：按指定「窗口行数」将所有窗口等分排成多行，窗口尺寸与主控窗口保持一致。
+    /// 当屏幕空间不够且未勾选超出选项时，保持每个窗口尺寸并在屏幕工作区内均匀重叠排列；
+    /// 勾选允许超出横向/纵向屏幕时，则保持紧贴不重叠并允许超出屏幕边界。
+    /// </summary>
+    internal static List<System.Drawing.Rectangle> ComputeMasterDrivenRects(
+        System.Drawing.Rectangle area,
+        int count,
+        int rowCount,
+        int masterW,
+        int masterH,
+        bool allowOverflowX,
+        bool allowOverflowY,
+        int? originX = null,
+        int? originY = null,
+        int masterIndex = 0)
+    {
+        var rects = new List<System.Drawing.Rectangle>(Math.Max(0, count));
+        if (count <= 0) return rects;
+
+        int rows = Math.Clamp(rowCount, 1, count);
+        int cols = (int)Math.Ceiling(count / (double)rows);
+        int w = Math.Max(260, masterW);
+        int h = Math.Max(200, masterH);
+
+        int stepX;
+        if (cols <= 1)
+            stepX = 0;
+        else if (allowOverflowX || cols * w <= area.Width)
+            stepX = w;
+        else
+            stepX = Math.Max(0, (int)Math.Floor((area.Width - w) / (double)(cols - 1)));
+
+        int stepY;
+        if (rows <= 1)
+            stepY = 0;
+        else if (allowOverflowY || rows * h <= area.Height)
+            stepY = h;
+        else
+            stepY = Math.Max(0, (int)Math.Floor((area.Height - h) / (double)(rows - 1)));
+
+        int clampedMaster = Math.Clamp(masterIndex, 0, count - 1);
+        int mr = clampedMaster / cols;
+        int mc = clampedMaster % cols;
+        int ox = originX.HasValue ? originX.Value - mc * stepX : area.Left;
+        int oy = originY.HasValue ? originY.Value - mr * stepY : area.Top;
+
+        for (int i = 0; i < count; i++)
+        {
+            int r = i / cols;
+            int c = i % cols;
+            rects.Add(new System.Drawing.Rectangle(ox + c * stepX, oy + r * stepY, w, h));
+        }
+
+        return rects;
+    }
+
+    public static (int AppliedX, int AppliedY, int AppliedW, int AppliedH) TileMasterDriven(
+        IReadOnlyList<ProfileItem> profiles,
+        SyncConfig config,
+        int rowCount,
+        bool allowOverflowX,
+        bool allowOverflowY,
+        int? overrideMasterW = null,
+        int? overrideMasterH = null,
+        IntPtr floatingBarHwnd = default,
+        bool instant = false,
+        int? originX = null,
+        int? originY = null)
+    {
+        var ordered = OrderForLayout(profiles, config);
+        if (ordered.Count == 0) return (0, 0, 0, 0);
+
+        var area = GetPrimaryWorkingArea();
+        int masterIdx = ordered.FindIndex(p => p.IsMaster);
+        if (masterIdx < 0) masterIdx = 0;
+        var master = ordered[masterIdx];
+        int w, h;
+
+        if (overrideMasterW.HasValue && overrideMasterH.HasValue)
+        {
+            w = Math.Max(260, overrideMasterW.Value);
+            h = Math.Max(200, overrideMasterH.Value);
+        }
+        else if (!Win32.IsIconic(master.Hwnd) && !Win32.IsZoomed(master.Hwnd)
+            && TryGetVisibleFrameRect(master.Hwnd, out var mRect)
+            && mRect.Width >= 260 && mRect.Height >= 200)
+        {
+            w = mRect.Width;
+            h = mRect.Height;
+        }
+        else
+        {
+            int rows = Math.Clamp(rowCount, 1, ordered.Count);
+            int cols = (int)Math.Ceiling(ordered.Count / (double)rows);
+            w = Math.Max(480, area.Width / Math.Max(1, cols));
+            h = Math.Max(320, area.Height / Math.Max(1, rows));
+        }
+
+        var rects = ComputeMasterDrivenRects(area, ordered.Count, rowCount, w, h, allowOverflowX, allowOverflowY, originX, originY, masterIdx);
+        var placements = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(ordered.Count);
+        for (int i = 0; i < ordered.Count && i < rects.Count; i++)
+            placements.Add((ordered[i], rects[i]));
+
+        ApplyPlacementsMoreLoginStyle(placements, floatingBarHwnd, stagger: !instant);
+        var masterRect = rects[Math.Clamp(masterIdx, 0, rects.Count - 1)];
+        return (masterRect.Left, masterRect.Top, masterRect.Width, masterRect.Height);
+    }
+
+    /// <summary>
+    /// 高级自定义排列：严格按用户填写的精确「宽 × 高」和「横向/纵向间距」
+    /// 从起始位置 (X, Y) 开始按每行 N 个窗口排布，允许超出屏幕工作区。
+    /// </summary>
+    internal static List<System.Drawing.Rectangle> ComputeAdvancedCustomRects(
+        System.Drawing.Rectangle area,
+        int count,
+        int colsPerRow,
+        int startX,
+        int startY,
+        int winWidth,
+        int winHeight,
+        int gapX,
+        int gapY,
+        int? absoluteOriginX = null,
+        int? absoluteOriginY = null,
+        int masterIndex = 0)
+    {
+        var rects = new List<System.Drawing.Rectangle>(Math.Max(0, count));
+        if (count <= 0) return rects;
+
+        int cols = Math.Max(1, colsPerRow);
+        int w = Math.Max(500, winWidth);
+        int h = Math.Max(200, winHeight);
+        int gx = Math.Max(0, gapX);
+        int gy = Math.Max(0, gapY);
+
+        int clampedMaster = Math.Clamp(masterIndex, 0, count - 1);
+        int mr = clampedMaster / cols;
+        int mc = clampedMaster % cols;
+        int sx = absoluteOriginX.HasValue ? absoluteOriginX.Value - mc * (w + gx) : area.Left + Math.Max(0, startX);
+        int sy = absoluteOriginY.HasValue ? absoluteOriginY.Value - mr * (h + gy) : area.Top + Math.Max(0, startY);
+
+        for (int i = 0; i < count; i++)
+        {
+            int r = i / cols;
+            int c = i % cols;
+            rects.Add(new System.Drawing.Rectangle(sx + c * (w + gx), sy + r * (h + gy), w, h));
+        }
+
+        return rects;
+    }
+
+    public static (int AppliedX, int AppliedY, int AppliedW, int AppliedH) TileCustomAdvanced(
+        IReadOnlyList<ProfileItem> profiles,
+        SyncConfig config,
+        int colsPerRow,
+        int startX,
+        int startY,
+        int winWidth,
+        int winHeight,
+        int gapX,
+        int gapY,
+        IntPtr floatingBarHwnd = default,
+        int? absoluteOriginX = null,
+        int? absoluteOriginY = null,
+        bool instant = false)
+    {
+        var ordered = OrderForLayout(profiles, config);
+        if (ordered.Count == 0) return (0, 0, 0, 0);
+
+        var area = GetPrimaryWorkingArea();
+        int masterIdx = ordered.FindIndex(p => p.IsMaster);
+        if (masterIdx < 0) masterIdx = 0;
+        var rects = ComputeAdvancedCustomRects(
+            area, ordered.Count, colsPerRow, startX, startY, winWidth, winHeight, gapX, gapY,
+            absoluteOriginX, absoluteOriginY, masterIdx);
+        var placements = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(ordered.Count);
+        for (int i = 0; i < ordered.Count && i < rects.Count; i++)
+            placements.Add((ordered[i], rects[i]));
+
+        ApplyPlacementsMoreLoginStyle(placements, floatingBarHwnd, stagger: !instant);
+        var masterRect = rects[Math.Clamp(masterIdx, 0, rects.Count - 1)];
+        return (masterRect.Left, masterRect.Top, masterRect.Width, masterRect.Height);
     }
 
     /// <summary>
@@ -821,7 +1027,8 @@ public static class LayoutEngine
 
     private static void ApplyPlacementsMoreLoginStyle(
         IReadOnlyList<(ProfileItem Item, System.Drawing.Rectangle Rect)> placements,
-        IntPtr floatingBarHwnd)
+        IntPtr floatingBarHwnd,
+        bool stagger = true)
     {
         var valid = placements.Where(p => p.Item.Hwnd != IntPtr.Zero && Win32.IsWindow(p.Item.Hwnd)).ToList();
         if (valid.Count == 0) return;
@@ -845,7 +1052,7 @@ public static class LayoutEngine
         if (masterPlacement is { } mp)
             execOrder.Add(mp);
 
-        int staggerMs = ComputeStaggerDelayMs(execOrder.Count);
+        int staggerMs = stagger ? ComputeStaggerDelayMs(execOrder.Count) : 0;
         var sw = Stopwatch.StartNew();
 
         for (int i = 0; i < execOrder.Count; i++)

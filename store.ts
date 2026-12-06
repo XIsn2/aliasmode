@@ -10,6 +10,8 @@
  */
 
 import { Database } from "bun:sqlite";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { folderTree } from "./folders.ts";
 import type {
   CookieRecord,
@@ -31,13 +33,115 @@ import { assertSafeProfileId } from "./profile-id.ts";
 import { assertValidProfile } from "./profile-validation.ts";
 import { mergeCookies } from "./parse.ts";
 
+const MAX_AUTO_BACKUPS = 5;
+const AUTO_BACKUP_INTERVAL_MS = 30 * 60 * 1000;
+
 export class ProfileStore {
   private db: Database;
+  private readonly dbPath: string;
+  private lastBackupAt = 0;
   /** Called after each profile save, so the app can start the downloads that profile needs. */
   onProfileSaved?: (profile: Profile) => void;
 
+  private static isFileBackedPath(path: string): boolean {
+    return path !== ":memory:" && !path.startsWith("file:");
+  }
+
+  private static backupDirFor(dbPath: string): string {
+    return join(dirname(resolve(dbPath)), "backups");
+  }
+
+  private static listBackups(dbPath: string): string[] {
+    const dir = ProfileStore.backupDirFor(dbPath);
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir)
+      .filter((name) => /^profiles-.*\.sqlite$/.test(name))
+      .map((name) => join(dir, name))
+      .sort((a, b) => {
+        try { return statSync(b).mtimeMs - statSync(a).mtimeMs; } catch { return 0; }
+      });
+  }
+
+  private static verifyIntegrity(db: Database): boolean {
+    try {
+      const row = db.query("PRAGMA quick_check;").get() as Record<string, unknown> | null;
+      if (!row) return false;
+      const val = Object.values(row)[0];
+      return val === "ok";
+    } catch {
+      return false;
+    }
+  }
+
+  private static openOrRecover(path: string): Database {
+    const db = new Database(path, { create: true });
+    if (!ProfileStore.isFileBackedPath(path)) return db;
+    if (ProfileStore.verifyIntegrity(db)) return db;
+
+    // Database failed integrity check: quarantine corrupt file and try newest valid backup.
+    try { db.close(); } catch {}
+    const absPath = resolve(path);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const corruptCopy = `${absPath}.corrupt-${stamp}`;
+    try { if (existsSync(absPath)) renameSync(absPath, corruptCopy); } catch {}
+    try { if (existsSync(`${absPath}-wal`)) rmSync(`${absPath}-wal`, { force: true }); } catch {}
+    try { if (existsSync(`${absPath}-shm`)) rmSync(`${absPath}-shm`, { force: true }); } catch {}
+
+    for (const candidate of ProfileStore.listBackups(absPath)) {
+      try {
+        const probe = new Database(candidate, { readonly: true });
+        const ok = ProfileStore.verifyIntegrity(probe);
+        probe.close();
+        if (ok) {
+          copyFileSync(candidate, absPath);
+          console.error(`[MlioNix] profiles.sqlite failed integrity check; restored from backup ${candidate} (corrupt copy saved to ${corruptCopy})`);
+          return new Database(absPath, { create: true });
+        }
+      } catch {
+        // Try next older backup.
+      }
+    }
+    console.error(`[MlioNix] profiles.sqlite failed integrity check and no valid backup was found; starting fresh (corrupt copy saved to ${corruptCopy})`);
+    return new Database(absPath, { create: true });
+  }
+
+  /** Create a consistent rotating SQLite backup via VACUUM INTO (throttled, best-effort). */
+  maybeAutoBackup(force = false): void {
+    if (!ProfileStore.isFileBackedPath(this.dbPath)) return;
+    const now = Date.now();
+    if (!force && now - this.lastBackupAt < AUTO_BACKUP_INTERVAL_MS) return;
+    try {
+      const countRow = this.db.query("SELECT COUNT(*) AS n FROM profiles").get() as { n?: number } | null;
+      if (!countRow || !countRow.n) return;
+      const existing = ProfileStore.listBackups(this.dbPath);
+      if (force && existing.length > 0) {
+        try {
+          const newestMtime = statSync(existing[0]!).mtimeMs;
+          if (now - newestMtime < AUTO_BACKUP_INTERVAL_MS) {
+            this.lastBackupAt = newestMtime;
+            return;
+          }
+        } catch {}
+      }
+      const dir = ProfileStore.backupDirFor(this.dbPath);
+      mkdirSync(dir, { recursive: true });
+      const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");
+      const target = join(dir, `profiles-${stamp}.sqlite`);
+      const escaped = target.replace(/'/g, "''");
+      this.db.exec(`VACUUM INTO '${escaped}';`);
+      this.lastBackupAt = now;
+      const all = ProfileStore.listBackups(this.dbPath);
+      for (const stale of all.slice(MAX_AUTO_BACKUPS)) {
+        try { rmSync(stale, { force: true }); } catch {}
+      }
+    } catch {
+      // Backup is best-effort and must never interrupt profile operations.
+    }
+  }
+
   constructor(path = "profiles.sqlite") {
-    this.db = new Database(path, { create: true });
+    this.dbPath = path;
+    this.db = ProfileStore.openOrRecover(path);
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA wal_autocheckpoint = 1000;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
@@ -359,6 +463,7 @@ export class ProfileStore {
     } catch {
       // Best-effort WAL compaction; ignore transient busy/readonly states.
     }
+    this.maybeAutoBackup(true);
   }
 
   close(): void {

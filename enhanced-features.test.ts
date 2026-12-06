@@ -584,6 +584,46 @@ describe("F8: Roster quick edit, Columns cleanup, Unified font, Clear Cache conf
     expect(appSrc).toContain("row-action-float-tip");
     expect(appSrc).toContain("showOffer={false}");
     expect(cssSrc).toContain(".row-action-float-tip {");
+
+    // 6. Polish: launch/close have no hover tooltip, running checkFingerprint button removed,
+    // CustomLayoutDialog +10% height (616) & no switch focus ring & translucent 2-line popup,
+    // and modern standalone quit-confirm window.
+    expect(appSrc).not.toContain('showRowActionTip(e.currentTarget, t("Close"))');
+    expect(appSrc).not.toContain('showRowActionTip(e.currentTarget, openLabel(p))');
+    expect(appSrc).not.toContain('t("Check fingerprint")');
+
+    const customXamlSrc = readFileSync(join(import.meta.dir, "sync-engine", "CustomLayoutDialog.xaml"), "utf8");
+    const syncAppXamlSrc = readFileSync(join(import.meta.dir, "sync-engine", "App.xaml"), "utf8");
+    const profileItemSrc = readFileSync(join(import.meta.dir, "sync-engine", "Models", "ProfileItem.cs"), "utf8");
+    const watcherSrc = readFileSync(join(import.meta.dir, "sync-engine", "Services", "MasterResizeFollowWatcher.cs"), "utf8");
+    const quitHtmlSrc = readFileSync(join(import.meta.dir, "src-tauri", "bootstrap", "quit-confirm.html"), "utf8");
+    const shutdownRsSrc = readFileSync(join(import.meta.dir, "src-tauri", "src", "shutdown.rs"), "utf8");
+
+    expect(customXamlSrc).toContain('Height="616"');
+    expect(customXamlSrc).toContain("WindowSizeInfoPopup");
+    expect(customXamlSrc).toContain("GuidePreviewThumb_MouseLeftButtonUp");
+    expect(customXamlSrc).toContain("跟随主控移动");
+    expect(customXamlSrc).toContain("ChkFollowMasterMove");
+    expect(profileItemSrc).toContain("CustomLayoutFollowMasterMove");
+    expect(watcherSrc).toContain("_onMasterMoved");
+    expect(syncAppXamlSrc).toContain('<Setter Property="FocusVisualStyle" Value="{x:Null}"/>');
+    expect(quitHtmlSrc).toContain("mlionix-quit://confirm");
+    expect(quitHtmlSrc).not.toContain("top-accent");
+    expect(quitHtmlSrc).toContain("border: 1px solid #d3cfc7;");
+    expect(shutdownRsSrc).toContain('"quit-confirm"');
+    expect(shutdownRsSrc).toContain("MessageBeep");
+    expect(shutdownRsSrc).toContain("DwmSetWindowAttribute");
+    expect(shutdownRsSrc).not.toContain(".transparent(true)");
+
+    // 7. No redundant native title tooltips on table cells or 6 edit pencil buttons
+    expect(appSrc).not.toContain('<td className="col-name" title=');
+    expect(appSrc).not.toContain('<td className="col-tags" title=');
+    expect(appSrc).not.toContain('<td className="col-proxy" title=');
+    expect(appSrc).not.toContain('<td className="col-notes" title=');
+    expect(appSrc).not.toContain('<td className="col-group" title=');
+    expect(appSrc).not.toContain('<span className="platform-pill" title=');
+    expect(appSrc).not.toContain('<span className="morelogin-flag" title=');
+    expect(appSrc).not.toContain('title={t("Edit name")}');
   });
 });
 

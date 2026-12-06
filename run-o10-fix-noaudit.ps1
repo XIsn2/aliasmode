@@ -52,7 +52,7 @@ try {
     Write-Host "dotnet：$(dotnet --version)"
 
     Write-Host "`n== 3/5 编译同步引擎 ==" -ForegroundColor Cyan
-    dotnet publish sync-engine\AliasModeSync.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o resources\sync
+    dotnet publish sync-engine\MlioNixSync.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o resources\sync
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish 失败，退出码 $LASTEXITCODE" }
     Copy-Item -Force resources\sync\mlio-sync-engine.exe src-tauri\resources\sync\mlio-sync-engine.exe
     $exe = Get-Item resources\sync\mlio-sync-engine.exe
@@ -67,7 +67,7 @@ try {
     Write-Host '重编 sidecar（把新前端打进去）…' -ForegroundColor Cyan
     $prevEAP2 = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    bun build --compile --target=bun-windows-x64-baseline --define=ALIASMODE_COMPILED=true --external=playwright-core --external=chromium-bidi --external=electron sidecar-entry.ts --outfile src-tauri\binaries\aliasmode-sidecar-x86_64-pc-windows-msvc.exe > run-o10-sidecar-build-out.log 2> run-o10-sidecar-build-err.log
+    bun build --compile --target=bun-windows-x64-baseline --define=MLIONIX_COMPILED=true --external=playwright-core --external=chromium-bidi --external=electron sidecar-entry.ts --outfile src-tauri\binaries\mlionix-sidecar-x86_64-pc-windows-msvc.exe > run-o10-sidecar-build-out.log 2> run-o10-sidecar-build-err.log
     $sidecarExit = $LASTEXITCODE
     $ErrorActionPreference = $prevEAP2
     if ($sidecarExit -ne 0) {
@@ -77,7 +77,7 @@ try {
         Get-Content run-o10-sidecar-build-err.log -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }
         throw "sidecar 编译失败，退出码 $sidecarExit，完整输出在 run-o10-sidecar-build-out.log / run-o10-sidecar-build-err.log"
     }
-    $sidecar = Get-Item src-tauri\binaries\aliasmode-sidecar-x86_64-pc-windows-msvc.exe
+    $sidecar = Get-Item src-tauri\binaries\mlionix-sidecar-x86_64-pc-windows-msvc.exe
     Write-Host "sidecar 已重编：$([math]::Round($sidecar.Length / 1MB, 2)) MB，$($sidecar.LastWriteTime)"
     # 注意：不能用 2>&1 接输出——PS 5.1 里 stderr 合进成功流会变成终止错误，
     # tauri 的 --no-sign 警告一出现就直接杀掉整个命令（18:34 就是这么失败的）。

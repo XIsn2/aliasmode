@@ -80,3 +80,22 @@
   Pop $R1
   Pop $R0
 !macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  Push $R0
+
+  nsExec::Exec 'taskkill /IM "mlio-sync-engine.exe"'
+  Pop $R0
+  nsExec::Exec 'taskkill /F /IM "mlionix-mcp.exe"'
+  Pop $R0
+  nsExec::Exec 'taskkill /IM "mlionix-sidecar.exe"'
+  Pop $R0
+  Sleep 3000
+  nsExec::Exec 'taskkill /F /IM "mlio-sync-engine.exe"'
+  Pop $R0
+  nsExec::Exec 'taskkill /F /T /IM "mlionix-sidecar.exe"'
+  Pop $R0
+  Sleep 1500
+
+  Pop $R0
+!macroend

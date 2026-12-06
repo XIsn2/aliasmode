@@ -194,11 +194,18 @@ public class SyncConfig : INotifyPropertyChanged
     private int _avoidRegionHeight;
 
     // 自定义排列参数持久化
-    private int _customLayoutRows = 0;
-    private int _customLayoutCols = 3;
-    private int _customLayoutGapPx = 0;
-    private int _customLayoutStartX = -1;
-    private int _customLayoutStartY = -1;
+    private bool _customLayoutAdvanced;
+    private bool _customLayoutFollowMasterMove;
+    private int _customLayoutRows = 2;
+    private bool _customLayoutAllowOverflowY;
+    private bool _customLayoutAllowOverflowX;
+    private int _customLayoutCols = 2;
+    private int _customLayoutGapPx;
+    private int _customLayoutGapYPx;
+    private int _customLayoutStartX;
+    private int _customLayoutStartY;
+    private int _customLayoutWidth = 800;
+    private int _customLayoutHeight = 600;
 
     public bool SyncKeyboard { get => _syncKeyboard; set => SetField(ref _syncKeyboard, value); }
     public bool SyncMouseClick { get => _syncMouseClick; set => SetField(ref _syncMouseClick, value); }
@@ -233,11 +240,18 @@ public class SyncConfig : INotifyPropertyChanged
     [System.Text.Json.Serialization.JsonIgnore]
     public bool HasAvoidRegion => _avoidRegionWidth >= 30 && _avoidRegionHeight >= 30;
 
-    public int CustomLayoutRows { get => _customLayoutRows; set => SetField(ref _customLayoutRows, Math.Max(0, value)); }
-    public int CustomLayoutCols { get => _customLayoutCols; set => SetField(ref _customLayoutCols, Math.Max(0, value)); }
+    public bool CustomLayoutAdvanced { get => _customLayoutAdvanced; set => SetField(ref _customLayoutAdvanced, value); }
+    public bool CustomLayoutFollowMasterMove { get => _customLayoutFollowMasterMove; set => SetField(ref _customLayoutFollowMasterMove, value); }
+    public int CustomLayoutRows { get => _customLayoutRows; set => SetField(ref _customLayoutRows, value <= 0 ? 2 : value); }
+    public bool CustomLayoutAllowOverflowY { get => _customLayoutAllowOverflowY; set => SetField(ref _customLayoutAllowOverflowY, value); }
+    public bool CustomLayoutAllowOverflowX { get => _customLayoutAllowOverflowX; set => SetField(ref _customLayoutAllowOverflowX, value); }
+    public int CustomLayoutCols { get => _customLayoutCols; set => SetField(ref _customLayoutCols, Math.Max(1, value)); }
     public int CustomLayoutGapPx { get => _customLayoutGapPx; set => SetField(ref _customLayoutGapPx, Math.Max(0, value)); }
-    public int CustomLayoutStartX { get => _customLayoutStartX; set => SetField(ref _customLayoutStartX, value); }
-    public int CustomLayoutStartY { get => _customLayoutStartY; set => SetField(ref _customLayoutStartY, value); }
+    public int CustomLayoutGapYPx { get => _customLayoutGapYPx; set => SetField(ref _customLayoutGapYPx, Math.Max(0, value)); }
+    public int CustomLayoutStartX { get => _customLayoutStartX; set => SetField(ref _customLayoutStartX, Math.Max(0, value)); }
+    public int CustomLayoutStartY { get => _customLayoutStartY; set => SetField(ref _customLayoutStartY, Math.Max(0, value)); }
+    public int CustomLayoutWidth { get => _customLayoutWidth; set => SetField(ref _customLayoutWidth, Math.Max(500, value)); }
+    public int CustomLayoutHeight { get => _customLayoutHeight; set => SetField(ref _customLayoutHeight, Math.Max(200, value)); }
 
     public bool MatchesAnyGlobalHotkey(bool ctrl, bool alt, bool shift, uint vk)
     {

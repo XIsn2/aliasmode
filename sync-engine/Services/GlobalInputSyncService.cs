@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -57,17 +57,18 @@ public class GlobalInputSyncService : IDisposable
 
     private readonly Channel<Func<Task>> _serialChannel;
     private readonly ConcurrentDictionary<string, Channel<Func<Task>>> _parallelSlaveChannels = new();
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _slaveDispatchLocks = new(StringComparer.Ordinal);
 
-    private bool _isSyncing;
-    private bool _isPaused;
-    private bool _chromeUiMode;
-    private bool _omniboxFocused;
-    private bool _omniboxUsedIme;
+    private volatile bool _isSyncing;
+    private volatile bool _isPaused;
+    private volatile bool _chromeUiMode;
+    private volatile bool _omniboxFocused;
+    private volatile bool _omniboxUsedIme;
     private bool _omniboxContextMenuOpen;
     private bool _nativeContextMenuActive;
     private bool _nativeContextMenuFromOmnibox;
     private IntPtr _activeMasterMenuHwnd = IntPtr.Zero;
-    private bool _omniboxNeedsUrlReconcile;
+    private volatile bool _omniboxNeedsUrlReconcile;
     private bool _omniboxUsedNavKeySincePaste;
     private Task _pendingOmniboxPasteTask = Task.CompletedTask;
     private bool _masterWasDeactivated;
@@ -88,7 +89,7 @@ public class GlobalInputSyncService : IDisposable
     private bool _activeMasterPopupPreferBubble = true;
 
     private ActiveHoverSurface _lastHoverSurface = ActiveHoverSurface.None;
-    private bool _leftButtonDownInMaster;
+    private volatile bool _leftButtonDownInMaster;
     private bool _draggedDuringLeftDown;
     private int _currentClickStreak = 1;
     private CancellationTokenSource _delayCts = new();
@@ -287,12 +288,14 @@ public class GlobalInputSyncService : IDisposable
         CancelPendingDelayedActions();
         if (_mouseHook != IntPtr.Zero)
         {
-            Win32.UnhookWindowsHookEx(_mouseHook);
+            if (!Win32.UnhookWindowsHookEx(_mouseHook))
+                DiagLog("hook", "unhook-mouse-failed", $"err={Marshal.GetLastWin32Error()}");
             _mouseHook = IntPtr.Zero;
         }
         if (_keyboardHook != IntPtr.Zero)
         {
-            Win32.UnhookWindowsHookEx(_keyboardHook);
+            if (!Win32.UnhookWindowsHookEx(_keyboardHook))
+                DiagLog("hook", "unhook-kb-failed", $"err={Marshal.GetLastWin32Error()}");
             _keyboardHook = IntPtr.Zero;
         }
         _leftButtonDownInMaster = false;
@@ -659,6 +662,32 @@ public class GlobalInputSyncService : IDisposable
         await _cdp.DispatchSpecialKeyAsync(target.DebugPort, vkCode, key, code, 0, null, target.Hwnd);
     }
 
+    private static bool ValidateSlaveHwnd(ProfileItem slave)
+    {
+        if (!slave.IsRunning || slave.Hwnd == IntPtr.Zero || !Win32.IsWindow(slave.Hwnd))
+            return false;
+        if (slave.Pid > 0)
+        {
+            Win32.GetWindowThreadProcessId(slave.Hwnd, out uint pid);
+            if (pid != slave.Pid) return false;
+        }
+        return true;
+    }
+
+    private async Task RunWithSlaveLockAsync(ProfileItem slave, Func<ProfileItem, Task> action)
+    {
+        var gate = _slaveDispatchLocks.GetOrAdd(slave.ProfileId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync();
+        try
+        {
+            await action(slave);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     private void DispatchToSlaves(bool isClickAction, Func<ProfileItem, Task> action)
     {
         var slaves = _getOrderedSlaves();
@@ -684,7 +713,7 @@ public class GlobalInputSyncService : IDisposable
                     }
                     if (ct.IsCancellationRequested || !_isSyncing || _isPaused || !slave.IsRunning)
                         break;
-                    try { await action(slave); } catch { }
+                    try { await RunWithSlaveLockAsync(slave, action); } catch (Exception ex) { DiagLog(SlaveTag(slave.Hwnd), "serial-dispatch-err", ex.Message); }
                 }
             });
             return;
@@ -703,7 +732,7 @@ public class GlobalInputSyncService : IDisposable
                 {
                     await foreach (var job in c.Reader.ReadAllAsync())
                     {
-                        try { await job(); } catch { }
+                        try { await job(); } catch (Exception ex) { DiagLog("slave", "parallel-dispatch-err", ex.Message); }
                     }
                 });
                 return c;
@@ -718,31 +747,38 @@ public class GlobalInputSyncService : IDisposable
                     if (ct.IsCancellationRequested || !_isSyncing || _isPaused || !target.IsRunning)
                         return;
                 }
-                await action(target);
+                await RunWithSlaveLockAsync(target, action);
             });
         }
     }
 
     private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0 && _isSyncing)
+        try
         {
-            int msg = wParam.ToInt32();
-            if (msg == Win32.WM_LBUTTONDOWN)
+            if (nCode >= 0 && _isSyncing && !_isPaused)
             {
-                var hsClick = Marshal.PtrToStructure<Win32.MSLLHOOKSTRUCT>(lParam);
-                GlobalLeftClickObserved?.Invoke(hsClick.pt);
-                if (!_isPaused)
+                int msg = wParam.ToInt32();
+                if (msg == Win32.WM_LBUTTONDOWN)
+                {
+                    var hsClick = Marshal.PtrToStructure<Win32.MSLLHOOKSTRUCT>(lParam);
+                    try { GlobalLeftClickObserved?.Invoke(hsClick.pt); }
+                    catch (Exception ex) { DiagLog("hook", "left-click-event-err", ex.Message); }
                     HandleMouseEvent(msg, hsClick);
+                }
+                else if (msg is Win32.WM_LBUTTONUP
+                        or Win32.WM_RBUTTONDOWN or Win32.WM_RBUTTONUP
+                        or Win32.WM_MBUTTONDOWN or Win32.WM_MBUTTONUP
+                        or Win32.WM_MOUSEWHEEL or Win32.WM_MOUSEMOVE)
+                {
+                    var hs = Marshal.PtrToStructure<Win32.MSLLHOOKSTRUCT>(lParam);
+                    HandleMouseEvent(msg, hs);
+                }
             }
-            else if (!_isPaused && msg is Win32.WM_LBUTTONUP
-                    or Win32.WM_RBUTTONDOWN or Win32.WM_RBUTTONUP
-                    or Win32.WM_MBUTTONDOWN or Win32.WM_MBUTTONUP
-                    or Win32.WM_MOUSEWHEEL or Win32.WM_MOUSEMOVE)
-            {
-                var hs = Marshal.PtrToStructure<Win32.MSLLHOOKSTRUCT>(lParam);
-                HandleMouseEvent(msg, hs);
-            }
+        }
+        catch (Exception ex)
+        {
+            DiagLog("hook", "mouse-hook-err", ex.Message);
         }
         return Win32.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
     }
@@ -934,7 +970,7 @@ public class GlobalInputSyncService : IDisposable
                         Y = Math.Clamp(sSurf.SidePanelHeaderRect.Top + offsetFromSpTop, sSurf.SidePanelHeaderRect.Top + 2, sSurf.SidePanelHeaderRect.Bottom - 2),
                     };
                     Win32.ScreenToClient(slave.Hwnd, ref sPt);
-                    Win32.SendMessage(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero);
+                    Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
                     PostWin32ClientMouse(slave.Hwnd, msg, sPt.X, sPt.Y, hs.mouseData, _leftButtonDownInMaster);
                 }
                 await Task.CompletedTask;
@@ -1197,13 +1233,15 @@ public class GlobalInputSyncService : IDisposable
                 return;
 
             int distFromRight = mClient.Width - clientPt.X;
-            int ncHit = Win32.SendMessage(master.Hwnd, Win32.WM_NCHITTEST, IntPtr.Zero, Win32.MakeLParam(hs.pt.X, hs.pt.Y)).ToInt32();
+            int ncHit = Win32.SendMessageTimeout(master.Hwnd, Win32.WM_NCHITTEST, IntPtr.Zero, Win32.MakeLParam(hs.pt.X, hs.pt.Y), Win32.SMTO_ABORTIFHUNG, 120, out IntPtr ncHitRes) != IntPtr.Zero
+                ? ncHitRes.ToInt32()
+                : 0;
 
-            if (ncHit == Win32.HTCLOSE || distFromRight <= singleCaptionBtnW)
+            if (ncHit == Win32.HTCLOSE)
             {
                 foreach (var slave in _getOrderedSlaves())
                 {
-                    if (slave.IsRunning && slave.Hwnd != IntPtr.Zero && Win32.IsWindow(slave.Hwnd))
+                    if (ValidateSlaveHwnd(slave))
                         Win32.PostMessage(slave.Hwnd, Win32.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
                 }
             }
@@ -1427,9 +1465,9 @@ public class GlobalInputSyncService : IDisposable
                 }
 
                 if (wasFresh)
-                    Win32.SendMessage(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_INACTIVE, IntPtr.Zero);
-                Win32.SendMessage(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero);
-                Win32.SendMessage(slave.Hwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero);
+                    Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_INACTIVE, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
+                Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
+                Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
 
                 PostWin32ClientMouse(slave.Hwnd, PairDownMsg(msg), targetX, capturedClientY, 0);
                 await Task.Delay(35);
@@ -1461,8 +1499,8 @@ public class GlobalInputSyncService : IDisposable
 
             if (isButtonDown)
             {
-                Win32.SendMessage(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero);
-                Win32.SendMessage(slave.Hwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero);
+                Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
+                Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
             }
 
             PostWin32ClientMouse(slave.Hwnd, msg, targetX, capturedClientY, hs.mouseData, _leftButtonDownInMaster);
@@ -1819,7 +1857,7 @@ public class GlobalInputSyncService : IDisposable
 
         if (!preferBubble && Win32.GetWindowRect(masterPopupHwnd, out var popWinRc))
         {
-            int ncHit = Win32.SendMessage(masterPopupHwnd, Win32.WM_NCHITTEST, IntPtr.Zero, Win32.MakeLParam(hs.pt.X, hs.pt.Y)).ToInt32();
+            int ncHit = Win32.SendMessageTimeout(masterPopupHwnd, Win32.WM_NCHITTEST, IntPtr.Zero, Win32.MakeLParam(hs.pt.X, hs.pt.Y), Win32.SMTO_ABORTIFHUNG, 120, out IntPtr popupHitRes) != IntPtr.Zero ? popupHitRes.ToInt32() : 0;
             int capBtnW = (int)Math.Round(48 * dpiScale);
             int capH = (int)Math.Round(42 * dpiScale);
             bool inTopRightClose = hs.pt.Y >= popWinRc.Top && hs.pt.Y <= popWinRc.Top + capH && hs.pt.X >= popWinRc.Right - capBtnW;
@@ -2761,14 +2799,21 @@ public class GlobalInputSyncService : IDisposable
 
     private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0 && _isSyncing && !_isPaused && _config.SyncKeyboard)
+        try
         {
-            int msg = wParam.ToInt32();
-            if (msg is Win32.WM_KEYDOWN or Win32.WM_SYSKEYDOWN)
+            if (nCode >= 0 && _isSyncing && !_isPaused && _config.SyncKeyboard)
             {
-                var kb = Marshal.PtrToStructure<Win32.KBDLLHOOKSTRUCT>(lParam);
-                HandleKeyDown(kb);
+                int msg = wParam.ToInt32();
+                if (msg is Win32.WM_KEYDOWN or Win32.WM_SYSKEYDOWN)
+                {
+                    var kb = Marshal.PtrToStructure<Win32.KBDLLHOOKSTRUCT>(lParam);
+                    HandleKeyDown(kb);
+                }
             }
+        }
+        catch (Exception ex)
+        {
+            DiagLog("hook", "kb-hook-err", ex.Message);
         }
         return Win32.CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
     }
@@ -3510,15 +3555,26 @@ public class GlobalInputSyncService : IDisposable
 
             if (usedImeInOmnibox)
             {
-                await Task.Delay(320);
-                if (!_isSyncing || _isPaused) return;
-                string? masterUrl = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
-                if (!string.IsNullOrWhiteSpace(masterUrl) && !masterUrl.StartsWith("chrome://newtab", StringComparison.OrdinalIgnoreCase))
+                string? navUrl = null;
+                for (int attempt = 0; attempt < 6; attempt++)
                 {
-                    string navUrl = masterUrl;
+                    await Task.Delay(350);
+                    if (!_isSyncing || _isPaused) return;
+                    string? masterUrl = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd);
+                    if (!string.IsNullOrWhiteSpace(masterUrl) && !masterUrl.StartsWith("chrome://newtab", StringComparison.OrdinalIgnoreCase))
+                    {
+                        navUrl = masterUrl;
+                        break;
+                    }
+                }
+                if (string.IsNullOrWhiteSpace(navUrl) && !string.IsNullOrWhiteSpace(pastedOmniText))
+                    navUrl = NormalizePastedUrlTarget(pastedOmniText);
+                if (!string.IsNullOrWhiteSpace(navUrl))
+                {
+                    string targetNav = navUrl;
                     DispatchToSlaves(false, async slave =>
                     {
-                        await _cdp.OpenUrlAsync(slave.DebugPort, navUrl, inNewTab: false, slave.Hwnd);
+                        await _cdp.OpenUrlAsync(slave.DebugPort, targetNav, inNewTab: false, slave.Hwnd);
                         await Task.Delay(250);
                         await _cdp.RefreshActiveTabBindingAsync(slave.DebugPort, slave.Hwnd);
                     });
@@ -3563,24 +3619,30 @@ public class GlobalInputSyncService : IDisposable
                     OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out string preEnterText);
                     DiagLog(SlaveTag(slave.Hwnd), "diag-enter-pre", $"expected={QuoteOmni(masterOmniText)} pre-enter={QuoteOmni(preEnterText)}");
                     SendOmniboxKey(slave.Hwnd, 0x0D, enterScan);
-                    await Task.Delay(300);
-                    // O12: 回车提交导航后，地址栏本就该是完整 URL，拿回车前的旧文本
-                    // (masterOmniText) 去比对必然失败，并会整段写回旧文本，盖掉已
-                    // 经导航成功的地址栏。所以先比对 CDP URL：被控与主控当前 URL
-                    // 都非空且相等，说明被控已导航到与主控相同的页面，跳过旧文本
-                    // 校验；只有尚未导航（URL 不等或读不到）时，才按原逻辑校验恢复。
                     string? slaveAfterUrl = null;
                     string? masterAfterUrl = null;
-                    try { slaveAfterUrl = await _cdp.GetActiveTabUrlAsync(slave.DebugPort, slave.Hwnd); } catch { }
-                    try { masterAfterUrl = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd); } catch { }
-                    if (!string.IsNullOrEmpty(slaveAfterUrl) && !string.IsNullOrEmpty(masterAfterUrl) &&
-                        string.Equals(slaveAfterUrl, masterAfterUrl, StringComparison.Ordinal))
+                    bool navigatedSame = false;
+                    for (int poll = 0; poll < 3; poll++)
+                    {
+                        await Task.Delay(300);
+                        try { slaveAfterUrl = await _cdp.GetActiveTabUrlAsync(slave.DebugPort, slave.Hwnd); } catch { }
+                        try { masterAfterUrl = await _cdp.GetActiveTabUrlAsync(master.DebugPort, master.Hwnd); } catch { }
+                        if (!string.IsNullOrEmpty(slaveAfterUrl) && !string.IsNullOrEmpty(masterAfterUrl) &&
+                            string.Equals(slaveAfterUrl, masterAfterUrl, StringComparison.Ordinal))
+                        {
+                            navigatedSame = true;
+                            break;
+                        }
+                    }
+                    if (navigatedSame)
                     {
                         DiagLog(SlaveTag(slave.Hwnd), "enter-navigated", $"slave-url={QuoteOmni(slaveAfterUrl)} master-url={QuoteOmni(masterAfterUrl)}; navigated to the same URL, skipping stale pre-Enter text check");
                     }
                     else
                     {
-                        await VerifyAndRestoreSlaveOmniboxTextAsync(slave.Hwnd, masterOmniText, "enter-after-key");
+                        OmniboxAutomationHelper.TryGetOmniboxText(master.Hwnd, out string liveMasterText);
+                        string restoreTarget = !string.IsNullOrWhiteSpace(liveMasterText) ? liveMasterText : masterOmniText;
+                        await VerifyAndRestoreSlaveOmniboxTextAsync(slave.Hwnd, restoreTarget, "enter-after-key");
                     }
                     // DIAG BUILD: navigation completes only later; log the Omnibox text at +1s/+3s
                     // so the log shows whether a dirty suffix appears after navigation.

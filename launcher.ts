@@ -2347,6 +2347,11 @@ export class Launcher {
             });
             nativeSessionRestored = !startupUrls.length && tabs.length > 0;
           }
+          if (profile.engine === "chromium" && profile.windowAppearance) {
+            await this.persistLaunchPreferences(profileId, { webRtcProxy: false, windowAppearance: profile.windowAppearance }).catch((error) => {
+              this.log(`${profileId}: failed to persist windowAppearance on reattach: ${error instanceof Error ? error.message : error}`);
+            });
+          }
           this.log(
             trackedProc
               ? `profile ${profileId} already running on port ${existing.debugPort}`
@@ -5008,11 +5013,11 @@ export class Launcher {
       try {
         prefs = JSON.parse(readFileSync(file, "utf8"));
       } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
         if (opts.webRtcProxy) {
-          throw new Error(
-            `cannot persist WebRTC policy for ${profileId}: Preferences is unreadable (${error instanceof Error ? error.message : error})`,
-          );
+          throw new Error(`cannot persist WebRTC policy for ${profileId}: Preferences is unreadable (${msg})`);
         }
+        this.log(`${profileId}: Preferences is unreadable (${msg}); skipping launch preference write`);
         return;
       }
     }
@@ -5091,9 +5096,20 @@ export class Launcher {
     }
     try {
       await writeFileAtomic(file, JSON.stringify(prefs));
+      if (opts.windowAppearance !== undefined) {
+        const expected = opts.windowAppearance === "dark" ? 2 : opts.windowAppearance === "light" ? 1 : 0;
+        let verified = false;
+        try {
+          const check = JSON.parse(readFileSync(file, "utf8")) as { browser?: { theme?: { color_scheme?: number; color_scheme2?: number } } };
+          verified = check?.browser?.theme?.color_scheme === expected && check?.browser?.theme?.color_scheme2 === expected;
+        } catch {}
+        this.log(`${profileId}: persisted windowAppearance=${opts.windowAppearance} (color_scheme=${expected}, verified=${verified})`);
+      }
     } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.log(`${profileId}: failed to write launch Preferences (${msg})`);
       if (opts.webRtcProxy) {
-        throw new Error(`cannot persist WebRTC policy for ${profileId}: ${error instanceof Error ? error.message : error}`);
+        throw new Error(`cannot persist WebRTC policy for ${profileId}: ${msg}`);
       }
     }
   }

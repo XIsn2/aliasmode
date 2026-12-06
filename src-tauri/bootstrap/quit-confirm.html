@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>退出 MlioNix</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      overflow: hidden;
+      font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+    .dialog {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background: #ffffff;
+      border: 1px solid #d3cfc7;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .dialog-head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 18px 20px 12px;
+    }
+    .warn-badge {
+      width: 38px;
+      height: 38px;
+      flex: 0 0 38px;
+      border-radius: 11px;
+      background: #fdf7ec;
+      color: #d98324;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: inset 0 0 0 1px #f2ddb5;
+    }
+    .warn-badge svg {
+      width: 20px;
+      height: 20px;
+      display: block;
+    }
+    .title-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .title {
+      font-size: 15.5px;
+      font-weight: 600;
+      color: #1b1a18;
+      letter-spacing: -0.01em;
+    }
+    .subtitle {
+      font-size: 12px;
+      color: #76736d;
+    }
+    .close-btn {
+      margin-left: auto;
+      align-self: flex-start;
+      width: 28px;
+      height: 28px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: #94a3b8;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+    .close-btn:hover {
+      background: #f3f2ef;
+      color: #1b1a18;
+    }
+    .dialog-body {
+      flex: 1 1 auto;
+      padding: 4px 22px 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
+    }
+    .headline {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 500;
+      color: #1b1a18;
+      line-height: 1.5;
+    }
+    .count-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 8px;
+      margin: 0 3px;
+      border-radius: 999px;
+      background: #eef3ff;
+      color: #3366e6;
+      font-weight: 600;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+    .subtext {
+      margin: 0;
+      font-size: 12.5px;
+      color: #76736d;
+      line-height: 1.58;
+    }
+    .dialog-foot {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      padding: 12px 20px;
+      background: #f8f7f5;
+      border-top: 1px solid #e6e3dd;
+    }
+    .btn {
+      height: 33px;
+      padding: 0 16px;
+      border-radius: 8px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 90ms ease;
+    }
+    .btn:active:not(:disabled) { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.6; cursor: default; }
+    .btn-cancel {
+      background: #ffffff;
+      color: #45423d;
+      border: 1px solid #d3cfc7;
+    }
+    .btn-cancel:hover:not(:disabled) {
+      background: #f3f2ef;
+      border-color: #c4bfb6;
+      color: #1b1a18;
+    }
+    .btn-confirm {
+      background: linear-gradient(180deg, #e5544b 0%, #dc3b32 100%);
+      color: #ffffff;
+      border: 1px solid #c9332b;
+      box-shadow: 0 1px 3px rgba(220, 59, 50, 0.25);
+    }
+    .btn-confirm:hover:not(:disabled) {
+      background: linear-gradient(180deg, #dc3b32 0%, #bd2a22 100%);
+      box-shadow: 0 3px 8px rgba(220, 59, 50, 0.34);
+    }
+    .btn:focus { outline: none; }
+    .btn:focus-visible {
+      outline: 2px solid #386bff;
+      outline-offset: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="quit-title" aria-describedby="quit-desc">
+    <div class="dialog-head">
+      <div class="warn-badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/>
+          <path d="M12 9v4"/>
+          <path d="M12 17h.01"/>
+        </svg>
+      </div>
+      <div class="title-wrap">
+        <div class="title" id="quit-title">退出 MlioNix</div>
+        <div class="subtitle">确认关闭运行中的浏览器会话</div>
+      </div>
+      <button type="button" class="close-btn" id="btn-close" aria-label="取消">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M18 6 6 18M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+    <div class="dialog-body" id="quit-desc">
+      <p class="headline" id="headline"></p>
+      <p class="subtext" id="subtext"></p>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="btn btn-cancel" id="btn-cancel">取消</button>
+      <button type="button" class="btn btn-confirm" id="btn-confirm">保存并退出</button>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var rawCount = params.get("count");
+      var parsed = rawCount && /^\d+$/.test(rawCount) ? Number(rawCount) : null;
+      var headline = document.getElementById("headline");
+      var subtext = document.getElementById("subtext");
+      if (parsed && parsed > 0) {
+        headline.innerHTML = '当前有 <span class="count-pill">' + parsed + ' 个环境</span> 正在运行';
+        subtext.textContent = "退出前 MlioNix 将自动保存会话状态，并安全关闭所有浏览器。";
+      } else {
+        headline.textContent = "确认立即退出 MlioNix 吗？";
+        subtext.textContent = "退出前将自动保存各环境会话状态，并安全关闭所有运行中的浏览器。";
+      }
+      var btnCancel = document.getElementById("btn-cancel");
+      var btnClose = document.getElementById("btn-close");
+      var btnConfirm = document.getElementById("btn-confirm");
+      var locked = false;
+      function cancelQuit() {
+        if (locked) return;
+        locked = true;
+        window.location.href = "mlionix-quit://cancel";
+      }
+      function confirmQuit() {
+        if (locked) return;
+        locked = true;
+        btnCancel.disabled = true;
+        btnConfirm.disabled = true;
+        btnConfirm.textContent = "正在退出…";
+        window.location.href = "mlionix-quit://confirm";
+      }
+      btnCancel.addEventListener("click", cancelQuit);
+      btnClose.addEventListener("click", cancelQuit);
+      btnConfirm.addEventListener("click", confirmQuit);
+      window.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") { e.preventDefault(); cancelQuit(); }
+        else if (e.key === "Enter") { e.preventDefault(); confirmQuit(); }
+      });
+    })();
+  </script>
+</body>
+</html>

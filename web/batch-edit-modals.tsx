@@ -241,7 +241,13 @@ export function BatchEditModals({
         setErr(res.errors[0]?.error || "批量修改失败");
         return;
       }
-      await onSuccess(`${successText}（已更新 ${res.updated} 个环境）`);
+      if (res.errors.length > 0) {
+        const first = res.errors[0];
+        const detail = first ? `：${first.id}（${first.error}）` : "";
+        await onSuccess(`${successText}（已更新 ${res.updated} 个，${res.errors.length} 个失败${detail}）`);
+      } else {
+        await onSuccess(`${successText}（已更新 ${res.updated} 个环境）`);
+      }
       onClose();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));

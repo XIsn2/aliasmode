@@ -112,6 +112,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
     private readonly CdpController _cdp = new();
     private readonly GlobalInputSyncService _syncService;
     private readonly DispatcherTimer _windowMonitorTimer;
+    private readonly MasterResizeFollowWatcher _masterResizeWatcher;
     private readonly CancellationTokenSource _shutdownCts = new();
     private readonly object _stdoutLock = new();
     private readonly StreamReader _stdinReader;
@@ -183,6 +184,87 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
             Interval = TimeSpan.FromMilliseconds(600),
         };
         _windowMonitorTimer.Tick += (_, _) => ReconcileLiveWindowsTick();
+        _masterResizeWatcher = new MasterResizeFollowWatcher(
+            _app.Dispatcher,
+            GetMasterProfile,
+            OnMasterWindowResized,
+            OnMasterWindowMoved);
+    }
+
+    private void OnMasterWindowResized(int newX, int newY, int newW, int newH)
+    {
+        if (!_syncService.IsSyncing)
+        {
+            _masterResizeWatcher.Stop();
+            return;
+        }
+        var synced = GetOrderedSyncedProfiles();
+        if (synced.Count == 0) return;
+
+        var (ax, ay, aw, ah) = LayoutEngine.TileMasterDriven(
+            synced,
+            Config,
+            Config.CustomLayoutRows,
+            Config.CustomLayoutAllowOverflowX,
+            Config.CustomLayoutAllowOverflowY,
+            overrideMasterW: newW,
+            overrideMasterH: newH,
+            floatingBarHwnd: FloatingBarHwnd,
+            instant: true,
+            originX: Config.CustomLayoutFollowMasterMove ? newX : null,
+            originY: Config.CustomLayoutFollowMasterMove ? newY : null);
+        _masterResizeWatcher.NotifyProgrammaticLayout(ax, ay, aw, ah);
+        _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
+    }
+
+    private void OnMasterWindowMoved(int newX, int newY, int newW, int newH)
+    {
+        if (!_syncService.IsSyncing)
+        {
+            _masterResizeWatcher.Stop();
+            return;
+        }
+        if (!Config.CustomLayoutFollowMasterMove) return;
+
+        var synced = GetOrderedSyncedProfiles();
+        if (synced.Count == 0) return;
+
+        int ax, ay, aw, ah;
+        if (!Config.CustomLayoutAdvanced)
+        {
+            (ax, ay, aw, ah) = LayoutEngine.TileMasterDriven(
+                synced,
+                Config,
+                Config.CustomLayoutRows,
+                allowOverflowX: true,
+                allowOverflowY: true,
+                overrideMasterW: newW,
+                overrideMasterH: newH,
+                floatingBarHwnd: FloatingBarHwnd,
+                instant: true,
+                originX: newX,
+                originY: newY);
+        }
+        else
+        {
+            (ax, ay, aw, ah) = LayoutEngine.TileCustomAdvanced(
+                synced,
+                Config,
+                Config.CustomLayoutCols,
+                Config.CustomLayoutStartX,
+                Config.CustomLayoutStartY,
+                Config.CustomLayoutWidth,
+                Config.CustomLayoutHeight,
+                Config.CustomLayoutGapPx,
+                Config.CustomLayoutGapYPx,
+                floatingBarHwnd: FloatingBarHwnd,
+                absoluteOriginX: newX,
+                absoluteOriginY: newY,
+                instant: true);
+        }
+
+        _masterResizeWatcher.NotifyProgrammaticLayout(ax, ay, aw, ah);
+        _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
     }
 
     public void Start()
@@ -213,6 +295,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
     private void RegisterMessageOnlyHotkeys()
     {
+        Interlocked.Increment(ref _suppressConfigEventDepth);
         try
         {
             var disk = SyncConfig.LoadOrDefault();
@@ -224,6 +307,18 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
             Config.AvoidRegionTop = disk.AvoidRegionTop;
             Config.AvoidRegionWidth = disk.AvoidRegionWidth;
             Config.AvoidRegionHeight = disk.AvoidRegionHeight;
+            Config.CustomLayoutAdvanced = disk.CustomLayoutAdvanced;
+            Config.CustomLayoutFollowMasterMove = disk.CustomLayoutFollowMasterMove;
+            Config.CustomLayoutRows = disk.CustomLayoutRows;
+            Config.CustomLayoutAllowOverflowY = disk.CustomLayoutAllowOverflowY;
+            Config.CustomLayoutAllowOverflowX = disk.CustomLayoutAllowOverflowX;
+            Config.CustomLayoutCols = disk.CustomLayoutCols;
+            Config.CustomLayoutStartX = disk.CustomLayoutStartX;
+            Config.CustomLayoutStartY = disk.CustomLayoutStartY;
+            Config.CustomLayoutWidth = disk.CustomLayoutWidth;
+            Config.CustomLayoutHeight = disk.CustomLayoutHeight;
+            Config.CustomLayoutGapPx = disk.CustomLayoutGapPx;
+            Config.CustomLayoutGapYPx = disk.CustomLayoutGapYPx;
 
             _hotkeyManager ??= new GlobalHotkeyManager(_app.Dispatcher, OnGlobalHotkeyTriggered);
             _hotkeyManager.UpdateBindings(
@@ -233,6 +328,10 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
                 Config.HotkeyShowWindows);
         }
         catch { }
+        finally
+        {
+            Interlocked.Decrement(ref _suppressConfigEventDepth);
+        }
     }
 
     private void UnregisterMessageOnlyHotkeys()
@@ -790,14 +889,17 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
             switch (normalizedMode)
             {
                 case "uniform":
+                    _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
                     LayoutEngine.TileUniform(items, Config, floatingBarHwnd: barHwnd);
                     break;
 
                 case "fullscreen":
+                    _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
                     LayoutEngine.TileFullScreen(items, Config, floatingBarHwnd: barHwnd);
                     break;
 
                 case "avoidregion":
+                    _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
                     if (Config.HasAvoidRegion)
                     {
                         var avoid = new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight);
@@ -810,24 +912,72 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
                     break;
 
                 case "cascade":
+                    _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
                     LayoutEngine.CascadeStack(items, Config, floatingBarHwnd: barHwnd);
                     break;
 
                 case "masterleft":
+                    _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
                     LayoutEngine.TileMasterLeftSlavesRight(items, Config, gapPx: Math.Max(0, gapX ?? 0), floatingBarHwnd: barHwnd);
                     break;
 
                 case "custom":
-                    LayoutEngine.TileUniform(
-                        items,
-                        Config,
-                        customRows: Math.Max(0, rows ?? 0),
-                        customCols: Math.Max(0, cols ?? 0),
-                        gapPx: Math.Max(0, gapX ?? 0),
-                        startXOverride: startX ?? -1,
-                        startYOverride: startY ?? -1,
-                        floatingBarHwnd: barHwnd,
-                        gapYPx: gapY.HasValue ? Math.Max(0, gapY.Value) : -1);
+                    if (cols.HasValue || gapX.HasValue || gapY.HasValue || startX.HasValue || startY.HasValue)
+                    {
+                        _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
+                        LayoutEngine.TileUniform(
+                            items,
+                            Config,
+                            customRows: Math.Max(0, rows ?? 0),
+                            customCols: Math.Max(0, cols ?? 0),
+                            gapPx: Math.Max(0, gapX ?? 0),
+                            startXOverride: startX ?? -1,
+                            startYOverride: startY ?? -1,
+                            floatingBarHwnd: barHwnd,
+                            gapYPx: gapY.HasValue ? Math.Max(0, gapY.Value) : -1);
+                    }
+                    else if (!Config.CustomLayoutAdvanced)
+                    {
+                        int targetRows = Math.Max(1, rows ?? Config.CustomLayoutRows);
+                        var (ax, ay, aw, ah) = LayoutEngine.TileMasterDriven(
+                            items,
+                            Config,
+                            targetRows,
+                            Config.CustomLayoutAllowOverflowX,
+                            Config.CustomLayoutAllowOverflowY,
+                            floatingBarHwnd: barHwnd,
+                            instant: true);
+                        bool followMove = Config.CustomLayoutFollowMasterMove;
+                        _app.Dispatcher.BeginInvoke(() =>
+                        {
+                            if (aw > 0 && ah > 0)
+                                _masterResizeWatcher.Start(ax, ay, aw, ah, watchResize: true, watchMove: followMove);
+                            else
+                                _masterResizeWatcher.Stop();
+                        });
+                    }
+                    else
+                    {
+                        var (ax, ay, aw, ah) = LayoutEngine.TileCustomAdvanced(
+                            items,
+                            Config,
+                            Config.CustomLayoutCols,
+                            Config.CustomLayoutStartX,
+                            Config.CustomLayoutStartY,
+                            Config.CustomLayoutWidth,
+                            Config.CustomLayoutHeight,
+                            Config.CustomLayoutGapPx,
+                            Config.CustomLayoutGapYPx,
+                            barHwnd);
+                        bool followMove = Config.CustomLayoutFollowMasterMove;
+                        _app.Dispatcher.BeginInvoke(() =>
+                        {
+                            if (followMove && aw > 0 && ah > 0)
+                                _masterResizeWatcher.Start(ax, ay, aw, ah, watchResize: false, watchMove: true);
+                            else
+                                _masterResizeWatcher.Stop();
+                        });
+                    }
                     break;
 
                 case "unifysize":
@@ -1269,18 +1419,66 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
         switch (raw.ToLowerInvariant())
         {
             case "uniform":
+                _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
                 LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd);
                 break;
             case "fullscreen":
+                _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
                 LayoutEngine.TileFullScreen(synced, Config, floatingBarHwnd: barHwnd);
                 break;
             case "masterleft":
+                _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
                 LayoutEngine.TileMasterLeftSlavesRight(synced, Config, floatingBarHwnd: barHwnd);
                 break;
             case "cascade":
+                _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
                 LayoutEngine.CascadeStack(synced, Config, floatingBarHwnd: barHwnd);
                 break;
+            case "custom":
+                if (!Config.CustomLayoutAdvanced)
+                {
+                    var (ax, ay, aw, ah) = LayoutEngine.TileMasterDriven(
+                        synced,
+                        Config,
+                        Config.CustomLayoutRows,
+                        Config.CustomLayoutAllowOverflowX,
+                        Config.CustomLayoutAllowOverflowY,
+                        floatingBarHwnd: barHwnd,
+                        instant: true);
+                    bool followMove = Config.CustomLayoutFollowMasterMove;
+                    _app.Dispatcher.BeginInvoke(() =>
+                    {
+                        if (aw > 0 && ah > 0)
+                            _masterResizeWatcher.Start(ax, ay, aw, ah, watchResize: true, watchMove: followMove);
+                        else
+                            _masterResizeWatcher.Stop();
+                    });
+                }
+                else
+                {
+                    var (ax, ay, aw, ah) = LayoutEngine.TileCustomAdvanced(
+                        synced,
+                        Config,
+                        Config.CustomLayoutCols,
+                        Config.CustomLayoutStartX,
+                        Config.CustomLayoutStartY,
+                        Config.CustomLayoutWidth,
+                        Config.CustomLayoutHeight,
+                        Config.CustomLayoutGapPx,
+                        Config.CustomLayoutGapYPx,
+                        barHwnd);
+                    bool followMove = Config.CustomLayoutFollowMasterMove;
+                    _app.Dispatcher.BeginInvoke(() =>
+                    {
+                        if (followMove && aw > 0 && ah > 0)
+                            _masterResizeWatcher.Start(ax, ay, aw, ah, watchResize: false, watchMove: true);
+                        else
+                            _masterResizeWatcher.Stop();
+                    });
+                }
+                break;
             case "avoidregion":
+                _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
                 if (Config.HasAvoidRegion)
                 {
                     var avoid = new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight);
@@ -1292,6 +1490,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
                 }
                 break;
             default:
+                _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
                 LayoutEngine.BringAllToFront(synced, barHwnd);
                 break;
         }
@@ -1299,6 +1498,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
     private void StopSyncCore()
     {
+        _masterResizeWatcher.Stop();
         _windowMonitorTimer.Stop();
         _syncService.StopSync();
         _cdp.CloseAllPools();
@@ -1428,6 +1628,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
     public void ApplyUniformTile()
     {
+        _masterResizeWatcher.Stop();
         var synced = GetOrderedSyncedProfiles();
         LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: FloatingBarHwnd);
         _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
@@ -1436,6 +1637,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
     public void ApplyFullScreenTile()
     {
+        _masterResizeWatcher.Stop();
         var synced = GetOrderedSyncedProfiles();
         LayoutEngine.TileFullScreen(synced, Config, floatingBarHwnd: FloatingBarHwnd);
         _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
@@ -1444,6 +1646,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
     public void ApplyAvoidRegionTile()
     {
+        _masterResizeWatcher.Stop();
         if (!Config.HasAvoidRegion)
         {
             SelectAvoidRegionAndTile();
@@ -1484,6 +1687,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
         if (picked)
         {
+            _masterResizeWatcher.Stop();
             Config.AvoidRegionLeft = chosen.Left;
             Config.AvoidRegionTop = chosen.Top;
             Config.AvoidRegionWidth = chosen.Width;
@@ -1499,6 +1703,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
     public void ApplyCascadeStack()
     {
+        _masterResizeWatcher.Stop();
         var synced = GetOrderedSyncedProfiles();
         LayoutEngine.CascadeStack(synced, Config, floatingBarHwnd: FloatingBarHwnd);
         _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
@@ -1507,6 +1712,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
     public void ApplyMasterLeftTile()
     {
+        _masterResizeWatcher.Stop();
         var synced = GetOrderedSyncedProfiles();
         LayoutEngine.TileMasterLeftSlavesRight(synced, Config, floatingBarHwnd: FloatingBarHwnd);
         _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
@@ -1515,11 +1721,80 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
     public void OpenCustomLayoutDialog()
     {
-        var dlg = new CustomLayoutDialog();
-        if (dlg.ShowDialog() == true)
+        if (_hotkeyManager != null) _hotkeyManager.IsSuspended = true;
+        bool? ok;
+        CustomLayoutDialog dlg;
+        try
         {
+            dlg = new CustomLayoutDialog(Config);
+            ok = dlg.ShowDialog();
+        }
+        finally
+        {
+            if (_hotkeyManager != null) _hotkeyManager.IsSuspended = false;
+        }
+
+        if (ok == true)
+        {
+            Interlocked.Increment(ref _suppressConfigEventDepth);
+            try
+            {
+                Config.CustomLayoutAdvanced = dlg.IsAdvancedMode;
+                Config.CustomLayoutFollowMasterMove = dlg.FollowMasterMove;
+                Config.CustomLayoutRows = dlg.Rows;
+                Config.CustomLayoutAllowOverflowY = dlg.AllowOverflowY;
+                Config.CustomLayoutAllowOverflowX = dlg.AllowOverflowX;
+                Config.CustomLayoutCols = dlg.Cols;
+                Config.CustomLayoutStartX = dlg.StartX;
+                Config.CustomLayoutStartY = dlg.StartY;
+                Config.CustomLayoutWidth = dlg.WinWidth;
+                Config.CustomLayoutHeight = dlg.WinHeight;
+                Config.CustomLayoutGapPx = dlg.GapX;
+                Config.CustomLayoutGapYPx = dlg.GapY;
+                Config.AutoTileOnStart = "Custom";
+                Config.SaveToDisk();
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _suppressConfigEventDepth);
+            }
+            _floatingBar?.RefreshLayoutSelection();
+
             var synced = GetOrderedSyncedProfiles();
-            LayoutEngine.TileUniform(synced, Config, dlg.Rows, dlg.Cols, dlg.GapPx, dlg.StartX, dlg.StartY, FloatingBarHwnd);
+            if (!dlg.IsAdvancedMode)
+            {
+                var (ax, ay, aw, ah) = LayoutEngine.TileMasterDriven(
+                    synced,
+                    Config,
+                    dlg.Rows,
+                    dlg.AllowOverflowX,
+                    dlg.AllowOverflowY,
+                    floatingBarHwnd: FloatingBarHwnd,
+                    instant: true);
+                if (aw > 0 && ah > 0)
+                    _masterResizeWatcher.Start(ax, ay, aw, ah, watchResize: true, watchMove: Config.CustomLayoutFollowMasterMove);
+                else
+                    _masterResizeWatcher.Stop();
+            }
+            else
+            {
+                var (ax, ay, aw, ah) = LayoutEngine.TileCustomAdvanced(
+                    synced,
+                    Config,
+                    dlg.Cols,
+                    dlg.StartX,
+                    dlg.StartY,
+                    dlg.WinWidth,
+                    dlg.WinHeight,
+                    dlg.GapX,
+                    dlg.GapY,
+                    FloatingBarHwnd);
+                if (Config.CustomLayoutFollowMasterMove && aw > 0 && ah > 0)
+                    _masterResizeWatcher.Start(ax, ay, aw, ah, watchResize: false, watchMove: true);
+                else
+                    _masterResizeWatcher.Stop();
+            }
+
             _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
             WriteEvent("stateChanged", "floatingBarLayoutCustom");
         }
@@ -1745,6 +2020,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
         {
             var staCleanup = _app.Dispatcher.InvokeAsync(() =>
             {
+                try { _masterResizeWatcher.Dispose(); } catch { }
                 try { _windowMonitorTimer.Stop(); } catch { }
                 UnregisterMessageOnlyHotkeys();
                 try { _batchInputDialog?.Close(); } catch { }

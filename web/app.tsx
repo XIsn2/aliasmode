@@ -131,7 +131,6 @@ import {
   closeProfile,
   restartProfile,
   raiseProfile,
-  checkFingerprint,
   restoreParkedSession,
   fetchExtensions,
   extensionEngine,
@@ -710,23 +709,20 @@ const FingerprintBadge = memo(function FingerprintBadge({ p }: { p: UiProfile })
   if (!v) return null;
   if (v.verdict === "match") {
     return (
-      <span className="fpbadge ok" title={`Fingerprint verified against the import${p.fpCapturedAt ? ` — measured ${p.fpCapturedAt}` : ""}`}>
+      <span className="fpbadge ok">
         verified
       </span>
     );
   }
-  const detail = v.differences
-    .map((d) => `${d.field}: ${d.expected || "(none)"} → ${d.observed || "(none)"}`)
-    .join("; ");
   return (
-    <span className="fpbadge warn" title={`This browser no longer matches the imported fingerprint — ${detail}`}>
+    <span className="fpbadge warn">
       identity changed
     </span>
   );
 });
 
 const StatusDot = memo(function StatusDot({ running }: { running: boolean }) {
-  return <span className={`dot ${running ? "on" : ""}`} title={running ? "running" : "stopped"} />;
+  return <span className={`dot ${running ? "on" : ""}`} />;
 });
 
 /** Morphs smoothly between an action glyph (play/stop) and a fine spinner without changing button width. */
@@ -860,7 +856,7 @@ const PlatformPill = memo(function PlatformPill({ platform }: { platform: string
   const known = KNOWN_PLATFORMS.find((candidate) => candidate.value === platform);
   const mark = PLATFORM_MARKS[platform];
   return (
-    <span className="platform-pill" title={platform}>
+    <span className="platform-pill">
       <span className={`glyph pm-${mark?.key ?? "other"}`}>
         {mark
           ? <svg className="brandmark" viewBox="0 0 24 24" aria-hidden="true"><path d={mark.path} /></svg>
@@ -4130,7 +4126,6 @@ function App() {
   const actionWarning = (r: any): string => r.captureFailed
     ? t("Browser closed, but its latest session could not be read. Cloud keeps the last saved copy, and this device saves the newer session to Cloud the next time you open the profile here.")
     : r.warning;
-  const fingerprintPage = language.startsWith("ru") ? "ru" : language.startsWith("zh") ? "zh-cn" : "en";
   const triggerRowFailedShake = useCallback((id: string) => {
     setRowFailedShake((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
     window.setTimeout(() => {
@@ -6822,11 +6817,11 @@ function App() {
                   </td>
                   {columnVisible("no") && (
                     <td className="col-no">
-                      <span className={`no-text${no.custom ? " custom" : ""}`} title={`${no.custom ? t("Custom NO.") : "Serial"} ${no.value}`}>{no.value}</span>
+                      <span className={`no-text${no.custom ? " custom" : ""}`}>{no.value}</span>
                     </td>
                   )}
                   {columnVisible("name") && (
-                    <td className="col-name" title={`${p.name}\n${p.id}`}>
+                    <td className="col-name">
                       <span className="name-cell">
                         {editingNameId === p.id ? (
                           <input
@@ -6849,7 +6844,6 @@ function App() {
                                 type="button"
                                 className="cell-edit-pencil"
                                 aria-label={t("Edit name")}
-                                title={t("Edit name")}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   closeInlineCellEditors();
@@ -6869,14 +6863,12 @@ function App() {
                               <span className="archiving-chip"><span className="archiving-dot" />{t("Archiving…")}</span>
                             )}
                             {p.lockedBy && (
-                              <span className="lockedby" title={`in use by ${p.lockedBy}`}>
+                              <span className="lockedby">
                                 <Icon name="lock" className="sm" />{p.lockedBy}
                               </span>
                             )}
                             {p.cloudUnsavedSince && (
-                              <span className="unsaved" title={p.running
-                                ? t("Cloud has an older copy since {time}. This device keeps the latest session and retries.", { time: new Date(p.cloudUnsavedSince).toLocaleString() })
-                                : t("Closed at {time} without its latest session in Cloud. This device saves it to Cloud the next time the profile opens here.", { time: new Date(p.cloudUnsavedSince).toLocaleString() })}>
+                              <span className="unsaved">
                                 <Icon name="warning" className="sm" />{t("not saved to Cloud yet")}
                               </span>
                             )}
@@ -6929,10 +6921,6 @@ function App() {
                             className={`btn sm lifecycle-btn is-running${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
                             aria-label={`Close ${p.name}`}
                             disabled={!!busy[p.id]}
-                            onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Close"))}
-                            onMouseLeave={hideRowActionTip}
-                            onFocus={(e) => showRowActionTip(e.currentTarget, t("Close"))}
-                            onBlur={hideRowActionTip}
                             onClick={() => { hideRowActionTip(); void act(p.id, closeAndArchiveProfile, "closing"); }}
                           >
                             <LifecycleIcon icon="stop" spinning={false} />
@@ -6970,10 +6958,6 @@ function App() {
                               className={`btn sm lifecycle-btn is-idle${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
                               aria-label={`Open ${p.name}`}
                               disabled={!!busy[p.id]}
-                              onMouseEnter={(e) => showRowActionTip(e.currentTarget, openLabel(p))}
-                              onMouseLeave={hideRowActionTip}
-                              onFocus={(e) => showRowActionTip(e.currentTarget, openLabel(p))}
-                              onBlur={hideRowActionTip}
                               onClick={() => { hideRowActionTip(); void act(p.id, openCountedProfile, "opening"); }}
                             >
                               <LifecycleIcon icon="play" spinning={false} />
@@ -6985,20 +6969,6 @@ function App() {
                             className={`btn sm lifecycle-btn is-idle${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
                             aria-label={`Open ${p.name}`}
                             disabled={!!busy[p.id]}
-                            onMouseEnter={(e) => showRowActionTip(
-                              e.currentTarget,
-                              p.lockedBy
-                                ? `Open — session writer: ${p.lockedBy}; this browser will not save its session back`
-                                : openLabel(p),
-                            )}
-                            onMouseLeave={hideRowActionTip}
-                            onFocus={(e) => showRowActionTip(
-                              e.currentTarget,
-                              p.lockedBy
-                                ? `Open — session writer: ${p.lockedBy}; this browser will not save its session back`
-                                : openLabel(p),
-                            )}
-                            onBlur={hideRowActionTip}
                             onClick={() => { hideRowActionTip(); void act(p.id, openCountedProfile, "opening"); }}
                           >
                             <LifecycleIcon icon="play" spinning={false} />
@@ -7065,28 +7035,16 @@ function App() {
                           ><Icon name="user" className="sm" /></button>
                         )}
                         {p.running && (
-                          <>
-                            <button
-                              className="iconbtn run-extra"
-                              aria-label={t("Bring this browser window to the front")}
-                              disabled={!!busy[p.id]}
-                              onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Bring to front"))}
-                              onMouseLeave={hideRowActionTip}
-                              onFocus={(e) => showRowActionTip(e.currentTarget, t("Bring to front"))}
-                              onBlur={hideRowActionTip}
-                              onClick={() => { hideRowActionTip(); void act(p.id, bringToFront); }}
-                            ><Icon name="raise" className="sm" /></button>
-                            <button
-                              className="iconbtn run-extra"
-                              aria-label={t("Open the fingerprint test in {profile}", { profile: p.name })}
-                              disabled={!!busy[p.id]}
-                              onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Check fingerprint"))}
-                              onMouseLeave={hideRowActionTip}
-                              onFocus={(e) => showRowActionTip(e.currentTarget, t("Check fingerprint"))}
-                              onBlur={hideRowActionTip}
-                              onClick={() => { hideRowActionTip(); void act(p.id, (id) => checkFingerprint(id, fingerprintPage)); }}
-                            ><Icon name="fingerprint" className="sm" /></button>
-                          </>
+                          <button
+                            className="iconbtn run-extra"
+                            aria-label={t("Bring this browser window to the front")}
+                            disabled={!!busy[p.id]}
+                            onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Bring to front"))}
+                            onMouseLeave={hideRowActionTip}
+                            onFocus={(e) => showRowActionTip(e.currentTarget, t("Bring to front"))}
+                            onBlur={hideRowActionTip}
+                            onClick={() => { hideRowActionTip(); void act(p.id, bringToFront); }}
+                          ><Icon name="raise" className="sm" /></button>
                         )}
                       </span>
                     </td>
@@ -7100,7 +7058,6 @@ function App() {
                             type="button"
                             className="cell-edit-pencil"
                             aria-label={t("Edit platform")}
-                            title={t("Edit platform")}
                             onClick={(e) => {
                               e.stopPropagation();
                               const td = (e.currentTarget.closest("td") ?? e.currentTarget) as HTMLElement;
@@ -7119,7 +7076,7 @@ function App() {
                     </td>
                   )}
                   {columnVisible("tags") && (
-                    <td className="col-tags" title={p.tags?.length ? p.tags.join(", ") : t("No tags")}>
+                    <td className="col-tags">
                       {editingTagsId === p.id ? (
                         <RosterComboEditor
                           placeholder={t("Enter or select tag")}
@@ -7150,7 +7107,6 @@ function App() {
                               type="button"
                               className="cell-edit-pencil"
                               aria-label={t("Edit tags")}
-                              title={t("Edit tags")}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 closeInlineCellEditors();
@@ -7165,7 +7121,7 @@ function App() {
                     </td>
                   )}
                   {columnVisible("proxy") && (
-                    <td className="col-proxy" title={p.proxyError || p.proxy || t("No proxy")}>
+                    <td className="col-proxy">
                       <span className="roster-edit-cell proxy-edit-cell">
                         {p.proxyError
                           ? <span className="proxy-cell bad"><Icon name="warning" className="sm" />{t("Invalid — edit")}</span>
@@ -7220,7 +7176,6 @@ function App() {
                             type="button"
                             className="cell-edit-pencil"
                             aria-label={t("Edit proxy")}
-                            title={t("Edit proxy")}
                             onClick={(e) => {
                               e.stopPropagation();
                               void openQuickProxyEdit(p);
@@ -7234,7 +7189,7 @@ function App() {
                   )}
                   {/* F3: Notes column — click text or hover pencil to edit inline */}
                   {columnVisible("notes") && (
-                    <td className="col-notes" title={p.notes || t("Click to edit notes")}>
+                    <td className="col-notes">
                       {editingNoteId === p.id ? (
                         <input
                           className="notes-inline-input"
@@ -7283,7 +7238,6 @@ function App() {
                               type="button"
                               className="cell-edit-pencil"
                               aria-label={t("Edit notes")}
-                              title={t("Edit notes")}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 closeInlineCellEditors();
@@ -7299,7 +7253,7 @@ function App() {
                     </td>
                   )}
                   {columnVisible("group") && (
-                    <td className="col-group" title={p.group}>
+                    <td className="col-group">
                       {editingGroupId === p.id ? (
                         <RosterComboEditor
                           placeholder={t("Enter or select group")}
@@ -7330,7 +7284,6 @@ function App() {
                               type="button"
                               className="cell-edit-pencil"
                               aria-label={t("Edit group")}
-                              title={t("Edit group")}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 closeInlineCellEditors();
@@ -10052,7 +10005,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
   if (!cc) return null;
   if (cc === "JP") {
     return (
-      <span className="morelogin-flag" title="JP">
+      <span className="morelogin-flag">
         <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
           <rect width="14" height="10" fill="#ffffff" />
           <circle cx="7" cy="5" r="2.6" fill="#bc002d" />
@@ -10062,7 +10015,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
   }
   if (cc === "US") {
     return (
-      <span className="morelogin-flag" title="US">
+      <span className="morelogin-flag">
         <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
           <rect width="14" height="10" fill="#b22234" />
           <path d="M0 1.5h14M0 3.8h14M0 6.1h14M0 8.4h14" stroke="#ffffff" strokeWidth="1.1" />
@@ -10073,7 +10026,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
   }
   if (cc === "GB" || cc === "UK") {
     return (
-      <span className="morelogin-flag" title={cc}>
+      <span className="morelogin-flag">
         <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
           <rect width="14" height="10" fill="#012169" />
           <path d="M0 0l14 10M14 0L0 10" stroke="#ffffff" strokeWidth="1.8" />
@@ -10085,7 +10038,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
   }
   if (cc === "DE") {
     return (
-      <span className="morelogin-flag" title="DE">
+      <span className="morelogin-flag">
         <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
           <rect width="14" height="3.4" fill="#111111" />
           <rect y="3.3" width="14" height="3.4" fill="#dd0000" />
@@ -10096,7 +10049,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
   }
   if (cc === "FR") {
     return (
-      <span className="morelogin-flag" title="FR">
+      <span className="morelogin-flag">
         <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
           <rect width="4.7" height="10" fill="#002395" />
           <rect x="4.7" width="4.6" height="10" fill="#ffffff" />
@@ -10107,7 +10060,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
   }
   if (cc === "SG") {
     return (
-      <span className="morelogin-flag" title="SG">
+      <span className="morelogin-flag">
         <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
           <rect width="14" height="5" fill="#ef3340" />
           <rect y="5" width="14" height="5" fill="#ffffff" />
@@ -10117,7 +10070,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
   }
   if (cc === "HK" || cc === "CN" || cc === "VN" || cc === "TW" || cc === "TR") {
     return (
-      <span className="morelogin-flag" title={cc}>
+      <span className="morelogin-flag">
         <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
           <rect width="14" height="10" fill="#de2910" />
           <circle cx="4.5" cy="4" r="1.6" fill="#ffde00" />
@@ -10127,7 +10080,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
   }
   if (cc === "KR") {
     return (
-      <span className="morelogin-flag" title="KR">
+      <span className="morelogin-flag">
         <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
           <rect width="14" height="10" fill="#ffffff" />
           <circle cx="7" cy="5" r="2.4" fill="#cd2e3a" />
@@ -10138,7 +10091,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
   }
   if (cc === "NL" || cc === "RU") {
     return (
-      <span className="morelogin-flag" title={cc}>
+      <span className="morelogin-flag">
         <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
           <rect width="14" height="3.4" fill={cc === "NL" ? "#ae1c28" : "#ffffff"} />
           <rect y="3.3" width="14" height="3.4" fill={cc === "NL" ? "#ffffff" : "#0039a6"} />
@@ -10149,7 +10102,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
   }
   if (cc === "CA") {
     return (
-      <span className="morelogin-flag" title="CA">
+      <span className="morelogin-flag">
         <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
           <rect width="3.5" height="10" fill="#d80621" />
           <rect x="3.5" width="7" height="10" fill="#ffffff" />
@@ -10161,7 +10114,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
   }
   if (cc === "AU") {
     return (
-      <span className="morelogin-flag" title="AU">
+      <span className="morelogin-flag">
         <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
           <rect width="14" height="10" fill="#00008b" />
           <rect width="6.5" height="5" fill="#012169" />
@@ -10187,7 +10140,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
     const [c1, c2, c3] = tri[cc]!;
     if (cc === "IT") {
       return (
-        <span className="morelogin-flag" title="IT">
+        <span className="morelogin-flag">
           <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
             <rect width="4.7" height="10" fill={c1} />
             <rect x="4.7" width="4.6" height="10" fill={c2} />
@@ -10197,7 +10150,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
       );
     }
     return (
-      <span className="morelogin-flag" title={cc}>
+      <span className="morelogin-flag">
         <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true">
           <rect width="14" height="3.4" fill={c1} />
           <rect y="3.3" width="14" height="3.4" fill={c2} />
@@ -10206,7 +10159,7 @@ function CountryFlagBadge({ country }: { country?: string }) {
       </span>
     );
   }
-  return <span className="morelogin-flag" title={cc}>{cc.slice(0, 2)}</span>;
+  return <span className="morelogin-flag">{cc.slice(0, 2)}</span>;
 }
 
 const rootElement = document.getElementById("root")!;

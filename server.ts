@@ -443,6 +443,7 @@ export async function handleRequest(
     if (body.confirm !== true) return fail("delete requires confirm: true");
     if (!store.getProfile(targetId)) return fail(`no such profile: ${targetId}`);
     if (store.getLaunch(targetId)) return fail(`profile is running; stop it before deleting: ${targetId}`);
+    launcher.removeUserDataDir(targetId);
     store.deleteProfile(targetId);
     return ok({ profileId: targetId, deleted: true });
   }

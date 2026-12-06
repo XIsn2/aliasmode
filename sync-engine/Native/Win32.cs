@@ -1,10 +1,14 @@
-﻿using System.Runtime.InteropServices;
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace MlioNixSync.Native;
 
 public static class Win32
 {
+    private static readonly ConcurrentDictionary<IntPtr, object> s_hwndInputLocks = new();
+    public static object GetHwndInputLock(IntPtr hwnd) => s_hwndInputLocks.GetOrAdd(hwnd, _ => new object());
+
     // O12: diagnostic sink for SendWindowModifiedKey. Assigned by the
     // GlobalInputSyncService constructor to a lambda that routes through
     // DiagLog (timestamp + file sink); null means no logging. Win32 never
@@ -77,6 +81,7 @@ public static class Win32
     public const uint MOD_SHIFT = 0x0004;
     public const uint MOD_NOREPEAT = 0x4000;
 
+    public const int VK_LBUTTON = 0x01;
     public const int VK_SHIFT = 0x10;
     public const int VK_CONTROL = 0x11;
     public const int VK_MENU = 0x12; // Alt
@@ -84,11 +89,24 @@ public static class Win32
     public const int VK_PROCESSKEY = 0xE5;
     public const int VK_PACKET = 0xE7;
 
+    public const uint EVENT_SYSTEM_MOVESIZESTART = 0x000A;
+    public const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
+    public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+    public const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
+
     private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     private const int ProcessCommandLineInformation = 60;
 
     public delegate IntPtr LowLevelProc(int nCode, IntPtr wParam, IntPtr lParam);
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    public delegate void WinEventDelegate(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT
@@ -325,7 +343,7 @@ public static class Win32
 
     private const uint CF_UNICODETEXT = 13;
     private const uint GMEM_MOVEABLE = 0x0002;
-    private const uint SMTO_ABORTIFHUNG = 0x0002;
+    public const uint SMTO_ABORTIFHUNG = 0x0002;
 
     [DllImport("user32.dll")]
     public static extern uint MapVirtualKey(uint uCode, uint uMapType);
@@ -343,6 +361,20 @@ public static class Win32
 
     [DllImport("user32.dll")]
     public static extern short GetKeyState(int nVirtKey);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetWinEventHook(
+        uint eventMin,
+        uint eventMax,
+        IntPtr hmodWinEventProc,
+        WinEventDelegate lpfnWinEventProc,
+        uint idProcess,
+        uint idThread,
+        uint dwFlags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
@@ -741,6 +773,7 @@ public static class Win32
         var orig = new byte[256];
         var mod = new byte[256];
 
+        lock (GetHwndInputLock(hwnd))
         try
         {
             // Convert ThreadPool worker threads to Win32 GUI threads BEFORE AttachThreadInput;

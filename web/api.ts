@@ -694,7 +694,11 @@ async function post(path: string): Promise<any> {
 
 export async function fetchProfiles(): Promise<UiRoster> {
   const path = "/ui/api/profiles";
-  const r = await fetch(path);
+  const init: RequestInit | undefined =
+    typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? { signal: AbortSignal.timeout(10_000) }
+      : undefined;
+  const r = await fetch(path, init);
   const body = await apiJson(r, path);
   if (!Array.isArray(body.profiles)) throw new Error(body.error || "MlioNix API returned no profile roster");
   return {
@@ -715,12 +719,32 @@ export async function fetchProfiles(): Promise<UiRoster> {
 /** Runs `run` one call at a time. `load` resolves after a run that started
  *  after the call (callers waiting meanwhile share one follow-up run), so an
  *  action still sees its own result; `poll` skips while a run is in flight. */
-export function serialLoader(run: () => Promise<void>): { load: () => Promise<void>; poll: () => void } {
+export function serialLoader(
+  run: () => Promise<void>,
+  timeoutMs = 15_000,
+): { load: () => Promise<void>; poll: () => void } {
   let active: { running: Promise<void>; next: Promise<void> | null } | null = null;
   const load = (): Promise<void> => {
     if (active) return active.next ??= active.running.then(load, load);
-    const running = run().finally(() => { active = null; });
-    active = { running, next: null };
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const guarded = timeoutMs > 0
+      ? Promise.race([
+          run(),
+          new Promise<void>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("Request timed out")), timeoutMs);
+          }),
+        ])
+      : run();
+    const entry: { running: Promise<void>; next: Promise<void> | null } = {
+      running: null as unknown as Promise<void>,
+      next: null,
+    };
+    const running = guarded.finally(() => {
+      if (timer !== null) clearTimeout(timer);
+      if (active === entry) active = null;
+    });
+    entry.running = running;
+    active = entry;
     return running;
   };
   return { load, poll: () => { if (!active) void load().catch(() => {}); } };

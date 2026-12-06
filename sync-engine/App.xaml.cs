@@ -127,6 +127,62 @@ public partial class App : System.Windows.Application
                     }
                     lines.Add($"[OK] Avoid({c.Name}) => {c.Count}x uniform {w0}x{h0} (ratio {(w0 / (double)h0):F2}, 0 overlap)");
                 }
+
+                // Verify Master-driven Custom Layout (overlap vs X/Y overflow)
+                var screenFhd = new System.Drawing.Rectangle(0, 0, 1920, 1040);
+                var overlapRects = LayoutEngine.ComputeMasterDrivenRects(screenFhd, 6, rowCount: 2, masterW: 800, masterH: 600, allowOverflowX: false, allowOverflowY: false);
+                if (overlapRects.Count != 6
+                    || overlapRects.Any(r => r.Width != 800 || r.Height != 600)
+                    || overlapRects.Max(r => r.Right) > 1920
+                    || overlapRects.Max(r => r.Bottom) > 1040)
+                {
+                    throw new Exception($"ComputeMasterDrivenRects(overlap) failed: {string.Join(", ", overlapRects)}");
+                }
+                var overflowRects = LayoutEngine.ComputeMasterDrivenRects(screenFhd, 6, rowCount: 2, masterW: 800, masterH: 600, allowOverflowX: true, allowOverflowY: true);
+                if (overflowRects.Count != 6
+                    || overflowRects[1].Left != 800 || overflowRects[2].Left != 1600 || overflowRects[3].Top != 600)
+                {
+                    throw new Exception($"ComputeMasterDrivenRects(overflow) failed: {string.Join(", ", overflowRects)}");
+                }
+                lines.Add("[OK] ComputeMasterDrivenRects (screen-contained overlap & X/Y overflow) passed");
+
+                // Verify Advanced Custom Layout (min W=500, min H=200, distinct X/Y gaps)
+                var advRects = LayoutEngine.ComputeAdvancedCustomRects(screenFhd, 4, colsPerRow: 2, startX: 10, startY: 20, winWidth: 320, winHeight: 150, gapX: 15, gapY: 25);
+                if (advRects.Count != 4
+                    || advRects[0] != new System.Drawing.Rectangle(10, 20, 500, 200)
+                    || advRects[1] != new System.Drawing.Rectangle(525, 20, 500, 200)
+                    || advRects[2] != new System.Drawing.Rectangle(10, 245, 500, 200)
+                    || advRects[3] != new System.Drawing.Rectangle(525, 245, 500, 200))
+                {
+                    throw new Exception($"ComputeAdvancedCustomRects failed: {string.Join(", ", advRects)}");
+                }
+                lines.Add("[OK] ComputeAdvancedCustomRects (min 500x200 + startX/Y + gapX/Y) passed");
+
+                // Verify Follow-Master-Move anchored positioning (including negative/off-screen & masterIndex > 0)
+                var moveDefaultRects = LayoutEngine.ComputeMasterDrivenRects(screenFhd, 4, rowCount: 2, masterW: 700, masterH: 500, allowOverflowX: true, allowOverflowY: true, originX: -320, originY: 140);
+                if (moveDefaultRects.Count != 4
+                    || moveDefaultRects[0] != new System.Drawing.Rectangle(-320, 140, 700, 500)
+                    || moveDefaultRects[1] != new System.Drawing.Rectangle(380, 140, 700, 500)
+                    || moveDefaultRects[2] != new System.Drawing.Rectangle(-320, 640, 700, 500))
+                {
+                    throw new Exception($"ComputeMasterDrivenRects(anchored) failed: {string.Join(", ", moveDefaultRects)}");
+                }
+                var moveOffsetMasterRects = LayoutEngine.ComputeMasterDrivenRects(screenFhd, 4, rowCount: 2, masterW: 700, masterH: 500, allowOverflowX: true, allowOverflowY: true, originX: 500, originY: 100, masterIndex: 1);
+                if (moveOffsetMasterRects.Count != 4
+                    || moveOffsetMasterRects[1] != new System.Drawing.Rectangle(500, 100, 700, 500)
+                    || moveOffsetMasterRects[0] != new System.Drawing.Rectangle(-200, 100, 700, 500))
+                {
+                    throw new Exception($"ComputeMasterDrivenRects(masterIndex=1) failed: {string.Join(", ", moveOffsetMasterRects)}");
+                }
+                var moveAdvRects = LayoutEngine.ComputeAdvancedCustomRects(screenFhd, 4, colsPerRow: 2, startX: 10, startY: 20, winWidth: 600, winHeight: 400, gapX: 15, gapY: 25, absoluteOriginX: -120, absoluteOriginY: 85);
+                if (moveAdvRects.Count != 4
+                    || moveAdvRects[0] != new System.Drawing.Rectangle(-120, 85, 600, 400)
+                    || moveAdvRects[1] != new System.Drawing.Rectangle(495, 85, 600, 400)
+                    || moveAdvRects[2] != new System.Drawing.Rectangle(-120, 510, 600, 400))
+                {
+                    throw new Exception($"ComputeAdvancedCustomRects(anchored) failed: {string.Join(", ", moveAdvRects)}");
+                }
+                lines.Add("[OK] Follow-Master-Move anchored geometry (Default & Advanced) passed");
             }
 
             var tracker = new WindowTracker();
