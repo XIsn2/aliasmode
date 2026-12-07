@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -420,6 +420,97 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
       broker.dispose();
       try { store.close(); } catch {}
       try { rmSync(base, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  test("7. Security regression (S-01 / M-01 / M-02): no plaintext idempotency replay, stagingRoot containment, and junction/symlink unlink", async () => {
+    const env = makeTempEnv();
+    const stagingRoot = join(env.base, "staging");
+    const victimDir = join(env.base, "victim-outside");
+    mkdirSync(stagingRoot, { recursive: true });
+    mkdirSync(victimDir, { recursive: true });
+    const outsideFile = join(victimDir, "keep-me.txt");
+    writeFileSync(outsideFile, "MUST_SURVIVE", "utf8");
+
+    const broker = new SecretBroker(env.store, { stagingRoot });
+    const eph = new EphemeralManager({
+      store: env.store,
+      launcher: env.launcher,
+      secretBroker: broker,
+      rootDir: env.ephemeralRoot,
+    });
+    try {
+      // S-01: idempotent replay of consumeSecret MUST NOT return cached plaintext payload
+      const sec = broker.createSecret({
+        type: "api_token",
+        label: "one-time-token",
+        burnPolicy: "after_read",
+        maxReads: 1,
+        payload: "super-secret-once",
+      });
+      const first = broker.consumeSecret(sec.secretId, {
+        actor: "test",
+        idempotencyKey: "replay-check-1",
+      });
+      expect(first.payload).toBe("super-secret-once");
+      expect(() =>
+        broker.consumeSecret(sec.secretId, {
+          actor: "test",
+          idempotencyKey: "replay-check-1",
+        })
+      ).toThrow();
+
+      // M-02: reject stagedFilePath outside stagingRoot AND via junction escape without deleting outsideFile
+      expect(() =>
+        broker.createSecret({
+          type: "import_file",
+          burnPolicy: "after_read",
+          payload: "hello",
+          stagedFilePath: outsideFile,
+        })
+      ).toThrow();
+      expect(existsSync(outsideFile)).toBe(true);
+
+      const junctionPath = join(stagingRoot, "escape-link");
+      symlinkSync(victimDir, junctionPath, process.platform === "win32" ? "junction" : "dir");
+      expect(() =>
+        broker.createSecret({
+          type: "import_file",
+          burnPolicy: "after_read",
+          payload: "hello",
+          stagedFilePath: join(junctionPath, "keep-me.txt"),
+        })
+      ).toThrow();
+      expect(existsSync(outsideFile)).toBe(true);
+
+      const validStaged = join(stagingRoot, "temp-upload.txt");
+      writeFileSync(validStaged, "sensitive-upload", "utf8");
+      const stagedSec = broker.createSecret({
+        type: "import_file",
+        burnPolicy: "after_read",
+        payload: "sensitive-upload",
+        stagedFilePath: validStaged,
+      });
+      broker.burnSecret(stagedSec.secretId, "test");
+      expect(existsSync(validStaged)).toBe(false);
+
+      // M-01: symlink/junction inside ephemeral session dir is unlinked safely; outside victim target stays intact
+      const session = await eph.createSession({
+        name: "Junction Safety Test",
+        ttlSeconds: 600,
+        autoStart: false,
+        deleteOnStop: true,
+      });
+      const sessionJunction = join(session.storageRoot, "downloads", "outside-link");
+      symlinkSync(victimDir, sessionJunction, process.platform === "win32" ? "junction" : "dir");
+      const receipt = await eph.completeSession(session.sessionId, { actor: "test" });
+      expect(receipt.status).toBe("purged");
+      expect(existsSync(outsideFile)).toBe(true);
+      expect(readFileSync(outsideFile, "utf8")).toBe("MUST_SURVIVE");
+    } finally {
+      await eph.shutdownAll().catch(() => {});
+      broker.dispose();
+      env.cleanup();
     }
   });
 });

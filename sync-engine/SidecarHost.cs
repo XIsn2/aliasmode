@@ -113,6 +113,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
     private readonly GlobalInputSyncService _syncService;
     private readonly DispatcherTimer _windowMonitorTimer;
     private readonly MasterResizeFollowWatcher _masterResizeWatcher;
+    private readonly MasterWindowIndicatorService _masterIndicator = new();
     private readonly CancellationTokenSource _shutdownCts = new();
     private readonly object _stdoutLock = new();
     private readonly StreamReader _stdinReader;
@@ -354,6 +355,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
                 {
                     _syncService.PauseResumeSync();
                     _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
+                    RefreshMasterIndicator();
                     WriteEvent("stateChanged", _syncService.IsPaused ? "hotkeyPaused" : "hotkeyResumed");
                 }
                 break;
@@ -584,6 +586,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
                     _lastError = null;
                     _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
+                    RefreshMasterIndicator();
                     WriteOkResponse(id);
                     return;
                 }
@@ -600,6 +603,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
                     _lastError = null;
                     _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
+                    RefreshMasterIndicator();
                     WriteOkResponse(id);
                     return;
                 }
@@ -749,6 +753,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
         _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
         _floatingBar?.RefreshStatus(synced.Count, _syncService.IsPaused);
+        RefreshMasterIndicator();
         _windowMonitorTimer.Start();
         _lastError = null;
         WriteOkResponse(id);
@@ -819,6 +824,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
         }
 
         _floatingBar?.RefreshStatus(synced.Count, _syncService.IsPaused);
+        RefreshMasterIndicator();
         _batchInputDialog?.ReloadTargetRows();
         _lastError = null;
         WriteOkResponse(id);
@@ -1500,6 +1506,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
     {
         _masterResizeWatcher.Stop();
         _windowMonitorTimer.Stop();
+        _masterIndicator.Clear();
         _syncService.StopSync();
         _cdp.CloseAllPools();
         OmniboxAutomationHelper.PruneDeadWindows(Array.Empty<IntPtr>());
@@ -1581,11 +1588,15 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
         WriteEvent("stateChanged", "floatingBarBringToFront");
     }
 
+    private void RefreshMasterIndicator()
+        => _masterIndicator.Apply(GetMasterProfile(), GetOrderedActiveSlaves(), _syncService.IsSyncing, _syncService.IsPaused);
+
     public void PauseOrResumeSync()
     {
         if (!_syncService.IsSyncing) return;
         _syncService.PauseResumeSync();
         _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
+        RefreshMasterIndicator();
         WriteEvent("stateChanged", _syncService.IsPaused ? "floatingBarPaused" : "floatingBarResumed");
     }
 
@@ -2048,6 +2059,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
                     });
                 }
 
+                try { _masterIndicator.Dispose(); } catch { }
                 try { _syncService.Dispose(); } catch { }
                 try { _cdp.Dispose(); } catch { }
                 _app.Shutdown(0);
@@ -2057,6 +2069,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
         }
         catch { }
 
+        try { _masterIndicator.Dispose(); } catch { }
         try { _syncService.Dispose(); } catch { }
         try { _cdp.Dispose(); } catch { }
         Environment.Exit(0);
@@ -2070,6 +2083,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
         }
         try { _windowMonitorTimer.Stop(); } catch { }
         UnregisterMessageOnlyHotkeys();
+        try { _masterIndicator.Dispose(); } catch { }
         try { _batchInputDialog?.Close(); } catch { }
         try { _floatingBar?.Close(); } catch { }
         try { _syncService.Dispose(); } catch { }

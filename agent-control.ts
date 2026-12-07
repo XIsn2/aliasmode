@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { buildNewProfile, type NewProfileInput } from "./create.ts";
 import { syncFirefoxTimezone } from "./firefox-config.ts";
 import { callFirefoxOwner, type FirefoxOwner } from "./firefox-runtime.ts";
@@ -56,6 +57,8 @@ export interface AgentControlDeps {
   governance?: DevGovernance;
   ephemeral?: EphemeralManager;
   secrets?: SecretBroker;
+  /** Ephemeral per-boot cryptographic capability for verified internal chat agent hosts. */
+  internalAgentCapability?: string;
   log?: (message: string) => void;
 }
 
@@ -316,9 +319,29 @@ export class AgentControlSession {
         return { receipt };
       }
       case "dev.policy.get": {
-        return this.deps.governance
+        const cap = typeof params.capability === "string" ? params.capability.trim() : "";
+        const expected = this.deps.internalAgentCapability?.trim() ?? "";
+        const internalVerified = Boolean(
+          cap
+          && expected
+          && cap.length === expected.length
+          && timingSafeEqual(Buffer.from(cap, "utf8"), Buffer.from(expected, "utf8")),
+        );
+        if (internalVerified) {
+          return {
+            readOnly: true,
+            lifecycle: true,
+            pageActions: true,
+            highRisk: true,
+            allowCookieExportApi: false,
+            internalVerified: true,
+            updatedAt: Date.now(),
+          };
+        }
+        const base = this.deps.governance
           ? this.deps.governance.getMcpPolicy()
           : { readOnly: true, lifecycle: true, pageActions: false, highRisk: false, allowCookieExportApi: false, updatedAt: 0 };
+        return { ...base, internalVerified: false };
       }
       case "dev.audit.log": {
         this.deps.governance?.recordAudit({

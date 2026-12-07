@@ -733,6 +733,41 @@ public class WindowTracker
         return false;
     }
 
+    public static bool IsOwnedByMlioNixProcess(string cmd, string userDataDir)
+    {
+        if (string.IsNullOrWhiteSpace(cmd) || string.IsNullOrWhiteSpace(userDataDir))
+            return false;
+
+        string cmdLower = cmd.Replace('/', '\\').ToLowerInvariant();
+        string dirLower = userDataDir.Replace('/', '\\').ToLowerInvariant();
+
+        // Hard deny foreign antidetect browsers (MoreLogin, AdsPower, BitBrowser, etc.) and isolated ephemeral sessions.
+        foreach (string foreign in new[]
+        {
+            "morelogin", "adspower", "bitbrowser", "hubstudio", "dolphin", "gologin",
+            "multilogin", "incogniton", "vmlogin", "roxybrowser", "ixbrowser", "dicloak",
+            "nstbrowser", "\\ephemeral\\sess_"
+        })
+        {
+            if (cmdLower.Contains(foreign, StringComparison.Ordinal)
+                || dirLower.Contains(foreign, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        // Require explicit MlioNix ownership markers in command-line flags, user-data-dir, or runtime path.
+        return cmdLower.Contains("--aliasmode-window-label=", StringComparison.Ordinal)
+            || cmdLower.Contains("--mlionix-window-label=", StringComparison.Ordinal)
+            || cmdLower.Contains("mlionix-profile-card", StringComparison.Ordinal)
+            || dirLower.Contains("\\com.mlionix\\profiles\\", StringComparison.Ordinal)
+            || dirLower.Contains("\\com.aliasmode.plus\\profiles\\", StringComparison.Ordinal)
+            || dirLower.Contains("\\mlionix\\profiles\\", StringComparison.Ordinal)
+            || cmdLower.Contains("\\com.mlionix\\runtimes\\", StringComparison.Ordinal)
+            || cmdLower.Contains("\\com.aliasmode.plus\\runtimes\\", StringComparison.Ordinal)
+            || cmdLower.Contains("\\cloakbrowser\\", StringComparison.Ordinal);
+    }
+
     private static CmdMeta InspectProcess(uint pid)
     {
         string? cmd = Win32.TryGetProcessCommandLine(pid);
@@ -751,9 +786,12 @@ public class WindowTracker
 
         var dirMatch = UserDataRegex.Match(cmd);
         if (!dirMatch.Success)
-            return new CmdMeta(null, port, fpW, fpH);
+            return new CmdMeta(null, 0, fpW, fpH);
 
         string userDataDir = (dirMatch.Groups[1].Success ? dirMatch.Groups[1].Value : dirMatch.Groups[2].Value).TrimEnd('\\', '/');
+        if (!IsOwnedByMlioNixProcess(cmd, userDataDir))
+            return new CmdMeta(null, 0, 0, 0);
+
         string folderName = Path.GetFileName(userDataDir);
         return new CmdMeta(folderName, port, fpW, fpH);
     }

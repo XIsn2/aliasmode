@@ -439,7 +439,13 @@ function profileInput(args) {
 }
 
 export async function createMlioNixMcp(options = {}) {
-  const isInternalAgent = options.internalAgent === true || process.env.MLIONIX_INTERNAL_AGENT === "1";
+  const inProcessInternal = options.internalAgent === true;
+  const rawInternalCapability = typeof process.env.MLIONIX_INTERNAL_CAPABILITY === "string"
+    ? process.env.MLIONIX_INTERNAL_CAPABILITY.trim()
+    : "";
+  if ("MLIONIX_INTERNAL_CAPABILITY" in process.env) {
+    delete process.env.MLIONIX_INTERNAL_CAPABILITY;
+  }
   const playwright = options.playwright ?? new PlaywrightToolProxy(VERSION);
   await playwright.initialize();
   const discovered = options.discovered ?? await discoverRuntime(options.runtime);
@@ -454,9 +460,11 @@ export async function createMlioNixMcp(options = {}) {
   const ownedProfileIds = new Set();
   let closing;
   let supportsGovernance = false;
+  let verifiedInternal = inProcessInternal;
 
   const resolvePolicy = async () => {
-    if (isInternalAgent) {
+    if (inProcessInternal) {
+      verifiedInternal = true;
       return { readOnly: true, lifecycle: true, pageActions: true, highRisk: true };
     }
     if (options.policy) {
@@ -464,9 +472,10 @@ export async function createMlioNixMcp(options = {}) {
       return options.policy;
     }
     try {
-      const policy = await runtime.call("dev.policy.get");
+      const policy = await runtime.call("dev.policy.get", rawInternalCapability ? { capability: rawInternalCapability } : {});
       if (policy && typeof policy === "object") {
         supportsGovernance = true;
+        verifiedInternal = policy.internalVerified === true;
         return policy;
       }
     } catch (error) {
@@ -475,11 +484,12 @@ export async function createMlioNixMcp(options = {}) {
         return null;
       }
     }
+    verifiedInternal = false;
     return { readOnly: true, lifecycle: true, pageActions: false, highRisk: false };
   };
 
   const logMcpAudit = (action, resource, status, errorCode = "") => {
-    if (isInternalAgent || !supportsGovernance) return;
+    if (verifiedInternal || !supportsGovernance) return;
     void runtime.call("dev.audit.log", {
       actor: "mcp_client",
       action,
@@ -629,6 +639,18 @@ export async function createMlioNixMcp(options = {}) {
         return toolResult(res);
       }
       if (name === "mlionix_profile_update") {
+        // H-04: prevent tier-2 lifecycle profile update from mutating proxy/credentials when highRisk is OFF.
+        if (policy && !policy.highRisk) {
+          const setFields = args.set && typeof args.set === "object" && !Array.isArray(args.set) ? args.set : {};
+          const blockedKeys = ["proxy", "proxyType", "password", "emailPassword", "twofa"].filter((k) => k in setFields);
+          if (args.proxyFrom !== undefined || blockedKeys.length > 0) {
+            logMcpAudit(name, args.profileId, "denied", "TOOL_DISABLED_BY_POLICY");
+            return errorResult(
+              new Error(`Updating proxy or credential fields (${[...(args.proxyFrom !== undefined ? ["proxyFrom"] : []), ...blockedKeys].join(", ")}) requires highRisk MCP permission.`),
+              "TOOL_DISABLED_BY_POLICY",
+            );
+          }
+        }
         const res = await runtime.call("profiles.update", args);
         logMcpAudit(name, args.profileId, "ok");
         return toolResult(res);
@@ -738,7 +760,7 @@ export function sanitizeEnvironment(env = process.env) {
   const allowed = new Set([
     "APPDATA", "HOME", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH",
     "MLIONIX_APP_VERSION", "MLIONIX_DESKTOP_EXE", "MLIONIX_MCP_DIAGNOSTICS",
-    "MLIONIX_RUNTIME_DESCRIPTOR", "MLIONIX_INTERNAL_AGENT",
+    "MLIONIX_RUNTIME_DESCRIPTOR", "MLIONIX_INTERNAL_CAPABILITY",
     "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE",
     // Linux: the app that the host may start needs the desktop session, and the data folder.
     "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",

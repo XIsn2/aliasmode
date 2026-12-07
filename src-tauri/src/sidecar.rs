@@ -459,6 +459,7 @@ pub async fn launch_and_verify(
     playwright_runtime: &Path,
     nonce: &str,
     agent_nonce: &str,
+    ui_nonce: &str,
     background: bool,
 ) -> Result<(SidecarSupervisor, u16), String> {
     let mut command = scrubbed_sidecar_command(app)?
@@ -466,6 +467,7 @@ pub async fn launch_and_verify(
         .current_dir(data_dir)
         .env("MLIONIX_DESKTOP_NONCE", nonce)
         .env("MLIONIX_AGENT_NONCE", agent_nonce)
+        .env("MLIONIX_UI_NONCE", ui_nonce)
         .env("MLIONIX_BACKGROUND", if background { "1" } else { "0" })
         .env("MLIONIX_DESKTOP_VERSION", VERSION)
         .env("MLIONIX_PLAYWRIGHT_RUNTIME", playwright_runtime)

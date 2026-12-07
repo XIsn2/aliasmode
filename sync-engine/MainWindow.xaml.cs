@@ -23,13 +23,15 @@ public partial class MainWindow : Window, ISyncBarHost
     private readonly DispatcherTimer _scanTimer;
     private readonly MasterResizeFollowWatcher _masterResizeWatcher;
 
+    private readonly MasterWindowIndicatorService _masterIndicator = new();
+
     private GlobalHotkeyManager? _hotkeyManager;
     private FloatingBarWindow? _floatingBar;
-    private MasterBadgeWindow? _masterBadge;
     private BatchInputDialog? _batchInputDialog;
     private ProfileItem? _lastShiftAnchor;
     private int _scanBusy;
     private bool _initialFilterEvaluated;
+    private bool _hasAuthoritativeApiRoster;
     private bool _isPinnedTop;
     private HashSet<string>? _pendingSelect;
 
@@ -38,11 +40,9 @@ public partial class MainWindow : Window, ISyncBarHost
     public MainWindow(string? apiUrl = null, string? selectCsv = null)
     {
         InitializeComponent();
-        if (!string.IsNullOrWhiteSpace(apiUrl)
-            && Uri.TryCreate(apiUrl.Trim().TrimEnd('/'), UriKind.Absolute, out Uri? uri)
-            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        if (MlioNixClient.TryValidateLoopbackBaseUrl(apiUrl, out string validatedBaseUrl))
         {
-            _api.BaseUrl = uri.ToString().TrimEnd('/');
+            _api.BaseUrl = validatedBaseUrl;
         }
         _pendingSelect = ParseSelect(selectCsv);
         DataContext = Config;
@@ -97,7 +97,6 @@ public partial class MainWindow : Window, ISyncBarHost
             originY: Config.CustomLayoutFollowMasterMove ? newY : null);
         _masterResizeWatcher.NotifyProgrammaticLayout(ax, ay, aw, ah);
         _cdp.InvalidateAllMetrics(SyncedPortHwnds);
-        _masterBadge?.UpdatePosition();
     }
 
     private void OnMasterWindowMoved(int newX, int newY, int newW, int newH)
@@ -148,7 +147,6 @@ public partial class MainWindow : Window, ISyncBarHost
 
         _masterResizeWatcher.NotifyProgrammaticLayout(ax, ay, aw, ah);
         _cdp.InvalidateAllMetrics(SyncedPortHwnds);
-        _masterBadge?.UpdatePosition();
     }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -166,7 +164,7 @@ public partial class MainWindow : Window, ISyncBarHost
         _scanTimer.Stop();
         _masterResizeWatcher.Dispose();
         UnregisterGlobalHotkeys();
-        _masterBadge?.Close();
+        _masterIndicator.Dispose();
         _batchInputDialog?.Close();
         _floatingBar?.Close();
         _syncService.Dispose();
@@ -268,6 +266,7 @@ public partial class MainWindow : Window, ISyncBarHost
         try
         {
             var fetched = await _api.FetchAllProfilesAsync();
+            _hasAuthoritativeApiRoster = true;
             var prevMap = _profiles.ToDictionary(p => p.ProfileId, StringComparer.Ordinal);
             _profiles.Clear();
             foreach (var item in fetched)
@@ -356,20 +355,23 @@ public partial class MainWindow : Window, ISyncBarHost
             OmniboxAutomationHelper.PruneDeadWindows(runningMap.Values.Select(w => w.MainHwnd).Where(h => h != IntPtr.Zero));
             int runningCount = 0;
 
-            var knownIds = new HashSet<string>(_profiles.Select(x => x.ProfileId), StringComparer.Ordinal);
-            foreach (var kv in runningMap)
+            if (!_hasAuthoritativeApiRoster)
             {
-                if (!knownIds.Contains(kv.Key))
+                var knownIds = new HashSet<string>(_profiles.Select(x => x.ProfileId), StringComparer.Ordinal);
+                foreach (var kv in runningMap)
                 {
-                    int sn = int.TryParse(kv.Key, out int parsed) ? parsed : 0;
-                    _profiles.Add(new ProfileItem
+                    if (!knownIds.Contains(kv.Key))
                     {
-                        ProfileId = kv.Key,
-                        Name = kv.Key,
-                        SerialNumber = sn,
-                        IsSelected = true,
-                        IsSynced = true,
-                    });
+                        int sn = int.TryParse(kv.Key, out int parsed) ? parsed : 0;
+                        _profiles.Add(new ProfileItem
+                        {
+                            ProfileId = kv.Key,
+                            Name = kv.Key,
+                            SerialNumber = sn,
+                            IsSelected = true,
+                            IsSynced = true,
+                        });
+                    }
                 }
             }
 
@@ -431,6 +433,7 @@ public partial class MainWindow : Window, ISyncBarHost
                 _profilesView.Refresh();
 
             UpdateCountsAndEmptyState();
+            if (_syncService.IsSyncing) RefreshMasterIndicator();
 
             // If user closed all browser windows (e.g. clicked ❌ on Master which closed all Slaves!), cleanly exit sync mode back to selector!
             if (_syncService.IsSyncing && runningCount == 0)
@@ -521,13 +524,7 @@ public partial class MainWindow : Window, ISyncBarHost
 
         _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
         _floatingBar.RefreshStatus(synced.Count, _syncService.IsPaused);
-
-        if (_masterBadge == null)
-        {
-            _masterBadge = new MasterBadgeWindow(GetMasterProfile);
-            _masterBadge.Closed += (_, _) => _masterBadge = null;
-        }
-        _masterBadge.StartTracking();
+        RefreshMasterIndicator();
 
         Hide();
     }
@@ -628,7 +625,7 @@ public partial class MainWindow : Window, ISyncBarHost
         _masterResizeWatcher.Stop();
         _syncService.StopSync();
         _ = _api.SetWindowFitPausedAsync(false);
-        _masterBadge?.StopTracking();
+        _masterIndicator.Clear();
         _batchInputDialog?.Hide();
         _floatingBar?.Hide();
         Show();
@@ -636,11 +633,15 @@ public partial class MainWindow : Window, ISyncBarHost
         Activate();
     }
 
+    private void RefreshMasterIndicator()
+        => _masterIndicator.Apply(GetMasterProfile(), GetOrderedActiveSlaves(), _syncService.IsSyncing, _syncService.IsPaused);
+
     private void OnSyncStateChanged()
     {
         Dispatcher.BeginInvoke(() =>
         {
             _floatingBar?.RefreshStatus(GetOrderedSyncedProfiles().Count, _syncService.IsPaused);
+            RefreshMasterIndicator();
         });
     }
 
@@ -664,7 +665,6 @@ public partial class MainWindow : Window, ISyncBarHost
         _ = _api.SetWindowFitPausedAsync(false);
         LayoutEngine.TileUniform(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd);
         _cdp.InvalidateAllMetrics(SyncedPortHwnds);
-        _masterBadge?.UpdatePosition();
     }
 
     public void ApplyFullScreenTile()
@@ -674,7 +674,6 @@ public partial class MainWindow : Window, ISyncBarHost
         _ = _api.SetWindowFitPausedAsync(true);
         LayoutEngine.TileFullScreen(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd);
         _cdp.InvalidateAllMetrics(SyncedPortHwnds);
-        _masterBadge?.UpdatePosition();
     }
 
     public void ApplyAvoidRegionTile()
@@ -690,14 +689,12 @@ public partial class MainWindow : Window, ISyncBarHost
         var avoid = new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight);
         LayoutEngine.TileAvoidingRegion(GetOrderedSyncedProfiles(), Config, avoid, floatingBarHwnd: FloatingBarHwnd);
         _cdp.InvalidateAllMetrics(SyncedPortHwnds);
-        _masterBadge?.UpdatePosition();
     }
 
     public void SelectAvoidRegionAndTile()
     {
         bool barWasVisible = _floatingBar?.IsVisible == true;
         if (barWasVisible) _floatingBar?.Hide();
-        _masterBadge?.StopTracking();
         if (_hotkeyManager != null) _hotkeyManager.IsSuspended = true;
 
         bool picked = false;
@@ -718,7 +715,7 @@ public partial class MainWindow : Window, ISyncBarHost
         {
             if (_hotkeyManager != null) _hotkeyManager.IsSuspended = false;
             if (barWasVisible) _floatingBar?.Show();
-            if (_syncService.IsSyncing) _masterBadge?.StartTracking();
+            RefreshMasterIndicator();
         }
 
         if (picked)
@@ -733,7 +730,6 @@ public partial class MainWindow : Window, ISyncBarHost
             _ = _api.SetWindowFitPausedAsync(true);
             LayoutEngine.TileAvoidingRegion(GetOrderedSyncedProfiles(), Config, chosen, floatingBarHwnd: FloatingBarHwnd);
             _cdp.InvalidateAllMetrics(SyncedPortHwnds);
-            _masterBadge?.UpdatePosition();
         }
     }
 
@@ -744,7 +740,6 @@ public partial class MainWindow : Window, ISyncBarHost
         _ = _api.SetWindowFitPausedAsync(false);
         LayoutEngine.CascadeStack(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd);
         _cdp.InvalidateAllMetrics(SyncedPortHwnds);
-        _masterBadge?.UpdatePosition();
     }
 
     public void ApplyMasterLeftTile()
@@ -754,20 +749,17 @@ public partial class MainWindow : Window, ISyncBarHost
         _ = _api.SetWindowFitPausedAsync(false);
         LayoutEngine.TileMasterLeftSlavesRight(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd);
         _cdp.InvalidateAllMetrics(SyncedPortHwnds);
-        _masterBadge?.UpdatePosition();
     }
 
     public void ApplyUnifyWindowSize()
     {
         LayoutEngine.UnifySizeToMaster(GetOrderedSyncedProfiles(), floatingBarHwnd: FloatingBarHwnd);
         _cdp.InvalidateAllMetrics(SyncedPortHwnds);
-        _masterBadge?.UpdatePosition();
     }
 
     public void BringSyncedWindowsToFront()
     {
         LayoutEngine.BringAllToFront(GetOrderedSyncedProfiles(), FloatingBarHwnd);
-        _masterBadge?.UpdatePosition();
     }
 
     public void OpenCustomLayoutDialog()
@@ -826,7 +818,6 @@ public partial class MainWindow : Window, ISyncBarHost
             }
 
             _cdp.InvalidateAllMetrics(SyncedPortHwnds);
-            _masterBadge?.UpdatePosition();
         }
     }
 
@@ -1126,7 +1117,7 @@ public partial class MainWindow : Window, ISyncBarHost
             if (Win32.IsIconic(item.Hwnd)) Win32.ShowWindow(item.Hwnd, Win32.SW_RESTORE);
             Win32.SetForegroundWindow(item.Hwnd);
         }
-        _masterBadge?.UpdatePosition();
+        RefreshMasterIndicator();
         UpdateCountsAndEmptyState();
     }
 

@@ -5172,14 +5172,42 @@ export class Launcher {
       const file = join(base, "Default", "Preferences");
       if (existsSync(file)) {
         const parsed = JSON.parse(readFileSync(file, "utf8"));
+        let dirtyPrefs = false;
         const prof = parsed?.profile;
         if (prof && typeof prof === "object" && prof.exit_type !== undefined && prof.exit_type !== "Normal") {
           const was = prof.exit_type;
           prof.exit_type = "Normal";
           prof.exited_cleanly = true;
-          await writeFileAtomic(file, JSON.stringify(parsed));
+          dirtyPrefs = true;
           uncleanExit = true;
           this.log(`reset unclean-exit marker (exit_type=${JSON.stringify(was)}) in Default/Preferences for ${profileId}`);
+        }
+        // Clear any leftover sync-master-theme from previous builds or unclean native user_color2 crash residue.
+        const ext = parsed?.extensions;
+        const extTheme = ext?.theme;
+        if (extTheme && typeof extTheme === "object" && typeof extTheme.pack === "string"
+          && extTheme.pack.toLowerCase().includes("sync-master-theme")) {
+          const staleId = typeof extTheme.id === "string" ? extTheme.id : "";
+          extTheme.id = "";
+          delete extTheme.pack;
+          if (staleId && ext.settings && typeof ext.settings === "object") {
+            delete ext.settings[staleId];
+          }
+          dirtyPrefs = true;
+          this.log(`cleared leftover sync-master-theme in Default/Preferences for ${profileId}`);
+        }
+        const staleMasterColor = parsed?.browser?.theme?.user_color2;
+        if (uncleanExit && extTheme?.id === "user_color_theme_id"
+          && (staleMasterColor === -16755201 || staleMasterColor === -7558172)) {
+          parsed.browser.theme.user_color2 = 0;
+          parsed.browser.theme.is_grayscale2 = true;
+          delete parsed.browser.theme.color_variant2;
+          extTheme.id = "";
+          dirtyPrefs = true;
+          this.log(`cleared leftover sync master user_color2 in Default/Preferences for ${profileId}`);
+        }
+        if (dirtyPrefs) {
+          await writeFileAtomic(file, JSON.stringify(parsed));
         }
       }
     } catch {

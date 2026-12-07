@@ -153,7 +153,7 @@ async function callLocalApi(port: number, path: string, opts?: { method?: string
 function childEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const keys = [
     "MLIONIX_MCP_DIAGNOSTICS",
-    "MLIONIX_INTERNAL_AGENT",
+    "MLIONIX_INTERNAL_CAPABILITY",
     "APPDATA",
     "HOME",
     "HOMEDRIVE",
@@ -218,10 +218,13 @@ async function serve(): Promise<never> {
   const node = nodeExecutable(root);
   const host = join(root, "agent", "mcp-host.mjs");
   if (!existsSync(node) || !existsSync(host)) throw new Error("packaged MlioNix MCP runtime is incomplete");
+  const cap = typeof process.env.MLIONIX_INTERNAL_CAPABILITY === "string"
+    ? process.env.MLIONIX_INTERNAL_CAPABILITY.trim()
+    : "";
   const code = await runProcess(node, [host], childEnvironment({
     MLIONIX_APP_VERSION: VERSION,
     MLIONIX_DESKTOP_EXE: desktopExecutable(),
-    ...(process.env.MLIONIX_INTERNAL_AGENT === "1" ? { MLIONIX_INTERNAL_AGENT: "1" } : {}),
+    ...(cap ? { MLIONIX_INTERNAL_CAPABILITY: cap } : {}),
   }));
   process.exit(code);
 }

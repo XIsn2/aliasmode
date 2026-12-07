@@ -810,6 +810,7 @@ pub fn run() {
             }
             let nonce = hex::encode(random::<[u8; 32]>());
             let agent_nonce = hex::encode(random::<[u8; 32]>());
+            let ui_nonce = hex::encode(random::<[u8; 32]>());
             let handle = app.handle().clone();
             let (sidecar, port) = tauri::async_runtime::block_on(sidecar::launch_and_verify(
                 &handle,
@@ -818,6 +819,7 @@ pub fn run() {
                 &playwright_runtime,
                 &nonce,
                 &agent_nonce,
+                &ui_nonce,
                 background,
             ))
             .map_err(boxed)?;
@@ -860,12 +862,17 @@ pub fn run() {
                 .parse()
                 .map_err(|error| boxed(format!("invalid sidecar URL: {error}")))?;
             let readiness_data_dir = data_dir.clone();
+            let ui_nonce_init_script = format!(
+                "if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {{ Object.defineProperty(window, '__MLIONIX_UI_NONCE__', {{ value: '{}', configurable: false, writable: false }}); }}",
+                ui_nonce
+            );
             let webview_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("MlioNix")
                 .visible(!background)
                 .inner_size(1664.0, 880.0)
                 .min_inner_size(960.0, 640.0)
                 .center()
+                .initialization_script(&ui_nonce_init_script)
                 .on_page_load(move |window, payload| {
                     if !matches!(payload.event(), PageLoadEvent::Finished) {
                         return;

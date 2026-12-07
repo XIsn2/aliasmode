@@ -172,6 +172,76 @@ export class WindowSyncError extends Error {
   }
 }
 
+const SYNC_LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const SYNC_ALLOWED_ENV_KEYS = [
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "PATHEXT",
+  "PATH",
+  "Path",
+  "TEMP",
+  "TMP",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "PROGRAMDATA",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "COMMONPROGRAMFILES",
+  "DOTNET_ROOT",
+  "DOTNET_BUNDLE_EXTRACT_BASE_DIR",
+  "PROCESSOR_ARCHITECTURE",
+  "NUMBER_OF_PROCESSORS",
+  "OS",
+  "LANG",
+  "LC_ALL",
+] as const;
+
+export function assertLoopbackApiBaseUrl(raw: string): string {
+  const trimmed = String(raw ?? "").trim().replace(/\/+$/, "");
+  if (!trimmed) {
+    throw new WindowSyncError("Synchronizer API BaseUrl must not be empty", 400);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new WindowSyncError("Synchronizer API BaseUrl is invalid", 400);
+  }
+  if (parsed.protocol !== "http:" || parsed.username || parsed.password) {
+    throw new WindowSyncError("Synchronizer API BaseUrl must use http:// loopback without credentials", 400);
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!SYNC_LOOPBACK_HOSTS.has(host)) {
+    throw new WindowSyncError(`Synchronizer API BaseUrl must target loopback (got ${host})`, 400);
+  }
+  return parsed.origin;
+}
+
+function buildSyncChildEnv(includeTestMockVars: boolean, extra?: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of SYNC_ALLOWED_ENV_KEYS) {
+    const val = process.env[key];
+    if (typeof val === "string") env[key] = val;
+  }
+  if (includeTestMockVars) {
+    for (const [key, val] of Object.entries(process.env)) {
+      if (key.startsWith("MOCK_SYNC_") && typeof val === "string") {
+        env[key] = val;
+      }
+    }
+  }
+  if (extra) {
+    for (const [key, val] of Object.entries(extra)) {
+      env[key] = val;
+    }
+  }
+  return env;
+}
+
 export interface WindowSyncControllerOptions {
   store: ProfileStore;
   /** Explicit path to `mlio-sync-engine.exe` (or a mock script in tests). */
@@ -464,7 +534,7 @@ export class WindowSyncController {
     this.hostPlatform = options.hostPlatform ?? process.platform;
     this.parentPid = options.parentPid ?? process.pid;
     const port = Number(process.env.MLIONIX_PORT) || 50400;
-    this.apiBaseUrl = options.apiBaseUrl ?? `http://127.0.0.1:${port}`;
+    this.apiBaseUrl = assertLoopbackApiBaseUrl(options.apiBaseUrl ?? `http://127.0.0.1:${port}`);
     this.readyTimeoutMs = options.readyTimeoutMs ?? 10_000;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 15_000;
     this.log = options.log ?? (() => {});
@@ -1265,7 +1335,7 @@ export class WindowSyncController {
 
   setApiBaseUrl(url: string): void {
     const trimmed = url.trim().replace(/\/+$/, "");
-    if (trimmed) this.apiBaseUrl = trimmed;
+    if (trimmed) this.apiBaseUrl = assertLoopbackApiBaseUrl(trimmed);
   }
 
   setApiTokenProvider(provider: () => string): void {
@@ -1288,20 +1358,21 @@ export class WindowSyncController {
     if (ids.length > 0) args.push("--select", ids.join(","));
     args.push("--parent-pid", String(this.parentPid));
     const runViaBun = isScriptPath(binaryPath);
+    const includeMockVars = runViaBun || this.binaryArgs.some((a) => isScriptPath(a));
     const argv = runViaBun
       ? [process.execPath, ...this.binaryArgs, binaryPath, ...args]
       : [binaryPath, ...this.binaryArgs, ...args];
     try {
+      const apiToken = this.apiTokenProvider ? this.apiTokenProvider().trim() : "";
       const proc = Bun.spawn(argv, {
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",
         windowsHide: false,
-        env: {
-          ...process.env,
-          ...(this.apiTokenProvider ? { MLIONIX_LOCAL_API_TOKEN: this.apiTokenProvider() } : {}),
+        env: buildSyncChildEnv(includeMockVars, {
+          ...(apiToken ? { MLIONIX_LOCAL_API_TOKEN: apiToken } : {}),
           ...(runViaBun ? { BUN_BE_BUN: "1" } : {}),
-        },
+        }),
       }) as { unref?: () => void };
       proc.unref?.();
     } catch (error) {
@@ -1361,6 +1432,7 @@ export class WindowSyncController {
 
   private async spawnSidecarSession(binaryPath: string, forCmd: string): Promise<SidecarSession> {
     const runViaBun = isScriptPath(binaryPath);
+    const includeMockVars = runViaBun || this.binaryArgs.some((a) => isScriptPath(a));
     const argv = runViaBun
       ? [process.execPath, ...this.binaryArgs, binaryPath, "--sidecar", "--parent-pid", String(this.parentPid)]
       : [binaryPath, ...this.binaryArgs, "--sidecar", "--parent-pid", String(this.parentPid)];
@@ -1369,16 +1441,16 @@ export class WindowSyncController {
 
     let proc: SidecarProcessHandle;
     try {
+      const apiToken = this.apiTokenProvider ? this.apiTokenProvider().trim() : "";
       proc = Bun.spawn(argv, {
         stdin: "pipe",
         stdout: "pipe",
         stderr: "pipe",
         windowsHide: true,
-        env: {
-          ...process.env,
-          ...(this.apiTokenProvider ? { MLIONIX_LOCAL_API_TOKEN: this.apiTokenProvider() } : {}),
+        env: buildSyncChildEnv(includeMockVars, {
+          ...(apiToken ? { MLIONIX_LOCAL_API_TOKEN: apiToken } : {}),
           ...(runViaBun ? { BUN_BE_BUN: "1" } : {}),
-        },
+        }),
       }) as unknown as SidecarProcessHandle;
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);

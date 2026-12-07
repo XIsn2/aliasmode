@@ -6,6 +6,7 @@
  * server.ts / ui.ts) never trigger React bundling.
  */
 
+import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import index from "./web/index.html";
@@ -59,7 +60,7 @@ import {
   getOrCreateSecretBroker,
 } from "./ephemeral-manager.ts";
 import type { SecretBroker } from "./secret-broker.ts";
-import { getOrCreateDevGovernance, type DevGovernance } from "./dev-governance.ts";
+import { getOrCreateDevGovernance, isAllowedLoopbackOrigin, isStrictLoopbackHost, type DevGovernance } from "./dev-governance.ts";
 
 export interface DashboardServerOptions {
   launcher: Launcher;
@@ -87,6 +88,8 @@ export interface DashboardServerOptions {
   health?: UiHealthMetadata | null;
   /** Desktop-generated nonce used by the installed agent adapter. */
   agentNonce?: string;
+  /** Desktop-generated nonce injected into the Tauri main WebView to authenticate sensitive /ui/api/* routes. */
+  uiNonce?: string;
   /** Optional custom multi-window synchronizer controller; defaults to a shared per-server instance. */
   sync?: WindowSyncController;
   ephemeral?: EphemeralManager;
@@ -269,6 +272,9 @@ export function serveAutomationApi(opts: Omit<DashboardServerOptions, "hostname"
       hostname,
       idleTimeout: 240,
       fetch: async (req, server) => {
+        if (!isStrictLoopbackHost(req.headers.get("host"), false)) {
+          return Response.json({ ok: false, error: "forbidden Host header" }, { status: 403 });
+        }
         const health = automationHealthResponse(req, server.requestIP(req)?.address, opts.remote);
         if (health) return health;
         return dispatchWithLifecycleAdmission(req, admission, async () => {
@@ -316,6 +322,11 @@ export function serveDashboard(opts: DashboardServerOptions) {
   const admission = opts.lifecycleAdmission ?? new LifecycleAdmissionController(opts.lifecycleAdmissionOptions);
   const lifecycle: BrowserLifecycleContext = { admission, ephemeral: ephemeralManager, secrets: secretBroker, governance };
   const agentNonce = opts.agentNonce;
+  const uiNonce = opts.uiNonce ?? (typeof process.env.MLIONIX_UI_NONCE === "string" && process.env.MLIONIX_UI_NONCE.trim() ? process.env.MLIONIX_UI_NONCE.trim() : undefined);
+  if ("MLIONIX_UI_NONCE" in process.env) {
+    delete process.env.MLIONIX_UI_NONCE;
+  }
+  const internalAgentCapability = randomBytes(32).toString("hex");
   const agentControlDeps = {
     launcher,
     store,
@@ -326,6 +337,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
     governance,
     ephemeral: ephemeralManager,
     secrets: secretBroker,
+    internalAgentCapability,
     log,
   };
   const agentHub = agentNonce ? new AgentControlHub(agentControlDeps) : undefined;
@@ -351,7 +363,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
     openTools: packaged
       ? (filesDir) => new McpHelperSession(() => spawnMcpHelper(
         join(dirname(process.execPath), process.platform === "win32" ? "mlionix-mcp.exe" : "mlionix-mcp"),
-        helperEnvironment(),
+        { ...helperEnvironment(), MLIONIX_INTERNAL_CAPABILITY: internalAgentCapability },
         filesDir,
       ))
       // A computed path keeps the compiled sidecar from bundling the MCP host and Playwright.
@@ -402,6 +414,10 @@ export function serveDashboard(opts: DashboardServerOptions) {
       },
     },
     fetch: async (req, server) => {
+      const boundToLoopback = hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1";
+      if (boundToLoopback && !isStrictLoopbackHost(req.headers.get("host"), false)) {
+        return Response.json({ ok: false, error: "forbidden Host header" }, { status: 403 });
+      }
       const reqUrl = new URL(req.url);
       if ((reqUrl.pathname === "/ui/api/scripts" || reqUrl.pathname.startsWith("/ui/api/scripts/")
         || reqUrl.pathname === "/ui/api/agent" || reqUrl.pathname.startsWith("/ui/api/agent/")
@@ -414,6 +430,10 @@ export function serveDashboard(opts: DashboardServerOptions) {
       if (reqUrl.pathname === AGENT_CONTROL_PATH) {
         if (!isLoopbackAddress(server.requestIP(req)?.address)) {
           return Response.json({ ok: false, error: "loopback access only" }, { status: 403 });
+        }
+        const wsOrigin = req.headers.get("origin");
+        if (wsOrigin !== null && !isAllowedLoopbackOrigin(wsOrigin)) {
+          return Response.json({ ok: false, error: "cross-origin WebSocket forbidden" }, { status: 403 });
         }
         if (!agentHub || !agentNonce) {
           return Response.json({ ok: false, error: "agent control is unavailable" }, { status: 503 });
@@ -462,6 +482,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
           ephemeral: ephemeralManager,
           secrets: secretBroker,
           governance,
+          uiNonce,
         });
         if (ui) return ui;
         const cloudError = cloudAutomationError(req, opts);

@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import type { DevAuditEvent, DevIdempotencyReceipt, ProfileStore } from "./store.ts";
 import { MLIONIX_VERSION } from "./version.ts";
@@ -74,6 +74,7 @@ const PREF_COMPAT = "dev.legacyCompatNoAuth";
 const PREF_MCP_POLICY = "dev.mcpPolicy";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+const STRICT_LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/;
 
 const SENSITIVE_KEY_RE = /(pass|password|secret|token|authorization|cookie|twofa|totp|credential|apiKey|api_key)/i;
 
@@ -84,6 +85,15 @@ export function redactSensitiveText(input: string): string {
     .replace(/mlnx_sec_[A-Za-z0-9_-]{8,}/g, "mlnx_sec_***")
     .replace(/((?:https?|socks5):\/\/)([^:@/\s]+):([^@/\s]+)@/gi, "$1$2:***@")
     .replace(/wss?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/\S+/gi, "cdp://[redacted]");
+}
+
+export function redactErrorMessage(error: unknown, fallback = "操作失败"): string {
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : String(error ?? "");
+  if (!raw.trim()) return fallback;
+  return redactSensitiveText(raw)
+    .replace(/[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*[^\\/:*?"<>|\r\n]*/g, "[path]")
+    .replace(/\/(?:Users|home|tmp|var|etc|opt|mnt|Volumes|private|root)\/[^\s"'`<>|)\]]+/g, "[path]")
+    .slice(0, 400);
 }
 
 export function redactSensitiveObject(value: unknown, depth = 0): unknown {
@@ -213,7 +223,7 @@ function maskToken(token: string): string {
   return `${token.slice(0, 15)}••••${token.slice(-4)}`;
 }
 
-function constantTimeMatch(a: string, b: string): boolean {
+export function constantTimeMatch(a: string, b: string): boolean {
   if (!a || !b) return false;
   const bufA = Buffer.from(a, "utf8");
   const bufB = Buffer.from(b, "utf8");
@@ -221,17 +231,20 @@ function constantTimeMatch(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
-function isLoopbackHostHeader(hostHeader: string | null): boolean {
-  if (!hostHeader) return true;
+export function isStrictLoopbackHost(hostHeader: string | null, allowMissing = true): boolean {
+  if (!hostHeader || !hostHeader.trim()) return allowMissing;
   const trimmed = hostHeader.trim().toLowerCase();
-  if (!trimmed) return true;
-  if (trimmed.startsWith("[::1]")) return true;
-  const hostOnly = trimmed.replace(/:\d+$/, "");
-  return LOOPBACK_HOSTS.has(hostOnly);
+  const match = trimmed.match(STRICT_LOOPBACK_HOST_RE);
+  if (!match) return false;
+  if (match[2] !== undefined) {
+    const port = Number(match[2]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  }
+  return true;
 }
 
-function isAllowedLoopbackOrigin(originHeader: string | null): boolean {
-  if (!originHeader || originHeader === "null") return true;
+export function isAllowedLoopbackOrigin(originHeader: string | null): boolean {
+  if (!originHeader || originHeader.trim().toLowerCase() === "null") return false;
   try {
     const parsed = new URL(originHeader);
     return (parsed.protocol === "http:" || parsed.protocol === "https:") && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
@@ -300,6 +313,17 @@ export class DevGovernance {
       mkdirSync(dirname(this.tokenFilePath), { recursive: true });
       writeFileSync(this.tokenFilePath, `${token}\n`, { encoding: "utf8", mode: 0o600 });
       try { chmodSync(this.tokenFilePath, 0o600); } catch {}
+      if (process.platform === "win32") {
+        try {
+          const account = userInfo().username;
+          if (/^[A-Za-z0-9._-]{1,128}$/.test(account)) {
+            Bun.spawnSync(["icacls", this.tokenFilePath, "/inheritance:r", "/grant:r", `${account}:(F)`], {
+              stdout: "ignore",
+              stderr: "ignore",
+            });
+          }
+        } catch {}
+      }
     } catch {
       /* best-effort local CLI discovery file */
     }
@@ -441,16 +465,16 @@ export class DevGovernance {
 
   verifyOriginAndHost(req: Request): { ok: true } | { ok: false; code: LocalApiErrorClass; message: string } {
     const host = req.headers.get("host");
-    if (!isLoopbackHostHeader(host)) {
-      return { ok: false, code: "AUTHORIZATION_DENIED", message: `forbidden Host header: ${host}` };
+    if (!isStrictLoopbackHost(host, true)) {
+      return { ok: false, code: "AUTHORIZATION_DENIED", message: "forbidden Host header" };
     }
     const secFetchSite = (req.headers.get("sec-fetch-site") ?? "").trim().toLowerCase();
     if (secFetchSite === "cross-site") {
       return { ok: false, code: "AUTHORIZATION_DENIED", message: "cross-site browser request blocked" };
     }
     const origin = req.headers.get("origin");
-    if (origin && !isAllowedLoopbackOrigin(origin)) {
-      return { ok: false, code: "AUTHORIZATION_DENIED", message: `cross-origin request blocked: ${origin}` };
+    if (origin !== null && !isAllowedLoopbackOrigin(origin)) {
+      return { ok: false, code: "AUTHORIZATION_DENIED", message: "cross-origin request blocked" };
     }
     return { ok: true };
   }

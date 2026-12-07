@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import type {
   BurnAuditEvent,
   BurnPolicy,
@@ -106,13 +107,16 @@ const VALID_POLICIES = new Set<BurnPolicy>([
 export class SecretBroker {
   private readonly vault = new Map<string, RamVaultEntry>();
   private readonly idempotencyCache = new Map<string, { createdAt: number; value: unknown }>();
+  private readonly consumedIdemKeys = new Map<string, { createdAt: number; secretId: string }>();
   private readonly log: (msg: string) => void;
+  private readonly stagingRoot?: string;
 
   constructor(
     private readonly store: ProfileStore,
-    opts?: { log?: (msg: string) => void },
+    opts?: { log?: (msg: string) => void; stagingRoot?: string },
   ) {
     this.log = opts?.log ?? ((m) => console.log(`[mlionix-secret] ${m}`));
+    this.stagingRoot = opts?.stagingRoot;
   }
 
   /** On process startup, any prior unfinished secrets lost their RAM plaintext and must be marked EXPIRED. */
@@ -230,9 +234,15 @@ export class SecretBroker {
       }
     }
 
-    // If a staged import file path was provided, wipe & remove original source file immediately after loading to RAM.
+    // Validate stagedFilePath containment & non-symlink BEFORE mutating RAM/SQLite.
+    let validatedStagedPath: string | null = null;
     if (input.stagedFilePath) {
-      this.wipeAndDeleteFile(input.stagedFilePath);
+      validatedStagedPath = this.validateStagedFilePath(input.stagedFilePath);
+    }
+
+    // If a staged import file path was provided, wipe & remove original source file immediately after loading to RAM.
+    if (validatedStagedPath) {
+      this.wipeAndDeleteFile(validatedStagedPath);
     }
 
     const now = Date.now();
@@ -313,8 +323,19 @@ export class SecretBroker {
   ): SecretConsumeResult {
     const idemKey = opts?.idempotencyKey?.trim() ?? "";
     if (idemKey) {
-      const cached = this.getCachedIdempotency<SecretConsumeResult>(`consume:${secretId}:${idemKey}`);
-      if (cached) return cached;
+      const replayKey = `consume:${secretId}:${idemKey}`;
+      const recorded = this.consumedIdemKeys.get(replayKey);
+      if (recorded) {
+        // S-01 security rule: NEVER cache or replay sensitive SecretConsumeResult plaintext!
+        const cur = this.store.getBurnSecretMeta(secretId);
+        if (cur?.status === "BURNED") {
+          throw new SecretBrokerError("SECRET_BURNED", `Secret ${secretId} has already been burned`, 410);
+        }
+        if (cur?.status === "EXPIRED") {
+          throw new SecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} has expired`, 410);
+        }
+        throw new SecretBrokerError("SECRET_ALREADY_CONSUMED", "This idempotency key has already been used to consume this secret", 409);
+      }
     }
 
     const now = Date.now();
@@ -395,7 +416,13 @@ export class SecretBroker {
       ...(fileName ? { fileName } : {}),
     };
 
-    if (idemKey) this.setCachedIdempotency(`consume:${secretId}:${idemKey}`, result);
+    if (idemKey) {
+      if (this.consumedIdemKeys.size > 500) {
+        const oldest = this.consumedIdemKeys.keys().next().value;
+        if (oldest) this.consumedIdemKeys.delete(oldest);
+      }
+      this.consumedIdemKeys.set(`consume:${secretId}:${idemKey}`, { createdAt: Date.now(), secretId });
+    }
     return result;
   }
 
@@ -624,6 +651,7 @@ export class SecretBroker {
     }
     this.vault.clear();
     this.idempotencyCache.clear();
+    this.consumedIdemKeys.clear();
   }
 
   private wipeVaultEntry(secretId: string): void {
@@ -646,6 +674,35 @@ export class SecretBroker {
       entry.parsedCookies = undefined;
     }
     this.vault.delete(secretId);
+  }
+
+  private validateStagedFilePath(filePath: string): string {
+    if (!this.stagingRoot) {
+      throw new SecretBrokerError("INVALID_ARGUMENT", "stagedFilePath requires a configured staging directory", 400);
+    }
+    let root: string;
+    try {
+      root = realpathSync(this.stagingRoot);
+    } catch {
+      throw new SecretBrokerError("INVALID_ARGUMENT", "Configured staging directory does not exist", 400);
+    }
+    const candidate = resolve(filePath);
+    const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
+    if (candidate === root || !candidate.startsWith(prefix)) {
+      throw new SecretBrokerError("INVALID_ARGUMENT", "stagedFilePath is outside the controlled staging directory", 400);
+    }
+    let st: ReturnType<typeof lstatSync>;
+    let realCandidate: string;
+    try {
+      st = lstatSync(candidate);
+      realCandidate = realpathSync(candidate);
+    } catch {
+      throw new SecretBrokerError("INVALID_ARGUMENT", "stagedFilePath cannot be inspected", 400);
+    }
+    if (!st.isFile() || st.isSymbolicLink() || realCandidate === root || !realCandidate.startsWith(prefix)) {
+      throw new SecretBrokerError("INVALID_ARGUMENT", "stagedFilePath must be a regular non-symlink file inside stagingRoot", 400);
+    }
+    return realCandidate;
   }
 
   private wipeAndDeleteFile(filePath: string): void {

@@ -623,11 +623,11 @@ export class InProcessToolSession implements AgentToolSession {
 
 export function spawnMcpHelper(helperPath: string, env: NodeJS.ProcessEnv, cwd: string): HelperChild {
   // Playwright saves browser downloads under the working folder, so it is the agent's files folder.
-  // Built-in chat agent operates through an internal supervised host and keeps full page tools.
+  // Built-in chat agent privilege is granted exclusively via the caller's ephemeral internal capability token.
   return spawn(helperPath, ["serve"], {
     stdio: ["pipe", "pipe", "ignore"],
     windowsHide: true,
-    env: { ...env, MLIONIX_INTERNAL_AGENT: "1" },
+    env,
     cwd,
   });
 }

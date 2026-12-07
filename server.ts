@@ -38,6 +38,7 @@ import {
   RATE_LIMIT_BUCKETS,
   buildLocalApiErrorResponse,
   getOrCreateDevGovernance,
+  redactErrorMessage,
   type DevGovernance,
 } from "./dev-governance.ts";
 import { editsFromUpdateBody, profileWithEdits, exitTimezoneForEdit } from "./adspower-users.ts";
@@ -1061,9 +1062,9 @@ export async function handleRequest(
       return structuredApiError("NOT_FOUND", `Unknown endpoint: ${pathname}`, 404);
     } catch (error) {
       if (error instanceof SecretBrokerError || error instanceof EphemeralManagerError) {
-        return structuredApiError(error.errorClass, error.message, error.httpStatus, error.errorClass === "CLEANUP_IN_PROGRESS");
+        return structuredApiError(error.errorClass, redactErrorMessage(error), error.httpStatus, error.errorClass === "CLEANUP_IN_PROGRESS");
       }
-      return structuredApiError("INVALID_ARGUMENT", error instanceof Error ? error.message : String(error), 400);
+      return structuredApiError("INVALID_ARGUMENT", redactErrorMessage(error), 400);
     }
   }
 

@@ -22,7 +22,11 @@ import {
 } from "./ephemeral-manager.ts";
 import {
   RATE_LIMIT_BUCKETS,
+  constantTimeMatch,
   getOrCreateDevGovernance,
+  isAllowedLoopbackOrigin,
+  isStrictLoopbackHost,
+  redactErrorMessage,
   type DevGovernance,
 } from "./dev-governance.ts";
 import { ALL_SETUP_CLIENTS, configureClients, type SetupClient } from "./agent/setup.ts";
@@ -493,12 +497,53 @@ function storeSrc(value: unknown): string | null {
 }
 
 function rejectUntrustedJsonMutation(req: Request): Response | null {
+  if (!isStrictLoopbackHost(req.headers.get("host"), true)) {
+    return Response.json({ ok: false, error: "forbidden Host header" }, { status: 403 });
+  }
+  const secFetchSite = (req.headers.get("sec-fetch-site") ?? "").trim().toLowerCase();
+  if (secFetchSite === "cross-site") {
+    return Response.json({ ok: false, error: "cross-site requests are forbidden" }, { status: 403 });
+  }
   if (!req.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
     return Response.json({ ok: false, error: "application/json is required" }, { status: 415 });
   }
   const origin = req.headers.get("origin");
-  if (origin && origin !== new URL(req.url).origin) {
-    return Response.json({ ok: false, error: "cross-origin requests are forbidden" }, { status: 403 });
+  if (origin !== null) {
+    if (!isAllowedLoopbackOrigin(origin) || origin !== new URL(req.url).origin) {
+      return Response.json({ ok: false, error: "cross-origin requests are forbidden" }, { status: 403 });
+    }
+  }
+  return null;
+}
+
+function rejectUnauthenticatedSensitiveUi(
+  req: Request,
+  options: UiRuntimeOptions,
+  governance?: DevGovernance,
+): Response | null {
+  if (!isStrictLoopbackHost(req.headers.get("host"), true)) {
+    return noStoreJson({ ok: false, error: "forbidden Host header" }, 403);
+  }
+  const secFetchSite = (req.headers.get("sec-fetch-site") ?? "").trim().toLowerCase();
+  if (secFetchSite === "cross-site") {
+    return noStoreJson({ ok: false, error: "cross-site requests are forbidden" }, 403);
+  }
+  const origin = req.headers.get("origin");
+  if (origin !== null && (!isAllowedLoopbackOrigin(origin) || origin !== new URL(req.url).origin)) {
+    return noStoreJson({ ok: false, error: "cross-origin requests are forbidden" }, 403);
+  }
+  const expectedNonce = options.uiNonce?.trim();
+  if (expectedNonce) {
+    const providedNonce = req.headers.get("x-mlionix-ui-nonce")?.trim() ?? "";
+    if (constantTimeMatch(providedNonce, expectedNonce)) return null;
+    if (governance && !governance.isRevoked()) {
+      const rawToken = governance.getRawToken();
+      const providedToken = governance.extractTokenFromRequest(req);
+      if (rawToken && providedToken && constantTimeMatch(providedToken, rawToken)) {
+        return null;
+      }
+    }
+    return noStoreJson({ ok: false, error: "authentication required for sensitive UI route" }, 401);
   }
   return null;
 }
@@ -824,6 +869,8 @@ export interface UiRuntimeOptions {
   secrets?: SecretBroker;
   /** Local API / MCP / CLI developer governance controller. */
   governance?: DevGovernance;
+  /** Desktop-injected UI nonce protecting sensitive /ui/api/{dev,ephemeral,secrets} routes. */
+  uiNonce?: string;
 }
 
 const defaultSyncControllers = new WeakMap<ProfileStore, WindowSyncController>();
@@ -2585,6 +2632,13 @@ export async function handleUiRequest(
 
   // ---- Ephemeral Environments (/ui/api/ephemeral*) & Burn Secrets (/ui/api/secrets*) ----
   if (pathname === "/ui/api/ephemeral" || pathname.startsWith("/ui/api/ephemeral/")) {
+    const tokenFilePath = options.paths ? join(options.paths.root, ".mlionix-local-token") : undefined;
+    const authErr = rejectUnauthenticatedSensitiveUi(
+      req,
+      options,
+      options.governance ?? getOrCreateDevGovernance(store, { tokenFilePath }),
+    );
+    if (authErr) return authErr;
     const broker = getOrCreateSecretBroker(store, undefined, options.secrets);
     const eph = getOrCreateEphemeralManager(store, launcher, broker, undefined, options.ephemeral);
     try {
@@ -2650,12 +2704,19 @@ export async function handleUiRequest(
     } catch (error) {
       const status = error instanceof EphemeralManagerError || error instanceof SecretBrokerError ? error.httpStatus : 400;
       const code = error instanceof EphemeralManagerError || error instanceof SecretBrokerError ? error.errorClass : "INTERNAL_ERROR";
-      return noStoreJson({ ok: false, code, error: msg(error) }, status);
+      return noStoreJson({ ok: false, code, error: redactErrorMessage(error) }, status);
     }
     return noStoreJson({ ok: false, error: `unknown ephemeral route: ${pathname}` }, 404);
   }
 
   if (pathname === "/ui/api/secrets" || pathname.startsWith("/ui/api/secrets/")) {
+    const tokenFilePath = options.paths ? join(options.paths.root, ".mlionix-local-token") : undefined;
+    const authErr = rejectUnauthenticatedSensitiveUi(
+      req,
+      options,
+      options.governance ?? getOrCreateDevGovernance(store, { tokenFilePath }),
+    );
+    if (authErr) return authErr;
     const broker = getOrCreateSecretBroker(store, undefined, options.secrets);
     const eph = getOrCreateEphemeralManager(store, launcher, broker, undefined, options.ephemeral);
     try {
@@ -2722,7 +2783,7 @@ export async function handleUiRequest(
     } catch (error) {
       const status = error instanceof SecretBrokerError || error instanceof EphemeralManagerError ? error.httpStatus : 400;
       const code = error instanceof SecretBrokerError || error instanceof EphemeralManagerError ? error.errorClass : "INTERNAL_ERROR";
-      return noStoreJson({ ok: false, code, error: msg(error) }, status);
+      return noStoreJson({ ok: false, code, error: redactErrorMessage(error) }, status);
     }
     return noStoreJson({ ok: false, error: `unknown secrets route: ${pathname}` }, 404);
   }
@@ -2731,6 +2792,8 @@ export async function handleUiRequest(
   if (pathname === "/ui/api/dev" || pathname.startsWith("/ui/api/dev/")) {
     const tokenFilePath = options.paths ? join(options.paths.root, ".mlionix-local-token") : undefined;
     const gov = options.governance ?? getOrCreateDevGovernance(store, { tokenFilePath });
+    const authErr = rejectUnauthenticatedSensitiveUi(req, options, gov);
+    if (authErr) return authErr;
     const reqOriginUrl = new URL(req.url);
     const livePort = Number(reqOriginUrl.port || process.env.MLIONIX_DASHBOARD_PORT || gov.getPort() || 50400) || 50400;
     gov.setRuntimeInfo({ port: livePort });
@@ -2895,7 +2958,7 @@ export async function handleUiRequest(
       }
       return noStoreJson({ ok: false, error: `unknown dev route: ${pathname}` }, 404);
     } catch (error) {
-      return noStoreJson({ ok: false, error: msg(error) }, 400);
+      return noStoreJson({ ok: false, error: redactErrorMessage(error) }, 400);
     }
   }
 

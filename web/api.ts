@@ -1,5 +1,41 @@
 /** Typed client for the dashboard's /ui/api/* endpoints. */
 
+function getDesktopUiNonce(): string {
+  try {
+    const v = (globalThis as unknown as { __MLIONIX_UI_NONCE__?: unknown }).__MLIONIX_UI_NONCE__;
+    return typeof v === "string" ? v.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+if (typeof globalThis.fetch === "function" && !(globalThis.fetch as { __mlionixUiNonceWrapped?: boolean }).__mlionixUiNonceWrapped) {
+  const nativeFetch = globalThis.fetch.bind(globalThis);
+  const wrappedFetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const nonce = getDesktopUiNonce();
+    if (!nonce) return nativeFetch(input, init);
+    const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    let pathname = "";
+    try {
+      const origin = typeof globalThis.location?.origin === "string" ? globalThis.location.origin : "http://127.0.0.1";
+      pathname = new URL(urlStr, origin).pathname;
+    } catch {
+      pathname = urlStr;
+    }
+    if (!pathname.startsWith("/ui/api/")) return nativeFetch(input, init);
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+    }
+    if (!headers.has("X-MlioNix-UI-Nonce")) {
+      headers.set("X-MlioNix-UI-Nonce", nonce);
+    }
+    return nativeFetch(input, { ...init, headers });
+  }) as typeof globalThis.fetch & { __mlionixUiNonceWrapped?: boolean };
+  wrappedFetch.__mlionixUiNonceWrapped = true;
+  globalThis.fetch = wrappedFetch;
+}
+
 import type {
   AiUsageResponse,
   CreateSupportRequest,

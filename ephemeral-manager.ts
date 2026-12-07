@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import type { Launcher, EphemeralLaunchHandle } from "./launcher.ts";
 import type {
@@ -97,14 +97,18 @@ export class EphemeralManager {
     this.store = opts.store;
     this.launcher = opts.launcher;
     this.secretBroker = opts.secretBroker;
-    this.rootDir = resolve(opts.rootDir ?? join(dirname(opts.launcher.getDataRoot()), "ephemeral"));
-    mkdirSync(this.rootDir, { recursive: true });
+    const rawRoot = resolve(opts.rootDir ?? join(dirname(opts.launcher.getDataRoot()), "ephemeral"));
+    mkdirSync(rawRoot, { recursive: true });
+    this.rootDir = realpathSync(rawRoot);
+    if (lstatSync(this.rootDir).isSymbolicLink()) {
+      throw new EphemeralManagerError("INVALID_ARGUMENT", "Ephemeral root directory cannot be a symbolic link", 400);
+    }
     this.sweepIntervalMs = opts.sweepIntervalMs ?? 15_000;
     this.log = opts.log ?? ((m) => console.log(`[mlionix-ephemeral] ${m}`));
     this.removeDirFn = opts.removeDirFn ?? ((dir) => rmSync(dir, { recursive: true, force: true }));
   }
 
-  /** Enforce strict CSPRNG-derived session path inside `this.rootDir` (blocks path traversal). */
+  /** Enforce strict CSPRNG-derived session path inside `this.rootDir` (blocks traversal & symlinks/junctions). */
   resolveSessionDir(sessionId: string): string {
     if (!SAFE_SESSION_ID_RE.test(sessionId)) {
       throw new EphemeralManagerError("INVALID_ARGUMENT", `Invalid ephemeral session id: ${sessionId}`, 400);
@@ -114,7 +118,45 @@ export class EphemeralManager {
     if (resolved === this.rootDir || !resolved.startsWith(prefix)) {
       throw new EphemeralManagerError("INVALID_ARGUMENT", `Ephemeral path escapes root for ${sessionId}`, 400);
     }
+    if (existsSync(resolved)) {
+      if (lstatSync(resolved).isSymbolicLink() || realpathSync(resolved) !== resolved) {
+        throw new EphemeralManagerError("INVALID_ARGUMENT", `Symbolic link or junction detected on session directory for ${sessionId}`, 400);
+      }
+    }
     return resolved;
+  }
+
+  private stripReparseLinksInside(dir: string): void {
+    if (!existsSync(dir)) return;
+    const st = lstatSync(dir);
+    if (st.isSymbolicLink()) {
+      try { unlinkSync(dir); } catch { try { rmdirSync(dir); } catch {} }
+      return;
+    }
+    if (!st.isDirectory()) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const childPath = join(dir, entry.name);
+      let childSt: ReturnType<typeof lstatSync>;
+      try {
+        childSt = lstatSync(childPath);
+      } catch {
+        continue;
+      }
+      if (childSt.isSymbolicLink()) {
+        try { unlinkSync(childPath); } catch { try { rmdirSync(childPath); } catch {} }
+        continue;
+      }
+      if (childSt.isDirectory()) {
+        // Windows junctions report isDirectory() via lstat; verify realpath stays inside parent dir.
+        let canonical = childPath;
+        try { canonical = realpathSync(childPath); } catch {}
+        if (canonical !== childPath && !canonical.startsWith(this.rootDir + sep)) {
+          try { rmdirSync(childPath); } catch { try { unlinkSync(childPath); } catch {} }
+          continue;
+        }
+        this.stripReparseLinksInside(childPath);
+      }
+    }
   }
 
   startJanitor(): void {
@@ -463,6 +505,7 @@ export class EphemeralManager {
         continue;
       }
       try {
+        this.stripReparseLinksInside(catPath);
         this.removeDirFn(catPath);
         if (!existsSync(catPath)) {
           deletedCategories.push(cat);
@@ -481,6 +524,7 @@ export class EphemeralManager {
     // Remove manifest and root directory itself.
     if (existsSync(sessionDir)) {
       try {
+        this.stripReparseLinksInside(sessionDir);
         this.removeDirFn(sessionDir);
       } catch (error) {
         if (!failedCategories.includes("root")) failedCategories.push("root");
@@ -679,10 +723,18 @@ export class EphemeralManager {
 
   private countResidualPaths(dir: string): number {
     if (!existsSync(dir)) return 0;
+    try {
+      const st = lstatSync(dir);
+      if (st.isSymbolicLink()) return 1;
+    } catch {
+      return 1;
+    }
     let count = 1;
     try {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (entry.isDirectory()) count += this.countResidualPaths(join(dir, entry.name));
+        const p = join(dir, entry.name);
+        if (entry.isSymbolicLink()) count += 1;
+        else if (entry.isDirectory()) count += this.countResidualPaths(p);
         else count += 1;
       }
     } catch {

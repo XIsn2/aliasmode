@@ -14,6 +14,7 @@ import { AGENT_CONTROL_PROTOCOL, AgentControlHub } from "./agent-control.ts";
 import { createMlioNixMcp } from "./agent/mcp-host.mjs";
 import { configureClients } from "./agent/setup.ts";
 import { buildAgentGuideText, buildCliInstallPrompt } from "./agent/mlionix-mcp.ts";
+import { WindowSyncController, WindowSyncError, assertLoopbackApiBaseUrl } from "./window-sync.ts";
 
 function makeGovEnv() {
   const base = mkdtempSync(join(tmpdir(), "mlionix-devgov-test-"));
@@ -493,6 +494,176 @@ describe("MlioNix P0-P3 AI & Developer Governance", () => {
       expect(guide.product).toBe("MlioNix");
       expect(buildCliInstallPrompt(50400)).toContain("mlionix");
     } finally {
+      env.cleanup();
+    }
+  });
+
+  test("Security regressions (S-02, H-01..H-04, L-01): strict Origin/Host, UI Nonce, capability auth, highRisk field guard & sync loopback", async () => {
+    const env = makeGovEnv();
+    const prevInternalAgent = process.env.MLIONIX_INTERNAL_AGENT;
+    const prevInternalCap = process.env.MLIONIX_INTERNAL_CAPABILITY;
+    try {
+      const token = env.governance.getRawToken();
+
+      // L-01 & H-01: Origin: null, sneaky Host, and Sec-Fetch-Site: cross-site are rejected with 403
+      for (const req of [
+        new Request("http://127.0.0.1:50400/api/status", {
+          headers: { Host: "127.0.0.1:50400", Origin: "null", Authorization: `Bearer ${token}` },
+        }),
+        new Request("http://127.0.0.1:50400/api/status", {
+          headers: { Host: "127.0.0.1.evil.com:50400", Authorization: `Bearer ${token}` },
+        }),
+        new Request("http://127.0.0.1:50400/api/status", {
+          headers: { Host: "[::1].evil.com", Authorization: `Bearer ${token}` },
+        }),
+        new Request("http://127.0.0.1:50400/api/status", {
+          headers: { Host: "127.0.0.1:50400", "Sec-Fetch-Site": "cross-site", Authorization: `Bearer ${token}` },
+        }),
+      ]) {
+        const res = await handleRequest(req, env.launcher, env.store, { governance: env.governance });
+        expect(res.status).toBe(403);
+      }
+
+      // H-02: Sensitive /ui/api/{dev,ephemeral,secrets} require X-MlioNix-UI-Nonce or Bearer when uiNonce is set
+      for (const path of ["/ui/api/dev/overview", "/ui/api/ephemeral", "/ui/api/secrets"]) {
+        const unauth = await handleUiRequest(
+          new Request(`http://127.0.0.1:50400${path}`, { headers: { Host: "127.0.0.1:50400" } }),
+          env.launcher,
+          env.store,
+          null,
+          { governance: env.governance, uiNonce: "desktop-ui-nonce-xyz" },
+        );
+        expect(unauth?.status).toBe(401);
+
+        const withNonce = await handleUiRequest(
+          new Request(`http://127.0.0.1:50400${path}`, {
+            headers: { Host: "127.0.0.1:50400", "X-MlioNix-UI-Nonce": "desktop-ui-nonce-xyz" },
+          }),
+          env.launcher,
+          env.store,
+          null,
+          { governance: env.governance, uiNonce: "desktop-ui-nonce-xyz" },
+        );
+        expect(withNonce?.status).toBe(200);
+      }
+
+      // Non-sensitive UI route (/ui/api/profiles) stays reachable for desktop/health flow
+      const profilesRes = await handleUiRequest(
+        new Request("http://127.0.0.1:50400/ui/api/profiles", { headers: { Host: "127.0.0.1:50400" } }),
+        env.launcher,
+        env.store,
+        null,
+        { governance: env.governance, uiNonce: "desktop-ui-nonce-xyz" },
+      );
+      expect(profilesRes?.status).toBe(200);
+
+      // S-02 & H-04: AgentControlHub verifies internal capability and enforces highRisk on sensitive profile update fields
+      const updatedCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+      const capSecret = "real-internal-cap-token";
+      const hub = new AgentControlHub({
+        launcher: env.launcher,
+        store: env.store,
+        admission: new LifecycleAdmissionController(),
+        governance: env.governance,
+        internalAgentCapability: capSecret,
+      });
+      const fakePlaywright = {
+        async initialize() {},
+        async attach() {},
+        async detach() {},
+        listTools() {
+          return [
+            { name: "browser_snapshot", description: "snap", inputSchema: { type: "object", properties: {} } },
+            { name: "browser_click", description: "click", inputSchema: { type: "object", properties: {} } },
+          ];
+        },
+        async callTool() { return { content: [{ type: "text", text: "ok" }] }; },
+      };
+      const makeHubRuntime = () => {
+        const session = hub.connect();
+        let seq = 0;
+        return {
+          async call(method: string, params: Record<string, unknown> = {}) {
+            if (method === "profiles.update") {
+              updatedCalls.push({ method, params });
+              return { profile: { id: params.profileId ?? "p1", name: "ok" } };
+            }
+            const res = await session.enqueue(JSON.stringify({
+              protocol: AGENT_CONTROL_PROTOCOL,
+              id: ++seq,
+              method,
+              params,
+            }));
+            if (res.ok) return res.result;
+            throw new Error(res.error?.message || "rpc error");
+          },
+          close() { void session.disconnect(); },
+        };
+      };
+
+      // Spoofing MLIONIX_INTERNAL_AGENT=1 or wrong capability MUST NOT unlock internal tools
+      env.governance.updateMcpPolicy({ lifecycle: true, pageActions: false, highRisk: false }, "ui");
+      process.env.MLIONIX_INTERNAL_AGENT = "1";
+      process.env.MLIONIX_INTERNAL_CAPABILITY = "forged-capability";
+      const forgedHost = await createMlioNixMcp({
+        discovered: { client: makeHubRuntime() },
+        playwright: fakePlaywright,
+      });
+      const forgedClient = new Client({ name: "forged", version: "1" }, { capabilities: {} });
+      const [fs1, fc1] = InMemoryTransport.createLinkedPair();
+      await Promise.all([forgedHost.server.connect(fs1), forgedClient.connect(fc1)]);
+      const forgedTools = (await forgedClient.listTools()).tools.map((t) => t.name);
+      expect(forgedTools).not.toContain("browser_click");
+      expect(forgedTools).not.toContain("mlionix_profile_delete");
+
+      // H-04: mlionix_profile_update refuses sensitive fields unless highRisk is enabled
+      for (const sensitiveArgs of [
+        { profileId: "p1", set: { proxy: { type: "http", host: "1.2.3.4", port: "80", user: "u", pass: "p" } } },
+        { profileId: "p1", proxyFrom: "p2" },
+        { profileId: "p1", set: { password: "secret" } },
+        { profileId: "p1", set: { emailPassword: "secret" } },
+        { profileId: "p1", set: { twofa: "JBSWY3DPEHPK3PXP" } },
+      ]) {
+        const blockedUpdate = await forgedClient.callTool({ name: "mlionix_profile_update", arguments: sensitiveArgs });
+        expect(blockedUpdate.isError).toBe(true);
+        expect((blockedUpdate.content as any[])[0]?.text).toContain("TOOL_DISABLED_BY_POLICY");
+      }
+      const safeUpdate = await forgedClient.callTool({
+        name: "mlionix_profile_update",
+        arguments: { profileId: "p1", set: { name: "Renamed Safely" } },
+      });
+      expect(safeUpdate.isError).toBeFalsy();
+      expect(updatedCalls.length).toBe(1);
+
+      await forgedClient.close();
+      await forgedHost.close();
+
+      // Valid internalAgentCapability unlocks internal assistant tools
+      process.env.MLIONIX_INTERNAL_CAPABILITY = capSecret;
+      const validIntHost = await createMlioNixMcp({
+        discovered: { client: makeHubRuntime() },
+        playwright: fakePlaywright,
+      });
+      const validIntClient = new Client({ name: "internal-cap", version: "1" }, { capabilities: {} });
+      const [vs1, vc1] = InMemoryTransport.createLinkedPair();
+      await Promise.all([validIntHost.server.connect(vs1), validIntClient.connect(vc1)]);
+      const intTools = (await validIntClient.listTools()).tools.map((t) => t.name);
+      expect(intTools).toContain("browser_click");
+      expect(intTools).toContain("mlionix_profile_delete");
+      await validIntClient.close();
+      await validIntHost.close();
+
+      // H-03: Synchronizer BaseUrl locked strictly to http:// loopback without credentials
+      expect(assertLoopbackApiBaseUrl("http://127.0.0.1:50400/")).toBe("http://127.0.0.1:50400");
+      const syncCtrl = new WindowSyncController({ store: env.store });
+      expect(() => syncCtrl.setApiBaseUrl("https://evil.example.com")).toThrow(WindowSyncError);
+      expect(() => syncCtrl.setApiBaseUrl("http://192.168.1.10:50400")).toThrow(WindowSyncError);
+      expect(() => syncCtrl.setApiBaseUrl("http://user:pass@127.0.0.1:50400")).toThrow(WindowSyncError);
+    } finally {
+      if (prevInternalAgent === undefined) delete process.env.MLIONIX_INTERNAL_AGENT;
+      else process.env.MLIONIX_INTERNAL_AGENT = prevInternalAgent;
+      if (prevInternalCap === undefined) delete process.env.MLIONIX_INTERNAL_CAPABILITY;
+      else process.env.MLIONIX_INTERNAL_CAPABILITY = prevInternalCap;
       env.cleanup();
     }
   });

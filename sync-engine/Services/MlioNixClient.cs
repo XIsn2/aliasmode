@@ -7,13 +7,51 @@ namespace MlioNixSync.Services;
 public class MlioNixClient
 {
     private readonly HttpClient _http;
-    public string BaseUrl { get; set; } = "http://127.0.0.1:50400";
+    private string _baseUrl = "http://127.0.0.1:50400";
+
+    public static bool TryValidateLoopbackBaseUrl(string? raw, out string normalized)
+    {
+        normalized = "";
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string trimmed = raw.Trim().TrimEnd('/');
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri)) return false;
+        if (uri.Scheme != Uri.UriSchemeHttp) return false;
+        if (!string.IsNullOrEmpty(uri.UserInfo)) return false;
+        string host = uri.Host.ToLowerInvariant();
+        if (!(uri.IsLoopback || host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"))
+            return false;
+        normalized = uri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+        return true;
+    }
+
+    public string BaseUrl
+    {
+        get => _baseUrl;
+        set
+        {
+            if (!TryValidateLoopbackBaseUrl(value, out string normalized))
+                throw new ArgumentException("BaseUrl must be an http:// loopback URL without credentials.", nameof(value));
+            _baseUrl = normalized;
+        }
+    }
+
+    private static string SanitizeException(Exception ex)
+    {
+        return ex switch
+        {
+            OperationCanceledException or TaskCanceledException => "请求超时",
+            HttpRequestException => "本地服务连接失败",
+            JsonException => "本地服务响应格式异常",
+            _ => "本地服务调用失败"
+        };
+    }
 
     public MlioNixClient()
     {
         var handler = new SocketsHttpHandler
         {
             UseProxy = false,
+            AllowAutoRedirect = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
         };
         _http = new HttpClient(handler)
@@ -21,6 +59,7 @@ public class MlioNixClient
             Timeout = TimeSpan.FromSeconds(90),
         };
         var token = Environment.GetEnvironmentVariable("MLIONIX_LOCAL_API_TOKEN")?.Trim();
+        Environment.SetEnvironmentVariable("MLIONIX_LOCAL_API_TOKEN", null);
         if (!string.IsNullOrEmpty(token))
         {
             _http.DefaultRequestHeaders.Authorization =
@@ -124,7 +163,7 @@ public class MlioNixClient
         }
         catch (Exception ex)
         {
-            return (false, 0, "", ex.Message);
+            return (false, 0, "", SanitizeException(ex));
         }
     }
 
@@ -146,7 +185,7 @@ public class MlioNixClient
         }
         catch (Exception ex)
         {
-            return (false, ex.Message);
+            return (false, SanitizeException(ex));
         }
     }
 
