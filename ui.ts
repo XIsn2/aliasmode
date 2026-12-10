@@ -31,7 +31,14 @@ import {
 } from "./dev-governance.ts";
 import { ALL_SETUP_CLIENTS, configureClients, type SetupClient } from "./agent/setup.ts";
 import { MLIONIX_VERSION } from "./version.ts";
-import type { BurnPolicy, BurnSecretType, ProfileStore } from "./store.ts";
+import type {
+  BurnPolicy,
+  BurnSecretType,
+  ExtensionEnablePolicy,
+  ExtensionPinPolicy,
+  ExtensionScopeMode,
+  ProfileStore,
+} from "./store.ts";
 import type { AutomationHealthStatus } from "./remote-types.ts";
 import type { RemoteCoordinator } from "./remote.ts";
 import type { AppConfigStore } from "./app-config.ts";
@@ -93,6 +100,8 @@ import type { ProfileExport } from "./parse.ts";
 import { writeXlsx, readXlsx } from "./xlsx.ts";
 import { generateTotp } from "./totp.ts";
 import {
+  checkAmoUpdate,
+  checkWebStoreUpdate,
   installAmoAddon,
   installExtension,
   installFirefoxAddon,
@@ -101,7 +110,11 @@ import {
   isFirefoxAddonId,
   parseAmoSlug,
   parseWebStoreExtensionId,
+  readExtensionIcon,
+  readFirefoxAddonMeta,
+  readManifestMeta,
   removeExtensionFiles,
+  upgradeLocalExtension,
   type ExtensionFetch,
 } from "./extensions.ts";
 import { decodePortableProfile } from "./portable-profile.ts";
@@ -3378,8 +3391,12 @@ export async function handleUiRequest(
   // folders sync assignment ids, then resolve matching local installs at launch.
   const cloudExtensionRoute =
     (pathname === "/ui/api/extensions" && req.method === "GET") ||
+    (req.method === "GET" && /^\/ui\/api\/extensions\/[^/]+\/icon$/.test(pathname)) ||
     (pathname === "/ui/api/extensions/web-store" && req.method === "POST") ||
     (pathname === "/ui/api/extensions/upload" && req.method === "POST") ||
+    (pathname === "/ui/api/extensions/config" && req.method === "POST") ||
+    (pathname === "/ui/api/extensions/check-update" && req.method === "POST") ||
+    (pathname === "/ui/api/extensions/upgrade" && req.method === "POST") ||
     (pathname === "/ui/api/extensions/delete" && req.method === "POST") ||
     (pathname === "/ui/api/groups/extensions" && (req.method === "GET" || req.method === "POST"));
   if (
@@ -4066,11 +4083,79 @@ export async function handleUiRequest(
     }
   }
 
-  // --- Extensions registry (upload / list / delete) ---
+  // --- Extensions registry (list / icon / install / upload / config / upgrade / delete) ---
   if (pathname === "/ui/api/extensions" && req.method === "GET") {
-    return Response.json({
-      ok: true,
-      extensions: store.listExtensions().map((e) => ({ id: e.id, name: e.name, engine: isFirefoxAddonId(e.id) ? "firefox" : "chromium" })),
+    const profiles = store.listProfiles();
+    const list = await Promise.all(
+      store.listExtensions().map(async (e) => {
+        const firefox = isFirefoxAddonId(e.id);
+        let name = e.name;
+        let version = e.version;
+        let description = e.description;
+        let chromiumId = e.chromiumId;
+        if (e.loadDir && existsSync(e.loadDir) && (!version || (!firefox && !chromiumId))) {
+          if (firefox) {
+            const meta = await readFirefoxAddonMeta(e.loadDir, name || e.id);
+            name = name || meta.name;
+            version = version || meta.version;
+            description = description || meta.description;
+          } else {
+            const meta = readManifestMeta(e.loadDir, name || e.id);
+            name = name || meta.name;
+            version = version || meta.version;
+            description = description || meta.description;
+            chromiumId = chromiumId || meta.chromiumId || "";
+          }
+          if (version !== e.version || description !== e.description || chromiumId !== e.chromiumId) {
+            store.updateExtensionMetadata(e.id, { name, version, description, chromiumId });
+          }
+        }
+        const icon = await readExtensionIcon(e.loadDir, firefox);
+        const defaultProvider = e.sourceType === "chrome_store"
+          ? "Chrome Web Store"
+          : e.sourceType === "amo"
+            ? "Firefox Add-ons"
+            : firefox
+              ? "Firefox Add-ons"
+              : "本地安装包";
+        return {
+          id: e.id,
+          name,
+          engine: firefox ? ("firefox" as const) : ("chromium" as const),
+          version,
+          description,
+          provider: e.provider || defaultProvider,
+          sourceType: e.sourceType,
+          sourceUrl: e.sourceUrl,
+          chromiumId,
+          enabled: e.enabled,
+          scopeMode: e.scopeMode,
+          scopeValues: e.scopeValues,
+          pinPolicy: e.pinPolicy,
+          enablePolicy: e.enablePolicy,
+          hasIcon: !!icon,
+          iconUrl: icon ? `/ui/api/extensions/${encodeURIComponent(e.id)}/icon?v=${encodeURIComponent(version || String(e.createdAt))}` : "",
+          matchedCount: store.countExtensionMatchedProfiles(e, profiles),
+          createdAt: e.createdAt,
+        };
+      }),
+    );
+    return Response.json({ ok: true, extensions: list });
+  }
+
+  const extIconMatch = pathname.match(/^\/ui\/api\/extensions\/([^/]+)\/icon$/);
+  if (extIconMatch && req.method === "GET") {
+    const id = decodeURIComponent(extIconMatch[1]!);
+    const ext = store.getExtension(id);
+    if (!ext) return new Response("Not Found", { status: 404 });
+    const icon = await readExtensionIcon(ext.loadDir, isFirefoxAddonId(id));
+    if (!icon) return new Response("Not Found", { status: 404 });
+    return new Response(new Blob([new Uint8Array(icon.bytes)], { type: icon.mime }), {
+      status: 200,
+      headers: {
+        "Content-Type": icon.mime,
+        "Cache-Control": "no-cache",
+      },
     });
   }
 
@@ -4080,10 +4165,12 @@ export async function handleUiRequest(
     if (remote) return Response.json({ ok: false, error: "remote mode: not supported" }, { status: 400 });
     let source: string;
     let id: string;
+    let amo = false;
     try {
       const body = (await req.json()) as { source?: unknown };
       source = String(body.source ?? "").trim();
-      id = isAmoSource(source) ? "" : parseWebStoreExtensionId(source);
+      amo = isAmoSource(source);
+      id = amo ? "" : parseWebStoreExtensionId(source);
       if (!id) parseAmoSlug(source);
     } catch (error) {
       return Response.json({ ok: false, error: msg(error) }, { status: 400 });
@@ -4104,14 +4191,26 @@ export async function handleUiRequest(
       const alreadyInstalled = !id && !!store.getExtension(installed.id);
       id = installed.id;
       try {
-        store.addExtension({ id, name: installed.name, loadDir: installed.loadDir });
+        store.addExtension({
+          id,
+          name: installed.name,
+          loadDir: installed.loadDir,
+          version: installed.version ?? "",
+          description: installed.description ?? "",
+          provider: amo ? "Firefox Add-ons" : "Chrome Web Store",
+          sourceType: amo ? "amo" : "chrome_store",
+          sourceUrl: source,
+          chromiumId: installed.chromiumId ?? (amo ? "" : id),
+          enabled: true,
+          scopeMode: "all",
+        });
       } catch (error) {
         removeExtensionFiles(id, options.paths?.extensions);
         throw error;
       }
       return Response.json({
         ok: true,
-        installed: { id, name: installed.name },
+        installed: { id, name: installed.name, version: installed.version ?? "" },
         alreadyInstalled,
       });
     } catch (error) {
@@ -4128,17 +4227,62 @@ export async function handleUiRequest(
     if (remote) return Response.json({ ok: false, error: "remote mode: not supported" }, { status: 400 });
     try {
       const form = await req.formData();
+      const upgradeId = String(form.get("upgradeId") ?? "").trim();
+      if (upgradeId) {
+        const existing = store.getExtension(upgradeId);
+        if (!existing) return Response.json({ ok: false, error: "unknown extension" }, { status: 404 });
+        let uploadedFile: File | null = null;
+        for (const [, value] of form) {
+          if (value instanceof File) { uploadedFile = value; break; }
+        }
+        if (!uploadedFile) return Response.json({ ok: false, error: "no files uploaded" }, { status: 400 });
+        const bytes = new Uint8Array(await uploadedFile.arrayBuffer());
+        const fallback = uploadedFile.name.replace(/\.(zip|crx|xpi)$/i, "");
+        const expectFirefox = isFirefoxAddonId(upgradeId);
+        const isXpi = /\.xpi$/i.test(uploadedFile.name);
+        if (expectFirefox !== isXpi) {
+          return Response.json(
+            { ok: false, error: expectFirefox ? "please upload a .xpi Firefox add-on package" : "please upload a .zip or .crx Chrome extension package" },
+            { status: 400 },
+          );
+        }
+        const upgraded = await upgradeLocalExtension(upgradeId, bytes, fallback, expectFirefox, options.paths?.extensions);
+        store.addExtension({
+          id: upgradeId,
+          name: upgraded.name,
+          loadDir: upgraded.loadDir,
+          version: upgraded.version ?? "",
+          description: upgraded.description ?? "",
+          chromiumId: upgraded.chromiumId ?? existing.chromiumId,
+        });
+        return Response.json({
+          ok: true,
+          upgraded: { id: upgradeId, name: upgraded.name, version: upgraded.version ?? "" },
+        });
+      }
       const installed: Array<{ id: string; name: string }> = [];
       for (const [, value] of form) {
         if (!(value instanceof File)) continue;
         const bytes = new Uint8Array(await value.arrayBuffer());
         const fallback = value.name.replace(/\.(zip|crx|xpi)$/i, "");
         const chromeId = "ext" + crypto.randomUUID().replace(/-/g, "").slice(0, 12);
-        const { id, loadDir, name } = /\.xpi$/i.test(value.name)
+        const isXpi = /\.xpi$/i.test(value.name);
+        const res = isXpi
           ? await installFirefoxAddon(bytes, fallback, options.paths?.extensions)
           : { id: chromeId, ...await installExtension(bytes, chromeId, fallback, options.paths?.extensions) };
-        store.addExtension({ id, name, loadDir });
-        installed.push({ id, name });
+        store.addExtension({
+          id: res.id,
+          name: res.name,
+          loadDir: res.loadDir,
+          version: res.version ?? "",
+          description: res.description ?? "",
+          provider: isXpi ? "Firefox Add-ons" : "本地安装包",
+          sourceType: "upload",
+          chromiumId: res.chromiumId ?? "",
+          enabled: true,
+          scopeMode: "all",
+        });
+        installed.push({ id: res.id, name: res.name });
       }
       if (!installed.length) return Response.json({ ok: false, error: "no files uploaded" }, { status: 400 });
       return Response.json({ ok: true, installed });
@@ -4147,14 +4291,177 @@ export async function handleUiRequest(
     }
   }
 
-  if (pathname === "/ui/api/extensions/delete" && req.method === "POST") {
+  if (pathname === "/ui/api/extensions/config" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    if (remote) return Response.json({ ok: false, error: "remote mode: not supported" }, { status: 400 });
+    try {
+      const body = (await req.json()) as {
+        id?: unknown;
+        ids?: unknown;
+        enabled?: unknown;
+        scopeMode?: unknown;
+        scopeValues?: unknown;
+        pinPolicy?: unknown;
+        enablePolicy?: unknown;
+      };
+      const targetIds = Array.isArray(body.ids)
+        ? body.ids.map(String).map((s) => s.trim()).filter(Boolean)
+        : body.id
+          ? [String(body.id).trim()]
+          : [];
+      if (!targetIds.length) return Response.json({ ok: false, error: "extension id required" }, { status: 400 });
+      const patch: {
+        enabled?: boolean;
+        scopeMode?: ExtensionScopeMode;
+        scopeValues?: string[];
+        pinPolicy?: ExtensionPinPolicy;
+        enablePolicy?: ExtensionEnablePolicy;
+      } = {};
+      if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
+      if (body.scopeMode !== undefined) {
+        if (body.scopeMode !== "all" && body.scopeMode !== "groups" && body.scopeMode !== "platforms" && body.scopeMode !== "profiles") {
+          return Response.json({ ok: false, error: "invalid scopeMode" }, { status: 400 });
+        }
+        patch.scopeMode = body.scopeMode;
+      }
+      if (body.scopeValues !== undefined) {
+        if (!Array.isArray(body.scopeValues)) return Response.json({ ok: false, error: "scopeValues must be an array" }, { status: 400 });
+        patch.scopeValues = body.scopeValues.map(String);
+      }
+      if (body.pinPolicy !== undefined) {
+        if (body.pinPolicy !== "none" && body.pinPolicy !== "pin" && body.pinPolicy !== "unpin") {
+          return Response.json({ ok: false, error: "invalid pinPolicy" }, { status: 400 });
+        }
+        patch.pinPolicy = body.pinPolicy;
+      }
+      if (body.enablePolicy !== undefined) {
+        if (body.enablePolicy !== "none" && body.enablePolicy !== "auto_enable" && body.enablePolicy !== "auto_disable") {
+          return Response.json({ ok: false, error: "invalid enablePolicy" }, { status: 400 });
+        }
+        patch.enablePolicy = body.enablePolicy;
+      }
+      const updated = store.updateExtensionConfig(targetIds, patch);
+      return Response.json({ ok: true, updated });
+    } catch (e) {
+      return Response.json({ ok: false, error: msg(e) }, { status: 500 });
+    }
+  }
+
+  if (pathname === "/ui/api/extensions/check-update" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
     if (remote) return Response.json({ ok: false, error: "remote mode: not supported" }, { status: 400 });
     try {
       const body = (await req.json()) as { id?: unknown };
       const id = String(body.id ?? "").trim();
       if (!id) return Response.json({ ok: false, error: "extension id required" }, { status: 400 });
+      const ext = store.getExtension(id);
+      if (!ext) return Response.json({ ok: false, error: "unknown extension" }, { status: 404 });
+      if (ext.sourceType === "upload") {
+        return Response.json({
+          ok: true,
+          id: ext.id,
+          sourceType: "upload",
+          currentVersion: ext.version,
+          latestVersion: "",
+          hasUpdate: false,
+        });
+      }
+      const check = ext.sourceType === "amo" || isFirefoxAddonId(ext.id)
+        ? await checkAmoUpdate(ext.sourceUrl || ext.id, ext.version, options.extensionFetch)
+        : await checkWebStoreUpdate(ext.id, ext.version, options.extensionFetch);
+      return Response.json({ ok: true, id: ext.id, sourceType: ext.sourceType, ...check });
+    } catch (e) {
+      return Response.json({ ok: false, error: msg(e) }, { status: 500 });
+    }
+  }
+
+  if (pathname === "/ui/api/extensions/upgrade" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    if (remote) return Response.json({ ok: false, error: "remote mode: not supported" }, { status: 400 });
+    try {
+      const body = (await req.json()) as { id?: unknown; ids?: unknown };
+      const targetIds = Array.isArray(body.ids)
+        ? body.ids.map(String).map((s) => s.trim()).filter(Boolean)
+        : body.id
+          ? [String(body.id).trim()]
+          : [];
+      if (!targetIds.length) return Response.json({ ok: false, error: "extension id required" }, { status: 400 });
+      const results: Array<{
+        id: string;
+        name: string;
+        status: "upgraded" | "up_to_date" | "skipped_local" | "failed";
+        previousVersion?: string;
+        version?: string;
+        error?: string;
+      }> = [];
+      for (const id of targetIds) {
+        const ext = store.getExtension(id);
+        if (!ext) {
+          results.push({ id, name: id, status: "failed", error: "unknown extension" });
+          continue;
+        }
+        if (ext.sourceType === "upload") {
+          results.push({ id, name: ext.name, status: "skipped_local", previousVersion: ext.version, version: ext.version });
+          continue;
+        }
+        try {
+          const isAmo = ext.sourceType === "amo" || isFirefoxAddonId(ext.id);
+          const check = isAmo
+            ? await checkAmoUpdate(ext.sourceUrl || ext.id, ext.version, options.extensionFetch)
+            : await checkWebStoreUpdate(ext.id, ext.version, options.extensionFetch);
+          if (!check.hasUpdate && ext.version) {
+            results.push({ id, name: ext.name, status: "up_to_date", previousVersion: ext.version, version: check.latestVersion });
+            continue;
+          }
+          const installed = isAmo
+            ? await installAmoAddon(ext.sourceUrl || `https://addons.mozilla.org/en-US/firefox/addon/${encodeURIComponent(ext.id)}/`, options.paths?.extensions, options.extensionFetch)
+            : await installWebStoreExtension(ext.id, options.paths?.extensions, options.extensionFetch);
+          store.addExtension({
+            id: ext.id,
+            name: installed.name,
+            loadDir: installed.loadDir,
+            version: installed.version ?? check.latestVersion,
+            description: installed.description ?? ext.description,
+            chromiumId: installed.chromiumId ?? ext.chromiumId,
+          });
+          results.push({
+            id,
+            name: installed.name,
+            status: "upgraded",
+            previousVersion: ext.version,
+            version: installed.version ?? check.latestVersion,
+          });
+        } catch (err) {
+          results.push({ id, name: ext.name, status: "failed", previousVersion: ext.version, error: msg(err) });
+        }
+      }
+      return Response.json({ ok: true, results });
+    } catch (e) {
+      return Response.json({ ok: false, error: msg(e) }, { status: 500 });
+    }
+  }
+
+  if (pathname === "/ui/api/extensions/delete" && req.method === "POST") {
+    if (remote) return Response.json({ ok: false, error: "remote mode: not supported" }, { status: 400 });
+    try {
+      const body = (await req.json()) as { id?: unknown; ids?: unknown };
+      const targetIds = Array.isArray(body.ids)
+        ? body.ids.map(String).map((s) => s.trim()).filter(Boolean)
+        : body.id
+          ? [String(body.id).trim()]
+          : [];
+      if (!targetIds.length) return Response.json({ ok: false, error: "extension id required" }, { status: 400 });
+      const targetSet = new Set(targetIds);
       const liveIds = store.listProfiles()
-        .filter((profile) => profile.extensions?.includes(id) && store.getLaunch(profile.id))
+        .filter((profile) => {
+          if (!store.getLaunch(profile.id)) return false;
+          if ((profile.extensions ?? []).some((eid) => targetSet.has(eid))) return true;
+          const resolved = store.resolveProfileExtensions(profile);
+          return resolved.loadable.some((ext) => targetSet.has(ext.id));
+        })
         .map((profile) => profile.id);
       if (liveIds.length > 0) {
         return Response.json(
@@ -4162,10 +4469,12 @@ export async function handleUiRequest(
           { status: 409 },
         );
       }
-      store.unassignExtension(id); // drop it from any profile that had it
-      store.deleteExtension(id);
-      removeExtensionFiles(id, options.paths?.extensions);
-      return Response.json({ ok: true });
+      for (const id of targetIds) {
+        store.unassignExtension(id); // drop it from any profile that had it
+        store.deleteExtension(id);
+        removeExtensionFiles(id, options.paths?.extensions);
+      }
+      return Response.json({ ok: true, deleted: targetIds.length });
     } catch (e) {
       return Response.json({ ok: false, error: msg(e) }, { status: 500 });
     }

@@ -5,7 +5,7 @@
 .workspace.agent-page { flex-direction: row; }
 .agent-history {
   flex: 0 0 252px; display: flex; flex-direction: column; gap: 6px; min-height: 0;
-  padding: 12px 10px; background: var(--surface-sunken); border-right: 1px solid var(--line-soft);
+  padding: 12px 10px; background: var(--surface); border-right: 1px solid var(--line);
 }
 .agent-newchat {
   display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 12px;
@@ -14,7 +14,8 @@
   transition: background .13s var(--ease), border-color .13s var(--ease);
 }
 .agent-newchat .icon { color: var(--ink-soft); }
-.agent-newchat:hover { background: var(--surface-hover); border-color: var(--line-strong); }
+.agent-newchat:hover { background: var(--surface-hover); border-color: var(--accent-line); color: var(--accent-ink); }
+.agent-newchat:hover .icon { color: var(--accent); }
 .agent-history .agent-chats { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
 .agent-main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--surface); }
 
@@ -29,8 +30,8 @@
   font-size: 13px; text-align: left; transition: background .12s var(--ease);
 }
 .agent-chat-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-chats li:hover .agent-chat-open { background: var(--surface-hover); color: var(--ink); }
-.agent-chats li.active .agent-chat-open { background: var(--surface-active); color: var(--ink); font-weight: 550; }
+.agent-chats li:hover .agent-chat-open { background: var(--surface-hover); color: var(--accent-ink); }
+.agent-chats li.active .agent-chat-open { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
 .agent-chat-del {
   position: absolute; top: 50%; right: 4px; transform: translateY(-50%);
   display: grid; place-items: center; width: 26px; height: 26px; padding: 0;
@@ -81,7 +82,7 @@
   text-align: left; line-height: 1.45;
   transition: background .14s var(--ease), border-color .14s var(--ease), box-shadow .14s var(--ease), transform .14s var(--ease);
 }
-.agent-suggestions button:hover { background: var(--surface-sunken); border-color: var(--line-strong); box-shadow: var(--sh-sm); transform: translateY(-1px); }
+.agent-suggestions button:hover { background: var(--surface-hover); border-color: var(--line-strong); box-shadow: var(--sh-sm); transform: translateY(-1px); }
 .agent-suggestion-icon {
   display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px; border-radius: var(--r-md);
   color: var(--accent); background: var(--accent-soft);
@@ -127,7 +128,7 @@
   font-size: 12.5px; line-height: 1;
   transition: background .12s var(--ease), border-color .12s var(--ease), color .12s var(--ease);
 }
-.agent-tools-sum:hover { color: var(--ink-soft); background: var(--surface-sunken); border-color: var(--line-strong); }
+.agent-tools-sum:hover { color: var(--ink-soft); background: var(--surface-hover); border-color: var(--line-strong); }
 .agent-tools-icons { display: inline-flex; flex-shrink: 0; }
 .agent-tools-icons > span {
   display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
@@ -163,7 +164,7 @@
 .agent-step-label { color: var(--faint); font-size: 10.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; }
 .agent-step-detail pre {
   max-height: 220px; margin: 0 0 6px; padding: 8px 10px; overflow: auto;
-  color: var(--ink-soft); background: var(--surface-sunken); border: 1px solid var(--line-soft); border-radius: var(--r-sm);
+  color: var(--ink-soft); background: var(--surface); border: 1px solid var(--line-soft); border-radius: var(--r-sm);
   font: 11.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
@@ -252,7 +253,7 @@
   padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md); cursor: pointer;
   transition: background .12s var(--ease), border-color .12s var(--ease);
 }
-.agent-source:hover { background: var(--surface-sunken); }
+.agent-source:hover { background: var(--surface-hover); }
 .agent-source.on { background: var(--accent-soft); border-color: var(--accent-line); }
 .agent-source:focus-within { box-shadow: var(--ring); }
 .agent-source input { position: absolute; opacity: 0; pointer-events: none; }
@@ -292,7 +293,7 @@
 .md hr { height: 1px; margin: 20px 0; background: var(--line); border: 0; }
 .md blockquote { padding: 2px 0 2px 14px; color: var(--ink-soft); border-left: 3px solid var(--line-strong); }
 .md blockquote > * { margin: 0; }
-.md-code { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface-sunken); }
+.md-code { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); }
 .md-code-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 34px; padding: 0 6px 0 14px;
   color: var(--muted); border-bottom: 1px solid var(--line-soft); font: 11.5px var(--mono);
@@ -308,7 +309,7 @@
 .md table { width: 100%; border-collapse: collapse; overflow-wrap: normal; font-size: 13.5px; line-height: 1.5; font-variant-numeric: tabular-nums; }
 .md td code { white-space: nowrap; }
 .md th, .md td { min-width: 72px; padding: 8px 14px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line-soft); }
-.md th { color: var(--ink); background: var(--surface-sunken); font-weight: 600; white-space: nowrap; border-bottom-color: var(--line); }
+.md th { color: var(--ink); background: var(--surface); font-weight: 600; white-space: nowrap; border-bottom-color: var(--line); }
 .md tbody tr:last-child td { border-bottom: 0; }
 .md td + td, .md th + th { border-left: 1px solid var(--line-soft); }
 

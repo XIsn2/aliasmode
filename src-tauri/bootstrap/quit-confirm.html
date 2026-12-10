@@ -13,8 +13,12 @@
       padding: 0;
       background: #ffffff;
       overflow: hidden;
-      font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
+        "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", Roboto, Helvetica, Arial, sans-serif;
       -webkit-font-smoothing: antialiased;
+      font-optical-sizing: auto;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
       user-select: none;
     }
     .dialog {
@@ -23,8 +27,6 @@
       display: flex;
       flex-direction: column;
       background: #ffffff;
-      border: 1px solid #d3cfc7;
-      border-radius: 8px;
       overflow: hidden;
     }
     .dialog-head {
@@ -64,25 +66,6 @@
     .subtitle {
       font-size: 12px;
       color: #76736d;
-    }
-    .close-btn {
-      margin-left: auto;
-      align-self: flex-start;
-      width: 28px;
-      height: 28px;
-      border: 0;
-      border-radius: 8px;
-      background: transparent;
-      color: #94a3b8;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      transition: background-color 140ms ease, color 140ms ease;
-    }
-    .close-btn:hover {
-      background: #f3f2ef;
-      color: #1b1a18;
     }
     .dialog-body {
       flex: 1 1 auto;
@@ -124,8 +107,8 @@
       justify-content: flex-end;
       gap: 10px;
       padding: 12px 20px;
-      background: #f8f7f5;
-      border-top: 1px solid #e6e3dd;
+      background: #f4f8ff;
+      border-top: 1px solid #dde6f4;
     }
     .btn {
       height: 33px;
@@ -142,12 +125,12 @@
     .btn-cancel {
       background: #ffffff;
       color: #45423d;
-      border: 1px solid #d3cfc7;
+      border: 1px solid #c8d6eb;
     }
     .btn-cancel:hover:not(:disabled) {
-      background: #f3f2ef;
-      border-color: #c4bfb6;
-      color: #1b1a18;
+      background: #edf4ff;
+      border-color: #b4c7e4;
+      color: #284a9e;
     }
     .btn-confirm {
       background: linear-gradient(180deg, #e5544b 0%, #dc3b32 100%);
@@ -180,11 +163,6 @@
         <div class="title" id="quit-title">退出 MlioNix</div>
         <div class="subtitle">确认关闭运行中的浏览器会话</div>
       </div>
-      <button type="button" class="close-btn" id="btn-close" aria-label="取消">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <path d="M18 6 6 18M6 6l12 12"/>
-        </svg>
-      </button>
     </div>
     <div class="dialog-body" id="quit-desc">
       <p class="headline" id="headline"></p>
@@ -210,7 +188,6 @@
         subtext.textContent = "退出前将自动保存各环境会话状态，并安全关闭所有运行中的浏览器。";
       }
       var btnCancel = document.getElementById("btn-cancel");
-      var btnClose = document.getElementById("btn-close");
       var btnConfirm = document.getElementById("btn-confirm");
       var locked = false;
       function cancelQuit() {
@@ -227,7 +204,6 @@
         window.location.href = "mlionix-quit://confirm";
       }
       btnCancel.addEventListener("click", cancelQuit);
-      btnClose.addEventListener("click", cancelQuit);
       btnConfirm.addEventListener("click", confirmQuit);
       window.addEventListener("keydown", function (e) {
         if (e.key === "Escape") { e.preventDefault(); cancelQuit(); }

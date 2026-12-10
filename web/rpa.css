@@ -385,7 +385,7 @@
   border-radius: var(--r-md);
   background: var(--surface-sunken);
   border: 1px solid var(--line);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font);
   font-size: 12px;
   overflow: auto;
   line-height: 1.45;

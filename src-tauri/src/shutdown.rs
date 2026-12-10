@@ -304,40 +304,6 @@ fn play_warning_alert_sound() {
     }
 }
 
-#[cfg(windows)]
-fn apply_native_rounded_frame(win: &WebviewWindow) {
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: *mut std::ffi::c_void,
-            dw_attribute: u32,
-            pv_attribute: *const std::ffi::c_void,
-            cb_attribute: u32,
-        ) -> i32;
-    }
-    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-    const DWMWCP_ROUND: u32 = 2;
-    const DWMWA_BORDER_COLOR: u32 = 34;
-    // Crisp 1px native Windows 11 border matching MlioNix --line-strong (#D3CFC7 -> BGR 0x00C7CFD3)
-    const BORDER_BGR: u32 = 0x00C7_CFD3;
-    if let Ok(hwnd) = win.hwnd() {
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                hwnd.0 as *mut std::ffi::c_void,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &DWMWCP_ROUND as *const u32 as *const std::ffi::c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
-            let _ = DwmSetWindowAttribute(
-                hwnd.0 as *mut std::ffi::c_void,
-                DWMWA_BORDER_COLOR,
-                &BORDER_BGR as *const u32 as *const std::ffi::c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
-        }
-    }
-}
-
 fn ask_to_close(
     app: AppHandle,
     window: WebviewWindow,
@@ -351,10 +317,7 @@ fn ask_to_close(
         .run_on_main_thread(move || {
             if let Some(existing) = app_main.get_webview_window("quit-confirm") {
                 #[cfg(windows)]
-                {
-                    apply_native_rounded_frame(&existing);
-                    play_warning_alert_sound();
-                }
+                play_warning_alert_sound();
                 let _ = existing.unminimize();
                 let _ = existing.show();
                 let _ = existing.set_focus();
@@ -380,18 +343,17 @@ fn ask_to_close(
                 WebviewUrl::App(format!("quit-confirm.html?{query}").into()),
             )
             .title("退出 MlioNix")
-            .inner_size(420.0, 210.0)
+            .inner_size(420.0, 196.0)
             .resizable(false)
-            .decorations(false)
-            .shadow(true)
+            .minimizable(false)
+            .maximizable(false)
+            .decorations(true)
             .always_on_top(true)
             .skip_taskbar(true)
             .center()
             .visible(false)
             .on_page_load(move |win, payload| {
                 if matches!(payload.event(), PageLoadEvent::Finished) {
-                    #[cfg(windows)]
-                    apply_native_rounded_frame(&win);
                     let _ = win.show();
                     let _ = win.set_focus();
                     #[cfg(windows)]
@@ -428,8 +390,6 @@ fn ask_to_close(
 
             match builder.build() {
                 Ok(dlg) => {
-                    #[cfg(windows)]
-                    apply_native_rounded_frame(&dlg);
                     let close_decided = Arc::clone(&decided);
                     let close_state = Arc::clone(&state);
                     dlg.on_window_event(move |event| {

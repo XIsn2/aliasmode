@@ -4,14 +4,20 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  checkWebStoreUpdate,
+  compareExtensionVersions,
   installAmoAddon,
   installFirefoxAddon,
   installWebStoreExtension,
   isFirefoxAddonId,
   parseAmoSlug,
   parseWebStoreExtensionId,
+  readExtensionIcon,
+  readManifestMeta,
   readManifestName,
+  upgradeLocalExtension,
 } from "./extensions.ts";
+import { ProfileStore } from "./store.ts";
 
 function concat(...chunks: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.length, 0));
@@ -207,4 +213,137 @@ test("an uploaded add-on needs a Mozilla signature and an ID in its manifest", a
   expect(existsSync(installed.loadDir)).toBe(true);
   await expect(installFirefoxAddon(storedZip({ "manifest.json": manifest }), "x", root)).rejects.toThrow(/not signed/);
   await expect(installFirefoxAddon(storedZip({ "manifest.json": "{}", "META-INF/mozilla.rsa": "sig" }), "x", root)).rejects.toThrow(/no ID/);
+});
+
+test("reads localized manifest metadata, picks largest safe icon, and rejects icon path traversal", async () => {
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ext-meta-"));
+  const dir = join(root, "ext");
+  mkdirSync(join(dir, "_locales", "zh_CN"), { recursive: true });
+  mkdirSync(join(dir, "icons"), { recursive: true });
+  writeFileSync(join(root, "outside.png"), Buffer.from([1, 2, 3]));
+  writeFileSync(join(dir, "icons", "16.png"), Buffer.from([16]));
+  writeFileSync(join(dir, "icons", "128.png"), Buffer.from([128, 129]));
+  writeFileSync(join(dir, "_locales", "zh_CN", "messages.json"), JSON.stringify({
+    extName: { message: "钱包扩展" },
+    extDesc: { message: "支持多链资产管理" },
+  }));
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({
+    manifest_version: 3,
+    name: "__MSG_extName__",
+    description: "__MSG_extDesc__",
+    version: "13.45.0",
+    default_locale: "zh_CN",
+    icons: { "16": "icons/16.png", "128": "icons/128.png" },
+  }));
+
+  const meta = readManifestMeta(dir, "Fallback");
+  expect(meta.name).toBe("钱包扩展");
+  expect(meta.description).toBe("支持多链资产管理");
+  expect(meta.version).toBe("13.45.0");
+  expect(meta.chromiumId).toMatch(/^[a-p]{32}$/);
+  expect(meta.iconPath).toBe(join(dir, "icons", "128.png"));
+
+  const icon = await readExtensionIcon(dir, false);
+  expect(icon?.mime).toBe("image/png");
+  expect(Array.from(icon?.bytes ?? [])).toEqual([128, 129]);
+
+  // Path traversal icon must be ignored.
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({
+    manifest_version: 3,
+    name: "SafeTest",
+    version: "1.0.0",
+    icons: { "128": "../outside.png" },
+  }));
+  expect(readManifestMeta(dir, "Fallback").iconPath).toBeUndefined();
+});
+
+test("compares dotted versions, checks Chrome Web Store updates, and upgrades local extensions in place", async () => {
+  expect(compareExtensionVersions("13.45.0", "12.15.0")).toBe(1);
+  expect(compareExtensionVersions("1.2", "1.2.0")).toBe(0);
+  expect(compareExtensionVersions("1.0.0", "1.0.1")).toBe(-1);
+
+  const id = extensionId(fixturePublicKey);
+  const newerBytes = crx2(storedZip({
+    "manifest.json": JSON.stringify({ manifest_version: 3, name: "MetaMask", version: "13.45.0" }),
+  }));
+  const checkNew = await checkWebStoreUpdate(id, "12.15.0", async () => new Response(newerBytes.buffer as ArrayBuffer));
+  expect(checkNew).toEqual({ currentVersion: "12.15.0", latestVersion: "13.45.0", hasUpdate: true });
+  const checkSame = await checkWebStoreUpdate(id, "13.45.0", async () => new Response(newerBytes.buffer as ArrayBuffer));
+  expect(checkSame).toEqual({ currentVersion: "13.45.0", latestVersion: "13.45.0", hasUpdate: false });
+
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ext-upgrade-"));
+  const v2Zip = storedZip({
+    "manifest.json": JSON.stringify({ manifest_version: 3, name: "Local Wallet", version: "2.0.0", description: "Updated build" }),
+  });
+  const upgraded = await upgradeLocalExtension("local-wallet-1", v2Zip, "Fallback", false, root);
+  expect(upgraded.name).toBe("Local Wallet");
+  expect(upgraded.version).toBe("2.0.0");
+  expect(upgraded.description).toBe("Updated build");
+  expect(existsSync(join(upgraded.loadDir, "manifest.json"))).toBe(true);
+});
+
+test("ProfileStore resolves extension installation scope, pin policy, and enable/disable policy", () => {
+  const root = mkdtempSync(join(tmpdir(), "mlionix-ext-store-"));
+  const store = new ProfileStore(join(root, "profiles.db"));
+  try {
+    const cid = "a".repeat(32);
+    store.addExtension({
+      id: cid,
+      name: "MetaMask",
+      loadDir: join(root, cid),
+      version: "12.15.0",
+      provider: "Chrome Web Store",
+      sourceType: "chrome_store",
+      chromiumId: cid,
+      enabled: true,
+      scopeMode: "all",
+      pinPolicy: "pin",
+      enablePolicy: "auto_enable",
+    });
+
+    const chromeProfile = {
+      id: "p1",
+      name: "P1",
+      group: "VIP",
+      platform: "x.com",
+      accId: "",
+      username: "",
+      password: "",
+      twofa: "",
+      proxy: null,
+      ua: "ua",
+      timezone: "UTC",
+      locale: "en-US",
+      screenWidth: 1920,
+      screenHeight: 1080,
+      fingerprintSeed: 1,
+      platformOs: "Windows",
+      cookies: [],
+      seeded: false,
+      createdAt: 1,
+    };
+    const otherProfile = { ...chromeProfile, id: "p2", name: "P2", group: "Free", platform: "discord.com" };
+    const firefoxProfile = { ...chromeProfile, id: "p3", engine: "firefox" as const };
+
+    expect(store.resolveProfileExtensions(chromeProfile).loadable.map((e) => e.id)).toEqual([cid]);
+    expect(store.resolveProfileExtensions(chromeProfile).policies.pinIds).toEqual([cid]);
+    expect(store.resolveProfileExtensions(chromeProfile).policies.autoEnableIds).toEqual([cid]);
+    // Chrome extension must never load into Firefox profile even under scopeMode=all.
+    expect(store.resolveProfileExtensions(firefoxProfile).loadable).toEqual([]);
+
+    store.updateExtensionConfig([cid], { scopeMode: "groups", scopeValues: ["VIP"] });
+    expect(store.extensionMatchesScope(store.getExtension(cid)!, chromeProfile)).toBe(true);
+    expect(store.extensionMatchesScope(store.getExtension(cid)!, otherProfile)).toBe(false);
+
+    store.updateExtensionConfig([cid], { scopeMode: "platforms", scopeValues: ["discord.com"] });
+    expect(store.extensionMatchesScope(store.getExtension(cid)!, chromeProfile)).toBe(false);
+    expect(store.extensionMatchesScope(store.getExtension(cid)!, otherProfile)).toBe(true);
+
+    store.updateExtensionConfig([cid], { enabled: false });
+    const disabledResolved = store.resolveProfileExtensions(otherProfile);
+    expect(disabledResolved.loadable).toEqual([]);
+    expect(disabledResolved.policies.autoDisableIds).toEqual([cid]);
+  } finally {
+    store.close();
+  }
 });

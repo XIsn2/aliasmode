@@ -59,3 +59,15 @@ test("launcher writes the Chromium color scheme pref at launch", () => {
 test("window appearance label is translated", () => {
   expect(zhCN["Window appearance"]).toBe("窗口外观");
 });
+
+test("fingerprint batch modal renders timezone and language directly without add button", () => {
+  expect(modals).not.toContain("+ 添加修改项");
+  expect(modals).not.toContain("移除时区修改项");
+  expect(modals).not.toContain("移除语言修改项");
+  expect(modals).not.toContain("fpHasTz");
+  expect(modals).not.toContain("fpHasLang");
+  expect(modals).toContain("<span>时区</span>");
+  expect(modals).toContain("<span>语言</span>");
+  expect(modals).toContain('kind: "fingerprint_params"');
+  expect(modals).toContain("timezone: { mode: fpTzMode, value: fpTzValue }");
+});

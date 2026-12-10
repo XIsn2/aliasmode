@@ -106,11 +106,8 @@ export function BatchEditModals({
 
   // 3. 指纹参数 (仅: 刷新指纹(随机) + 指定参数[时区 / 语言])
   const [fpStrategy, setFpStrategy] = useState<"params" | "random">("params");
-  const [fpAddOpen, setFpAddOpen] = useState(false);
-  const [fpHasTz, setFpHasTz] = useState(true);
   const [fpTzMode, setFpTzMode] = useState<"ip" | "custom">("ip");
   const [fpTzValue, setFpTzValue] = useState("local");
-  const [fpHasLang, setFpHasLang] = useState(false);
   const [fpLangMode, setFpLangMode] = useState<"ip" | "custom">("ip");
   const [fpLangList, setFpLangList] = useState<string[]>(["en-US"]);
   const [fpLangAddOpen, setFpLangAddOpen] = useState(false);
@@ -184,21 +181,13 @@ export function BatchEditModals({
         action = { kind: "fingerprint_random" };
         successText = "已批量刷新随机指纹";
       } else {
-        if (!fpHasTz && !fpHasLang) {
-          setErr("请点击「+ 添加修改项」至少添加时区或语言之一");
-          return;
-        }
         action = {
           kind: "fingerprint_params",
-          ...(fpHasTz ? { timezone: { mode: fpTzMode, value: fpTzValue } } : {}),
-          ...(fpHasLang
-            ? {
-                locale: {
-                  mode: fpLangMode,
-                  value: fpLangList[0] || "en-US",
-                },
-              }
-            : {}),
+          timezone: { mode: fpTzMode, value: fpTzValue },
+          locale: {
+            mode: fpLangMode,
+            value: fpLangList[0] || "en-US",
+          },
         };
         successText = "已批量更新指纹参数";
       }
@@ -429,82 +418,35 @@ export function BatchEditModals({
                 </div>
               ) : (
                 <>
-                  <div className="be-fp-add-row">
-                    <span className="be-field-label" style={{ margin: 0 }}>指纹参数：</span>
-                    <div className="be-fp-add-wrap">
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={fpHasTz && fpHasLang}
-                        onClick={() => setFpAddOpen((o) => !o)}
-                      >
-                        + 添加修改项
-                      </button>
-                      {fpAddOpen && (
-                        <div className="be-fp-add-menu popover below-left">
-                          <button
-                            type="button"
-                            className="pop-item"
-                            disabled={fpHasTz}
-                            onClick={() => { setFpHasTz(true); setFpAddOpen(false); }}
-                          >
-                            时区 {fpHasTz ? "（已添加）" : ""}
-                          </button>
-                          <button
-                            type="button"
-                            className="pop-item"
-                            disabled={fpHasLang}
-                            onClick={() => { setFpHasLang(true); setFpAddOpen(false); }}
-                          >
-                            语言 {fpHasLang ? "（已添加）" : ""}
-                          </button>
-                        </div>
-                      )}
+                  <div className="be-field-label">指纹参数：</div>
+
+                  <div className="be-param-card">
+                    <div className="be-param-head">
+                      <span>时区</span>
                     </div>
+                    <div className="be-seg-tabs">
+                      <button type="button" className={fpTzMode === "ip" ? "active" : ""} onClick={() => setFpTzMode("ip")}>
+                        匹配IP
+                      </button>
+                      <button type="button" className={fpTzMode === "custom" ? "active" : ""} onClick={() => setFpTzMode("custom")}>
+                        自定义
+                      </button>
+                    </div>
+                    {fpTzMode === "custom" ? (
+                      <select className="be-select" value={fpTzValue} onChange={(e) => setFpTzValue(e.target.value)}>
+                        {TIMEZONE_OPTIONS.map((tz) => (
+                          <option key={tz.value} value={tz.value}>{tz.label}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="be-param-note">将根据每个环境的代理出口 IP 自动匹配对应时区。</div>
+                    )}
                   </div>
 
-                  {!fpHasTz && !fpHasLang && (
-                    <div className="be-subhint" style={{ marginTop: 6 }}>
-                      请点击上方「+ 添加修改项」选择要修改的参数（时区 / 语言）。
+                  <div className="be-param-card">
+                    <div className="be-param-head">
+                      <span>语言</span>
                     </div>
-                  )}
-
-                  {fpHasTz && (
-                    <div className="be-param-card">
-                      <div className="be-param-head">
-                        <span>时区</span>
-                        <button type="button" className="be-circle-btn" title="移除时区修改项" onClick={() => setFpHasTz(false)}>
-                          −
-                        </button>
-                      </div>
-                      <div className="be-seg-tabs">
-                        <button type="button" className={fpTzMode === "ip" ? "active" : ""} onClick={() => setFpTzMode("ip")}>
-                          匹配IP
-                        </button>
-                        <button type="button" className={fpTzMode === "custom" ? "active" : ""} onClick={() => setFpTzMode("custom")}>
-                          自定义
-                        </button>
-                      </div>
-                      {fpTzMode === "custom" ? (
-                        <select className="be-select" value={fpTzValue} onChange={(e) => setFpTzValue(e.target.value)}>
-                          {TIMEZONE_OPTIONS.map((tz) => (
-                            <option key={tz.value} value={tz.value}>{tz.label}</option>
-                          ))}
-                        </select>
-                      ) : (
-                        <div className="be-param-note">将根据每个环境的代理出口 IP 自动匹配对应时区。</div>
-                      )}
-                    </div>
-                  )}
-
-                  {fpHasLang && (
-                    <div className="be-param-card">
-                      <div className="be-param-head">
-                        <span>语言</span>
-                        <button type="button" className="be-circle-btn" title="移除语言修改项" onClick={() => setFpHasLang(false)}>
-                          −
-                        </button>
-                      </div>
                       <div className="be-seg-tabs">
                         <button type="button" className={fpLangMode === "ip" ? "active" : ""} onClick={() => setFpLangMode("ip")}>
                           匹配IP
@@ -576,8 +518,7 @@ export function BatchEditModals({
                       ) : (
                         <div className="be-param-note">将根据每个环境的代理出口 IP 所在国家/时区自动匹配语言。</div>
                       )}
-                    </div>
-                  )}
+                  </div>
                 </>
               )}
             </>

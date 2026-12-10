@@ -32,6 +32,43 @@ import { normalizeProxySpec } from "./proxy.ts";
 import { assertSafeProfileId } from "./profile-id.ts";
 import { assertValidProfile } from "./profile-validation.ts";
 import { mergeCookies } from "./parse.ts";
+import { isFirefoxAddonId } from "./extensions.ts";
+
+export type ExtensionSourceType = "chrome_store" | "amo" | "upload";
+export type ExtensionScopeMode = "all" | "groups" | "platforms" | "profiles";
+export type ExtensionPinPolicy = "none" | "pin" | "unpin";
+export type ExtensionEnablePolicy = "none" | "auto_enable" | "auto_disable";
+
+export interface ExtensionRecord {
+  id: string;
+  name: string;
+  loadDir: string;
+  version: string;
+  description: string;
+  provider: string;
+  sourceType: ExtensionSourceType;
+  sourceUrl: string;
+  chromiumId: string;
+  enabled: boolean;
+  scopeMode: ExtensionScopeMode;
+  scopeValues: string[];
+  pinPolicy: ExtensionPinPolicy;
+  enablePolicy: ExtensionEnablePolicy;
+  createdAt: number;
+}
+
+export interface ExtensionPoliciesForProfile {
+  pinIds: string[];
+  unpinIds: string[];
+  autoEnableIds: string[];
+  autoDisableIds: string[];
+}
+
+export interface ResolvedProfileExtensions {
+  loadable: ExtensionRecord[];
+  missingIds: string[];
+  policies: ExtensionPoliciesForProfile;
+}
 
 const MAX_AUTO_BACKUPS = 5;
 const AUTO_BACKUP_INTERVAL_MS = 30 * 60 * 1000;
@@ -421,6 +458,25 @@ export class ProfileStore {
         created_at INTEGER NOT NULL DEFAULT 0
       );
     `);
+    for (const col of [
+      "version TEXT NOT NULL DEFAULT ''",
+      "description TEXT NOT NULL DEFAULT ''",
+      "provider TEXT NOT NULL DEFAULT ''",
+      "source_type TEXT NOT NULL DEFAULT 'upload'",
+      "source_url TEXT NOT NULL DEFAULT ''",
+      "chromium_id TEXT NOT NULL DEFAULT ''",
+      "enabled INTEGER NOT NULL DEFAULT 1",
+      "scope_mode TEXT NOT NULL DEFAULT 'profiles'",
+      "scope_values_json TEXT NOT NULL DEFAULT '[]'",
+      "pin_policy TEXT NOT NULL DEFAULT 'none'",
+      "enable_policy TEXT NOT NULL DEFAULT 'none'",
+    ]) {
+      try {
+        this.db.exec(`ALTER TABLE extensions ADD COLUMN ${col}`);
+      } catch {
+        /* column already exists */
+      }
+    }
     // Migration for persisted browser-engine identity. Legacy profiles are Chromium.
     for (const col of [
       "engine TEXT NOT NULL DEFAULT 'chromium'",
@@ -1304,32 +1360,245 @@ export class ProfileStore {
 
   // --- Extensions ----------------------------------------------------------
 
-  /** Register (or replace) an uploaded extension. */
-  addExtension(ext: { id: string; name: string; loadDir: string }): void {
+  private rowToExtension(r: any): ExtensionRecord {
+    const scopeMode = r.scope_mode === "all" || r.scope_mode === "groups" || r.scope_mode === "platforms" || r.scope_mode === "profiles"
+      ? r.scope_mode
+      : "profiles";
+    const sourceType = r.source_type === "chrome_store" || r.source_type === "amo" || r.source_type === "upload"
+      ? r.source_type
+      : "upload";
+    const pinPolicy = r.pin_policy === "pin" || r.pin_policy === "unpin" || r.pin_policy === "none"
+      ? r.pin_policy
+      : "none";
+    const enablePolicy = r.enable_policy === "auto_enable" || r.enable_policy === "auto_disable" || r.enable_policy === "none"
+      ? r.enable_policy
+      : "none";
+    return {
+      id: String(r.id),
+      name: String(r.name ?? ""),
+      loadDir: String(r.load_dir ?? ""),
+      version: String(r.version ?? ""),
+      description: String(r.description ?? ""),
+      provider: String(r.provider ?? ""),
+      sourceType,
+      sourceUrl: String(r.source_url ?? ""),
+      chromiumId: String(r.chromium_id ?? ""),
+      enabled: Number(r.enabled ?? 1) !== 0,
+      scopeMode,
+      scopeValues: normalizeExtensionIds(safeParse<string[]>(r.scope_values_json, [])),
+      pinPolicy,
+      enablePolicy,
+      createdAt: Number(r.created_at ?? 0),
+    };
+  }
+
+  /** Register (or upgrade in-place, preserving user scope/settings) an extension. */
+  addExtension(ext: {
+    id: string;
+    name: string;
+    loadDir: string;
+    version?: string;
+    description?: string;
+    provider?: string;
+    sourceType?: ExtensionSourceType;
+    sourceUrl?: string;
+    chromiumId?: string;
+    enabled?: boolean;
+    scopeMode?: ExtensionScopeMode;
+    scopeValues?: string[];
+    pinPolicy?: ExtensionPinPolicy;
+    enablePolicy?: ExtensionEnablePolicy;
+  }): void {
     this.db
       .query(
-        `INSERT INTO extensions (id, name, load_dir, created_at) VALUES (?,?,?,?)
-         ON CONFLICT(id) DO UPDATE SET name=excluded.name, load_dir=excluded.load_dir`,
+        `INSERT INTO extensions (
+           id, name, load_dir, version, description, provider, source_type, source_url,
+           chromium_id, enabled, scope_mode, scope_values_json, pin_policy, enable_policy, created_at
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET
+           name=excluded.name,
+           load_dir=excluded.load_dir,
+           version=CASE WHEN excluded.version <> '' THEN excluded.version ELSE extensions.version END,
+           description=CASE WHEN excluded.description <> '' THEN excluded.description ELSE extensions.description END,
+           provider=CASE WHEN excluded.provider <> '' THEN excluded.provider ELSE extensions.provider END,
+           source_type=CASE WHEN excluded.source_type <> 'upload' THEN excluded.source_type ELSE extensions.source_type END,
+           source_url=CASE WHEN excluded.source_url <> '' THEN excluded.source_url ELSE extensions.source_url END,
+           chromium_id=CASE WHEN excluded.chromium_id <> '' THEN excluded.chromium_id ELSE extensions.chromium_id END`,
       )
-      .run(ext.id, ext.name, ext.loadDir, Date.now());
+      .run(
+        ext.id,
+        ext.name,
+        ext.loadDir,
+        ext.version ?? "",
+        ext.description ?? "",
+        ext.provider ?? "",
+        ext.sourceType ?? "upload",
+        ext.sourceUrl ?? "",
+        ext.chromiumId ?? "",
+        ext.enabled === false ? 0 : 1,
+        ext.scopeMode ?? "profiles",
+        JSON.stringify(normalizeExtensionIds(ext.scopeValues ?? [])),
+        ext.pinPolicy ?? "none",
+        ext.enablePolicy ?? "none",
+        Date.now(),
+      );
   }
 
-  listExtensions(): Array<{ id: string; name: string; loadDir: string }> {
+  listExtensions(): ExtensionRecord[] {
     return this.db
-      .query<{ id: string; name: string; loadDir: string }, []>(
-        `SELECT id, name, load_dir AS loadDir FROM extensions ORDER BY name COLLATE NOCASE`,
+      .query<any, []>(
+        `SELECT id, name, load_dir, version, description, provider, source_type, source_url,
+                chromium_id, enabled, scope_mode, scope_values_json, pin_policy, enable_policy, created_at
+         FROM extensions ORDER BY name COLLATE NOCASE`,
       )
-      .all();
+      .all()
+      .map((r) => this.rowToExtension(r));
   }
 
-  getExtension(id: string): { id: string; name: string; loadDir: string } | null {
-    return (
-      this.db
-        .query<{ id: string; name: string; loadDir: string }, [string]>(
-          `SELECT id, name, load_dir AS loadDir FROM extensions WHERE id = ?`,
-        )
-        .get(id) ?? null
-    );
+  getExtension(id: string): ExtensionRecord | null {
+    const row = this.db
+      .query<any, [string]>(
+        `SELECT id, name, load_dir, version, description, provider, source_type, source_url,
+                chromium_id, enabled, scope_mode, scope_values_json, pin_policy, enable_policy, created_at
+         FROM extensions WHERE id = ?`,
+      )
+      .get(id);
+    return row ? this.rowToExtension(row) : null;
+  }
+
+  updateExtensionMetadata(
+    id: string,
+    patch: Partial<Pick<ExtensionRecord, "name" | "version" | "description" | "provider" | "sourceType" | "sourceUrl" | "chromiumId">>,
+  ): void {
+    const cur = this.getExtension(id);
+    if (!cur) return;
+    this.db
+      .query(
+        `UPDATE extensions
+            SET name = ?, version = ?, description = ?, provider = ?, source_type = ?, source_url = ?, chromium_id = ?
+          WHERE id = ?`,
+      )
+      .run(
+        patch.name ?? cur.name,
+        patch.version ?? cur.version,
+        patch.description ?? cur.description,
+        patch.provider ?? cur.provider,
+        patch.sourceType ?? cur.sourceType,
+        patch.sourceUrl ?? cur.sourceUrl,
+        patch.chromiumId ?? cur.chromiumId,
+        id,
+      );
+  }
+
+  updateExtensionConfig(
+    ids: string[],
+    patch: Partial<Pick<ExtensionRecord, "enabled" | "scopeMode" | "scopeValues" | "pinPolicy" | "enablePolicy">>,
+  ): number {
+    const uniqueIds = normalizeExtensionIds(ids);
+    if (!uniqueIds.length) return 0;
+    let updated = 0;
+    const run = this.transaction(() => {
+      for (const id of uniqueIds) {
+        const cur = this.getExtension(id);
+        if (!cur) continue;
+        const nextEnabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : (cur.enabled ? 1 : 0);
+        const nextScopeMode = patch.scopeMode ?? cur.scopeMode;
+        const nextScopeValues = patch.scopeValues !== undefined
+          ? normalizeExtensionIds(patch.scopeValues)
+          : cur.scopeValues;
+        const nextPin = patch.pinPolicy ?? cur.pinPolicy;
+        const nextEnable = patch.enablePolicy ?? cur.enablePolicy;
+        this.db
+          .query(
+            `UPDATE extensions
+                SET enabled = ?, scope_mode = ?, scope_values_json = ?, pin_policy = ?, enable_policy = ?
+              WHERE id = ?`,
+          )
+          .run(nextEnabled, nextScopeMode, JSON.stringify(nextScopeValues), nextPin, nextEnable, id);
+        if (patch.scopeMode === "profiles" && patch.scopeValues !== undefined) {
+          const targetSet = new Set(nextScopeValues);
+          const extEngine = isFirefoxAddonId(id) ? "firefox" : "chromium";
+          for (const p of this.listProfiles()) {
+            const pEngine = p.engine === "firefox" ? "firefox" : "chromium";
+            const current = new Set(p.extensions ?? []);
+            const shouldHave = pEngine === extEngine && targetSet.has(p.id);
+            const hasNow = current.has(id);
+            if (shouldHave === hasNow) continue;
+            if (shouldHave) current.add(id);
+            else current.delete(id);
+            p.extensions = [...current];
+            this.upsertProfile(p);
+          }
+        }
+        updated++;
+      }
+    });
+    run();
+    return updated;
+  }
+
+  extensionMatchesScope(ext: ExtensionRecord, profile: Profile): boolean {
+    const profileEngine = profile.engine === "firefox" ? "firefox" : "chromium";
+    const extEngine = isFirefoxAddonId(ext.id) ? "firefox" : "chromium";
+    if (profileEngine !== extEngine) return false;
+    switch (ext.scopeMode) {
+      case "all":
+        return true;
+      case "groups":
+        return ext.scopeValues.includes(profile.group);
+      case "platforms":
+        return ext.scopeValues.includes(profile.platform ?? "");
+      case "profiles":
+      default:
+        return ext.scopeValues.includes(profile.id) || (profile.extensions ?? []).includes(ext.id);
+    }
+  }
+
+  countExtensionMatchedProfiles(ext: ExtensionRecord, profiles: Profile[]): number {
+    let count = 0;
+    for (const profile of profiles) {
+      if (this.extensionMatchesScope(ext, profile)) count++;
+    }
+    return count;
+  }
+
+  resolveProfileExtensions(profile: Profile): ResolvedProfileExtensions {
+    const installed = this.listExtensions();
+    const byId = new Map(installed.map((ext) => [ext.id, ext]));
+    const profileEngine = profile.engine === "firefox" ? "firefox" : "chromium";
+    const missingIds: string[] = [];
+    for (const id of profile.extensions ?? []) {
+      const extEngine = isFirefoxAddonId(id) ? "firefox" : "chromium";
+      if (extEngine === profileEngine && !byId.has(id)) missingIds.push(id);
+    }
+    const loadable: ExtensionRecord[] = [];
+    const pinIds: string[] = [];
+    const unpinIds: string[] = [];
+    const autoEnableIds: string[] = [];
+    const autoDisableIds: string[] = [];
+    for (const ext of installed) {
+      if (!this.extensionMatchesScope(ext, profile)) continue;
+      if (!ext.enabled || ext.enablePolicy === "auto_disable") {
+        if (ext.chromiumId) autoDisableIds.push(ext.chromiumId);
+        continue;
+      }
+      loadable.push(ext);
+      if (ext.chromiumId) {
+        if (ext.pinPolicy === "pin") pinIds.push(ext.chromiumId);
+        else if (ext.pinPolicy === "unpin") unpinIds.push(ext.chromiumId);
+        if (ext.enablePolicy === "auto_enable") autoEnableIds.push(ext.chromiumId);
+      }
+    }
+    return {
+      loadable,
+      missingIds,
+      policies: {
+        pinIds: normalizeExtensionIds(pinIds),
+        unpinIds: normalizeExtensionIds(unpinIds),
+        autoEnableIds: normalizeExtensionIds(autoEnableIds),
+        autoDisableIds: normalizeExtensionIds(autoDisableIds),
+      },
+    };
   }
 
   deleteExtension(id: string): void {

@@ -3,6 +3,7 @@ import { type CSSProperties, memo, useCallback, useEffect, useLayoutEffect, useM
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
+import "./extensions.css";
 import "./proxies.css";
 import "./services.css";
 import "./agent.css";
@@ -10,6 +11,7 @@ import "./rpa.css";
 import mlioMEmblem from "./mlio-m-emblem.png";
 import mlioLogoIcon from "./mlio-logo.png";
 import { AgentHost } from "./agent.tsx";
+import { ExtensionsPage } from "./extensions.tsx";
 import { ProxiesPage } from "./proxies.tsx";
 import { ServicesPage } from "./services.tsx";
 import { ClearCacheModal, type ClearCacheProfile } from "./clear-cache-modal.tsx";
@@ -87,7 +89,6 @@ import {
   type DiagnoseReport,
   type EditProfile,
   type Extension,
-  type GroupExtensionDefaults,
   type AppModeConfig,
   type CloudAuthState,
   CloudSessionRestoreError,
@@ -143,12 +144,7 @@ import {
   restoreParkedSession,
   fetchExtensions,
   extensionEngine,
-  installWebStoreExtension,
-  uploadExtensions,
-  removeExtension,
   assignExtensionBulk,
-  fetchGroupExtensionDefaults,
-  setGroupExtensionDefaults,
   uploadExports,
   moveProfiles,
   deleteProfiles,
@@ -332,11 +328,11 @@ const COLUMNS = [
   { key: "no", label: "No.", sort: true, width: 76, minWidth: 40 },
   { key: "name", label: "Name", sort: true, width: 220, minWidth: 63 },
   { key: "action", label: "Action", sort: false, width: 276, minWidth: 176 },
-  { key: "platform", label: "Platform", sort: true, width: 128, minWidth: 116 },
-  { key: "tags", label: "Tags", sort: false, width: 140, minWidth: 116 },
+  { key: "platform", label: "Platform", sort: true, width: 128, minWidth: 58 },
+  { key: "tags", label: "Tags", sort: false, width: 140, minWidth: 58 },
   { key: "proxy", label: "Proxy", sort: true, width: 160, minWidth: 148 },
   /* F3: Notes column — user-defined remarks, like MoreLogin */
-  { key: "notes", label: "Notes", sort: true, width: 150, minWidth: 110 },
+  { key: "notes", label: "Notes", sort: true, width: 150, minWidth: 55 },
   { key: "group", label: "Group", sort: true, width: 120, minWidth: 110 },
 ] as const;
 
@@ -361,6 +357,31 @@ const CHECKBOX_COLUMN_WIDTH = 44;
 type ColumnKey = (typeof COLUMNS)[number]["key"];
 type SortKey = ColumnKey | "status";
 
+type BulkToolbarItemId =
+  | "batchCheck"
+  | "batchEdit"
+  | "cookieBot"
+  | "clearCache"
+  | "runScript"
+  | "convertMobile"
+  | "export"
+  | "editFromFile"
+  | "moveGroup"
+  | "extensions";
+
+const BULK_TOOLBAR_EST_WIDTHS: Record<BulkToolbarItemId, number> = {
+  batchCheck: 86,
+  batchEdit: 98,
+  cookieBot: 112,
+  clearCache: 86,
+  runScript: 86,
+  convertMobile: 112,
+  export: 76,
+  editFromFile: 96,
+  moveGroup: 162,
+  extensions: 260,
+};
+
 const THEMES: ReadonlyArray<{
   key: ThemeChoice;
   label: string;
@@ -371,18 +392,18 @@ const THEMES: ReadonlyArray<{
   accent: string;
   ink: string;
 }> = [
-  { key: "system", label: "System", icon: "laptop", group: "system", bg: "#ecebe7", surface: "#1a1a21", accent: "#3366e6", ink: "#1b1a18" },
+  { key: "system", label: "System", icon: "laptop", group: "system", bg: "#eaf1fb", surface: "#1a1a21", accent: "#3366e6", ink: "#1b1a18" },
   // Design-token themes (fingerprint-browser-design-tokens.md): Linear Dark is
   // the recommended default. They sit first so the header popover and the
   // Settings theme cards offer them before the older palettes; the popover
   // groups and the Settings grid both render from this list, so no other
   // markup changes when a theme is added here.
   { key: "linear-dark", label: "Linear Dark", icon: "moon", group: "dark", bg: "#0a0a0b", surface: "#121214", accent: "#5e6ad2", ink: "#f4f4f5" },
-  { key: "linear-light", label: "Linear Light", icon: "sun", group: "light", bg: "#fafafa", surface: "#ffffff", accent: "#5e6ad2", ink: "#18181b" },
+  { key: "linear-light", label: "Linear Light", icon: "sun", group: "light", bg: "#eaf1fb", surface: "#ffffff", accent: "#5e6ad2", ink: "#18181b" },
   { key: "soft-dark", label: "Soft Dark", icon: "moon", group: "dark", bg: "#12141a", surface: "#1c1f28", accent: "#818cf8", ink: "#e5e7eb" },
   { key: "midnight", label: "Midnight", icon: "moon", group: "dark", bg: "#050507", surface: "#0f0f12", accent: "#7c3aed", ink: "#f8f8f8" },
-  { key: "light", label: "Default Stone", icon: "sun", group: "light", bg: "#ecebe7", surface: "#ffffff", accent: "#3366e6", ink: "#1b1a18" },
-  { key: "pure-snow", label: "Pure Snow", icon: "sun", group: "light", bg: "#f3f5f8", surface: "#ffffff", accent: "#2563eb", ink: "#0f172a" },
+  { key: "light", label: "Default Stone", icon: "sun", group: "light", bg: "#eaf1fb", surface: "#ffffff", accent: "#3366e6", ink: "#1b1a18" },
+  { key: "pure-snow", label: "Pure Snow", icon: "sun", group: "light", bg: "#eaf1fb", surface: "#ffffff", accent: "#2563eb", ink: "#0f172a" },
   { key: "nordic-mist", label: "Nordic Mist", icon: "sun", group: "light", bg: "#e7eef5", surface: "#fafcff", accent: "#2b6cb0", ink: "#1a2636" },
   { key: "sage-zen", label: "Bamboo Sage", icon: "sun", group: "light", bg: "#e7eeea", surface: "#fbfdfb", accent: "#177a52", ink: "#18241d" },
   { key: "warm-paper", label: "Warm Paper", icon: "sun", group: "light", bg: "#ece5d8", surface: "#faf6ee", accent: "#b4532a", ink: "#241e18" },
@@ -2304,6 +2325,21 @@ function App() {
   const proxyEditFetchGenRef = useRef(0);
   const [moveTarget, setMoveTarget] = useState("");
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
+  const [moveCreateOpen, setMoveCreateOpen] = useState(false);
+  const [moveCreateName, setMoveCreateName] = useState("");
+  const [moveCreateBusy, setMoveCreateBusy] = useState(false);
+  const [moveEditingGroup, setMoveEditingGroup] = useState<string | null>(null);
+  const [moveEditVal, setMoveEditVal] = useState("");
+  const [moveEditBusy, setMoveEditBusy] = useState(false);
+  const [launchIntervalOpen, setLaunchIntervalOpen] = useState(false);
+  const [toolbarMoreOpen, setToolbarMoreOpen] = useState(false);
+  const [toolbarMoreSub, setToolbarMoreSub] = useState<"batchEdit" | "export" | "moveGroup" | null>(null);
+  const [toolbarVisibleCount, setToolbarVisibleCount] = useState<number>(10);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const toolbarLeftRef = useRef<HTMLDivElement | null>(null);
+  const toolbarMidRef = useRef<HTMLDivElement | null>(null);
+  const toolbarTrashWrapRef = useRef<HTMLDivElement | null>(null);
+  const toolbarItemWidthsRef = useRef<Partial<Record<BulkToolbarItemId, number>>>({});
   const [newMode, setNewMode] = useState(false);
   const [newGroup, setNewGroup] = useState("");
   const [dragging, setDragging] = useState(false);
@@ -2351,17 +2387,8 @@ function App() {
   const [twoFaFlash, setTwoFaFlash] = useState<{ id: string; code: string } | null>(null);
   const [editExts, setEditExts] = useState<string[]>([]);
   const [editInitialExts, setEditInitialExts] = useState<string[]>([]);
-  // Local extension registry + Extensions page
+  // Local extension registry
   const [extensions, setExtensions] = useState<Extension[]>([]);
-  const [groupExtensionDefaults, setGroupExtensionDefaultsState] = useState<GroupExtensionDefaults[]>([]);
-  const [groupDefaultName, setGroupDefaultName] = useState("");
-  const [groupDefaultExts, setGroupDefaultExts] = useState<string[]>([]);
-  const [groupDefaultBusy, setGroupDefaultBusy] = useState(false);
-  const [extSource, setExtSource] = useState("");
-  const [extInstallBusy, setExtInstallBusy] = useState(false);
-  const [extBusy, setExtBusy] = useState(false);
-  const [extErr, setExtErr] = useState<string | null>(null);
-  const extFileRef = useRef<HTMLInputElement>(null);
   const [bulkExt, setBulkExt] = useState(""); // extension chosen for bulk assign
   // Update-from-file modal (export → edit → re-upload, matched by id)
   const [showUpdate, setShowUpdate] = useState(false);
@@ -2486,14 +2513,6 @@ function App() {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   });
-
-  const reloadGroupExtensionDefaults = async () => {
-    try {
-      setGroupExtensionDefaultsState(await fetchGroupExtensionDefaults());
-    } catch (error) {
-      setExtErr(error instanceof Error ? error.message : String(error));
-    }
-  };
 
   // One roster request at a time: on a slow link a large roster takes longer
   // than the poll interval, and stacked requests share the bandwidth until
@@ -3305,24 +3324,6 @@ function App() {
     }
   }, [appMode?.mode, restartRequired, workspaceReady]);
 
-  useEffect(() => {
-    if (view !== "extensions" || !appMode || !workspaceReady || restartRequired) return;
-    void reloadGroupExtensionDefaults();
-  }, [view, appMode?.mode, restartRequired, workspaceReady]);
-
-  useEffect(() => {
-    const editable = groupExtensionDefaults.filter((item) => item.permission === "edit");
-    if (!editable.some((item) => item.name === groupDefaultName)) {
-      setGroupDefaultName(editable[0]?.name ?? "");
-    }
-  }, [groupExtensionDefaults, groupDefaultName]);
-
-  useEffect(() => {
-    setGroupDefaultExts(
-      groupExtensionDefaults.find((item) => item.name === groupDefaultName)?.extensions ?? [],
-    );
-  }, [groupExtensionDefaults, groupDefaultName]);
-
   // Roster polling runs hot (3s) while anything is moving — a launch in
   // flight, a running profile, or a runtime download — and backs off to 10s
   // when idle. User actions already call load() after mutations, so
@@ -3536,6 +3537,8 @@ function App() {
   const nodesRef = useDismiss<HTMLDivElement>(nodesOpen, () => setNodesOpen(false));
   const exportRef = useDismiss<HTMLDivElement>(exportOpen, () => setExportOpen(false));
   const moveMenuRef = useDismiss<HTMLDivElement>(moveMenuOpen, () => setMoveMenuOpen(false));
+  const launchIntervalRef = useDismiss<HTMLDivElement>(launchIntervalOpen, () => setLaunchIntervalOpen(false));
+  const toolbarMoreRef = useDismiss<HTMLDivElement>(toolbarMoreOpen, () => { setToolbarMoreOpen(false); setToolbarMoreSub(null); });
 
 
   const columnVisible = (key: ColumnKey) => key === "action" || !hiddenCols.has(key);
@@ -4044,6 +4047,23 @@ function App() {
   const batchEditMenuExit = useExitTransition(batchEditMenuOpen && selected.size > 0 ? true : null);
   const exportMenuExit = useExitTransition(exportOpen && selected.size > 0 && !exportProgress ? true : null);
   const moveMenuExit = useExitTransition(moveMenuOpen && selected.size > 0 && selectedMovable ? true : null);
+  const launchIntervalExit = useExitTransition(launchIntervalOpen && selected.size >= 2 && !batchLaunchProgress ? true : null);
+  const toolbarMoreExit = useExitTransition(toolbarMoreOpen && selected.size > 0 ? true : null);
+  const activeToolbarItemIds = useMemo<BulkToolbarItemId[]>(() => {
+    const canModify = !isCloudMode || selectedEditable;
+    const ids: BulkToolbarItemId[] = ["batchCheck"];
+    if (canModify) ids.push("batchEdit");
+    ids.push("cookieBot", "clearCache");
+    if (canModify) {
+      ids.push("runScript");
+      if (!isCloudMode && selectedMobileCount > 0) ids.push("convertMobile");
+      ids.push("export", "editFromFile", "moveGroup");
+      if (!isCloudMode && bulkExtensionChoices.length > 0) ids.push("extensions");
+    }
+    return ids;
+  }, [isCloudMode, selectedEditable, selectedMobileCount, bulkExtensionChoices.length]);
+  const visibleToolbarIds = activeToolbarItemIds.slice(0, Math.min(toolbarVisibleCount, activeToolbarItemIds.length));
+  const overflowToolbarIds = activeToolbarItemIds.slice(visibleToolbarIds.length);
   const proxyHelpExit = useExitTransition(batchProxyHelpTip);
   const noticeExit = useExitTransition(notice);
   const exportNoticeExit = useExitTransition(exportProgress);
@@ -4065,22 +4085,13 @@ function App() {
       .sort((a, b) => a.localeCompare(b)),
     [profiles],
   );
-  const editableDefaultGroups = groupExtensionDefaults.filter((item) => item.permission === "edit");
   const installedExtensionIds = new Set(extensions.map((item) => item.id));
-  const storedGroupDefaultExts = groupExtensionDefaults.find((item) => item.name === groupDefaultName)?.extensions ?? [];
   const editExtensionChoices = [
     ...extensions.filter((item) => item.engine === editEngine).map((item) => ({ ...item, missing: false })),
     ...[...new Set([...editInitialExts, ...editExts])]
       .filter((id) => !installedExtensionIds.has(id) && extensionEngine(id) === editEngine)
       .map((id) => ({ id, name: id, missing: true })),
   ];
-  const groupDefaultExtensionChoices = [
-    ...extensions.map((item) => ({ ...item, missing: false })),
-    ...[...new Set([...storedGroupDefaultExts, ...groupDefaultExts])]
-      .filter((id) => !installedExtensionIds.has(id))
-      .map((id) => ({ id, name: id, engine: extensionEngine(id), missing: true })),
-  ];
-  const groupDefaultProfileCount = profiles.filter((profile) => profile.group === groupDefaultName).length;
 
   /**
    * F1: Enhanced toggle with Shift+Click (range select) and Ctrl+Click (discrete select).
@@ -4131,6 +4142,7 @@ function App() {
     }
   };
   const allVisibleSelected = visibleProfiles.length > 0 && visibleProfiles.every((p) => selected.has(p.id));
+  const someVisibleSelected = !allVisibleSelected && visibleProfiles.some((p) => selected.has(p.id));
   const toggleAll = () =>
     setSelected((s) => {
       const n = new Set(s);
@@ -4138,6 +4150,169 @@ function App() {
       else visibleProfiles.forEach((p) => n.add(p.id));
       return n;
     });
+
+  useEffect(() => {
+    if (selected.size === 0) {
+      setMoveMenuOpen(false);
+      setMoveTarget("");
+      setNewMode(false);
+      setNewGroup("");
+      setMoveCreateOpen(false);
+      setMoveCreateName("");
+      setMoveEditingGroup(null);
+      setMoveEditVal("");
+      setLaunchIntervalOpen(false);
+      setToolbarMoreOpen(false);
+      setToolbarMoreSub(null);
+    }
+  }, [selected.size]);
+
+  useEffect(() => {
+    toolbarItemWidthsRef.current = {};
+  }, [language]);
+
+  useEffect(() => {
+    if (overflowToolbarIds.length === 0 && toolbarMoreOpen) {
+      setToolbarMoreOpen(false);
+      setToolbarMoreSub(null);
+    }
+  }, [overflowToolbarIds.length, toolbarMoreOpen]);
+
+  const recalcToolbarOverflow = useCallback(() => {
+    const toolbarEl = toolbarRef.current;
+    const leftEl = toolbarLeftRef.current;
+    if (!toolbarEl || !leftEl) return;
+    if (toolbarMidRef.current) {
+      const slots = toolbarMidRef.current.querySelectorAll<HTMLElement>("[data-tb-item]");
+      for (const slot of slots) {
+        const id = slot.dataset.tbItem as BulkToolbarItemId | undefined;
+        if (!id) continue;
+        const w = Math.ceil(slot.getBoundingClientRect().width);
+        if (w > 0) toolbarItemWidthsRef.current[id] = w;
+      }
+    }
+    const cs = getComputedStyle(toolbarEl);
+    const padX = (parseFloat(cs.paddingLeft) || 12) + (parseFloat(cs.paddingRight) || 12);
+    const containerW = Math.floor(toolbarEl.clientWidth - padX);
+    if (containerW <= 0) return;
+    const leftW = Math.ceil(leftEl.getBoundingClientRect().width);
+    const trashW = toolbarTrashWrapRef.current ? Math.ceil(toolbarTrashWrapRef.current.getBoundingClientRect().width) : 0;
+    const gap = 5;
+    const moreReserve = 37;
+    const wOf = (id: BulkToolbarItemId) => toolbarItemWidthsRef.current[id] ?? BULK_TOOLBAR_EST_WIDTHS[id];
+    const allMidW = activeToolbarItemIds.reduce((sum, id, idx) => sum + wOf(id) + (idx > 0 ? gap : 0), 0);
+    const totalAll = leftW + (activeToolbarItemIds.length > 0 ? gap + allMidW : 0) + (trashW > 0 ? gap + trashW : 0);
+    let nextCount = activeToolbarItemIds.length;
+    if (totalAll > containerW - 2) {
+      const budget = containerW - 2 - leftW - (trashW > 0 ? gap + trashW : 0) - moreReserve - gap;
+      let used = 0;
+      let fitted = 0;
+      for (let i = 0; i < activeToolbarItemIds.length; i++) {
+        const need = wOf(activeToolbarItemIds[i]!) + (i > 0 ? gap : 0);
+        if (used + need <= budget) {
+          used += need;
+          fitted++;
+        } else {
+          break;
+        }
+      }
+      nextCount = fitted;
+    }
+    setToolbarVisibleCount((prev) => (prev === nextCount ? prev : nextCount));
+  }, [activeToolbarItemIds]);
+
+  useLayoutEffect(() => {
+    if (!toolbarExit.shouldRender) return;
+    recalcToolbarOverflow();
+  }, [
+    toolbarExit.shouldRender,
+    recalcToolbarOverflow,
+    selected.size,
+    batchLaunchInterval,
+    batchLaunchProgress,
+    batchProxyChecking,
+    batchProxyCheckProgress,
+    moveTarget,
+    exportProgress,
+    deleting,
+    language,
+  ]);
+
+  useEffect(() => {
+    const el = toolbarRef.current;
+    if (!toolbarExit.shouldRender || !el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => recalcToolbarOverflow());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [toolbarExit.shouldRender, recalcToolbarOverflow]);
+
+  useEffect(() => {
+    if (!moveMenuOpen) {
+      setMoveCreateOpen(false);
+      setMoveCreateName("");
+      setMoveEditingGroup(null);
+      setMoveEditVal("");
+    }
+  }, [moveMenuOpen]);
+
+  const commitMoveMenuCreate = async () => {
+    const name = moveCreateName.trim();
+    if (!name || moveCreateBusy) return;
+    if (name === "all") {
+      setActionErr(t("This name is reserved."));
+      return;
+    }
+    setMoveCreateBusy(true);
+    setActionErr(null);
+    try {
+      const result = isCloudMode
+        ? await cloudWorkspaceAction("create-folder", { name })
+        : await createGroup(name, null);
+      if (result.ok === false) {
+        setActionErr(result.error || t("Create failed"));
+        return;
+      }
+      const createdName = result.folder?.name ?? name;
+      await Promise.all([load(), isCloudMode ? loadTeam() : Promise.resolve()]);
+      setMoveTarget(createdName);
+      setMoveCreateName("");
+      setMoveCreateOpen(false);
+      setMoveMenuOpen(false);
+    } catch (error) {
+      setActionErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      setMoveCreateBusy(false);
+    }
+  };
+
+  const commitMoveMenuRename = async (from: string) => {
+    const to = moveEditVal.trim();
+    if (!from || moveEditBusy) return;
+    if (!to || to === folderLabel(from)) {
+      setMoveEditingGroup(null);
+      setMoveEditVal("");
+      return;
+    }
+    setMoveEditBusy(true);
+    setActionErr(null);
+    try {
+      const r = await renameGroup(from, to);
+      if (r.ok === false) {
+        setActionErr(r.error || "rename failed");
+        return;
+      }
+      const renamedTo = r.folder?.name ?? to;
+      if (moveTarget === from) setMoveTarget(renamedTo);
+      remapSelectedFolder(from, renamedTo);
+      await Promise.all([load(), isCloudMode ? loadTeam() : Promise.resolve()]);
+      setMoveEditingGroup(null);
+      setMoveEditVal("");
+    } catch (error) {
+      setActionErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      setMoveEditBusy(false);
+    }
+  };
 
   const moveSelected = async () => {
     const ids = [...selected];
@@ -4789,76 +4964,8 @@ function App() {
     }
   };
 
-  // ---- Extensions manager (Store URL / upload / delete) ----
+  // ---- Extensions manager ----
   const reloadExtensions = async () => { try { setExtensions(await fetchExtensions()); } catch {} };
-  const toggleGroupDefaultExt = (id: string) =>
-    setGroupDefaultExts((ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]));
-  const applyGroupExtensionDefault = async () => {
-    if (!groupDefaultName) return;
-    if (!confirm(t(
-      "Apply this extension default to “{group}”?\n\nThis replaces extension assignments on {count} current profile(s). New and moved profiles inherit this selection. Individual profile edits can differ later. Reopen browsers to apply the change.",
-      { group: groupDefaultName, count: String(groupDefaultProfileCount) },
-    ))) return;
-    setGroupDefaultBusy(true);
-    setExtErr(null);
-    try {
-      const result = await setGroupExtensionDefaults(groupDefaultName, groupDefaultExts);
-      if (result.ok === false) { setExtErr(result.error || t("Group default update failed")); return; }
-      await Promise.all([reloadGroupExtensionDefaults(), load()]);
-      flash(t("Updated extension defaults for “{group}” on {count} profile(s)", { group: groupDefaultName, count: String(result.updatedCount) }));
-    } catch (error) {
-      setExtErr(error instanceof Error ? error.message : String(error));
-    } finally {
-      setGroupDefaultBusy(false);
-    }
-  };
-  const doInstallWebStoreExtension = async () => {
-    const source = extSource.trim();
-    if (!source) { setExtErr(t("Paste a Chrome Web Store or addons.mozilla.org link")); return; }
-    setExtInstallBusy(true);
-    setExtErr(null);
-    try {
-      const r = await installWebStoreExtension(source);
-      if (!r.ok) { setExtErr(r.error || t("Installation failed")); return; }
-      setExtSource("");
-      await reloadExtensions();
-      flash(r.alreadyInstalled ? t("{name} is already installed", { name: r.installed.name }) : t("Installed {name}", { name: r.installed.name }));
-    } catch (e) {
-      setExtErr(String(e));
-    } finally {
-      setExtInstallBusy(false);
-    }
-  };
-  const doUploadExtensions = async (files: FileList | File[]) => {
-    const list = Array.from(files);
-    if (!list.length) return;
-    setExtBusy(true);
-    setExtErr(null);
-    try {
-      const r = await uploadExtensions(list);
-      if (!r.ok) setExtErr(r.error || "upload failed");
-      await reloadExtensions();
-    } catch (e) {
-      setExtErr(String(e));
-    } finally {
-      setExtBusy(false);
-    }
-  };
-  const doRemoveExtension = async (id: string, name: string) => {
-    const message = isCloudMode
-      ? t("Remove extension \"{name}\" from this device? Cloud assignments remain and will show as not installed here.", { name })
-      : t("Remove extension \"{name}\"? It will be unassigned from all profiles.", { name });
-    if (!confirm(message)) return;
-    setExtErr(null);
-    try {
-      const r = await removeExtension(id);
-      if (!r.ok) setExtErr(r.error || "remove failed");
-      setEditExts((xs) => xs.filter((x) => x !== id));
-      await Promise.all([reloadExtensions(), reloadGroupExtensionDefaults()]);
-    } catch (e) {
-      setExtErr(String(e));
-    }
-  };
   const toggleEditExt = (id: string) =>
     setEditExts((xs) => (xs.includes(id) ? xs.filter((x) => x !== id) : [...xs, id]));
   const bulkAssignExt = async (op: "add" | "remove") => {
@@ -5703,7 +5810,7 @@ function App() {
       const result = isCloudMode
         ? await cloudWorkspaceAction("move-folder", { name: movingFolder, parentName: folderParent || null })
         : await moveGroup(movingFolder, folderParent || null);
-      if (result.ok === false) throw new Error(result.error || "Move failed");
+      if (result.ok === false) throw new Error(result.error || t("Move failed"));
       remapSelectedFolder(movingFolder, result.folder.name);
       setMovingFolder(null);
       await Promise.all([load(), isCloudMode ? loadTeam() : Promise.resolve()]);
@@ -6119,7 +6226,7 @@ function App() {
           <button
             type="button"
             className={`navitem${view === "extensions" ? " active" : ""}`}
-            onClick={() => guardedSettingsNavigate(() => { setExtErr(null); setView("extensions"); })}
+            onClick={() => guardedSettingsNavigate(() => setView("extensions"))}
           >
             <Icon name="puzzle" /><span className="navlabel">{t("Manage extensions")}</span>
             {extensions.length > 0 && <span className="cnt">{extensions.length}</span>}
@@ -6169,9 +6276,10 @@ function App() {
                       event.stopPropagation(); setCollapsedFolders((current) => { const next = new Set(current); if (next.has(g)) next.delete(g); else next.add(g); return next; });
                     }}><Icon key={collapsedFolders.has(g) ? "chev-r" : "chev-d"} name={collapsedFolders.has(g) ? "chevronRight" : "chevronDown"} className="sm icon-xfade" /></button> : <Icon name="folder" className="sm" />}
                     <button className="fname folder-select" title={g} onClick={() => selectFolder(g)}>{label ?? g}</button>
+                    <span className="cnt">{countFor(g)}</span>
                     {!appMode?.legacyRemote && (canEditGroup(g) || canManageCloudFolders) && (
                       <span className="gactions menuwrap" ref={folderMenu === g ? folderMenuRef : undefined} onClick={(event) => event.stopPropagation()}>
-                        <button type="button" title={t("Folder actions")} aria-label={t("Actions for {folder}", { folder: g })} aria-expanded={folderMenu === g} onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); setFolderMenuPosition({ left: rect.right + 8, top: Math.min(rect.top, window.innerHeight - 220) }); setFolderMenu(folderMenu === g ? null : g); }}><Icon name="more" className="sm" /></button>
+                        <button type="button" title={t("Folder actions")} aria-label={t("Actions for {folder}", { folder: g })} aria-expanded={folderMenu === g} onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); setFolderMenuPosition({ left: rect.right + 8, top: Math.min(rect.top, window.innerHeight - 172) }); setFolderMenu(folderMenu === g ? null : g); }}><Icon name="more" className="sm" /></button>
                         {folderMenuExit.shouldRender && folderMenuExit.snapshot === g && <span className={folderMenuExit.isExiting ? "popover folder-menu is-exiting" : "popover folder-menu"} style={folderMenuPosition} onClick={() => setFolderMenu(null)}>
                           {canEditGroup(g) && <>
                             <button className="pop-item" onClick={() => { setNewFolderParent(g); setSidebarGroupName(""); setAddingGroup(true); }}><Icon name="plus" className="sm" />{t("New subfolder")}</button>
@@ -6179,13 +6287,13 @@ function App() {
                           </>}
                           {(!isCloudMode || canManageCloudFolders) && <>
                             <button className="pop-item" onClick={() => { setMovingFolder(g); setFolderParent(folders.find((folder) => folder.name === g)?.parentName ?? ""); setFolderMoveErr(null); }}><Icon name="move" className="sm" />{t("Move to…")}</button>
+                            <div className="pop-sep" />
                             <button className="pop-item danger" disabled={folders.some((folder) => folder.parentName === g)} onClick={() => void removeGroup(g)}><Icon name="trash" className="sm" />{t("Delete")}</button>
                           </>}
                           {isCloudMode && canManageCloudFolders && <button className="pop-item" onClick={() => openAccess({ kind: "folder", id: g, name: g, folder: g })}><Icon name="user" className="sm" />{t("Manage access")}</button>}
                         </span>}
                       </span>
                     )}
-                    <span className="cnt">{countFor(g)}</span>
                   </>
                 )}
               </div>
@@ -6739,260 +6847,609 @@ function App() {
 
         {/* Bulk actions only exist once there is a selection to act on — an
             always-present strip of disabled buttons read as clutter. */}
-        {toolbarExit.shouldRender && (
-        <div className={toolbarExit.isExiting ? "toolbar active is-exiting" : "toolbar active"}>
+        {toolbarExit.shouldRender && (() => {
+        const renderBatchEditItems = (afterSelect?: () => void) => (
+          <>
+            <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); afterSelect?.(); openBatchProxyModify(); }}>
+              {t("Proxy info")}
+            </button>
+            <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); afterSelect?.(); setBatchEditModal("kernel"); }}>
+              {t("Kernel")}
+            </button>
+            <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); afterSelect?.(); setBatchEditModal("startup"); }}>
+              {t("Startup page")}
+            </button>
+            <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); afterSelect?.(); setBatchEditModal("fingerprint"); }}>
+              {t("Fingerprint params")}
+            </button>
+            <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); afterSelect?.(); setBatchEditModal("custom_name"); }}>
+              {t("Custom name")}
+            </button>
+            <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); afterSelect?.(); setBatchEditModal("access_control"); }}>
+              {t("Access control")}
+            </button>
+            <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); afterSelect?.(); setBatchEditModal("os"); }}>
+              {t("Operating system")}
+            </button>
+            <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); afterSelect?.(); setBatchEditModal("window_appearance"); }}>
+              {t("Window appearance")}
+            </button>
+          </>
+        );
+        const renderExportItems = (afterSelect?: () => void) => (
+          <>
+            <button type="button" className="pop-item" onClick={() => { afterSelect?.(); exportSelected("csv"); }}><Icon name="file" className="sm" />{t("Export as CSV (credentials)")}</button>
+            <button type="button" className="pop-item" onClick={() => { afterSelect?.(); exportSelected("txt"); }}><Icon name="file" className="sm" />{t("Export as .txt (full profile)")}</button>
+            <button type="button" className="pop-item" onClick={() => { afterSelect?.(); exportSelected("xlsx"); }}><Icon name="file" className="sm" />{t("Export as Excel (full profile)")}</button>
+          </>
+        );
+        const renderMoveGroupOptions = (closeDropdown?: () => void) => (
+          <>
+            {editableGroups.map((g) => (
+              moveEditingGroup === g ? (
+                <div key={g} className="move-group-inline-row" onClick={(e) => e.stopPropagation()}>
+                  <input
+                    className="move-group-inline-input"
+                    autoFocus
+                    value={moveEditVal}
+                    disabled={moveEditBusy}
+                    aria-label={t("Rename")}
+                    onChange={(e) => setMoveEditVal(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") { e.preventDefault(); void commitMoveMenuRename(g); }
+                      else if (e.key === "Escape") { e.preventDefault(); setMoveEditingGroup(null); setMoveEditVal(""); }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="move-group-inline-confirm"
+                    title={t("Save")}
+                    aria-label={t("Save")}
+                    disabled={moveEditBusy || !moveEditVal.trim()}
+                    onClick={() => void commitMoveMenuRename(g)}
+                  >
+                    <Icon name="check" className="sm" />
+                  </button>
+                </div>
+              ) : (
+                <div key={g} className={`move-group-row${moveTarget === g ? " is-selected" : ""}`}>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={moveTarget === g}
+                    className={`pop-item move-group-select${moveTarget === g ? " is-selected" : ""}`}
+                    onClick={() => {
+                      setMoveTarget(g);
+                      closeDropdown?.();
+                    }}
+                  >
+                    <span className="move-group-label">{folderLabel(g)}</span>
+                    {moveTarget === g && <Icon name="check" className="sm" />}
+                  </button>
+                  {canEditGroup(g) && (
+                    <button
+                      type="button"
+                      className="move-group-edit-btn"
+                      title={t("Rename")}
+                      aria-label={`${t("Rename")} ${folderLabel(g)}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMoveCreateOpen(false);
+                        setMoveEditingGroup(g);
+                        setMoveEditVal(folderLabel(g));
+                      }}
+                    >
+                      <Icon name="edit" className="sm" />
+                    </button>
+                  )}
+                </div>
+              )
+            ))}
+            {editableGroups.length > 0 && <div className="pop-sep" />}
+            {moveCreateOpen ? (
+              <div className="move-group-inline-row" onClick={(e) => e.stopPropagation()}>
+                <input
+                  className="move-group-inline-input"
+                  autoFocus
+                  placeholder={t("New group name")}
+                  value={moveCreateName}
+                  disabled={moveCreateBusy}
+                  aria-label={t("New group name")}
+                  onChange={(e) => setMoveCreateName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") { e.preventDefault(); void commitMoveMenuCreate(); }
+                    else if (e.key === "Escape") { e.preventDefault(); setMoveCreateOpen(false); setMoveCreateName(""); }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="move-group-inline-confirm"
+                  title={t("Create")}
+                  aria-label={t("Create")}
+                  disabled={moveCreateBusy || !moveCreateName.trim()}
+                  onClick={() => void commitMoveMenuCreate()}
+                >
+                  <Icon name="check" className="sm" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                role="option"
+                aria-selected={false}
+                className="pop-item move-group-new"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMoveEditingGroup(null);
+                  setMoveCreateOpen(true);
+                }}
+              >
+                <Icon name="plus" className="sm" />
+                <span>{t("+ new group…").replace(/^\+\s*/, "")}</span>
+              </button>
+            )}
+          </>
+        );
+        const renderInlineToolbarItem = (id: BulkToolbarItemId) => {
+          switch (id) {
+            case "batchCheck":
+              return (
+                <button
+                  className={`btn${batchProxyChecking ? " warn" : ""}`}
+                  type="button"
+                  disabled={!selected.size && !batchProxyChecking}
+                  onClick={() => void batchCheckProxies()}
+                >
+                  <Icon name="activity" className="sm" />
+                  {batchProxyChecking && batchProxyCheckProgress
+                    ? t("Stop check ({current}/{total})", { current: batchProxyCheckProgress.current, total: batchProxyCheckProgress.total })
+                    : batchProxyChecking
+                      ? t("Checking…")
+                      : t("Batch check")}
+                </button>
+              );
+            case "batchEdit":
+              return (
+                <div className="menuwrap" ref={batchEditMenuRef}>
+                  <button
+                    className={`btn${batchEditMenuOpen ? " active" : ""}`}
+                    type="button"
+                    disabled={!selected.size}
+                    aria-expanded={batchEditMenuOpen}
+                    onClick={() => setBatchEditMenuOpen((o) => !o)}
+                  >
+                    <Icon name="edit" className="sm" />{t("Batch edit")}<Icon name="chevronDown" className="sm" />
+                  </button>
+                  {batchEditMenuExit.shouldRender && (
+                    <div className={batchEditMenuExit.isExiting ? "batch-edit-menu popover below-left is-exiting" : "batch-edit-menu popover below-left"} role="menu">
+                      {renderBatchEditItems()}
+                    </div>
+                  )}
+                </div>
+              );
+            case "cookieBot":
+              return (
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={!selected.size}
+                  onClick={() => openCookieBot(selectedProfilesInOrder)}
+                >
+                  <Icon name="robot" className="sm" />{t("Cookie Robot")}
+                </button>
+              );
+            case "clearCache":
+              return (
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={!selected.size}
+                  onClick={() => openClearCache(profiles.filter((profile) => selected.has(profile.id)))}
+                >
+                  <Icon name="clearCache" className="sm" />{t("Clear cache")}
+                </button>
+              );
+            case "runScript":
+              return (
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={() => {
+                    setScriptRunProfiles(profiles.filter((profile) => selected.has(profile.id)));
+                    setScriptRunOpen(true);
+                  }}
+                ><Icon name="play" className="sm" />{t("Run script")}</button>
+              );
+            case "convertMobile":
+              return (
+                <button className="btn warn" onClick={convertSelectedMobile}>
+                  <Icon name="laptop" className="sm" />{t("Convert mobile ({count})", { count: String(selectedMobileCount) })}
+                </button>
+              );
+            case "export":
+              return (
+                <div className="menuwrap" ref={exportRef}>
+                  <button className="btn" disabled={!selected.size || !!exportProgress} onClick={() => setExportOpen((o) => !o)}>
+                    <Icon name="export" className="sm" />{t("Export")}<Icon name="chevronDown" className="sm" />
+                  </button>
+                  {exportMenuExit.shouldRender && (
+                    <div className={exportMenuExit.isExiting ? "exportmenu popover below-left is-exiting" : "exportmenu popover below-left"} onMouseLeave={() => setExportOpen(false)}>
+                      {renderExportItems()}
+                    </div>
+                  )}
+                </div>
+              );
+            case "editFromFile":
+              return (
+                <button className="btn" disabled={!selected.size || !!exportProgress} onClick={openUpdate}>
+                  <Icon name="edit" className="sm" />{t("Edit from file")}
+                </button>
+              );
+            case "moveGroup":
+              return (
+                <div className="movewrap">
+                  <span className="vsep" />
+                  <div className="menuwrap" ref={moveMenuRef}>
+                    <button
+                      type="button"
+                      className={`btn move-group-trigger${moveMenuOpen ? " active" : ""}`}
+                      aria-label={t("Move to group")}
+                      aria-haspopup="listbox"
+                      aria-expanded={moveMenuOpen}
+                      disabled={!selected.size || !selectedMovable}
+                      onClick={() => setMoveMenuOpen((o) => !o)}
+                    >
+                      <span className="move-group-label">{moveTarget ? folderLabel(moveTarget) : t("Move to…")}</span>
+                      <Icon name="chevronDown" className="sm move-group-chevron" />
+                    </button>
+                    {moveMenuExit.shouldRender && (
+                      <div className={moveMenuExit.isExiting ? "popover below-left move-group-menu is-exiting" : "popover below-left move-group-menu"} role="listbox" aria-label={t("Move to group")}>
+                        {renderMoveGroupOptions(() => setMoveMenuOpen(false))}
+                      </div>
+                    )}
+                  </div>
+                  <button className="btn accent" disabled={!selected.size || !selectedMovable || !moveTarget} onClick={moveSelected}>
+                    <Icon name="move" className="sm" />{t("Move")}
+                  </button>
+                </div>
+              );
+            case "extensions":
+              return (
+                <div className="toolbar-slot">
+                  <span className="vsep" />
+                  <div className="extctl">
+                    <span className="extctl-lbl"><Icon name="puzzle" className="sm" />{t("Extension")}</span>
+                    <select className="select extctl-sel" aria-label={t("Extension for bulk assignment")} disabled={!selected.size} value={bulkExt} onChange={(e) => setBulkExt(e.target.value)}>
+                      <option value="">{t("choose…")}</option>
+                      {bulkExtensionChoices.map((x) => <option key={x.id} value={x.id}>{x.name} · {x.engine === "firefox" ? "Firefox" : "Chrome"}</option>)}
+                    </select>
+                    <button className="btn xs" disabled={!selected.size || !bulkExt} onClick={() => bulkAssignExt("add")}>{t("Add")}</button>
+                    <button className="btn xs" disabled={!selected.size || !bulkExt} onClick={() => bulkAssignExt("remove")}>{t("Remove")}</button>
+                  </div>
+                </div>
+              );
+          }
+        };
+        const closeMoreMenu = () => { setToolbarMoreOpen(false); setToolbarMoreSub(null); };
+        const renderOverflowToolbarItem = (id: BulkToolbarItemId) => {
+          switch (id) {
+            case "batchCheck":
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className="pop-item"
+                  role="menuitem"
+                  disabled={!selected.size && !batchProxyChecking}
+                  onClick={() => { closeMoreMenu(); void batchCheckProxies(); }}
+                >
+                  <Icon name="activity" className="sm" />
+                  {batchProxyChecking && batchProxyCheckProgress
+                    ? t("Stop check ({current}/{total})", { current: batchProxyCheckProgress.current, total: batchProxyCheckProgress.total })
+                    : batchProxyChecking
+                      ? t("Checking…")
+                      : t("Batch check")}
+                </button>
+              );
+            case "batchEdit":
+              return (
+                <div key={id}>
+                  <button
+                    type="button"
+                    className={`pop-item toolbar-more-acc${toolbarMoreSub === "batchEdit" ? " open" : ""}`}
+                    aria-expanded={toolbarMoreSub === "batchEdit"}
+                    disabled={!selected.size}
+                    onClick={() => setToolbarMoreSub((s) => s === "batchEdit" ? null : "batchEdit")}
+                  >
+                    <Icon name="edit" className="sm" />
+                    <span>{t("Batch edit")}</span>
+                    <Icon name="chevronDown" className="sm toolbar-more-chev" />
+                  </button>
+                  {toolbarMoreSub === "batchEdit" && (
+                    <div className="toolbar-more-sub" role="menu">
+                      {renderBatchEditItems(closeMoreMenu)}
+                    </div>
+                  )}
+                </div>
+              );
+            case "cookieBot":
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className="pop-item"
+                  role="menuitem"
+                  disabled={!selected.size}
+                  onClick={() => { closeMoreMenu(); openCookieBot(selectedProfilesInOrder); }}
+                >
+                  <Icon name="robot" className="sm" />{t("Cookie Robot")}
+                </button>
+              );
+            case "clearCache":
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className="pop-item"
+                  role="menuitem"
+                  disabled={!selected.size}
+                  onClick={() => { closeMoreMenu(); openClearCache(profiles.filter((profile) => selected.has(profile.id))); }}
+                >
+                  <Icon name="clearCache" className="sm" />{t("Clear cache")}
+                </button>
+              );
+            case "runScript":
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className="pop-item"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMoreMenu();
+                    setScriptRunProfiles(profiles.filter((profile) => selected.has(profile.id)));
+                    setScriptRunOpen(true);
+                  }}
+                >
+                  <Icon name="play" className="sm" />{t("Run script")}
+                </button>
+              );
+            case "convertMobile":
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className="pop-item"
+                  role="menuitem"
+                  onClick={() => { closeMoreMenu(); convertSelectedMobile(); }}
+                >
+                  <Icon name="laptop" className="sm" />{t("Convert mobile ({count})", { count: String(selectedMobileCount) })}
+                </button>
+              );
+            case "export":
+              return (
+                <div key={id}>
+                  <button
+                    type="button"
+                    className={`pop-item toolbar-more-acc${toolbarMoreSub === "export" ? " open" : ""}`}
+                    aria-expanded={toolbarMoreSub === "export"}
+                    disabled={!selected.size || !!exportProgress}
+                    onClick={() => setToolbarMoreSub((s) => s === "export" ? null : "export")}
+                  >
+                    <Icon name="export" className="sm" />
+                    <span>{t("Export")}</span>
+                    <Icon name="chevronDown" className="sm toolbar-more-chev" />
+                  </button>
+                  {toolbarMoreSub === "export" && (
+                    <div className="toolbar-more-sub" role="menu">
+                      {renderExportItems(closeMoreMenu)}
+                    </div>
+                  )}
+                </div>
+              );
+            case "editFromFile":
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className="pop-item"
+                  role="menuitem"
+                  disabled={!selected.size || !!exportProgress}
+                  onClick={() => { closeMoreMenu(); openUpdate(); }}
+                >
+                  <Icon name="edit" className="sm" />{t("Edit from file")}
+                </button>
+              );
+            case "moveGroup":
+              return (
+                <div key={id}>
+                  <button
+                    type="button"
+                    className={`pop-item toolbar-more-acc${toolbarMoreSub === "moveGroup" ? " open" : ""}`}
+                    aria-expanded={toolbarMoreSub === "moveGroup"}
+                    disabled={!selected.size || !selectedMovable}
+                    onClick={() => setToolbarMoreSub((s) => s === "moveGroup" ? null : "moveGroup")}
+                  >
+                    <Icon name="move" className="sm" />
+                    <span className="move-group-label">{moveTarget ? folderLabel(moveTarget) : t("Move to group")}</span>
+                    <Icon name="chevronDown" className="sm toolbar-more-chev" />
+                  </button>
+                  {toolbarMoreSub === "moveGroup" && (
+                    <div className="toolbar-more-sub">
+                      {renderMoveGroupOptions()}
+                      <button
+                        type="button"
+                        className="btn accent sm toolbar-more-move-submit"
+                        disabled={!selected.size || !selectedMovable || !moveTarget}
+                        onClick={() => { closeMoreMenu(); moveSelected(); }}
+                      >
+                        <Icon name="move" className="sm" />{t("Move")}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            case "extensions":
+              return (
+                <div key={id} className="toolbar-more-ext">
+                  <select className="select extctl-sel" aria-label={t("Extension for bulk assignment")} disabled={!selected.size} value={bulkExt} onChange={(e) => setBulkExt(e.target.value)}>
+                    <option value="">{t("choose…")}</option>
+                    {bulkExtensionChoices.map((x) => <option key={x.id} value={x.id}>{x.name} · {x.engine === "firefox" ? "Firefox" : "Chrome"}</option>)}
+                  </select>
+                  <div className="toolbar-more-ext-actions">
+                    <button type="button" className="btn xs grow" disabled={!selected.size || !bulkExt} onClick={() => { closeMoreMenu(); bulkAssignExt("add"); }}>{t("Add")}</button>
+                    <button type="button" className="btn xs grow" disabled={!selected.size || !bulkExt} onClick={() => { closeMoreMenu(); bulkAssignExt("remove"); }}>{t("Remove")}</button>
+                  </div>
+                </div>
+              );
+          }
+        };
+        return (
+        <div ref={toolbarRef} className={toolbarExit.isExiting ? "toolbar active is-exiting" : "toolbar active"}>
+          <div className="toolbar-left" ref={toolbarLeftRef}>
           <span className="selcount">
             <Icon name="check" className="sm" />
             {t("{count} selected", { count: selected.size > 0 ? selected.size : (toolbarExit.snapshot?.size ?? 0) })}
           </span>
-          <button
-            className={`btn ${batchLaunchProgress ? "warn" : "primary"}`}
-            disabled={!selected.size && !batchLaunchProgress}
-            onClick={openSelected}
-          >
-            <Icon name="play" className="sm" />
-            {batchLaunchProgress
-              ? t("Stop launch ({current}/{total})", { current: batchLaunchProgress.current, total: batchLaunchProgress.total })
-              : selected.size >= 2 && batchLaunchInterval > 0
-                ? t("Staggered open ({sec}s)", { sec: batchLaunchInterval })
-                : t("Open")}
-          </button>
-          {selected.size >= 2 && (
-            <div className="launch-interval-ctl">
-              <span className="launch-interval-lbl">{t("Launch interval:")}</span>
-              <input
-                className="launch-interval-input"
-                type="number"
-                min={0}
-                max={600}
-                step={0.5}
+          <div className="split-btn-wrap menuwrap" ref={launchIntervalRef}>
+            <button
+              className={`btn ${batchLaunchProgress ? "warn" : "primary"}${selected.size >= 2 && !batchLaunchProgress ? " split-main" : ""}`}
+              disabled={!selected.size && !batchLaunchProgress}
+              onClick={openSelected}
+            >
+              <Icon name="play" className="sm" />
+              {batchLaunchProgress
+                ? t("Stop launch ({current}/{total})", { current: batchLaunchProgress.current, total: batchLaunchProgress.total })
+                : selected.size >= 2 && batchLaunchInterval > 0
+                  ? t("Staggered open ({sec}s)", { sec: batchLaunchInterval })
+                  : t("Open")}
+            </button>
+            {selected.size >= 2 && !batchLaunchProgress && (
+              <button
+                type="button"
+                className={`btn primary split-caret${launchIntervalOpen ? " active" : ""}`}
                 aria-label={t("Launch interval (seconds)")}
-                value={batchLaunchInterval}
-                onChange={(e) => {
-                  const next = Math.min(600, Math.max(0, Number(e.target.value) || 0));
-                  setBatchLaunchInterval(next);
-                  saveLaunchInterval(next);
-                }}
-              />
-              <span className="launch-interval-unit">{t("s / profile")}</span>
-            </div>
-          )}
+                aria-expanded={launchIntervalOpen}
+                title={`${t("Launch interval:")} ${batchLaunchInterval}${t("s / profile")}`}
+                onClick={() => setLaunchIntervalOpen((o) => !o)}
+              >
+                {batchLaunchInterval === 0 && <span className="split-caret-tag">0s</span>}
+                <Icon name="chevronDown" className="sm" />
+              </button>
+            )}
+            {launchIntervalExit.shouldRender && (
+              <div className={launchIntervalExit.isExiting ? "popover below-left launch-interval-pop is-exiting" : "popover below-left launch-interval-pop"}>
+                <div className="pop-head">{t("Launch interval:")}</div>
+                <div className="launch-interval-presets">
+                  {[0, 1, 2, 5].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      className={`launch-preset-btn${batchLaunchInterval === sec ? " active" : ""}`}
+                      onClick={() => {
+                        setBatchLaunchInterval(sec);
+                        saveLaunchInterval(sec);
+                      }}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                </div>
+                <div className="launch-interval-ctl">
+                  <span className="launch-interval-lbl">{t("Launch interval:")}</span>
+                  <input
+                    className="launch-interval-input"
+                    type="number"
+                    min={0}
+                    max={600}
+                    step={0.5}
+                    aria-label={t("Launch interval (seconds)")}
+                    value={batchLaunchInterval}
+                    onChange={(e) => {
+                      const next = Math.min(600, Math.max(0, Number(e.target.value) || 0));
+                      setBatchLaunchInterval(next);
+                      saveLaunchInterval(next);
+                    }}
+                  />
+                  <span className="launch-interval-unit">{t("s / profile")}</span>
+                </div>
+              </div>
+            )}
+          </div>
           <button className="btn solid-danger" disabled={!selected.size} onClick={closeSelected}>
             <Icon name="power" className="sm" />{t("Close")}
           </button>
-          {/* F4: Batch proxy check button (checks up to 5 concurrently with sliding window; click again to stop) */}
-          <button
-            className={`btn${batchProxyChecking ? " warn" : ""}`}
-            type="button"
-            disabled={!selected.size && !batchProxyChecking}
-            onClick={() => void batchCheckProxies()}
-          >
-            <Icon name="activity" className="sm" />
-            {batchProxyChecking && batchProxyCheckProgress
-              ? t("Stop check ({current}/{total})", { current: batchProxyCheckProgress.current, total: batchProxyCheckProgress.total })
-              : batchProxyChecking
-                ? t("Checking…")
-                : t("Batch check")}
-          </button>
-          {/* Batch Edit dropdown (MoreLogin-style) */}
-          {(!isCloudMode || selectedEditable) && (
-            <div className="menuwrap" ref={batchEditMenuRef}>
+          </div>
+          {activeToolbarItemIds.length > 0 && (
+            <div className="toolbar-mid" ref={toolbarMidRef}>
+              {visibleToolbarIds.map((id) => (
+                <div key={id} className="toolbar-slot" data-tb-item={id}>
+                  {renderInlineToolbarItem(id)}
+                </div>
+              ))}
+            </div>
+          )}
+          {overflowToolbarIds.length > 0 && (
+            <div className="menuwrap toolbar-more-wrap" ref={toolbarMoreRef}>
               <button
-                className={`btn${batchEditMenuOpen ? " active" : ""}`}
                 type="button"
-                disabled={!selected.size}
-                aria-expanded={batchEditMenuOpen}
-                onClick={() => setBatchEditMenuOpen((o) => !o)}
+                className={`iconbtn toolbar-more-btn${toolbarMoreOpen ? " active" : ""}`}
+                aria-label={t("More actions")}
+                aria-haspopup="menu"
+                aria-expanded={toolbarMoreOpen}
+                title={t("More actions")}
+                onClick={() => {
+                  setToolbarMoreOpen((o) => {
+                    if (o) setToolbarMoreSub(null);
+                    return !o;
+                  });
+                }}
               >
-                <Icon name="edit" className="sm" />{t("Batch edit")}<Icon name="chevronDown" className="sm" />
+                <Icon name="more" className="sm" />
               </button>
-              {batchEditMenuExit.shouldRender && (
-                <div className={batchEditMenuExit.isExiting ? "batch-edit-menu popover below-left is-exiting" : "batch-edit-menu popover below-left"} role="menu">
-                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); openBatchProxyModify(); }}>
-                    {t("Proxy info")}
-                  </button>
-                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("kernel"); }}>
-                    {t("Kernel")}
-                  </button>
-                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("startup"); }}>
-                    {t("Startup page")}
-                  </button>
-                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("fingerprint"); }}>
-                    {t("Fingerprint params")}
-                  </button>
-                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("custom_name"); }}>
-                    {t("Custom name")}
-                  </button>
-                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("access_control"); }}>
-                    {t("Access control")}
-                  </button>
-                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("os"); }}>
-                    {t("Operating system")}
-                  </button>
-                  <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); setBatchEditModal("window_appearance"); }}>
-                    {t("Window appearance")}
-                  </button>
+              {toolbarMoreExit.shouldRender && (
+                <div className={toolbarMoreExit.isExiting ? "popover below-right toolbar-more-menu is-exiting" : "popover below-right toolbar-more-menu"} role="menu">
+                  {overflowToolbarIds.map((id) => renderOverflowToolbarItem(id))}
                 </div>
               )}
             </div>
           )}
-          <button
-            className="btn"
-            type="button"
-            onClick={() => void openWindowSync(selectedProfilesInOrder.map((profile) => profile.id))}
-          >
-            <Icon name="synchronizer" className="sm" />{t("Window Sync")}
-          </button>
-          <button
-            className="btn"
-            type="button"
-            disabled={!selected.size}
-            onClick={() => openCookieBot(selectedProfilesInOrder)}
-          >
-            <Icon name="robot" className="sm" />{t("Cookie Robot")}
-          </button>
-          <button
-            className="btn"
-            type="button"
-            disabled={!selected.size}
-            onClick={() => openClearCache(profiles.filter((profile) => selected.has(profile.id)))}
-          >
-            <Icon name="clearCache" className="sm" />{t("Clear cache")}
-          </button>
-          <button className="btn" type="button" onClick={() => askAgent(profiles.filter((profile) => selected.has(profile.id)))}>
-            <Icon name="agent" className="sm" />{t("Ask agent")}
-          </button>
-          {(!isCloudMode || selectedEditable) && <>
-          <button
-            className="btn"
-            type="button"
-            onClick={() => {
-              setScriptRunProfiles(profiles.filter((profile) => selected.has(profile.id)));
-              setScriptRunOpen(true);
-            }}
-          ><Icon name="play" className="sm" />{t("Run script")}</button>
-          {/* Tail group: Cookie / Export / Edit / Move / Trash stay on one row
-              together, so the Trash button never wraps below them when the
-              selection grows. */}
-          <div className="toolbar-tail">
-          <button
-            className="btn"
-            type="button"
-            onClick={() => openCookie(profiles.filter((profile) => selected.has(profile.id)))}
-          ><Icon name="cookie" className="sm" />{t("Add cookies")}</button>
-          <span className="vsep" />
-          {!isCloudMode && selectedMobileCount > 0 && (
-            <button className="btn warn" onClick={convertSelectedMobile}>
-              <Icon name="laptop" className="sm" />{t("Convert mobile ({count})", { count: String(selectedMobileCount) })}
-            </button>
-          )}
-          {/* Export and file edits work in Cloud; mobile conversion remains Local-only. */}
-          <div className="menuwrap" ref={exportRef}>
-            <button className="btn" disabled={!selected.size || !!exportProgress} onClick={() => setExportOpen((o) => !o)}>
-              <Icon name="export" className="sm" />{t("Export")}<Icon name="chevronDown" className="sm" />
-            </button>
-            {exportMenuExit.shouldRender && (
-              <div className={exportMenuExit.isExiting ? "exportmenu popover below-left is-exiting" : "exportmenu popover below-left"} onMouseLeave={() => setExportOpen(false)}>
-                <button className="pop-item" onClick={() => exportSelected("csv")}><Icon name="file" className="sm" />{t("Export as CSV (credentials)")}</button>
-                <button className="pop-item" onClick={() => exportSelected("txt")}><Icon name="file" className="sm" />{t("Export as .txt (full profile)")}</button>
-                <button className="pop-item" onClick={() => exportSelected("xlsx")}><Icon name="file" className="sm" />{t("Export as Excel (full profile)")}</button>
-              </div>
-            )}
-          </div>
-          <button className="btn" disabled={!selected.size || !!exportProgress} onClick={openUpdate}>
-            <Icon name="edit" className="sm" />{t("Edit from file")}
-          </button>
-          <span className="vsep" />
-          <div className="movewrap">
-            {newMode ? (
-              <input className="input" autoFocus placeholder={t("new group name")} value={newGroup} onChange={(e) => setNewGroup(e.target.value)} />
-            ) : (
-              <div className="menuwrap" ref={moveMenuRef}>
-                <button
-                  type="button"
-                  className={`btn move-group-trigger${moveMenuOpen ? " active" : ""}`}
-                  aria-label={t("Move to group")}
-                  aria-haspopup="listbox"
-                  aria-expanded={moveMenuOpen}
-                  disabled={!selected.size || !selectedMovable}
-                  onClick={() => setMoveMenuOpen((o) => !o)}
-                >
-                  <span className="move-group-label">{moveTarget || t("Move to…")}</span>
-                  <Icon name="chevronDown" className="sm move-group-chevron" />
-                </button>
-                {moveMenuExit.shouldRender && (
-                  <div className={moveMenuExit.isExiting ? "popover below-left move-group-menu is-exiting" : "popover below-left move-group-menu"} role="listbox" aria-label={t("Move to group")}>
-                    {editableGroups.map((g) => (
-                      <button
-                        key={g}
-                        type="button"
-                        role="option"
-                        aria-selected={moveTarget === g}
-                        className={`pop-item${moveTarget === g ? " is-selected" : ""}`}
-                        onClick={() => {
-                          setMoveTarget(g);
-                          setMoveMenuOpen(false);
-                        }}
-                      >
-                        <span className="move-group-label">{g}</span>
-                        {moveTarget === g && <Icon name="check" className="sm" />}
-                      </button>
-                    ))}
-                    {editableGroups.length > 0 && <div className="pop-sep" />}
-                    <button
-                      type="button"
-                      role="option"
-                      aria-selected={false}
-                      className="pop-item move-group-new"
-                      onClick={() => {
-                        setMoveMenuOpen(false);
-                        setNewMode(true);
-                      }}
-                    >
-                      <Icon name="plus" className="sm" />
-                      <span>{t("+ new group…").replace(/^\+\s*/, "")}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-            {newMode && (
-              <button className="btn ghost" onClick={() => { setNewMode(false); setNewGroup(""); }}>{t("cancel")}</button>
-            )}
-            <button className="btn accent" disabled={!selected.size || !selectedMovable || (newMode ? !newGroup.trim() : !moveTarget)} onClick={moveSelected}>
-              <Icon name="move" className="sm" />{t("Move")}
-            </button>
-          </div>
-          {!isCloudMode && bulkExtensionChoices.length > 0 && (
-            <>
-              <span className="vsep" />
-              <div className="extctl">
-                <span className="extctl-lbl"><Icon name="puzzle" className="sm" />{t("Extension")}</span>
-                <select className="select extctl-sel" aria-label={t("Extension for bulk assignment")} disabled={!selected.size} value={bulkExt} onChange={(e) => setBulkExt(e.target.value)}>
-                  <option value="">{t("choose…")}</option>
-                  {bulkExtensionChoices.map((x) => <option key={x.id} value={x.id}>{x.name} · {x.engine === "firefox" ? "Firefox" : "Chrome"}</option>)}
-                </select>
-                <button className="btn xs" disabled={!selected.size || !bulkExt} onClick={() => bulkAssignExt("add")}>{t("Add")}</button>
-                <button className="btn xs" disabled={!selected.size || !bulkExt} onClick={() => bulkAssignExt("remove")}>{t("Remove")}</button>
-              </div>
-            </>
-          )}
           {(!isCloudMode || selectedEditable) && (
-            <>
+            <div className="toolbar-trash-wrap" ref={toolbarTrashWrapRef}>
               <span className="vsep" />
-              <button
-                className="btn danger"
-                disabled={!selected.size || deleting}
-                onClick={deleteSelected}
-              >
-                <Icon name="trash" className="sm" />{deleting ? t("Processing…") : appMode?.legacyRemote ? t("Delete") : t("Move {count} to Trash", { count: selected.size.toLocaleString() })}
-              </button>
-            </>
+              {(() => {
+                const trashLabel = deleting
+                  ? t("Processing…")
+                  : appMode?.legacyRemote
+                    ? t("Delete")
+                    : t("Move to Trash ({count})", { count: selected.size.toLocaleString() });
+                return (
+                  <button
+                    type="button"
+                    className={`iconbtn toolbar-trash-btn${deleting ? " is-busy" : ""}`}
+                    disabled={!selected.size || deleting}
+                    aria-label={trashLabel}
+                    onClick={deleteSelected}
+                  >
+                    <svg className="toolbar-trash-svg" viewBox="0 0 24 24" width="19" height="19" fill="none" aria-hidden="true">
+                      <g className="trash-lid">
+                        <path d="M9.5 4.25h5a1 1 0 0 1 1 1V6.5h-7V5.25a1 1 0 0 1 1-1Z" stroke="currentColor" strokeWidth="1.75" strokeLinejoin="round" />
+                        <path d="M4.25 6.5h15.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+                      </g>
+                      <g className="trash-body">
+                        <path d="M6.25 6.5h11.5l-.82 11.48a2.25 2.25 0 0 1-2.24 2.02H9.31a2.25 2.25 0 0 1-2.24-2.02L6.25 6.5Z" fill="currentColor" fillOpacity="0.11" stroke="currentColor" strokeWidth="1.75" strokeLinejoin="round" />
+                        <path d="M10.25 10.75v5.5M13.75 10.75v5.5" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" />
+                      </g>
+                    </svg>
+                    <span className="toolbar-trash-tip" role="tooltip">{trashLabel}</span>
+                  </button>
+                );
+              })()}
+            </div>
           )}
-          </div>
-          </>}
         </div>
-        )}
+        );
+        })()}
 
         <div
           className={`tablewrap${tableScrolled ? " scrolled" : ""}`}
@@ -7001,8 +7458,21 @@ function App() {
           <table className="profile-table" style={{ minWidth: tableMinWidth }}>
             <thead>
               <tr>
-                <th className="chk" style={{ width: CHECKBOX_COLUMN_WIDTH }}>
-                  <input type="checkbox" aria-label={t("Select all visible profiles")} checked={allVisibleSelected} onChange={toggleAll} />
+                <th
+                  className="chk"
+                  style={{ width: CHECKBOX_COLUMN_WIDTH }}
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest("input")) return;
+                    toggleAll();
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    aria-label={t("Select all visible profiles")}
+                    checked={allVisibleSelected}
+                    ref={(el) => { if (el) el.indeterminate = someVisibleSelected; }}
+                    onChange={toggleAll}
+                  />
                 </th>
                 {shownColumns.map(columnHead)}
               </tr>
@@ -7029,7 +7499,14 @@ function App() {
                     }
                   }}
                 >
-                  <td className="chk">
+                  <td
+                    className="chk"
+                    onClick={(e) => {
+                      if ((e.target as HTMLElement).closest("input")) return;
+                      e.stopPropagation();
+                      toggle(p.id, e.nativeEvent, visibleIndex);
+                    }}
+                  >
                     <input
                       type="checkbox"
                       aria-label={`Select ${p.name}`}
@@ -7603,129 +8080,15 @@ function App() {
       ) : view === "scripts" ? (
       <ScriptsPage onViewRun={() => setScriptRunOpen(true)} />
       ) : view === "extensions" ? (
-      <div className="workspace view-in">
-        <div className="settingspage">
-          <h2 className="sect-title">{t("Extensions")}</h2>
-          {extErr && <div className="modal-err"><Icon name="alert" className="sm" />{extErr}</div>}
-          <section className="settings-card">
-            <header><Icon name="puzzle" className="sm" /><h2>{t("Install from a store")}</h2></header>
-            <div className="card-body">
-              <p>{t("Paste a Chrome Web Store or addons.mozilla.org link, or a Chrome extension's 32-character ID.")}</p>
-              <form className="fld-row" onSubmit={(event) => { event.preventDefault(); void doInstallWebStoreExtension(); }}>
-                <input
-                  className="input"
-                  style={{ flex: 1 }}
-                  aria-label={t("Chrome Web Store or addons.mozilla.org link")}
-                  placeholder="https://chromewebstore.google.com/detail/… or https://addons.mozilla.org/…"
-                  value={extSource}
-                  onChange={(event) => setExtSource(event.target.value)}
-                />
-                <button className="btn primary" type="submit" disabled={extInstallBusy || extBusy}>
-                  <Icon name="plus" className="sm" />{extInstallBusy ? t("Installing…") : t("Install")}
-                </button>
-              </form>
-            </div>
-          </section>
-          <p className="formnote">{t("Store buttons inside the browser do not install for all profiles. Paste the store link above, or upload a ZIP/CRX archive or a signed XPI file. Chrome extensions load in Chromium profiles, Firefox add-ons in Firefox profiles.")}</p>
-          <ol className="steps">
-            <li>{t("Install the extension here. New installs stay unassigned.")}</li>
-            <li>{t("Use")} <b>{t("Edit > Extensions")}</b> {isCloudMode ? t("to assign it to a profile.") : t("to assign it to a profile, or assign many at once from the roster toolbar.")}</li>
-            <li>{t("Reopen the profile. MlioNix loads the extension when the browser starts.")}</li>
-          </ol>
-          <section className="settings-card">
-            <header><Icon name="folder" className="sm" /><h2>{t("Group defaults")}</h2></header>
-            <div className="card-body">
-              <p>{t("Choose the exact extensions assigned to this group.")}</p>
-              {editableDefaultGroups.length === 0 ? (
-                <p className="formnote">{t("Create an editable group before setting its extension defaults.")}</p>
-              ) : (
-                <>
-                  <label className="fld">
-                    <span>{t("Group")}</span>
-                    <select
-                      aria-label={t("Extension default group")}
-                      value={groupDefaultName}
-                      onChange={(event) => {
-                        const name = event.target.value;
-                        setGroupDefaultName(name);
-                        setGroupDefaultExts(groupExtensionDefaults.find((item) => item.name === name)?.extensions ?? []);
-                      }}
-                    >
-                      {editableDefaultGroups.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
-                    </select>
-                  </label>
-                  {groupDefaultExtensionChoices.length > 0 ? (
-                    <div className="extassign">
-                      {groupDefaultExtensionChoices.map((item) => (
-                        <label key={item.id} className="extchk">
-                          <input
-                            type="checkbox"
-                            checked={groupDefaultExts.includes(item.id)}
-                            onChange={() => toggleGroupDefaultExt(item.id)}
-                          />
-                          <span>{item.name} <span className="muted">· {item.engine === "firefox" ? "Firefox" : "Chrome"}</span>{item.missing && <span className="muted">{t(" · Not installed on this device")}</span>}</span>
-                        </label>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="formnote">{t("No extensions are installed. Apply an empty selection to clear this default.")}</p>
-                  )}
-                  <p className="formnote">
-                    {t("Applying replaces assignments on {count} current profile(s). New and moved profiles inherit it.", { count: groupDefaultProfileCount })}
-                    {t("Individual profiles can differ later. Reopen browsers to apply changes.")}
-                  </p>
-                  <button
-                    type="button"
-                    className="btn primary"
-                    disabled={groupDefaultBusy || !groupDefaultName}
-                    onClick={applyGroupExtensionDefault}
-                  >
-                    {groupDefaultBusy ? t("Applying…") : t("Apply group default")}
-                  </button>
-                </>
-              )}
-            </div>
-          </section>
-          {extensions.length === 0 ? (
-            <div className="emptystate">
-              <span className="glyph"><Icon name="puzzle" /></span>
-              <b>{t("No extensions yet")}</b>
-              <p>{t("Uploaded extensions appear here, ready to assign to any profile.")}</p>
-              <button className="btn primary" disabled={extBusy || extInstallBusy} onClick={() => extFileRef.current?.click()}>
-                <Icon name="plus" className="sm" />{extBusy ? t("Uploading…") : t("Upload ZIP/CRX/XPI")}
-              </button>
-            </div>
-          ) : (
-            <div className="extlist">
-              {extensions.map((x) => (
-                <div key={x.id} className="extrow">
-                  <Icon name="puzzle" className="sm" />
-                  <span className="extname">{x.name}</span>
-                  <span className="muted">{x.engine === "firefox" ? "Firefox" : "Chrome"}</span>
-                  <span className="spacer" />
-                  <button className="btn xs danger" onClick={() => doRemoveExtension(x.id, x.name)}>{t("Remove")}</button>
-                </div>
-              ))}
-            </div>
-          )}
-          <input
-            ref={extFileRef}
-            type="file"
-            multiple
-            accept=".zip,.crx,.xpi,application/zip,application/x-chrome-extension,application/x-xpinstall"
-            style={{ display: "none" }}
-            onChange={(e) => { if (e.target.files) doUploadExtensions(e.target.files); e.target.value = ""; }}
-          />
-        </div>
-        <footer className="pagefoot">
-          <span className="spacer" />
-          {extensions.length > 0 && (
-            <button className="btn primary" type="button" disabled={extBusy || extInstallBusy} onClick={() => extFileRef.current?.click()}>
-              <Icon name="plus" className="sm" />{extBusy ? t("Uploading…") : t("Upload ZIP/CRX/XPI")}
-            </button>
-          )}
-        </footer>
-      </div>
+      <ExtensionsPage
+        extensions={extensions}
+        profiles={profiles}
+        groups={existingGroups}
+        platforms={KNOWN_PLATFORMS}
+        isCloudMode={isCloudMode}
+        onRefresh={async () => { await Promise.all([reloadExtensions(), load()]); }}
+        onNotify={flash}
+      />
       ) : view === "settings" ? (
       <div className="workspace settings-workspace view-in">
         <aside className="settings-anchor-rail" aria-label={t("Settings sections")}>

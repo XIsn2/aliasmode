@@ -22,21 +22,21 @@ type SearchEngineSummary = {
 
 const CONFIGURE_TIMEOUT_MS = 20_000;
 
-/** Return the no-op result only when DuckDuckGo is already the default. */
+/** Return the no-op result only when Baidu (www.baidu.com) is already the default. */
 export function existingSearchProvider(
   engines: SearchEngineSummary[],
 ): SearchProviderSetupResult | null {
   const current = engines.find((engine) => engine.default);
-  if (!current || !isDuckDuckGo(current)) return null;
+  if (!current || !isBaidu(current)) return null;
 
   return {
     status: "already-default",
-    engine: current.displayName || current.name || current.keyword || "DuckDuckGo",
+    engine: current.displayName || current.name || current.keyword || "百度",
   };
 }
 
-/** Configure DuckDuckGo through a temporary page in the running managed browser. */
-export async function ensureDuckDuckGoDefault(
+/** Configure Baidu (www.baidu.com) through a temporary page in the running managed browser. */
+export async function ensureBaiduDefault(
   options: SearchProviderBootstrapOptions,
 ): Promise<SearchProviderSetupResult> {
   return runPlaywrightWorker<SearchProviderSetupResult>("search-provider", {
@@ -48,12 +48,12 @@ export async function ensureDuckDuckGoDefault(
   }, { timeoutMs: CONFIGURE_TIMEOUT_MS + 15_000 });
 }
 
-function isDuckDuckGo(engine: SearchEngineSummary): boolean {
+function isBaidu(engine: SearchEngineSummary): boolean {
   if (typeof engine.url !== "string") return false;
   try {
     const url = new URL(engine.url);
     return url.protocol === "https:"
-      && (url.hostname === "duckduckgo.com" || url.hostname.endsWith(".duckduckgo.com"));
+      && (url.hostname === "www.baidu.com" || url.hostname === "baidu.com" || url.hostname.endsWith(".baidu.com"));
   } catch {
     return false;
   }

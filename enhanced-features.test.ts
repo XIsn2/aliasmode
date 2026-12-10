@@ -580,6 +580,9 @@ describe("F8: Roster quick edit, Columns cleanup, Unified font, Clear Cache conf
     expect(colsBlock.match(/minWidth:/g)?.length).toBe(8);
     expect(colsBlock).toContain('key: "no", label: "No.", sort: true, width: 76, minWidth: 40');
     expect(colsBlock).toContain('key: "name", label: "Name", sort: true, width: 220, minWidth: 63');
+    expect(colsBlock).toContain('key: "platform", label: "Platform", sort: true, width: 128, minWidth: 58');
+    expect(colsBlock).toContain('key: "tags", label: "Tags", sort: false, width: 140, minWidth: 58');
+    expect(colsBlock).toContain('key: "notes", label: "Notes", sort: true, width: 150, minWidth: 55');
     expect(colsBlock).toContain('key: "action", label: "Action", sort: false, width: 276, minWidth: 176');
     expect(appSrc).toContain("row-action-float-tip");
     expect(appSrc).toContain("showOffer={false}");
@@ -609,10 +612,11 @@ describe("F8: Roster quick edit, Columns cleanup, Unified font, Clear Cache conf
     expect(syncAppXamlSrc).toContain('<Setter Property="FocusVisualStyle" Value="{x:Null}"/>');
     expect(quitHtmlSrc).toContain("mlionix-quit://confirm");
     expect(quitHtmlSrc).not.toContain("top-accent");
-    expect(quitHtmlSrc).toContain("border: 1px solid #d3cfc7;");
+    expect(quitHtmlSrc).not.toContain('id="btn-close"');
     expect(shutdownRsSrc).toContain('"quit-confirm"');
     expect(shutdownRsSrc).toContain("MessageBeep");
-    expect(shutdownRsSrc).toContain("DwmSetWindowAttribute");
+    expect(shutdownRsSrc).toContain(".decorations(true)");
+    expect(shutdownRsSrc).toContain(".minimizable(false)");
     expect(shutdownRsSrc).not.toContain(".transparent(true)");
 
     // 7. No redundant native title tooltips on table cells or 6 edit pencil buttons
@@ -624,6 +628,102 @@ describe("F8: Roster quick edit, Columns cleanup, Unified font, Clear Cache conf
     expect(appSrc).not.toContain('<span className="platform-pill" title=');
     expect(appSrc).not.toContain('<span className="morelogin-flag" title=');
     expect(appSrc).not.toContain('title={t("Edit name")}');
+  });
+});
+
+describe("UI Polish: Bulk Toolbar, Move-Group Inline Create/Rename, Sidebar Order & Custom Checkboxes", () => {
+  test("verifies bulk button removal, split launch button, inline move-group create/edit/reset, sidebar [count][...], and unified checkboxes", () => {
+    const appSrc = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8");
+    const cssSrc = readFileSync(join(import.meta.dir, "web", "styles.css"), "utf8");
+    const zhSrc = readFileSync(join(import.meta.dir, "web", "locales", "zh-CN.json"), "utf8");
+
+    // 1. Bulk toolbar cleanup + Split launch interval
+    const bulkToolbarSlice = appSrc.slice(
+      appSrc.indexOf("{toolbarExit.shouldRender && ("),
+      appSrc.indexOf('<table className="profile-table"'),
+    );
+    expect(bulkToolbarSlice.length).toBeGreaterThan(200);
+    expect(bulkToolbarSlice).not.toContain("openWindowSync");
+    expect(bulkToolbarSlice).not.toContain("askAgent(");
+    expect(bulkToolbarSlice).not.toContain('t("Add cookies")');
+    expect(bulkToolbarSlice).toContain('className="split-btn-wrap menuwrap"');
+    expect(bulkToolbarSlice).toContain("popover below-left launch-interval-pop");
+    expect(bulkToolbarSlice).toContain("launch-interval-presets");
+    expect(bulkToolbarSlice).toContain("split-caret-tag");
+    expect(bulkToolbarSlice).toContain("toolbar-trash-btn");
+    expect(bulkToolbarSlice).toContain("toolbar-trash-svg");
+    expect(bulkToolbarSlice).toContain('width="19" height="19"');
+    expect(bulkToolbarSlice).toContain("trash-lid");
+    expect(bulkToolbarSlice).toContain("toolbar-trash-tip");
+    expect(zhSrc).toContain('"Move to Trash ({count})": "移至回收站 · {count} 个"');
+    expect(cssSrc).toContain(".toolbar .iconbtn.toolbar-trash-btn");
+    expect(cssSrc).toContain(".iconbtn.danger");
+    expect(cssSrc).toContain("--mono: var(--font);");
+    expect(cssSrc).not.toContain("-webkit-font-smoothing: auto;");
+    expect(cssSrc).not.toContain('font-family: "Microsoft YaHei UI"');
+    expect(cssSrc).toContain("flex-wrap: nowrap;");
+    expect(appSrc).toContain("toolbar-more-btn");
+    expect(appSrc).toContain("toolbar-more-menu");
+    expect(appSrc).toContain("toolbarVisibleCount");
+    expect(appSrc).toContain("ResizeObserver");
+    expect(zhSrc).toContain('"More actions": "更多操作"');
+    expect(cssSrc).toContain("--bg: #eaf1fb;");
+    expect(cssSrc).toContain("--surface-sunken: #f4f8ff;");
+    expect(cssSrc).toContain("--surface-hover: #edf4ff;");
+    expect(cssSrc).toContain("--accent-soft: #e2ecff;");
+    expect(cssSrc).toContain(".navitem:hover:not(:disabled) { background: var(--surface-hover); color: var(--accent-ink); }");
+    expect(zhSrc).toContain('"Staggered open ({sec}s)": "启动 · {sec}s"');
+    expect(zhSrc).toContain('"Move {folder}": "移动「{folder}」"');
+    expect(zhSrc).toContain('"Parent folder": "上级分组"');
+    expect(zhSrc).toContain('"Top level": "顶级（无上级）"');
+    expect(zhSrc).toContain('"Move failed": "移动失败"');
+    expect(cssSrc).toContain("min-width: 82px;");
+    expect(cssSrc).toContain("max-width: 124px;");
+
+    // 2. Move-to dropdown inline create/rename & reset on empty selection
+    expect(appSrc).toContain("setMoveCreateOpen(false)");
+    expect(appSrc).toContain("commitMoveMenuCreate");
+    expect(appSrc).toContain("commitMoveMenuRename");
+    expect(appSrc).toContain("move-group-inline-row");
+    expect(appSrc).toContain("move-group-edit-btn");
+
+    // 3. Sidebar group order: count badge precedes folder actions & compact menu CSS
+    const folderBtnIdx = appSrc.indexOf('<button className="fname folder-select"');
+    const folderCntIdx = appSrc.indexOf('<span className="cnt">{countFor(g)}</span>', folderBtnIdx);
+    const folderActionsIdx = appSrc.indexOf('<span className="gactions menuwrap"', folderBtnIdx);
+    expect(folderCntIdx).toBeGreaterThan(folderBtnIdx);
+    expect(folderActionsIdx).toBeGreaterThan(folderCntIdx);
+    expect(cssSrc).not.toContain(".folder:hover .cnt { display: none; }");
+    expect(cssSrc).toContain("min-width: 132px;");
+
+    // 4. Unified high-craft checkboxes + :indeterminate + full cell click hit area
+    expect(appSrc).toContain("el.indeterminate = someVisibleSelected");
+    expect(cssSrc).toContain(':where(input[type="checkbox"]:not([role="switch"]):not(.be-switch-input))');
+    expect(cssSrc).toContain(":indeterminate::after");
+
+    // 5. Pure-white page unification (Proxy / Trash / Agent / Services) & MoreLogin-style Extensions page
+    const proxiesCss = readFileSync(join(__dirname, "web", "proxies.css"), "utf8");
+    const agentCss = readFileSync(join(__dirname, "web", "agent.css"), "utf8");
+    const devHubCss = readFileSync(join(__dirname, "web", "dev-hub.css"), "utf8");
+    const servicesCss = readFileSync(join(__dirname, "web", "services.css"), "utf8");
+    const extTsx = readFileSync(join(__dirname, "web", "extensions.tsx"), "utf8");
+
+    expect(proxiesCss).toMatch(/\.workspace\.proxy-page\s*\{[^}]*background:\s*var\(--surface\);/);
+    expect(agentCss).toContain("background: var(--surface);");
+    expect(devHubCss).not.toContain("var(--surface-sunken)");
+    expect(servicesCss).toContain("background: var(--surface);");
+    expect(appSrc).toContain("<ExtensionsPage");
+    expect(appSrc).toContain('import "./extensions.css"');
+    expect(extTsx).toContain("Browser extensions");
+    expect(extTsx).toContain("Batch enable");
+    expect(extTsx).toContain("Batch disable");
+    expect(extTsx).toContain("Batch update");
+    expect(extTsx).toContain("Batch modify");
+    expect(extTsx).toContain("Batch remove");
+    expect(extTsx).toContain("Configure scope");
+    expect(extTsx).toContain("Extension settings");
+    expect(extTsx).toContain("Pin to toolbar");
+    expect(extTsx).toContain("Auto-enable");
   });
 });
 

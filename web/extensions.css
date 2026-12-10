@@ -1,0 +1,856 @@
+/* Extensions Management page (MoreLogin-inspired pure white card grid) */
+
+.workspace.ext-page {
+  background: var(--surface);
+  padding: 20px 24px 28px;
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.ext-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ext-tab-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ext-tab-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  box-shadow: var(--sh-xs);
+}
+
+.ext-tab-pill svg {
+  color: var(--accent);
+}
+
+.ext-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ext-refresh-btn {
+  width: 34px;
+  height: 34px;
+}
+
+.ext-refresh-btn.spinning svg {
+  animation: ext-spin 0.75s linear infinite;
+}
+
+@keyframes ext-spin {
+  to { transform: rotate(360deg); }
+}
+
+.ext-search-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 230px;
+}
+
+.ext-search-box > svg {
+  position: absolute;
+  left: 10px;
+  color: var(--faint);
+  pointer-events: none;
+}
+
+.ext-search-box input {
+  width: 100%;
+  height: 34px;
+  padding: 0 28px 0 31px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  outline: none;
+  transition: border-color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease);
+}
+
+.ext-search-box input:focus {
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+}
+
+.ext-search-clear {
+  position: absolute;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ext-search-clear:hover {
+  color: var(--ink);
+  background: var(--surface-hover);
+}
+
+.ext-add-btn {
+  height: 34px;
+  padding: 0 14px;
+}
+
+.ext-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  font-size: 13px;
+  border: 1px solid var(--line);
+}
+
+.ext-banner.error {
+  color: var(--danger-ink);
+  background: var(--danger-soft);
+  border-color: var(--danger-line);
+}
+
+.ext-banner.notice {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.ext-banner-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+  opacity: 0.7;
+}
+
+.ext-banner-close:hover { opacity: 1; }
+
+/* Batch toolbar shown when >=1 card checked */
+.ext-bulkbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--sh-xs);
+  animation: toolbar-in var(--motion-fast) var(--ease);
+}
+
+.ext-bulk-checkall {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  padding-right: 4px;
+  user-select: none;
+}
+
+.ext-bulk-count {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ext-bulk-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin: 0 2px;
+}
+
+.ext-bulkbar .btn {
+  height: 30px;
+  padding: 0 11px;
+}
+
+.ext-bulk-menu {
+  min-width: 148px;
+}
+
+/* 3-column Pure White Card Grid */
+.ext-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 1120px) {
+  .ext-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 720px) {
+  .ext-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.ext-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 162px;
+  padding: 18px 18px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  transition: border-color 150ms var(--ease), box-shadow 150ms var(--ease), transform 150ms var(--ease);
+}
+
+.ext-card:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--sh-sm);
+}
+
+.ext-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-line), var(--sh-xs);
+}
+
+.ext-card-chk-wrap {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 140ms var(--ease);
+}
+
+.ext-card:hover .ext-card-chk-wrap,
+.ext-card:focus-within .ext-card-chk-wrap,
+.ext-card.selected .ext-card-chk-wrap,
+.ext-grid.has-selection .ext-card-chk-wrap {
+  opacity: 1;
+}
+
+.ext-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.ext-card-icon {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+  border-radius: 10px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  color: var(--accent);
+}
+
+.ext-card-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ext-card-title-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ext-card-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ext-card-name {
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ext-card-ver {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface);
+}
+
+.ext-card-provider {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Smooth MoreLogin-style toggle switch */
+.ext-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: #cbd5e1;
+  cursor: pointer;
+  transition: background-color 180ms var(--ease);
+}
+
+:root[data-theme="dark"] .ext-switch,
+:root[data-color-scheme="dark"] .ext-switch {
+  background: #3f4656;
+}
+
+.ext-switch.on {
+  background: var(--accent-fill);
+}
+
+.ext-switch:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.ext-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ext-switch.on .ext-switch-thumb {
+  transform: translateX(16px);
+}
+
+.ext-card-desc {
+  margin: 0;
+  min-height: 36px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ext-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.ext-card-scope {
+  font-size: 12.5px;
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ext-card-scope b {
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.ext-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+/* Status indicator icons with dark floating tooltip above (matching Screenshots 7 & 8) */
+.ext-status-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition: background-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.ext-status-badge:hover {
+  background: var(--surface-hover);
+  color: var(--accent);
+}
+
+.ext-status-tip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  z-index: 45;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: #2c2d31;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, 4px) scale(0.96);
+  transition: opacity 140ms var(--ease), transform 160ms var(--ease-out);
+}
+
+.ext-status-tip::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: #2c2d31;
+}
+
+.ext-status-badge:hover .ext-status-tip,
+.ext-status-badge:focus-visible .ext-status-tip {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+}
+
+.ext-more-btn {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.ext-more-btn:hover,
+.ext-more-btn.active {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.ext-card-menu {
+  min-width: 134px;
+  padding: 5px;
+}
+
+/* Empty state */
+.ext-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 300px;
+  padding: 36px 24px;
+  border: 1px dashed var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  text-align: center;
+}
+
+.ext-empty-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+
+.ext-empty h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.ext-empty p {
+  margin: 0;
+  max-width: 380px;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+/* Modals shared */
+.ext-modal {
+  max-width: 520px;
+}
+
+.ext-modal-lead {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-soft);
+  line-height: 1.55;
+}
+
+.ext-field-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ink-soft);
+  margin-bottom: 8px;
+}
+
+.ext-req {
+  color: var(--danger);
+  margin-right: 4px;
+}
+
+.ext-radio-inline {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+
+.ext-radio-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ext-radio-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ext-radio-opt input[type="radio"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface);
+  position: relative;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease);
+}
+
+.ext-radio-opt input[type="radio"]:checked {
+  border-color: var(--accent-fill);
+}
+
+.ext-radio-opt input[type="radio"]:checked::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--accent-fill);
+}
+
+/* Guide box inside Add Extension modal */
+.ext-guide-card {
+  margin-top: 4px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #f5f7fa;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+:root[data-theme="dark"] .ext-guide-card,
+:root[data-color-scheme="dark"] .ext-guide-card {
+  background: var(--surface-hover);
+}
+
+.ext-guide-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.ext-guide-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.ext-guide-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 550;
+}
+
+.ext-guide-link:hover {
+  text-decoration: underline;
+}
+
+.ext-guide-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ext-guide-copy:hover {
+  background: var(--surface);
+  color: var(--accent);
+}
+
+.ext-guide-mock {
+  margin-top: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  overflow: hidden;
+  padding: 8px 10px 10px;
+}
+
+.ext-mock-tabbar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.ext-mock-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.ext-mock-tab {
+  margin-left: 8px;
+  padding: 2px 10px;
+  border-radius: 6px 6px 0 0;
+  background: var(--surface-hover);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.ext-mock-urlbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.ext-mock-keys {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.ext-mock-keys kbd {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  box-shadow: 0 1px 0 var(--line-strong);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+/* Upload dropzone */
+.ext-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 16px;
+  border: 1.5px dashed var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 150ms var(--ease), background-color 150ms var(--ease);
+}
+
+.ext-dropzone:hover,
+.ext-dropzone.drag {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.ext-dropzone-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.ext-dropzone-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font-size: 12.5px;
+}
+
+/* Scope selector list */
+.ext-scope-picker {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.ext-scope-search {
+  padding: 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.ext-scope-search input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.ext-scope-search input:focus {
+  border-color: var(--accent);
+}
+
+.ext-scope-list {
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ext-scope-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--r-xs);
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.ext-scope-item:hover {
+  background: var(--surface-hover);
+}
+
+.ext-scope-item small {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.ext-upgrade-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.ext-upgrade-ver-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.ext-upgrade-ver-row strong {
+  font-weight: 650;
+}

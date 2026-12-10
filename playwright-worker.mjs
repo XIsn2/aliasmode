@@ -1082,23 +1082,25 @@ async function searchProvider(chromium, payload) {
       const engines = async () => Object.values(
         await cr.sendWithPromise("getSearchEnginesList"),
       ).filter(Array.isArray).flat();
-      const isDuckDuckGo = (engine) => {
+      const isBaidu = (engine) => {
         if (typeof engine.url !== "string") return false;
         try {
           const url = new URL(engine.url);
           return url.protocol === "https:"
-            && (url.hostname === "duckduckgo.com" || url.hostname.endsWith(".duckduckgo.com"));
+            && (url.hostname === "www.baidu.com" || url.hostname === "baidu.com" || url.hostname.endsWith(".baidu.com"));
         } catch {
           return false;
         }
       };
-      const findDuckDuckGo = (items) => items.find(isDuckDuckGo);
+      const findBaidu = (items) =>
+        items.find((engine) => isBaidu(engine) && (engine.default || engine.canBeDefault || engine.canBeActivated))
+        || items.find(isBaidu);
       const initial = await engines();
       const current = initial.find((engine) => engine.default);
-      if (current && isDuckDuckGo(current)) {
+      if (current && isBaidu(current)) {
         return {
           status: "already-default",
-          engine: current.displayName || current.name || current.keyword || "DuckDuckGo",
+          engine: current.displayName || current.name || current.keyword || "百度",
         };
       }
 
@@ -1111,8 +1113,8 @@ async function searchProvider(chromium, payload) {
         }
         return [...new Set(found)];
       };
-      let duck = findDuckDuckGo(initial);
-      if (!duck) {
+      let baidu = findBaidu(initial);
+      if (!baidu) {
         let add;
         for (let i = 0; i < 30 && !add; i++) {
           add = deep(document, "#addSearchEngine")[0];
@@ -1127,10 +1129,12 @@ async function searchProvider(chromium, payload) {
           dialog = deep(document, "settings-search-engine-edit-dialog")[0];
         }
         if (!dialog) throw new Error("Chromium search dialog did not open");
+        const usedKeywords = new Set(initial.map((engine) => String(engine.keyword || "").toLowerCase()).filter(Boolean));
+        const keyword = ["www.baidu.com", "baidu.com", "baidu-search"].find((candidate) => !usedKeywords.has(candidate)) || "baidu-search";
         for (const [id, value] of [
-          ["searchEngine", "DuckDuckGo"],
-          ["keyword", "duckduckgo.com"],
-          ["queryUrl", "https://duckduckgo.com/?q=%s"],
+          ["searchEngine", "百度"],
+          ["keyword", keyword],
+          ["queryUrl", "https://www.baidu.com/s?wd=%s"],
         ]) {
           const input = deep(dialog, `cr-input#${id}`)[0]?.shadowRoot?.querySelector("input");
           if (!input) throw new Error(`Chromium search input ${id} was not available`);
@@ -1146,15 +1150,15 @@ async function searchProvider(chromium, payload) {
           if (save && !save.disabled && !save.hasAttribute("disabled")) break;
         }
         if (!save || save.disabled || save.hasAttribute("disabled")) {
-          throw new Error("Chromium rejected DuckDuckGo settings");
+          throw new Error("Chromium rejected Baidu settings");
         }
         save.click();
-        for (let i = 0; i < 20 && !duck; i++) {
+        for (let i = 0; i < 20 && !baidu; i++) {
           await wait(100);
-          duck = findDuckDuckGo(await engines());
+          baidu = findBaidu(await engines());
         }
       }
-      if (!duck) throw new Error("Chromium did not save DuckDuckGo");
+      if (!baidu) throw new Error("Chromium did not save Baidu");
 
       // Chrome 146 identifies an engine by `modelIndex`; Chromium 155 renamed it to `id`.
       const modelIndex = (engine) => {
@@ -1164,38 +1168,38 @@ async function searchProvider(chromium, payload) {
         }
         return index;
       };
-      if (duck.canBeActivated) {
-        globalThis.chrome.send("setIsActiveSearchEngine", [modelIndex(duck), true]);
+      if (baidu.canBeActivated) {
+        globalThis.chrome.send("setIsActiveSearchEngine", [modelIndex(baidu), true]);
         for (let i = 0; i < 20; i++) {
           await wait(100);
-          duck = findDuckDuckGo(await engines()) || duck;
-          if (duck.default || duck.canBeDefault || !duck.canBeActivated) break;
+          baidu = findBaidu(await engines()) || baidu;
+          if (baidu.default || baidu.canBeDefault || !baidu.canBeActivated) break;
         }
       }
-      if (duck.default) {
+      if (baidu.default) {
         return {
           status: "configured",
-          engine: duck.displayName || duck.name || "DuckDuckGo",
+          engine: baidu.displayName || baidu.name || "百度",
         };
       }
-      if (!duck.canBeDefault) throw new Error("Chromium will not allow DuckDuckGo as default");
+      if (!baidu.canBeDefault) throw new Error("Chromium will not allow Baidu as default");
 
       globalThis.chrome.send("setDefaultSearchEngine", [
-        modelIndex(duck),
+        modelIndex(baidu),
         1,
         null,
       ]);
       for (let i = 0; i < 20; i++) {
         await wait(100);
-        const saved = findDuckDuckGo(await engines());
+        const saved = findBaidu(await engines());
         if (saved?.default) {
           return {
             status: "configured",
-            engine: saved.displayName || saved.name || "DuckDuckGo",
+            engine: saved.displayName || saved.name || "百度",
           };
         }
       }
-      throw new Error("DuckDuckGo was not persisted as default");
+      throw new Error("Baidu was not persisted as default");
       });
     } finally { await page.close().catch(() => {}); }
   });

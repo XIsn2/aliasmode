@@ -1049,12 +1049,12 @@ bunAsNodeTest("search provider uses the managed browser and closes only its temp
         },
         async evaluate(configure) {
           const source = String(configure);
-          if (source.includes("kept-existing")) throw new Error("non-DuckDuckGo default would be preserved");
-          if (!source.includes('hostname === "duckduckgo.com"')) throw new Error("DuckDuckGo URL was not verified");
+          if (source.includes("kept-existing")) throw new Error("non-Baidu default would be preserved");
+          if (!source.includes('hostname === "www.baidu.com"')) throw new Error("Baidu URL was not verified");
           if (mode === "failure") throw new Error("settings unavailable");
           return mode === "configured"
-            ? { status: "configured", engine: "DuckDuckGo" }
-            : { status: "already-default", engine: "DuckDuckGo" };
+            ? { status: "configured", engine: "百度" }
+            : { status: "already-default", engine: "百度" };
         },
         async close() { await log("close:settings"); },
       };
@@ -1090,7 +1090,7 @@ bunAsNodeTest("search provider uses the managed browser and closes only its temp
       connectTimeoutMs: 2_000,
     }, { runtimeRoot: root, timeoutMs: 5_000 })).resolves.toEqual({
       status: "configured",
-      engine: "DuckDuckGo",
+      engine: "百度",
     });
     await expect(runPlaywrightWorker("search-provider", {
       executablePath,
@@ -1100,7 +1100,7 @@ bunAsNodeTest("search provider uses the managed browser and closes only its temp
       connectTimeoutMs: 2_000,
     }, { runtimeRoot: root, timeoutMs: 5_000 })).resolves.toEqual({
       status: "already-default",
-      engine: "DuckDuckGo",
+      engine: "百度",
     });
     const changedBinary = await runPlaywrightWorker("search-provider", {
       executablePath,

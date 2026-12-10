@@ -647,7 +647,7 @@ test("after a restart, a bootstrapped browser reattaches without rerunning searc
   const a = await launcherA.start("k1d0cd11", [], { sessionBaseVersion: 7 });
   expect(argsA.length).toBe(1);
   expect(prepared).toEqual([launcherA.userDataDir("k1d0cd11")]);
-  expect(store.getLaunch("k1d0cd11")?.searchBootstrapRevision).toBe(2);
+  expect(store.getLaunch("k1d0cd11")?.searchBootstrapRevision).toBe(3);
   (launcherA as any).closeRelay("k1d0cd11");
 
   const argsB: string[][] = [];
@@ -692,13 +692,13 @@ test("Windows search bootstrap runs once without suppressing native restore", as
   await launcher.start("k1d0cd11");
   expect(prepared).toBe(1);
   expect(spawnedArgs[0]).toContain("--restore-last-session");
-  expect(store.getLaunch("k1d0cd11")?.searchBootstrapRevision).toBe(2);
+  expect(store.getLaunch("k1d0cd11")?.searchBootstrapRevision).toBe(3);
   expect(await launcher.stop("k1d0cd11")).toBe(true);
 
   await launcher.start("k1d0cd11");
   expect(prepared).toBe(1);
   expect(spawnedArgs[1]).toContain("--restore-last-session");
-  expect(store.getLaunch("k1d0cd11")?.searchBootstrapRevision).toBe(2);
+  expect(store.getLaunch("k1d0cd11")?.searchBootstrapRevision).toBe(3);
   store.close();
 });
 
@@ -735,7 +735,7 @@ test("Windows Local preserves native session artifacts without appending platfor
   expect(prepared).toBe(1);
   expect(spawnedArgs[0]).toContain("--restore-last-session");
   expect(navigated).toEqual([["https://explicit.example/start"]]);
-  expect(store.getLaunch("k1d0cd11")?.searchBootstrapRevision).toBe(2);
+  expect(store.getLaunch("k1d0cd11")?.searchBootstrapRevision).toBe(3);
   expect(await launcher.stop("k1d0cd11")).toBe(true);
 
   targets = [{ type: "page", url: "about:blank" }];
@@ -1083,17 +1083,17 @@ test("reattach safely migrates one revision-1 browser through managed search set
   const f = fleet();
   const first = newLauncher(store, f, []);
   await first.start("k1d0cd11");
-  rmSync(join(first.userDataDir("k1d0cd11"), ".mlionix-search-bootstrap-v2"), { force: true });
-  writeFileSync(join(first.userDataDir("k1d0cd11"), ".mlionix-search-bootstrap-v1"), "1\n");
+  rmSync(join(first.userDataDir("k1d0cd11"), ".mlionix-search-bootstrap-v3"), { force: true });
+  writeFileSync(join(first.userDataDir("k1d0cd11"), ".mlionix-search-bootstrap-v2"), "2\n");
   const legacy = store.getLaunch("k1d0cd11")!;
-  store.recordLaunch({ ...legacy, searchBootstrapRevision: 1 });
+  store.recordLaunch({ ...legacy, searchBootstrapRevision: 2 });
   (first as any).closeRelay("k1d0cd11");
 
   const prepared: string[] = [];
   const spawnedArgs: string[][] = [];
   const launcher = newLauncher(store, f, spawnedArgs, undefined, async (options) => {
     prepared.push(options.userDataDir);
-    return { status: "already-default", engine: "DuckDuckGo" };
+    return { status: "already-default", engine: "百度" };
   });
 
   await launcher.reconcileOrphans();
@@ -1102,7 +1102,7 @@ test("reattach safely migrates one revision-1 browser through managed search set
   expect(opened.port).toBe(legacy.debugPort);
   expect(spawnedArgs).toHaveLength(1);
   expect(prepared).toEqual([launcher.userDataDir("k1d0cd11")]);
-  expect(store.getLaunch("k1d0cd11")?.searchBootstrapRevision).toBe(2);
+  expect(store.getLaunch("k1d0cd11")?.searchBootstrapRevision).toBe(3);
   store.close();
 });
 

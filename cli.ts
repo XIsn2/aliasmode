@@ -73,7 +73,7 @@ import { join, resolve } from "node:path";
 import { hostname } from "node:os";
 import net from "node:net";
 import { defaultOperatorName } from "./operator.ts";
-import { ensureDuckDuckGoDefault, type SearchProviderSetupResult } from "./search-provider.ts";
+import { ensureBaiduDefault, type SearchProviderSetupResult } from "./search-provider.ts";
 import { installCloakBrowser } from "./browser-install.ts";
 import { installFirefox } from "./firefox-install.ts";
 import { applySourceRuntime, setupSourceRuntime } from "./source-runtime.ts";
@@ -387,7 +387,7 @@ function makeLauncher(
   rest: string[],
   remoteMode = false,
   defaultDataRoot = "profiles",
-  ensureSearchProvider = ensureDuckDuckGoDefault,
+  ensureSearchProvider = ensureBaiduDefault,
   // Local and Cloud profiles share one downloaded Chromium 155 runtime.
   chromiumRuntimeRoot?: string,
 ): Launcher {
@@ -1801,7 +1801,7 @@ async function runWindowsWindowAcceptance(paths: StatePaths, rest: string[]): Pr
     true,
     paths.cloudProfiles,
     async (options) => {
-      const result = await ensureDuckDuckGoDefault(options);
+      const result = await ensureBaiduDefault(options);
       searchProviderResults.set(options.userDataDir, result);
       return result;
     },
@@ -1868,9 +1868,9 @@ async function runWindowsWindowAcceptance(paths: StatePaths, rest: string[]): Pr
         if (
           !result
           || (result.status !== "configured" && result.status !== "already-default")
-          || !result.engine.toLowerCase().includes("duckduckgo")
+          || (!result.engine.toLowerCase().includes("baidu") && !result.engine.includes("百度"))
         ) {
-          throw new Error(`DuckDuckGo launch-time setup was not confirmed for ${profileId}`);
+          throw new Error(`Baidu launch-time setup was not confirmed for ${profileId}`);
         }
       },
       async verifyTabsRestored() {

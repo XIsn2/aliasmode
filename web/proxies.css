@@ -1,7 +1,7 @@
 /* The bundled base stylesheet can load last. Keep scroll and visibility rules
    more specific than .workspace, including in the standalone web dashboard. */
 .workspace.proxy-page {
-  padding: 26px; overflow: auto; gap: 20px; background: var(--bg);
+  padding: 26px; overflow: auto; gap: 20px; background: var(--surface);
   border: 0; box-shadow: none; scrollbar-gutter: stable;
 }
 .workspace.proxy-page[hidden] { display: none; }
@@ -20,7 +20,7 @@
 .tools-panel-head p { margin-top: 5px; }
 .tools-panel-head > .btn { flex-shrink: 0; }
 .tools-panel-body { padding: 0 20px 20px; display: flex; flex-direction: column; gap: 14px; }
-.tools-tabs { display: flex; gap: 8px; padding: 5px; background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.tools-tabs { display: flex; gap: 8px; padding: 5px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); }
 .tools-tabs button { flex: 1; text-align: left; padding: 12px 16px; border: 1px solid transparent; border-radius: var(--r-md); background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; }
 .tools-tabs button small { display: block; margin-top: 3px; font-size: 11px; font-weight: 400; }
 .tools-tabs button.selected { color: var(--accent-ink); background: var(--surface); border-color: var(--line); box-shadow: var(--sh-sm); }
@@ -36,7 +36,7 @@
 .proxy-scope > .tools-hint { padding: 0 20px 16px; }
 .proxy-page .tools-footnote { font-size: 11px; color: var(--faint); line-height: 1.6; }
 .tools-step { display: inline-flex; align-items: center; justify-content: center; width: 23px; height: 23px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-ink); font-size: 11px; }
-.tools-stats { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); background: var(--surface-sunken); }
+.tools-stats { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); background: var(--surface); }
 .tools-stats > div { padding: 16px 20px; border-right: 1px solid var(--line-soft); }
 .tools-stats > div:last-child { border-right: 0; }
 .tools-stats strong { display: block; font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -60,12 +60,12 @@
 .proxy-table-wrap { overflow-x: auto; }
 .proxy-page .proxy-table { min-width: 760px; table-layout: fixed; }
 .proxy-page .proxy-table th, .proxy-page .proxy-table td { padding: 13px 18px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-.proxy-page .proxy-table th { font-size: 10px; letter-spacing: .045em; color: var(--muted); background: var(--surface-sunken); }
+.proxy-page .proxy-table th { font-size: 10px; letter-spacing: .045em; color: var(--muted); background: var(--surface); }
 .proxy-page .proxy-table td { white-space: normal; font-size: 12px; }
 .proxy-page .proxy-table td strong { font-weight: 550; }
 .proxy-page .proxy-table td small { display: block; color: var(--muted); font-size: 10px; margin-top: 5px; }
 .proxy-page .tools-mono { font-family: var(--mono); font-size: 11px; }
-.tools-status { display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border-radius: 5px; font-size: 10px; font-weight: 600; background: var(--surface-sunken); color: var(--muted); white-space: nowrap; }
+.tools-status { display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border-radius: 5px; font-size: 10px; font-weight: 600; background: var(--surface); border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .tools-status::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .tools-status.working, .tools-status.updated { background: var(--success-soft); color: var(--success-ink); }
 .tools-status.ready { background: var(--accent-soft); color: var(--accent-ink); }
@@ -85,7 +85,7 @@
 .folder-all span, .folder-choice small { margin-left: auto; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
 .folder-choice > span { overflow-wrap: anywhere; min-width: 0; }
 .folder-all.selected, .folder-choice.selected { color: var(--accent-ink); background: var(--accent-soft); }
-.folder-choice:hover { background: var(--surface-sunken); }
+.folder-choice:hover { background: var(--surface-hover); }
 .trash-folder-list { padding: 6px 0; }
 .trash-folder-list > .tools-hint { padding: 12px 20px; }
 .trash-folder-action { padding: 16px; border-top: 1px solid var(--line-soft); }
@@ -100,7 +100,7 @@
 .proxy-page .proxy-table .tools-checkbox { width: 44px; padding-right: 4px; }
 .proxy-page .trash-table th:nth-child(2) { width: 38%; }
 .proxy-page .trash-table tr.is-selected td { background: var(--accent-soft); }
-.tools-folder-tag { display: inline-block; padding: 3px 7px; border-radius: 5px; border: 1px solid var(--line-soft); color: var(--muted); background: var(--surface-sunken); font-size: 10px; overflow-wrap: anywhere; }
+.tools-folder-tag { display: inline-block; padding: 3px 7px; border-radius: 5px; border: 1px solid var(--line-soft); color: var(--muted); background: var(--surface); font-size: 10px; overflow-wrap: anywhere; }
 @media (max-width: 1100px) {
   .workspace.proxy-page { padding: 16px; }
   .trash-layout { grid-template-columns: 205px minmax(0, 1fr); gap: 12px; }
@@ -134,7 +134,7 @@ button.proxy-referral { width: 100%; font: inherit; text-align: left; cursor: po
 .store-label { color: var(--muted); font-size: 12px; font-weight: 550; }
 
 .store-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; }
-.store-tabs { display: inline-flex; gap: 2px; padding: 3px; background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--r-md); }
+.store-tabs { display: inline-flex; gap: 2px; padding: 3px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); }
 .store-tabs button {
   height: 30px; padding: 0 16px; border: 0; border-radius: var(--r-sm); background: none; color: var(--muted);
   font-size: 13px; font-weight: 550; white-space: nowrap; cursor: pointer;
@@ -184,7 +184,7 @@ button.proxy-referral { width: 100%; font: inherit; text-align: left; cursor: po
 .store-slider::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 1px solid var(--line-strong); box-shadow: var(--sh-ctl-hover); }
 .store-slider-scale { display: flex; justify-content: space-between; margin-top: 8px; color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
 
-.store-price { display: flex; flex-direction: column; padding: 32px 28px 28px; background: var(--surface-sunken); border-left: 1px solid var(--line-soft); min-width: 0; }
+.store-price { display: flex; flex-direction: column; padding: 32px 28px 28px; background: var(--surface); border-left: 1px solid var(--line-soft); min-width: 0; }
 .proxy-page .store-price-total { margin: 6px 0 2px; color: var(--ink); font-size: 40px; font-weight: 650; line-height: 1.05; letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
 .store-price-unit { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .store-price-save { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -228,7 +228,7 @@ button.proxy-referral { width: 100%; font: inherit; text-align: left; cursor: po
 .store-payment-head { display: flex; align-items: center; gap: 10px; }
 .store-payment-head .store-glyph { width: 18px; height: 18px; color: var(--accent); }
 .proxy-page .store-payment-head h4 { font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
-.store-timer { margin-left: auto; padding: 3px 9px; color: var(--ink-soft); background: var(--surface-sunken); border: 1px solid var(--line-soft); border-radius: var(--r-pill); font-size: 12px; font-variant-numeric: tabular-nums; }
+.store-timer { margin-left: auto; padding: 3px 9px; color: var(--ink-soft); background: var(--surface); border: 1px solid var(--line-soft); border-radius: var(--r-pill); font-size: 12px; font-variant-numeric: tabular-nums; }
 .store-payment > .btn { align-self: flex-start; text-decoration: none; }
 .btn.store-payment-cta { height: 38px; padding: 0 18px; }
 .store-coins { flex-wrap: wrap; }
@@ -258,7 +258,7 @@ button.proxy-referral { width: 100%; font: inherit; text-align: left; cursor: po
 .store-result .proxy-actions { justify-content: center; }
 .store-result-more { margin-top: -4px; }
 .store-assign { display: flex; flex-direction: column; gap: 10px; }
-.store-proxies { margin: 0; padding: 4px 14px; list-style: none; max-height: 224px; overflow: auto; background: var(--surface-sunken); border: 1px solid var(--line-soft); border-radius: var(--r-md); font-size: 12px; }
+.store-proxies { margin: 0; padding: 4px 14px; list-style: none; max-height: 224px; overflow: auto; background: var(--surface); border: 1px solid var(--line-soft); border-radius: var(--r-md); font-size: 12px; }
 .store-proxies li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); overflow-wrap: anywhere; }
 .store-proxies li:last-child { border-bottom: 0; }
 .store-proxies small { color: var(--muted); white-space: nowrap; }

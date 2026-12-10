@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import { existingSearchProvider } from "./search-provider.ts";
 
-test("replaces a functional non-DuckDuckGo search provider", () => {
+test("replaces DuckDuckGo or any functional non-Baidu search provider", () => {
+  expect(existingSearchProvider([
+    { name: "No Search", url: "http://%s" },
+    { default: true, name: "DuckDuckGo", url: "https://duckduckgo.com/?q=%s" },
+  ])).toBeNull();
   expect(existingSearchProvider([
     { name: "No Search", url: "http://%s" },
     { default: true, name: "Brave Search", url: "https://search.brave.com/search?q=%s" },
@@ -15,20 +19,20 @@ test("repairs a missing or No Search default", () => {
   ])).toBeNull();
 });
 
-test("recognizes an existing DuckDuckGo default", () => {
+test("recognizes an existing Baidu default", () => {
   expect(existingSearchProvider([
-    { default: true, name: "DuckDuckGo", url: "https://duckduckgo.com/?q=%s" },
-  ])).toEqual({ status: "already-default", engine: "DuckDuckGo" });
+    { default: true, name: "百度", url: "https://www.baidu.com/s?wd=%s" },
+  ])).toEqual({ status: "already-default", engine: "百度" });
 });
 
-test("requires an official HTTPS DuckDuckGo query URL", () => {
+test("requires an official HTTPS Baidu query URL", () => {
   for (const url of [
     "https://search.example/?q=%s",
-    "http://duckduckgo.com/?q=%s",
-    "https://duckduckgo.com.evil.example/?q=%s",
+    "http://www.baidu.com/s?wd=%s",
+    "https://www.baidu.com.evil.example/s?wd=%s",
   ]) {
     expect(existingSearchProvider([
-      { default: true, name: "DuckDuckGo", url },
+      { default: true, name: "百度", url },
     ])).toBeNull();
   }
 });

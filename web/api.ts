@@ -843,7 +843,51 @@ export const restoreParkedSession = (id: string) =>
 export const importInbox = () => post("/ui/api/import");
 
 // ---- Extensions registry ----------------------------------------------------
-export interface Extension { id: string; name: string; engine: "chromium" | "firefox"; }
+export type ExtensionSourceType = "chrome_store" | "amo" | "upload";
+export type ExtensionScopeMode = "all" | "groups" | "platforms" | "profiles";
+export type ExtensionPinPolicy = "none" | "pin" | "unpin";
+export type ExtensionEnablePolicy = "none" | "auto_enable" | "auto_disable";
+
+export interface Extension {
+  id: string;
+  name: string;
+  engine: "chromium" | "firefox";
+  version?: string;
+  description?: string;
+  provider?: string;
+  sourceType?: ExtensionSourceType;
+  sourceUrl?: string;
+  chromiumId?: string;
+  enabled?: boolean;
+  scopeMode?: ExtensionScopeMode;
+  scopeValues?: string[];
+  pinPolicy?: ExtensionPinPolicy;
+  enablePolicy?: ExtensionEnablePolicy;
+  hasIcon?: boolean;
+  iconUrl?: string;
+  matchedCount?: number;
+  createdAt?: number;
+}
+
+export interface ExtensionUpdateCheckResult {
+  ok: boolean;
+  id?: string;
+  sourceType?: ExtensionSourceType;
+  currentVersion?: string;
+  latestVersion?: string;
+  hasUpdate?: boolean;
+  error?: string;
+}
+
+export interface ExtensionUpgradeItemResult {
+  id: string;
+  name: string;
+  status: "upgraded" | "up_to_date" | "skipped_local" | "failed";
+  previousVersion?: string;
+  version?: string;
+  error?: string;
+}
+
 /** Firefox add-on IDs are `name@domain` or `{uuid}`; Chrome IDs never contain `@` or braces. */
 export const extensionEngine = (id: string): Extension["engine"] => /@|^\{.*\}$/.test(id) ? "firefox" : "chromium";
 export async function fetchExtensions(): Promise<Extension[]> {
@@ -868,11 +912,63 @@ export async function uploadExtensions(files: FileList | File[]): Promise<any> {
   const r = await fetch(path, { method: "POST", body: form });
   return apiJson(r, path);
 }
+export async function uploadExtensionUpgrade(upgradeId: string, file: File): Promise<any> {
+  const form = new FormData();
+  form.append("upgradeId", upgradeId);
+  form.append("files", file);
+  const path = "/ui/api/extensions/upload";
+  const r = await fetch(path, { method: "POST", body: form });
+  return apiJson(r, path);
+}
+export async function updateExtensionsConfig(
+  ids: string[],
+  patch: {
+    enabled?: boolean;
+    scopeMode?: ExtensionScopeMode;
+    scopeValues?: string[];
+    pinPolicy?: ExtensionPinPolicy;
+    enablePolicy?: ExtensionEnablePolicy;
+  },
+): Promise<any> {
+  const path = "/ui/api/extensions/config";
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids, ...patch }),
+  });
+  return apiJson(r, path);
+}
+export async function checkExtensionUpdate(id: string): Promise<ExtensionUpdateCheckResult> {
+  const path = "/ui/api/extensions/check-update";
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  return apiJson(r, path);
+}
+export async function upgradeExtensions(ids: string[]): Promise<{ ok: boolean; results?: ExtensionUpgradeItemResult[]; error?: string }> {
+  const path = "/ui/api/extensions/upgrade";
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  });
+  return apiJson(r, path);
+}
 export async function removeExtension(id: string): Promise<any> {
   const r = await fetch("/ui/api/extensions/delete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id }),
+  });
+  return apiJson(r, "/ui/api/extensions/delete");
+}
+export async function removeExtensions(ids: string[]): Promise<any> {
+  const r = await fetch("/ui/api/extensions/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
   });
   return apiJson(r, "/ui/api/extensions/delete");
 }

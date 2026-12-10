@@ -215,7 +215,7 @@ function needsProxyRelay(profile: Profile): boolean {
   );
 }
 
-const SEARCH_PROVIDER_BOOTSTRAP_REVISION = 2;
+const SEARCH_PROVIDER_BOOTSTRAP_REVISION = 3;
 const SEARCH_PROVIDER_BOOTSTRAP_MARKER = `.mlionix-search-bootstrap-v${SEARCH_PROVIDER_BOOTSTRAP_REVISION}`;
 const CLOUD_SESSION_AUTHORITY_MARKER = ".mlionix-cloud-session-authority-v1";
 const UNGOOGLED_FIRST_RUN_URL = "chrome://ungoogled-first-run/";
@@ -1613,24 +1613,26 @@ export class Launcher {
     const listPath = join(userDataDir, "mlionix-addons.json");
     let placed: string[] = [];
     try { placed = JSON.parse(readFileSync(listPath, "utf8")); } catch {}
+    const resolved = this.store.resolveProfileExtensions(profile);
     const assigned: string[] = [];
-    const missing: string[] = [];
-    for (const id of profile.extensions ?? []) {
-      if (!isFirefoxAddonId(id)) continue;
-      const addon = this.store.getExtension(id);
-      if (!addon || !existsSync(addon.loadDir)) { missing.push(id); continue; }
+    for (const addon of resolved.loadable) {
+      if (!isFirefoxAddonId(addon.id)) continue;
+      if (!existsSync(addon.loadDir)) {
+        resolved.missingIds.push(addon.id);
+        continue;
+      }
       mkdirSync(dir, { recursive: true });
-      const target = join(dir, `${id}.xpi`);
+      const target = join(dir, `${addon.id}.xpi`);
       // Copy only on change: a new file time makes Firefox reinstall the add-on.
       if (!existsSync(target) || !readFileSync(target).equals(readFileSync(addon.loadDir))) copyFileSync(addon.loadDir, target);
-      assigned.push(id);
+      assigned.push(addon.id);
     }
     for (const id of Array.isArray(placed) ? placed : []) {
       if (typeof id === "string" && isFirefoxAddonId(id) && !assigned.includes(id)) rmSync(join(dir, `${id}.xpi`), { force: true });
     }
     if (assigned.length || placed.length) writeFileSync(listPath, JSON.stringify(assigned));
-    if (missing.length) {
-      this.log(`profile ${profile.id}: assigned add-on${missing.length > 1 ? "s" : ""} ${missing.join(", ")} not installed on this device; skipped`);
+    if (resolved.missingIds.length) {
+      this.log(`profile ${profile.id}: assigned add-on${resolved.missingIds.length > 1 ? "s" : ""} ${resolved.missingIds.join(", ")} not installed on this device; skipped`);
     }
   }
 
@@ -1811,13 +1813,12 @@ export class Launcher {
     // Load any assigned (unpacked) extensions. Resolve ids → install dirs and
     // skip any that are not installed on this device. --disable-extensions-except
     // keeps the set to the built-in helper and assigned extensions. (Proxy auth uses the relay.)
+    const resolved = this.store.resolveProfileExtensions(profile);
     const extDirs: string[] = [];
-    const missingExtensionIds: string[] = [];
-    for (const id of profile.extensions ?? []) {
-      if (isFirefoxAddonId(id)) continue;
-      const extension = this.store.getExtension(id);
-      if (extension) extDirs.push(extension.loadDir);
-      else missingExtensionIds.push(id);
+    const missingExtensionIds = [...resolved.missingIds];
+    for (const extension of resolved.loadable) {
+      if (isFirefoxAddonId(extension.id)) continue;
+      extDirs.push(extension.loadDir);
     }
     if (missingExtensionIds.length) {
       const plural = missingExtensionIds.length > 1;
@@ -2523,16 +2524,23 @@ export class Launcher {
     const hasStartupPref = this.store.getUiPreference("startupPreset") !== null || profile.startupMode !== undefined;
     const hasTranslatePref = this.store.getUiPreference("translateSettings") !== null;
     const hasDownloadPref = this.store.getUiPreference("downloadSettings") !== null;
+    const extensionPolicies = this.store.resolveProfileExtensions(profile).policies;
+    const hasExtensionPolicies =
+      extensionPolicies.pinIds.length > 0 ||
+      extensionPolicies.unpinIds.length > 0 ||
+      extensionPolicies.autoEnableIds.length > 0 ||
+      extensionPolicies.autoDisableIds.length > 0;
     // Firefox returns via startFreshFirefox above, so this point is Chromium-only.
     const windowAppearancePref = profile.windowAppearance;
     const hasAppearancePref = windowAppearancePref !== undefined;
-    if (profile.proxy || hasStartupPref || hasTranslatePref || hasDownloadPref || hasAppearancePref) {
+    if (profile.proxy || hasStartupPref || hasTranslatePref || hasDownloadPref || hasAppearancePref || hasExtensionPolicies) {
       await this.persistLaunchPreferences(profileId, {
         webRtcProxy: !!profile.proxy,
         ...(hasStartupPref ? { startupMode: effectiveStartupMode, startupUrls: configuredStartupUrls } : {}),
         ...(hasTranslatePref ? { translateEnabled: this.resolveTranslateSettings().googleTranslatePrompt } : {}),
         ...(hasDownloadPref ? { downloadPromptForDownload: parseDownloadSettings(this.store.getUiPreference("downloadSettings")).askBeforeDownload } : {}),
         ...(hasAppearancePref ? { windowAppearance: windowAppearancePref } : {}),
+        ...(hasExtensionPolicies ? { extensionPolicies } : {}),
       });
     }
 
@@ -5017,6 +5025,12 @@ export class Launcher {
       translateEnabled?: boolean;
       downloadPromptForDownload?: boolean;
       windowAppearance?: "system" | "light" | "dark";
+      extensionPolicies?: {
+        pinIds: string[];
+        unpinIds: string[];
+        autoEnableIds: string[];
+        autoDisableIds: string[];
+      };
     },
   ): Promise<void> {
     const base = this.containedUserDataDir(profileId, "persistLaunchPreferences");
@@ -5109,6 +5123,39 @@ export class Launcher {
           color_scheme2: colorScheme,
         },
       };
+    }
+    if (opts.extensionPolicies) {
+      const ep = opts.extensionPolicies;
+      const priorExt = prefs.extensions && typeof prefs.extensions === "object" && !Array.isArray(prefs.extensions)
+        ? prefs.extensions
+        : {};
+      const nextExt: Record<string, any> = { ...priorExt };
+      if (ep.pinIds.length > 0 || ep.unpinIds.length > 0) {
+        const curPinned = Array.isArray(priorExt.pinned_extensions)
+          ? priorExt.pinned_extensions.filter((id: unknown): id is string => typeof id === "string")
+          : [];
+        const unpinSet = new Set(ep.unpinIds);
+        const nextPinned = curPinned.filter((id: string) => !unpinSet.has(id));
+        for (const id of ep.pinIds) {
+          if (!nextPinned.includes(id)) nextPinned.push(id);
+        }
+        nextExt.pinned_extensions = nextPinned;
+      }
+      if ((ep.autoEnableIds.length > 0 || ep.autoDisableIds.length > 0) && priorExt.settings && typeof priorExt.settings === "object" && !Array.isArray(priorExt.settings)) {
+        const nextSettings: Record<string, any> = { ...priorExt.settings };
+        for (const id of ep.autoEnableIds) {
+          if (nextSettings[id] && typeof nextSettings[id] === "object") {
+            nextSettings[id] = { ...nextSettings[id], state: 1 };
+          }
+        }
+        for (const id of ep.autoDisableIds) {
+          if (nextSettings[id] && typeof nextSettings[id] === "object") {
+            nextSettings[id] = { ...nextSettings[id], state: 0 };
+          }
+        }
+        nextExt.settings = nextSettings;
+      }
+      prefs.extensions = nextExt;
     }
     try {
       await writeFileAtomic(file, JSON.stringify(prefs));

@@ -1029,32 +1029,28 @@ test("file update results retain partial counts and per-profile failures before 
   expect(modal).toMatch(/\{!isCloudMode && <li>[^\n]*<code>custom_no<\/code>/);
 });
 
-test("the existing Extensions page installs from a Chrome Web Store or addons.mozilla.org link and keeps archive upload", () => {
-  expect(app).toContain("Install from a store");
-  expect(app).toContain('aria-label={t("Chrome Web Store or addons.mozilla.org link")}');
-  expect(app).toContain("installWebStoreExtension(source)");
-  expect(app).toContain("Chrome extensions load in Chromium profiles, Firefox add-ons in Firefox profiles.");
-  expect(app).toContain('t("Edit > Extensions")');
-  expect(app).toContain("Upload ZIP/CRX/XPI");
-  expect(app).toContain('accept=".zip,.crx,.xpi,application/zip,application/x-chrome-extension,application/x-xpinstall"');
-  expect(app).not.toContain("Chrome Web Store installs are not supported in MlioNix");
+test("the redesigned Extensions page supports store URL install, local package upload, scope & settings, updates, and batch actions", () => {
+  const extPage = readFileSync(join(import.meta.dir, "web", "extensions.tsx"), "utf8");
+  expect(app).toContain("<ExtensionsPage");
   expect(app.match(/setView\("extensions"\)/g)).toHaveLength(1);
+  expect(extPage).toContain("installWebStoreExtension(");
+  expect(extPage).toContain("uploadExtensions(");
+  expect(extPage).toContain("uploadExtensionUpgrade(");
+  expect(extPage).toContain("updateExtensionsConfig(");
+  expect(extPage).toContain("checkExtensionUpdate(");
+  expect(extPage).toContain("upgradeExtensions(");
+  expect(extPage).toContain("removeExtensions(");
+  expect(extPage).toContain('accept=".zip,.crx,.xpi,application/zip,application/x-chrome-extension,application/x-xpinstall"');
+  expect(extPage).not.toContain("云手机");
 });
 
-test("extensions can be assigned to Cloud profiles and groups without losing missing-device IDs", () => {
+test("extensions can be assigned to Cloud profiles without losing missing-device IDs", () => {
   expect(app).toContain("const [editInitialExts, setEditInitialExts] = useState<string[]>([]);");
   expect(app).toContain("!sameExtensionSelection(editExts, editInitialExts)");
   expect(app).toContain("Not installed on this device");
   expect(app).toContain("new Set([...editInitialExts, ...editExts])");
-  expect(app).toContain("new Set([...storedGroupDefaultExts, ...groupDefaultExts])");
-  expect(app).toContain("Cloud assignments remain and will show as not installed here.");
   expect(app).toContain("{editExtensionChoices.length > 0 && (");
   expect(app).toContain("extensionEngine(id) === editEngine");
-  expect(app).toContain("Group defaults");
-  expect(app).toContain("fetchGroupExtensionDefaults()");
-  expect(app).toContain("setGroupExtensionDefaults(groupDefaultName, groupDefaultExts)");
-  expect(app).toContain("replaces extension assignments on");
-  expect(app).toContain("New and moved profiles inherit this selection");
 });
 
 test("Settings carries the Remote MCP connector card in Cloud mode", () => {
