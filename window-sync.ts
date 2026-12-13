@@ -1396,7 +1396,7 @@ export class WindowSyncController {
       };
       timer = setTimeout(() => finish(false), 500);
       socket.on("connect", () => {
-        socket.write(`${JSON.stringify({ select: ids.join(",") })}\n`, () => finish(true));
+        socket.end(`${JSON.stringify({ select: ids.join(",") })}\n`, () => finish(true));
       });
       socket.on("error", () => finish(false));
     });

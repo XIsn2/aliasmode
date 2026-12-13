@@ -3271,6 +3271,7 @@ export async function handleUiRequest(
           }
         }
         store.upsertProfiles(targets);
+        for (const p of targets) store.clearObservedFingerprint(p.id);
         return noStoreJson({ ok: true, updated: targets.length, errors: [] });
       }
 

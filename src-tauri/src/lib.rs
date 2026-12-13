@@ -313,6 +313,114 @@ fn raise_window(pid: u32) {
     let _ = pid;
 }
 
+/// Allows a newly launched or woken companion window (such as the MlioNix synchronizer)
+/// to move to the foreground on Windows while this app is the active foreground window.
+#[tauri::command]
+fn allow_foreground_handoff() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+        // SAFETY: Plain Win32 API call granting foreground permission to companion windows.
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    }
+}
+
+/// Finds the MlioNix synchronizer window ("MlioNix 同步器") and raises/focuses it directly
+/// from the active foreground Tauri process, polling briefly when the process was just spawned.
+#[tauri::command]
+async fn raise_sync_window() -> bool {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(|| {
+            use std::time::Duration;
+            use windows::core::BOOL;
+            use windows::Win32::Foundation::{HWND, LPARAM};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GetWindow,
+                GetWindowLongPtrW, GetWindowTextW, IsIconic, IsWindowVisible,
+                SetForegroundWindow, SetWindowPos, ShowWindow, ASFW_ANY, GWL_EXSTYLE,
+                GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW, WS_EX_TOPMOST,
+            };
+
+            const TARGET_TITLE: &str = "MlioNix 同步器";
+
+            unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> BOOL {
+                // SAFETY: `data` points to `found: Option<HWND>` for the duration of EnumWindows.
+                let found = unsafe { &mut *(data.0 as *mut Option<HWND>) };
+                let owned = unsafe { GetWindow(window, GW_OWNER) }.is_ok();
+                if owned || !unsafe { IsWindowVisible(window) }.as_bool() {
+                    return true.into();
+                }
+                let mut buf = [0u16; 128];
+                let len = unsafe { GetWindowTextW(window, &mut buf) };
+                if len > 0 {
+                    let title = String::from_utf16_lossy(&buf[..len as usize]);
+                    if title == TARGET_TITLE {
+                        *found = Some(window);
+                        return false.into();
+                    }
+                }
+                true.into()
+            }
+
+            // Poll briefly (up to ~1.5s) in case mlio-sync-engine.exe was just cold-started
+            // or un-hidden from syncing mode.
+            for attempt in 0..30 {
+                let mut found: Option<HWND> = None;
+                let _ = unsafe {
+                    EnumWindows(Some(visit), LPARAM(&mut found as *mut Option<HWND> as isize))
+                };
+                if let Some(window) = found {
+                    unsafe {
+                        let was_topmost =
+                            (GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
+                        let _ = AllowSetForegroundWindow(ASFW_ANY);
+                        if IsIconic(window).as_bool() {
+                            let _ = ShowWindow(window, SW_RESTORE);
+                        } else {
+                            let _ = ShowWindow(window, SW_SHOW);
+                        }
+                        let _ = SetWindowPos(
+                            window,
+                            Some(HWND_TOPMOST),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                        );
+                        let _ = BringWindowToTop(window);
+                        let _ = SetForegroundWindow(window);
+                        if !was_topmost {
+                            let _ = SetWindowPos(
+                                window,
+                                Some(HWND_NOTOPMOST),
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            );
+                        }
+                    }
+                    return true;
+                }
+                if attempt < 29 {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 #[tauri::command]
 async fn pick_folder(app: tauri::AppHandle, initial_dir: Option<String>) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -694,6 +802,8 @@ pub fn run() {
             credential_set,
             credential_delete,
             raise_window,
+            allow_foreground_handoff,
+            raise_sync_window,
             pick_folder,
             runtime_descriptor::agent_runtime_ready,
             runtime_descriptor::script_capability,

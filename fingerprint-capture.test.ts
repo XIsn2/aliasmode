@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { captureFingerprint, recordCapture } from "./fingerprint-capture.ts";
+import { captureFingerprint, needsLaunchFingerprintCapture, recordCapture } from "./fingerprint-capture.ts";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -31,7 +31,10 @@ test("capture entrypoint runs the Node worker in its own tab only and persists e
         const reply = (result: object = {}) => void ws.send(JSON.stringify({ id, result, ...(sessionId ? { sessionId } : {}) }));
         const event = (name: string, eventParams: object) => void ws.send(JSON.stringify({ method: name, params: eventParams, sessionId: "capture-session" }));
         events.push(method);
-        if (method === "Target.createTarget") return reply({ targetId: "capture-tab" });
+        if (method === "Target.createTarget") {
+          expect(params?.hidden).toBe(true);
+          return reply({ targetId: "capture-tab" });
+        }
         if (method === "Target.attachToTarget") {
           if (params.targetId !== "capture-tab") throw new Error("attached to a user tab");
           return reply({ sessionId: "capture-session" });
@@ -241,4 +244,24 @@ test("recordCapture reports whether it actually wrote, so the launcher can re-ba
     log: c.log,
   });
   expect(failed).toBe(false);
+});
+
+test("needsLaunchFingerprintCapture skips repeat captures after initial measurement unless cleared or incomplete", () => {
+  expect(needsLaunchFingerprintCapture(profile())).toBe(true);
+  expect(needsLaunchFingerprintCapture(profile({ fpObserved: { canvas: "a3f19c8e" } }))).toBe(false);
+  expect(needsLaunchFingerprintCapture(profile({ chromiumRuntime: "mlionix", fpObserved: { canvas: "a3f19c8e" } }))).toBe(true);
+  expect(needsLaunchFingerprintCapture(profile({
+    chromiumRuntime: "mlionix",
+    hardware: { cores: 8 },
+    fpObserved: { canvas: "a3f19c8e" },
+  }))).toBe(false);
+  expect(needsLaunchFingerprintCapture(profile({
+    fpObserved: { canvas: "a3f19c8e" },
+    fpExpected: { canvas: "a3f19c8e" },
+  }))).toBe(true);
+  expect(needsLaunchFingerprintCapture(profile({
+    fpObserved: { canvas: "a3f19c8e" },
+    fpExpected: { canvas: "a3f19c8e" },
+    fpVerdict: { verdict: "match", differences: [] },
+  }))).toBe(false);
 });

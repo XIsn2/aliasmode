@@ -5231,6 +5231,40 @@ test("a launch verifies the profile against an imported attestation", async () =
   store.close();
 });
 
+test("subsequent launches skip the fingerprint probe tab until observed state is cleared", async () => {
+  const store = seeded();
+  const f = fleet();
+  let probeCalls = 0;
+  const launcher = new Launcher({
+    store, binaryPath: "/fake/cloak", dataRoot: "/tmp/cloak-launcher-test",
+    portProbe: () => true, spawn: f.spawn, fetch: f.fetchFn,
+    isPidAlive: f.isPidAlive, findOwnedBrowserPids: f.findOwnedBrowserPids,
+    findProfileDirHolderPids: async () => [],
+    ensureCookies: async () => ({ injected: true }),
+    navigate: async () => {}, labelWindow: async () => {},
+    killPid: async (pid) => f.killPid(pid),
+    browserClose: async () => false, cdpReadyTimeoutMs: 1000,
+    captureFingerprint: async () => {
+      probeCalls++;
+      return { canvasHash: "a3f19c8e", hardwareConcurrency: 8 };
+    },
+  });
+
+  await launcher.start("k1d0cd11");
+  expect(probeCalls).toBe(1);
+  expect(store.getProfile("k1d0cd11")!.fpObserved?.canvas).toBe("a3f19c8e");
+
+  expect(await launcher.stop("k1d0cd11")).toBe(true);
+  await launcher.start("k1d0cd11");
+  expect(probeCalls).toBe(1);
+
+  expect(await launcher.stop("k1d0cd11")).toBe(true);
+  store.clearObservedFingerprint("k1d0cd11");
+  await launcher.start("k1d0cd11");
+  expect(probeCalls).toBe(2);
+  store.close();
+});
+
 test("Chromium 155 beta profiles launch the installed beta runtime without CloakBrowser-only flags", async () => {
   const store = new ProfileStore(":memory:");
   const profile = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);

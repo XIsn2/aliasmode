@@ -29,6 +29,7 @@ import {
 import { useSegmentedPill } from "./use-segmented-pill.ts";
 import { useExitTransition } from "./use-exit-transition.ts";
 import { reconcileRoster, type RosterSnapshot } from "./roster-diff.ts";
+import { applyExcelSelection, createShiftSelectState, type ShiftSelectState } from "./shift-select.ts";
 import { KernelManagerCard } from "./kernel-manager-card.tsx";
 import { NetworkStatusWidget } from "./network-widget.tsx";
 import { DirectBypassCard, type DirectBypassDraftHandle } from "./direct-bypass-card.tsx";
@@ -2037,7 +2038,9 @@ function App() {
   }, [cookieBotOpen, activeCookieBotRun]);
   const openWindowSync = async (ids: string[]) => {
     try {
+      await desktopInvoke()?.("allow_foreground_handoff").catch(() => {});
       await openSyncPopupWindow(ids);
+      await desktopInvoke()?.("raise_sync_window").catch(() => {});
     } catch (error) {
       const message = error instanceof Error && error.message ? error.message : "Could not open the window synchronizer";
       setNotice(message);
@@ -2200,8 +2203,8 @@ function App() {
   }, [notice]);
   const [loaded, setLoaded] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  /** F1: Track the index of the last clicked profile + checkbox click modifier keys. */
-  const lastClickedIndexRef = useRef<number | null>(null);
+  /** F1: Excel-style fixed-anchor Shift+Click range selection state + checkbox modifier keys. */
+  const shiftSelectStateRef = useRef<ShiftSelectState>(createShiftSelectState());
   const importSourceSegRef = useRef<HTMLDivElement>(null);
   useSegmentedPill(importSourceSegRef);
   const proxySourceSegRef = useRef<HTMLDivElement>(null);
@@ -2215,7 +2218,7 @@ function App() {
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   // F2: Batch launch interval dialog & live progress state
   const [batchLaunchInterval, setBatchLaunchInterval] = useState<number>(readLaunchInterval);
-  const [batchLaunchProgress, setBatchLaunchProgress] = useState<{ current: number; total: number; phase: "opening" | "waiting"; waitSec?: number } | null>(null);
+  const [batchLaunchProgress, setBatchLaunchProgress] = useState<{ current: number; total: number } | null>(null);
   const batchLaunchAbort = useRef<AbortController | null>(null);
   // F4: Batch proxy check/modify state (MoreLogin-style)
   const [batchProxyChecking, setBatchProxyChecking] = useState(false);
@@ -2300,6 +2303,33 @@ function App() {
   const batchProxyCheckGenRef = useRef(0);
   const [batchProxyModifyBusy, setBatchProxyModifyBusy] = useState(false);
   const batchDiffGutterRef = useRef<HTMLDivElement>(null);
+  const batchDiffRowInputRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const updateBatchDiffRow = (rowIdx: number, val: string) => {
+    const rows = batchProxyDiffInput ? batchProxyDiffInput.split(/\r?\n/) : [];
+    while (rows.length <= rowIdx) rows.push("");
+    rows[rowIdx] = val;
+    while (rows.length > 0 && rows[rows.length - 1] === "") rows.pop();
+    setBatchProxyDiffInput(rows.join("\n"));
+    resetBatchProxyDiffChecks();
+  };
+  const handleBatchDiffPaste = (rowIdx: number, e: React.ClipboardEvent<HTMLInputElement>) => {
+    const rawText = e.clipboardData.getData("text");
+    if (!/[\r\n]/.test(rawText)) return;
+    e.preventDefault();
+    const lines = rawText.replace(/\r\n?/g, "\n").split("\n");
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    if (!lines.length) return;
+    const rows = batchProxyDiffInput ? batchProxyDiffInput.split(/\r?\n/) : [];
+    while (rows.length < rowIdx + lines.length) rows.push("");
+    for (let i = 0; i < lines.length; i++) {
+      rows[rowIdx + i] = lines[i]!;
+    }
+    while (rows.length > 0 && rows[rows.length - 1] === "") rows.pop();
+    setBatchProxyDiffInput(rows.join("\n"));
+    resetBatchProxyDiffChecks();
+    const targetFocusIdx = rowIdx + lines.length - 1;
+    requestAnimationFrame(() => batchDiffRowInputRefs.current[targetFocusIdx]?.focus());
+  };
   // F3: Resizable column widths + inline notes editor
   const [columnWidths, setColumnWidths] = useState<Record<string, number>>(readColumnWidths);
   const columnResizing = useRef<{ key: string; startX: number; startWidth: number } | null>(null);
@@ -3519,8 +3549,8 @@ function App() {
   const profilePageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const visibleProfilePage = Math.min(profilePage, profilePageCount - 1);
   const visibleProfiles = filtered.slice(visibleProfilePage * pageSize, (visibleProfilePage + 1) * pageSize);
-  useEffect(() => { setProfilePage(0); lastClickedIndexRef.current = null; }, [q, group, sharedOnly, pageSize]);
-  useEffect(() => { lastClickedIndexRef.current = null; }, [visibleProfilePage]);
+  useEffect(() => { setProfilePage(0); shiftSelectStateRef.current = createShiftSelectState(); }, [q, group, sharedOnly, pageSize]);
+  useEffect(() => { shiftSelectStateRef.current = createShiftSelectState(); }, [visibleProfilePage, sort]);
 
   const editSerial = editId ? profiles.find((profile) => profile.id === editId)?.serial ?? null : null;
   const editRunning = editId ? profiles.find((profile) => profile.id === editId)?.running === true : false;
@@ -4094,65 +4124,36 @@ function App() {
   ];
 
   /**
-   * F1: Enhanced toggle with Shift+Click (range select) and Ctrl+Click (discrete select).
-   * When called without an event (e.g. from checkbox onChange), behaves as before.
-   * When called with an event:
-   *   - Shift+Click: selects all profiles between the last-clicked and current index
-   *   - Ctrl/Meta+Click: toggles just this profile (discrete select)
-   *   - Plain click: selects only this profile (single select, like original)
+   * F1: Excel-style Shift+Click range selection with fixed anchor.
+   * - Plain / Ctrl+Click toggles `id` and establishes it as the fixed Shift anchor.
+   * - Subsequent Shift+Clicks expand or shrink `[anchor..id]` relative to the anchor baseline
+   *   without overwriting the anchor itself.
    */
-  const toggle = (id: string, event?: React.MouseEvent | MouseEvent, indexInVisible?: number) => {
-    if (event && typeof indexInVisible === "number") {
-      if (event.shiftKey && lastClickedIndexRef.current !== null) {
-        // Shift+Click: range selection
-        const start = Math.min(lastClickedIndexRef.current, indexInVisible);
-        const end = Math.max(lastClickedIndexRef.current, indexInVisible);
-        setSelected((s) => {
-          const n = new Set(s);
-          for (let i = start; i <= end; i++) {
-            const p = visibleProfiles[i];
-            if (p) n.add(p.id);
-          }
-          return n;
-        });
-        lastClickedIndexRef.current = indexInVisible;
-        return;
-      }
-      if (event.ctrlKey || event.metaKey) {
-        // Ctrl/Meta+Click: discrete toggle (add/remove single item)
-        setSelected((s) => {
-          const n = new Set(s);
-          if (n.has(id)) n.delete(id);
-          else n.add(id);
-          return n;
-        });
-        lastClickedIndexRef.current = indexInVisible;
-        return;
-      }
+  const toggle = (id: string, event?: React.MouseEvent | MouseEvent, _indexInVisible?: number) => {
+    const shiftKey = Boolean(event?.shiftKey);
+    if (shiftKey && typeof window !== "undefined") {
+      window.getSelection()?.removeAllRanges();
     }
-    // Default: simple toggle (original behavior when no modifier keys)
-    setSelected((s) => {
-      const n = new Set(s);
-      if (n.has(id)) n.delete(id);
-      else n.add(id);
-      return n;
-    });
-    if (typeof indexInVisible === "number") {
-      lastClickedIndexRef.current = indexInVisible;
-    }
+    const visibleIds = visibleProfiles.map((p) => p.id);
+    const result = applyExcelSelection(selected, shiftSelectStateRef.current, visibleIds, id, shiftKey);
+    shiftSelectStateRef.current = result.state;
+    setSelected(result.selected);
   };
   const allVisibleSelected = visibleProfiles.length > 0 && visibleProfiles.every((p) => selected.has(p.id));
   const someVisibleSelected = !allVisibleSelected && visibleProfiles.some((p) => selected.has(p.id));
-  const toggleAll = () =>
+  const toggleAll = () => {
+    shiftSelectStateRef.current = createShiftSelectState();
     setSelected((s) => {
       const n = new Set(s);
       if (allVisibleSelected) visibleProfiles.forEach((p) => n.delete(p.id));
       else visibleProfiles.forEach((p) => n.add(p.id));
       return n;
     });
+  };
 
   useEffect(() => {
     if (selected.size === 0) {
+      shiftSelectStateRef.current = createShiftSelectState();
       setMoveMenuOpen(false);
       setMoveTarget("");
       setNewMode(false);
@@ -5055,12 +5056,12 @@ function App() {
     setActionErr(null);
     const controller = new AbortController();
     batchLaunchAbort.current = controller;
-    setBatchLaunchProgress({ current: 1, total: ids.length, phase: "opening" });
+    setBatchLaunchProgress({ current: 1, total: ids.length });
     const issues: string[] = [];
     for (let i = 0; i < ids.length; i++) {
       if (controller.signal.aborted) break;
       const currentId = ids[i]!;
-      setBatchLaunchProgress({ current: i + 1, total: ids.length, phase: "opening" });
+      setBatchLaunchProgress({ current: i + 1, total: ids.length });
       setBusy((b) => ({ ...b, [currentId]: "opening" }));
       try {
         const r = await openCountedProfile(currentId);
@@ -5074,7 +5075,6 @@ function App() {
       void load();
       // Wait interval AFTER current profile finished launching before starting next one
       if (i < ids.length - 1 && intervalSec > 0 && !controller.signal.aborted) {
-        setBatchLaunchProgress({ current: i + 1, total: ids.length, phase: "waiting", waitSec: intervalSec });
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, intervalSec * 1000);
           controller.signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
@@ -10068,16 +10068,10 @@ function App() {
       {batchLaunchProgress && (
         <div className="batch-launch-float" role="status">
           <span>
-            {batchLaunchProgress.phase === "waiting"
-              ? t("Opened {current} / {total} · Waiting {sec}s before next…", {
-                  current: batchLaunchProgress.current,
-                  total: batchLaunchProgress.total,
-                  sec: batchLaunchProgress.waitSec ?? batchLaunchInterval,
-                })
-              : t("Launching {current} / {total}…", {
-                  current: batchLaunchProgress.current,
-                  total: batchLaunchProgress.total,
-                })}
+            {t("Launching {current} / {total}…", {
+              current: batchLaunchProgress.current,
+              total: batchLaunchProgress.total,
+            })}
           </span>
           <progress max={batchLaunchProgress.total} value={batchLaunchProgress.current} style={{ width: 120 }} />
           <button className="btn xs danger" type="button" onClick={() => batchLaunchAbort.current?.abort()}>{t("Cancel")}</button>
@@ -10312,9 +10306,10 @@ function App() {
                     </label>
                   </div>
 
-                  {/* MoreLogin-style synchronized numbered gutter + unlimited-scroll multi-line input */}
+                  {/* MoreLogin-style synchronized numbered gutter + per-row click-to-edit inputs */}
                   {(() => {
-                    const totalEditorRows = Math.max(selectedProfilesInOrder.length, batchProxyDiffInput.split("\n").length, 12);
+                    const rawRows = batchProxyDiffInput ? batchProxyDiffInput.split(/\r?\n/) : [];
+                    const totalEditorRows = Math.max(selectedProfilesInOrder.length, rawRows.length + 1, 12);
                     const contentHeight = totalEditorRows * 24 + 16;
                     const hasLineStatuses = Object.keys(batchProxyDiffLineChecks).length > 0;
                     return (
@@ -10331,7 +10326,14 @@ function App() {
                               ? (numbering.get(targetProfile.id)?.value ?? String(idx + 1)).padStart(2, "0")
                               : "--";
                             return (
-                              <div className="morelogin-gutter-row" key={idx}>
+                              <div
+                                className="morelogin-gutter-row"
+                                key={idx}
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  batchDiffRowInputRefs.current[idx]?.focus();
+                                }}
+                              >
                                 <span className="morelogin-gutter-idx">{idx + 1}</span>
                                 <span className="morelogin-gutter-no">{profileNo}</span>
                                 <span>:</span>
@@ -10339,17 +10341,35 @@ function App() {
                             );
                           })}
                         </div>
-                        <textarea
-                          className="morelogin-textarea"
-                          spellCheck={false}
-                          style={{ height: contentHeight }}
-                          placeholder={t("Enter or paste proxies, one per line")}
-                          value={batchProxyDiffInput}
-                          onChange={(e) => {
-                            setBatchProxyDiffInput(e.target.value);
-                            resetBatchProxyDiffChecks();
-                          }}
-                        />
+                        <div className="morelogin-lines" style={{ height: contentHeight }}>
+                          {Array.from({ length: totalEditorRows }, (_, idx) => (
+                            <input
+                              key={idx}
+                              ref={(el) => { batchDiffRowInputRefs.current[idx] = el; }}
+                              type="text"
+                              className="morelogin-line-input"
+                              spellCheck={false}
+                              aria-label={`${t("Proxy info")} #${idx + 1}`}
+                              placeholder={idx === 0 && !batchProxyDiffInput ? t("Enter or paste proxies, one per line") : undefined}
+                              value={rawRows[idx] ?? ""}
+                              onChange={(e) => updateBatchDiffRow(idx, e.target.value)}
+                              onPaste={(e) => handleBatchDiffPaste(idx, e)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === "ArrowDown") {
+                                  if (idx + 1 < totalEditorRows) {
+                                    e.preventDefault();
+                                    batchDiffRowInputRefs.current[idx + 1]?.focus();
+                                  }
+                                } else if (e.key === "ArrowUp") {
+                                  if (idx > 0) {
+                                    e.preventDefault();
+                                    batchDiffRowInputRefs.current[idx - 1]?.focus();
+                                  }
+                                }
+                              }}
+                            />
+                          ))}
+                        </div>
                         {hasLineStatuses && (
                           <div className="morelogin-status-col" style={{ height: contentHeight }}>
                             {Array.from({ length: totalEditorRows }, (_, idx) => {

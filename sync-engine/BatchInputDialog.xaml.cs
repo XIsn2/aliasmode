@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using MlioNixSync.Models;
 using MlioNixSync.Native;
 using MlioNixSync.Services;
@@ -58,45 +59,259 @@ public partial class BatchInputDialog : Window
     private readonly Func<IReadOnlyList<ProfileItem>> _getOrderedSyncedProfiles;
     private readonly GlobalInputSyncService _syncService;
     private readonly CdpController _cdp;
+    private readonly SyncConfig _config;
     private readonly ObservableCollection<BatchRowVm> _rows = new();
+    private readonly DispatcherTimer _saveDebounceTimer;
+    private readonly DispatcherTimer _delayPreviewHideTimer;
+
+    private static readonly SolidColorBrush HelpIdleBg = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#F1F5F9"));
+    private static readonly SolidColorBrush HelpIdleBorder = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#CBD5E1"));
+    private static readonly SolidColorBrush HelpIdleFg = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#64748B"));
+    private static readonly SolidColorBrush HelpHoverBg = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#EBF1FF"));
+    private static readonly SolidColorBrush HelpHoverBorder = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#386BFF"));
 
     private int _activeTab;
     private bool _seqSecondColEnabled;
     private bool _expanded;
+    private bool _isLoadingState;
+    private bool _delayHelpHover;
+    private bool _delayPopupHover;
 
     public BatchInputDialog(
         Func<IReadOnlyList<ProfileItem>> getOrderedSyncedProfiles,
         GlobalInputSyncService syncService,
-        CdpController cdp)
+        CdpController cdp,
+        SyncConfig? config = null)
     {
         InitializeComponent();
         _getOrderedSyncedProfiles = getOrderedSyncedProfiles;
         _syncService = syncService;
         _cdp = cdp;
+        _config = config ?? SyncConfig.LoadOrDefault();
+        _saveDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _saveDebounceTimer.Tick += (_, _) => PersistBatchStateNow();
+        _delayPreviewHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(110) };
+        _delayPreviewHideTimer.Tick += (_, _) =>
+        {
+            _delayPreviewHideTimer.Stop();
+            if (!_delayHelpHover && !_delayPopupHover)
+                CloseDelayPreview();
+        };
         ListDistinctRows.ItemsSource = _rows;
+
+        LoadPersistedBatchState();
+        AttachPersistenceListeners();
         ReloadTargetRows();
+    }
+
+    private void LoadPersistedBatchState()
+    {
+        _isLoadingState = true;
+        try
+        {
+            TxtSameText.Text = _config.BatchSameText ?? "";
+            TxtRandomMin.Text = _config.BatchRandomMin ?? "0.00022";
+            TxtRandomMax.Text = _config.BatchRandomMax ?? "0.00029";
+            _seqSecondColEnabled = _config.BatchDistinctSecondColEnabled;
+            ApplySequentialColUi();
+            ChkOverwrite.IsChecked = _config.BatchOverwrite;
+            ChkUseInputDelay.IsChecked = _config.BatchUseInputDelay;
+            ChkAutoEnterAfter.IsChecked = _config.BatchAutoEnterAfter;
+            ChkCustomDelimiter.IsChecked = _config.BatchCustomDelimiterEnabled;
+            TxtDelimiter.Text = _config.BatchCustomDelimiter ?? "----";
+            TxtDelimiter.Visibility = ChkCustomDelimiter.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            SwitchTab(Math.Clamp(_config.BatchActiveTab, 0, 2));
+        }
+        finally
+        {
+            _isLoadingState = false;
+        }
+    }
+
+    private void AttachPersistenceListeners()
+    {
+        TxtSameText.TextChanged += (_, _) => SchedulePersist();
+        TxtRandomMin.TextChanged += (_, _) => SchedulePersist();
+        TxtRandomMax.TextChanged += (_, _) => SchedulePersist();
+        TxtDelimiter.TextChanged += (_, _) => SchedulePersist();
+        ChkOverwrite.Checked += (_, _) => SchedulePersist();
+        ChkOverwrite.Unchecked += (_, _) => SchedulePersist();
+        ChkUseInputDelay.Checked += (_, _) => SchedulePersist();
+        ChkUseInputDelay.Unchecked += (_, _) => SchedulePersist();
+        ChkAutoEnterAfter.Checked += (_, _) => SchedulePersist();
+        ChkAutoEnterAfter.Unchecked += (_, _) => SchedulePersist();
+        Deactivated += (_, _) => CloseDelayPreview();
+        Closing += (_, _) =>
+        {
+            CloseDelayPreview();
+            PersistBatchStateNow();
+        };
+    }
+
+    private void UpdateDelayPreviewContent()
+    {
+        double minSec = Math.Min(_config.InputDelayMinSec, _config.InputDelayMaxSec);
+        double maxSec = Math.Max(_config.InputDelayMinSec, _config.InputDelayMaxSec);
+        TxtInputDelayPreviewRange.Text = $"当前延迟区间：{minSec:0.##}s ~ {maxSec:0.##}s / 字符";
+    }
+
+    private void SetDelayHelpBadgeActive(bool active)
+    {
+        BtnInputDelayHelp.Background = active ? HelpHoverBg : HelpIdleBg;
+        BtnInputDelayHelp.BorderBrush = active ? HelpHoverBorder : HelpIdleBorder;
+        var fg = active ? HelpHoverBorder : HelpIdleFg;
+        IconInputDelayHelpPath.Stroke = fg;
+        IconInputDelayHelpDot.Fill = fg;
+    }
+
+    private void OpenDelayPreview()
+    {
+        _delayPreviewHideTimer.Stop();
+        UpdateDelayPreviewContent();
+        SetDelayHelpBadgeActive(true);
+        PopupInputDelayPreview.IsOpen = true;
+    }
+
+    private void ScheduleCloseDelayPreview()
+    {
+        _delayPreviewHideTimer.Stop();
+        _delayPreviewHideTimer.Start();
+    }
+
+    private void CloseDelayPreview()
+    {
+        _delayPreviewHideTimer.Stop();
+        _delayHelpHover = false;
+        _delayPopupHover = false;
+        PopupInputDelayPreview.IsOpen = false;
+        SetDelayHelpBadgeActive(false);
+    }
+
+    private void BtnInputDelayHelp_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        _delayHelpHover = true;
+        OpenDelayPreview();
+    }
+
+    private void BtnInputDelayHelp_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        _delayHelpHover = false;
+        ScheduleCloseDelayPreview();
+    }
+
+    private void PopupInputDelayPreview_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        _delayPopupHover = true;
+        _delayPreviewHideTimer.Stop();
+    }
+
+    private void PopupInputDelayPreview_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        _delayPopupHover = false;
+        ScheduleCloseDelayPreview();
+    }
+
+    private void ApplySequentialColUi()
+    {
+        ColHdrSeq2.Width = _seqSecondColEnabled ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        TxtCol1Title.Text = _seqSecondColEnabled ? "文本 1" : "文本";
+        TxtSeqPlus.Text = _seqSecondColEnabled ? "✓" : "＋";
+        if (_seqSecondColEnabled && Width < 600) Width = 620;
+    }
+
+    private void SchedulePersist()
+    {
+        if (_isLoadingState) return;
+        _saveDebounceTimer.Stop();
+        _saveDebounceTimer.Start();
+    }
+
+    private static void EnsureListCapacity(List<string> list, int minCount)
+    {
+        while (list.Count < minCount) list.Add("");
+    }
+
+    private void SyncControlsToConfig()
+    {
+        if (_isLoadingState) return;
+        _config.BatchDistinctTexts ??= new();
+        _config.BatchDistinctTexts2 ??= new();
+        for (int i = 0; i < _rows.Count; i++)
+        {
+            EnsureListCapacity(_config.BatchDistinctTexts, i + 1);
+            EnsureListCapacity(_config.BatchDistinctTexts2, i + 1);
+            _config.BatchDistinctTexts[i] = _rows[i].Text ?? "";
+            _config.BatchDistinctTexts2[i] = _rows[i].Text2 ?? "";
+        }
+        _config.BatchDistinctSecondColEnabled = _seqSecondColEnabled;
+        _config.BatchSameText = TxtSameText.Text ?? "";
+        _config.BatchRandomMin = TxtRandomMin.Text ?? "";
+        _config.BatchRandomMax = TxtRandomMax.Text ?? "";
+        _config.BatchActiveTab = _activeTab;
+        _config.BatchOverwrite = ChkOverwrite.IsChecked == true;
+        _config.BatchUseInputDelay = ChkUseInputDelay.IsChecked == true;
+        _config.BatchAutoEnterAfter = ChkAutoEnterAfter.IsChecked == true;
+        _config.BatchCustomDelimiterEnabled = ChkCustomDelimiter.IsChecked == true;
+        _config.BatchCustomDelimiter = TxtDelimiter.Text ?? "----";
+    }
+
+    public void PersistBatchStateNow()
+    {
+        _saveDebounceTimer.Stop();
+        if (_isLoadingState) return;
+        SyncControlsToConfig();
+        _config.SaveToDisk();
     }
 
     public void ReloadTargetRows()
     {
-        var existing = _rows.ToDictionary(r => r.Profile.ProfileId, StringComparer.Ordinal);
-        _rows.Clear();
-        foreach (var p in _getOrderedSyncedProfiles())
+        if (!_isLoadingState && _rows.Count > 0)
+            SyncControlsToConfig();
+
+        bool prevLoading = _isLoadingState;
+        _isLoadingState = true;
+        try
         {
-            if (existing.TryGetValue(p.ProfileId, out var old))
+            _config.BatchDistinctTexts ??= new();
+            _config.BatchDistinctTexts2 ??= new();
+            _rows.Clear();
+            var targets = _getOrderedSyncedProfiles();
+            for (int idx = 0; idx < targets.Count; idx++)
             {
-                _rows.Add(new BatchRowVm
+                int capturedIdx = idx;
+                string saved1 = idx < _config.BatchDistinctTexts.Count ? (_config.BatchDistinctTexts[idx] ?? "") : "";
+                string saved2 = idx < _config.BatchDistinctTexts2.Count ? (_config.BatchDistinctTexts2[idx] ?? "") : "";
+                var vm = new BatchRowVm
                 {
-                    Profile = p,
-                    Text = old.Text,
-                    Text2 = old.Text2,
+                    Profile = targets[idx],
+                    Text = saved1,
+                    Text2 = saved2,
                     ShowSecond = _seqSecondColEnabled,
-                });
+                };
+                vm.PropertyChanged += (_, args) =>
+                {
+                    if (_isLoadingState) return;
+                    if (args.PropertyName == nameof(BatchRowVm.Text))
+                    {
+                        _config.BatchDistinctTexts ??= new();
+                        EnsureListCapacity(_config.BatchDistinctTexts, capturedIdx + 1);
+                        _config.BatchDistinctTexts[capturedIdx] = vm.Text ?? "";
+                        SchedulePersist();
+                    }
+                    else if (args.PropertyName == nameof(BatchRowVm.Text2))
+                    {
+                        _config.BatchDistinctTexts2 ??= new();
+                        EnsureListCapacity(_config.BatchDistinctTexts2, capturedIdx + 1);
+                        _config.BatchDistinctTexts2[capturedIdx] = vm.Text2 ?? "";
+                        SchedulePersist();
+                    }
+                };
+                _rows.Add(vm);
             }
-            else
-            {
-                _rows.Add(new BatchRowVm { Profile = p, ShowSecond = _seqSecondColEnabled });
-            }
+        }
+        finally
+        {
+            _isLoadingState = prevLoading;
         }
     }
 
@@ -105,7 +320,12 @@ public partial class BatchInputDialog : Window
         if (e.LeftButton == MouseButtonState.Pressed) DragMove();
     }
 
-    private void BtnClose_Click(object sender, RoutedEventArgs e) => Hide();
+    private void BtnClose_Click(object sender, RoutedEventArgs e)
+    {
+        CloseDelayPreview();
+        PersistBatchStateNow();
+        Hide();
+    }
 
     private void SwitchTab(int idx)
     {
@@ -130,6 +350,7 @@ public partial class BatchInputDialog : Window
         PanelSame.Visibility = idx == 1 ? Visibility.Visible : Visibility.Collapsed;
         PanelRandom.Visibility = idx == 2 ? Visibility.Visible : Visibility.Collapsed;
         RowDelimiterOpt.Visibility = idx == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SchedulePersist();
     }
 
     private void Tab0_Click(object sender, MouseButtonEventArgs e) => SwitchTab(0);
@@ -139,6 +360,7 @@ public partial class BatchInputDialog : Window
     private void ChkCustomDelimiter_Changed(object sender, RoutedEventArgs e)
     {
         TxtDelimiter.Visibility = ChkCustomDelimiter.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        SchedulePersist();
     }
 
     private void BtnExpandWidth_Click(object sender, RoutedEventArgs e)
@@ -150,20 +372,21 @@ public partial class BatchInputDialog : Window
     private void BtnToggleSequentialCol_Click(object sender, MouseButtonEventArgs e)
     {
         _seqSecondColEnabled = !_seqSecondColEnabled;
-        ColHdrSeq2.Width = _seqSecondColEnabled ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        TxtCol1Title.Text = _seqSecondColEnabled ? "文本 1" : "文本";
-        TxtSeqPlus.Text = _seqSecondColEnabled ? "✓" : "＋";
-        if (_seqSecondColEnabled && Width < 600) Width = 620;
+        ApplySequentialColUi();
         foreach (var r in _rows) r.ShowSecond = _seqSecondColEnabled;
+        SchedulePersist();
     }
 
     private void BtnClearAllRows_Click(object sender, RoutedEventArgs e)
     {
+        _config.BatchDistinctTexts.Clear();
+        _config.BatchDistinctTexts2.Clear();
         foreach (var r in _rows)
         {
             r.Text = "";
             r.Text2 = "";
         }
+        PersistBatchStateNow();
         ShowHint("已清空表格文本");
     }
 
@@ -226,9 +449,7 @@ public partial class BatchInputDialog : Window
                     if (!_seqSecondColEnabled)
                     {
                         _seqSecondColEnabled = true;
-                        ColHdrSeq2.Width = new GridLength(1, GridUnitType.Star);
-                        TxtCol1Title.Text = "文本 1";
-                        TxtSeqPlus.Text = "✓";
+                        ApplySequentialColUi();
                         foreach (var r in _rows) r.ShowSecond = true;
                     }
                     row.Text2 = parts[1].Trim();
@@ -239,11 +460,13 @@ public partial class BatchInputDialog : Window
                 row.Text = line;
             }
         }
+        PersistBatchStateNow();
         ShowHint($"已自动填充 {Math.Min(lines.Count, _rows.Count - startIndex)} 行");
     }
 
     private async void BtnExecuteInput_Click(object sender, RoutedEventArgs e)
     {
+        PersistBatchStateNow();
         ReloadTargetRows();
         var targets = _getOrderedSyncedProfiles();
         if (targets.Count == 0)
@@ -259,6 +482,8 @@ public partial class BatchInputDialog : Window
 
         try
         {
+            await _syncService.PrepareBatchTargetsAsync(targets);
+
             if (_activeTab == 0)
             {
                 // 不同文本（支持 1 列或 2 列连续 Tab 输入！）
@@ -267,7 +492,7 @@ public partial class BatchInputDialog : Window
                     if (!string.IsNullOrEmpty(row.Text) || clearFirst)
                         await _syncService.SendBatchTextToProfileAsync(row.Profile, row.Text, clearFirst, useDelay);
 
-                    if (_seqSecondColEnabled && !string.IsNullOrEmpty(row.Text2))
+                    if (_seqSecondColEnabled && (!string.IsNullOrEmpty(row.Text2) || clearFirst))
                     {
                         await Task.Delay(45);
                         await _syncService.SendBatchSpecialKeyToProfileAsync(row.Profile, 0x09, "Tab", "Tab");

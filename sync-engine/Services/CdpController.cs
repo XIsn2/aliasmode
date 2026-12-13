@@ -33,6 +33,8 @@ public enum CdpSurfaceKind
     SidePanel,
 }
 
+public sealed record ScrollCalibrationSnapshot(double WinX, double WinY, double? InnerLeft, double? InnerTop);
+
 /// <summary>
 /// V5 Persistent Chrome DevTools Protocol Multiplexer:
 /// 1. Tri-channel per-browser multiplexing:
@@ -50,13 +52,16 @@ public class CdpController : IDisposable
     private const string MasterImeIsolatedScript = @"(() => {
         if (window.__amImeBound) return;
         window.__amImeBound = true;
+        const tsTag = e => (e && typeof e.timeStamp === 'number' && isFinite(e.timeStamp))
+            ? '@' + Math.round(e.timeStamp * 10)
+            : '';
         document.addEventListener('compositionend', e => {
-            try { if (e && e.data) window.__amSyncMasterIme('C:' + String(e.data)); } catch (_) {}
+            try { if (e && e.data) window.__amSyncMasterIme('C' + tsTag(e) + ':' + String(e.data)); } catch (_) {}
         }, true);
         document.addEventListener('input', e => {
             try {
                 if (e && !e.isComposing && e.inputType === 'insertText' && e.data && e.data.charCodeAt(0) > 127)
-                    window.__amSyncMasterIme('P:' + String(e.data));
+                    window.__amSyncMasterIme('P' + tsTag(e) + ':' + String(e.data));
             } catch (_) {}
         }, true);
         document.addEventListener('change', e => {
@@ -64,7 +69,7 @@ public class CdpController : IDisposable
                 const t = e && e.target;
                 if (t && t.tagName === 'SELECT') {
                     const rank = Array.from(t.options).slice(0, t.selectedIndex).filter(o => !o.disabled).length;
-                    window.__amSyncMasterIme('S:' + rank);
+                    window.__amSyncMasterIme('S' + tsTag(e) + ':' + rank);
                 }
             } catch (_) {}
         }, true);
@@ -368,7 +373,11 @@ public class CdpController : IDisposable
         public volatile string? ActiveChildSessionId;
         public int NextId;
         public int ConsecutiveTimeouts;
+        public string MainFrameId { get; set; } = "";
         public int MasterMainIsolatedCtxId { get; set; }
+        public object ImeDedupeLock { get; } = new();
+        public string LastImeEventKey { get; set; } = "";
+        public long LastImeEventTick { get; set; }
         public int CachedDomRootNodeId { get; set; }
         public double CssViewportWidth { get; set; } = 1280;
         public double CssViewportHeight { get; set; } = 800;
@@ -916,6 +925,8 @@ public class CdpController : IDisposable
             string frameId = fidEl.GetString() ?? "";
             if (!string.IsNullOrEmpty(frameId))
             {
+                if (isMainFrame && sessionId == null)
+                    conn.MainFrameId = frameId;
                 int ctxId = await AttachIsolatedWorldSingleFrameAsync(conn, frameId, sessionId);
                 if (isMainFrame && sessionId == null && ctxId > 0)
                     conn.MasterMainIsolatedCtxId = ctxId;
@@ -3132,6 +3143,37 @@ public class CdpController : IDisposable
                     continue;
                 }
 
+                if (method == "Runtime.executionContextCreated" &&
+                    (conn.IsMasterConnection || conn.DebugPort == _watchedMasterPort) &&
+                    root.TryGetProperty("params", out var ecParams) &&
+                    ecParams.TryGetProperty("context", out var ecCtx) &&
+                    ecCtx.TryGetProperty("name", out var ecNameEl) &&
+                    ecNameEl.GetString() == "am_ime_world" &&
+                    ecCtx.TryGetProperty("id", out var ecIdEl) &&
+                    ecIdEl.TryGetInt32(out int newCtxId) &&
+                    newCtxId > 0)
+                {
+                    if (!string.IsNullOrEmpty(eventSessionId) && conn.ChildSessions.TryGetValue(eventSessionId, out var ecChild))
+                    {
+                        ecChild.MasterIsolatedCtxId = newCtxId;
+                    }
+                    else
+                    {
+                        string ecFrameId = "";
+                        if (ecCtx.TryGetProperty("auxData", out var ecAux) &&
+                            ecAux.TryGetProperty("frameId", out var ecFrameEl))
+                        {
+                            ecFrameId = ecFrameEl.GetString() ?? "";
+                        }
+                        if (string.IsNullOrEmpty(conn.MainFrameId) || string.IsNullOrEmpty(ecFrameId) ||
+                            string.Equals(ecFrameId, conn.MainFrameId, StringComparison.Ordinal))
+                        {
+                            conn.MasterMainIsolatedCtxId = newCtxId;
+                        }
+                    }
+                    continue;
+                }
+
                 if (method == "Page.frameNavigated" &&
                     root.TryGetProperty("params", out var fnParams) &&
                     fnParams.TryGetProperty("frame", out var fnFrame) &&
@@ -3149,18 +3191,7 @@ public class CdpController : IDisposable
                         if (!isChild && !string.IsNullOrEmpty(navUrl))
                             childSess.Url = navUrl;
 
-                        if (isMasterConn && !string.IsNullOrEmpty(frameId))
-                        {
-                            if (!isChild) childSess.MasterIsolatedCtxId = 0;
-                            string capturedSid = eventSessionId;
-                            _ = Task.Run(async () =>
-                            {
-                                int ctxId = await AttachIsolatedWorldSingleFrameAsync(conn, frameId, capturedSid);
-                                if (!isChild && ctxId > 0)
-                                    childSess.MasterIsolatedCtxId = ctxId;
-                            });
-                        }
-                        else if (!isMasterConn)
+                        if (!isMasterConn)
                         {
                             string capturedSid = eventSessionId;
                             _ = Task.Run(async () =>
@@ -3177,22 +3208,14 @@ public class CdpController : IDisposable
                         conn.LastDispatchedMousePos = null;
                         if (!isChild)
                         {
+                            if (!string.IsNullOrEmpty(frameId))
+                                conn.MainFrameId = frameId;
                             if (!string.IsNullOrEmpty(navUrl))
                                 conn.TargetUrl = navUrl;
                             conn.HasSyncedInitialAutoFocus = false;
                         }
 
-                        if (isMasterConn && !string.IsNullOrEmpty(frameId))
-                        {
-                            if (!isChild) conn.MasterMainIsolatedCtxId = 0;
-                            _ = Task.Run(async () =>
-                            {
-                                int ctxId = await AttachIsolatedWorldSingleFrameAsync(conn, frameId, null);
-                                if (!isChild && ctxId > 0)
-                                    conn.MasterMainIsolatedCtxId = ctxId;
-                            });
-                        }
-                        else if (!isMasterConn && !isChild)
+                        if (!isMasterConn && !isChild)
                         {
                             // Re-assert Blink focus & active lifecycle on Slave after cross-origin navigation!
                             _ = Task.Run(async () =>
@@ -3212,8 +3235,9 @@ public class CdpController : IDisposable
                     nEl.GetString() == MasterImeBindingName &&
                     pEl.TryGetProperty("payload", out var payEl))
                 {
-                    string? payload = payEl.GetString();
-                    if (!string.IsNullOrEmpty(payload))
+                    string? rawPayload = payEl.GetString();
+                    if (!string.IsNullOrEmpty(rawPayload) &&
+                        NormalizeAndDedupeMasterImePayload(conn, eventSessionId, rawPayload, out string payload))
                     {
                         if (conn.SurfaceKind == CdpSurfaceKind.SidePanel)
                         {
@@ -3239,6 +3263,37 @@ public class CdpController : IDisposable
             foreach (var kv in conn.Pending)
                 kv.Value.TrySetCanceled();
         }
+    }
+
+    private static bool NormalizeAndDedupeMasterImePayload(
+        PageConnection conn,
+        string? eventSessionId,
+        string rawPayload,
+        out string normalizedPayload)
+    {
+        if (rawPayload.Length >= 4 &&
+            (rawPayload[0] == 'C' || rawPayload[0] == 'P' || rawPayload[0] == 'S') &&
+            rawPayload[1] == '@')
+        {
+            int colon = rawPayload.IndexOf(':', 2);
+            if (colon > 2 && long.TryParse(rawPayload.AsSpan(2, colon - 2), out long tsTag))
+            {
+                string rest = rawPayload[(colon + 1)..];
+                normalizedPayload = $"{rawPayload[0]}:{rest}";
+                string key = $"{eventSessionId ?? ""}|{rawPayload[0]}|{tsTag}|{rest}";
+                long now = Environment.TickCount64;
+                lock (conn.ImeDedupeLock)
+                {
+                    if (tsTag > 0 && conn.LastImeEventKey == key && (now - conn.LastImeEventTick) < 1000)
+                        return false;
+                    conn.LastImeEventKey = key;
+                    conn.LastImeEventTick = now;
+                }
+                return true;
+            }
+        }
+        normalizedPayload = rawPayload;
+        return true;
     }
 
     private static async Task<JsonElement?> SendCommandAsync(
@@ -3860,9 +3915,9 @@ public class CdpController : IDisposable
         string? sid = GetActiveInputSessionId(conn);
         if (!isMaster || clearFirst)
         {
-            await SendFireAndForgetAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true });
+            await SendCommandAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true }, 400);
             if (!string.IsNullOrEmpty(sid))
-                await SendFireAndForgetAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true }, sid);
+                await SendCommandAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true }, 400, sid);
         }
 
         if (clearFirst)
@@ -3899,7 +3954,10 @@ public class CdpController : IDisposable
 
         if (perCharDelaySampler == null)
         {
-            await SendFireAndForgetAsync(conn, "Input.insertText", new { text }, sid);
+            if (clearFirst)
+                await SendCommandAsync(conn, "Input.insertText", new { text }, 800, sid);
+            else
+                await SendFireAndForgetAsync(conn, "Input.insertText", new { text }, sid);
         }
         else
         {
@@ -3920,18 +3978,153 @@ public class CdpController : IDisposable
 
     private static async Task ClearFocusedInputAsync(PageConnection conn, string? sessionId = null)
     {
+        // Step 1: Ensure a visible editable element is focused, then select-all & execCommand('delete')
+        // with userGesture=true. Never mutate prototype setters inside isolated world (that bypasses
+        // React's main-world _valueTracker and tricks Step 2 into skipping native key deletion).
+        const string selectAndDeleteExpr = @"(() => {
+            try {
+                const isEditable = (el) => {
+                    if (!el) return false;
+                    const t = el.tagName;
+                    return ((t === 'INPUT' || t === 'TEXTAREA') && !el.disabled && !el.readOnly) || !!el.isContentEditable;
+                };
+                const isVisible = (el) => {
+                    if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+                    const r = el.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0) return false;
+                    const st = getComputedStyle(el);
+                    return st.visibility !== 'hidden' && st.display !== 'none';
+                };
+                const findTarget = () => {
+                    let d = document, a = d.activeElement;
+                    for (let i = 0; i < 8 && a; i++) {
+                        if (a.shadowRoot && a.shadowRoot.activeElement) { a = a.shadowRoot.activeElement; continue; }
+                        if (a.tagName === 'IFRAME') {
+                            try { if (a.contentDocument && a.contentDocument.activeElement) { d = a.contentDocument; a = d.activeElement; continue; } } catch (_) {}
+                        }
+                        break;
+                    }
+                    if (isEditable(a) && a !== d.body && a !== d.documentElement) return { d, a };
+                    const cands = document.querySelectorAll('input:not([type=""hidden""]):not([type=""checkbox""]):not([type=""radio""]):not([type=""button""]):not([type=""submit""]):not([type=""reset""]):not([type=""file""]):not([disabled]), textarea:not([disabled]), [contenteditable=""true""]');
+                    for (const c of cands) {
+                        if (isEditable(c) && isVisible(c)) return { d: document, a: c };
+                    }
+                    return null;
+                };
+                const found = findTarget();
+                if (!found) return 'NONE';
+                const { d, a } = found;
+                if (typeof a.focus === 'function') a.focus({ preventScroll: true });
+                const curLen = () => (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')
+                    ? String(a.value || '').length
+                    : String(a.textContent || '').length;
+                if (curLen() === 0) return 'EMPTY';
+                if (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') {
+                    try { if (typeof a.select === 'function') a.select(); } catch (_) {}
+                    try { if (typeof a.setSelectionRange === 'function') a.setSelectionRange(0, String(a.value || '').length); } catch (_) {}
+                    let ok = false;
+                    try { ok = d.execCommand('selectAll', false) && d.execCommand('delete', false); } catch (_) {}
+                    return (ok && curLen() === 0) ? 'EMPTY' : 'NONEMPTY';
+                }
+                try {
+                    const r = d.createRange();
+                    r.selectNodeContents(a);
+                    const sel = (d.defaultView || window).getSelection();
+                    if (sel) { sel.removeAllRanges(); sel.addRange(r); }
+                    d.execCommand('delete', false);
+                } catch (_) {}
+                return curLen() === 0 ? 'EMPTY' : 'NONEMPTY';
+            } catch (_) { return 'NONEMPTY'; }
+        })()";
+
+        string? domStatus = await EvaluateInIsolatedWorldAsync(conn, sessionId, "__amBatchFocus", selectAndDeleteExpr, 500, userGesture: true);
+        if (domStatus == "EMPTY") return;
+
+        // Step 2: Native Blink C++ selectAll + deleteBackward/deleteForward key commands.
         await SendCommandAsync(conn, "Input.dispatchKeyEvent", new
         {
             type = "rawKeyDown",
             windowsVirtualKeyCode = 0x41,
+            nativeVirtualKeyCode = 0x41,
             code = "KeyA",
             key = "a",
             modifiers = 2,
             commands = new[] { "selectAll" },
         }, 400, sessionId);
-        await SendCommandAsync(conn, "Input.dispatchKeyEvent", new { type = "keyUp", windowsVirtualKeyCode = 0x41, code = "KeyA", key = "a", modifiers = 2 }, 400, sessionId);
-        await SendCommandAsync(conn, "Input.dispatchKeyEvent", new { type = "rawKeyDown", windowsVirtualKeyCode = 0x08, code = "Backspace", key = "Backspace" }, 400, sessionId);
-        await SendCommandAsync(conn, "Input.dispatchKeyEvent", new { type = "keyUp", windowsVirtualKeyCode = 0x08, code = "Backspace", key = "Backspace" }, 400, sessionId);
+        await SendCommandAsync(conn, "Input.dispatchKeyEvent", new { type = "keyUp", windowsVirtualKeyCode = 0x41, nativeVirtualKeyCode = 0x41, code = "KeyA", key = "a", modifiers = 2 }, 400, sessionId);
+        await SendCommandAsync(conn, "Input.dispatchKeyEvent", new
+        {
+            type = "rawKeyDown",
+            windowsVirtualKeyCode = 0x08,
+            nativeVirtualKeyCode = 0x08,
+            code = "Backspace",
+            key = "Backspace",
+            commands = new[] { "deleteBackward" },
+        }, 400, sessionId);
+        await SendCommandAsync(conn, "Input.dispatchKeyEvent", new { type = "keyUp", windowsVirtualKeyCode = 0x08, nativeVirtualKeyCode = 0x08, code = "Backspace", key = "Backspace" }, 400, sessionId);
+        await SendCommandAsync(conn, "Input.dispatchKeyEvent", new
+        {
+            type = "rawKeyDown",
+            windowsVirtualKeyCode = 0x2E,
+            nativeVirtualKeyCode = 0x2E,
+            code = "Delete",
+            key = "Delete",
+            commands = new[] { "deleteForward" },
+        }, 400, sessionId);
+        await SendCommandAsync(conn, "Input.dispatchKeyEvent", new { type = "keyUp", windowsVirtualKeyCode = 0x2E, nativeVirtualKeyCode = 0x2E, code = "Delete", key = "Delete" }, 400, sessionId);
+        await Task.Delay(15);
+
+        // Step 3: Main-world verification & controlled-input fallback (resets React _valueTracker
+        // and calls page's native prototype value setter when frameworks intercept key deletion).
+        const string mainWorldFallbackExpr = @"(() => {
+            try {
+                let d = document, a = d.activeElement;
+                for (let i = 0; i < 8 && a; i++) {
+                    if (a.shadowRoot && a.shadowRoot.activeElement) { a = a.shadowRoot.activeElement; continue; }
+                    if (a.tagName === 'IFRAME') {
+                        try { if (a.contentDocument && a.contentDocument.activeElement) { d = a.contentDocument; a = d.activeElement; continue; } } catch (_) {}
+                    }
+                    break;
+                }
+                if (!a || a === d.body || a === d.documentElement) return 'NONE';
+                const tag = a.tagName;
+                if ((tag === 'INPUT' || tag === 'TEXTAREA') && !a.disabled && !a.readOnly) {
+                    if (String(a.value || '').length === 0) return 'EMPTY';
+                    try { if (a._valueTracker && typeof a._valueTracker.setValue === 'function') a._valueTracker.setValue('__mlio_force_clear__'); } catch (_) {}
+                    const win = d.defaultView || window;
+                    const proto = tag === 'TEXTAREA' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
+                    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+                    if (setter) setter.call(a, '');
+                    else a.value = '';
+                    a.dispatchEvent(new win.InputEvent('input', { bubbles: true, cancelable: true, inputType: 'deleteContentBackward', data: null }));
+                    a.dispatchEvent(new win.Event('change', { bubbles: true }));
+                    return String(a.value || '').length === 0 ? 'FORCED' : 'FAILED';
+                }
+                if (a.isContentEditable && (a.textContent || '').length > 0) {
+                    try {
+                        const r = d.createRange();
+                        r.selectNodeContents(a);
+                        const sel = (d.defaultView || window).getSelection();
+                        if (sel) { sel.removeAllRanges(); sel.addRange(r); }
+                        d.execCommand('delete', false);
+                    } catch (_) {}
+                    if ((a.textContent || '').length > 0) {
+                        a.textContent = '';
+                        const win = d.defaultView || window;
+                        a.dispatchEvent(new win.InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }));
+                    }
+                    return (a.textContent || '').length === 0 ? 'FORCED' : 'FAILED';
+                }
+                return 'EMPTY';
+            } catch (_) { return 'ERR'; }
+        })()";
+
+        await SendCommandAsync(conn, "Runtime.evaluate", new
+        {
+            expression = mainWorldFallbackExpr,
+            returnByValue = true,
+            userGesture = true,
+        }, 400, sessionId);
     }
 
     public async Task DispatchSpecialKeyAsync(int debugPort, int vkCode, string key, string code, int modifiers, string[]? commands = null, IntPtr hwnd = default)
@@ -4375,6 +4568,57 @@ public class CdpController : IDisposable
         }
     }
 
+    private static async Task<string?> EvaluateInIsolatedWorldAsync(
+        PageConnection conn,
+        string? sid,
+        string worldName,
+        string expression,
+        int timeoutMs = 500,
+        bool userGesture = false)
+    {
+        var frameTree = await SendCommandAsync(conn, "Page.getFrameTree", new { }, 500, sid);
+        if (frameTree is not { ValueKind: JsonValueKind.Object } ft ||
+            !ft.TryGetProperty("frameTree", out var treeEl) ||
+            !treeEl.TryGetProperty("frame", out var frameEl) ||
+            !frameEl.TryGetProperty("id", out var frameIdEl))
+        {
+            return null;
+        }
+
+        string? frameId = frameIdEl.GetString();
+        if (string.IsNullOrEmpty(frameId)) return null;
+
+        var worldRes = await SendCommandAsync(conn, "Page.createIsolatedWorld", new
+        {
+            frameId,
+            worldName,
+            grantUniveralAccess = true,
+        }, 500, sid);
+
+        if (worldRes is not { ValueKind: JsonValueKind.Object } wr ||
+            !wr.TryGetProperty("executionContextId", out var ctxEl))
+        {
+            return null;
+        }
+
+        int ctxId = ctxEl.GetInt32();
+        var evalRes = await SendCommandAsync(conn, "Runtime.evaluate", new
+        {
+            expression,
+            contextId = ctxId,
+            returnByValue = true,
+            userGesture,
+        }, timeoutMs, sid);
+
+        if (evalRes is { ValueKind: JsonValueKind.Object } er &&
+            er.TryGetProperty("result", out var resObj) &&
+            resObj.TryGetProperty("value", out var valEl))
+        {
+            return valEl.ValueKind == JsonValueKind.String ? valEl.GetString() : valEl.GetRawText();
+        }
+        return null;
+    }
+
     public async Task PrepareBatchInputTargetAsync(int debugPort, IntPtr hwnd = default)
     {
         if (debugPort <= 0) return;
@@ -4384,56 +4628,179 @@ public class CdpController : IDisposable
             if (conn == null) return;
             await ReconcileOopifFocusFromMasterAsync(conn);
             string? sid = GetActiveInputSessionId(conn);
-            await SendFireAndForgetAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true });
+            await SendCommandAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true }, 400);
             if (!string.IsNullOrEmpty(sid))
-                await SendFireAndForgetAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true }, sid);
+                await SendCommandAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true }, 400, sid);
 
-            var frameTree = await SendCommandAsync(conn, "Page.getFrameTree", new { }, 500, sid);
-            if (frameTree is not { ValueKind: JsonValueKind.Object } ft ||
-                !ft.TryGetProperty("frameTree", out var treeEl) ||
-                !treeEl.TryGetProperty("frame", out var frameEl) ||
-                !frameEl.TryGetProperty("id", out var frameIdEl))
-            {
-                return;
-            }
-
-            string? frameId = frameIdEl.GetString();
-            if (string.IsNullOrEmpty(frameId)) return;
-
-            var worldRes = await SendCommandAsync(conn, "Page.createIsolatedWorld", new
-            {
-                frameId,
-                worldName = "__amBatchFocus",
-                grantUniveralAccess = true,
-            }, 500, sid);
-
-            if (worldRes is not { ValueKind: JsonValueKind.Object } wr ||
-                !wr.TryGetProperty("executionContextId", out var ctxEl))
-            {
-                return;
-            }
-
-            int ctxId = ctxEl.GetInt32();
             const string focusCheckExpr = @"(() => {
-                const a = document.activeElement;
-                if (a && a !== document.body && a !== document.documentElement) {
+                const isVisible = (el) => {
+                    if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+                    const r = el.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0) return false;
+                    const st = getComputedStyle(el);
+                    return st.visibility !== 'hidden' && st.display !== 'none';
+                };
+                let d = document, a = d.activeElement;
+                for (let i = 0; i < 8 && a; i++) {
+                    if (a.shadowRoot && a.shadowRoot.activeElement) { a = a.shadowRoot.activeElement; continue; }
+                    if (a.tagName === 'IFRAME') {
+                        try { if (a.contentDocument && a.contentDocument.activeElement) { d = a.contentDocument; a = d.activeElement; continue; } } catch (_) {}
+                    }
+                    break;
+                }
+                if (a && a !== d.body && a !== d.documentElement) {
                     const t = a.tagName;
                     if (t === 'INPUT' || t === 'TEXTAREA' || a.isContentEditable) return 'ALREADY_FOCUSED';
                 }
-                const cand = document.querySelector('input:not([type=""hidden""]):not([type=""checkbox""]):not([type=""radio""]):not([type=""button""]):not([type=""submit""]):not([type=""reset""]):not([type=""file""]):not([disabled]), textarea:not([disabled]), [contenteditable=""true""]');
-                if (cand && typeof cand.focus === 'function') {
-                    cand.focus();
-                    return 'FOCUSED_FIRST';
+                const cands = document.querySelectorAll('input:not([type=""hidden""]):not([type=""checkbox""]):not([type=""radio""]):not([type=""button""]):not([type=""submit""]):not([type=""reset""]):not([type=""file""]):not([disabled]), textarea:not([disabled]), [contenteditable=""true""]');
+                for (const cand of cands) {
+                    if (isVisible(cand) && typeof cand.focus === 'function') {
+                        cand.focus({ preventScroll: true });
+                        return 'FOCUSED_FIRST';
+                    }
                 }
                 return 'NONE';
             })()";
 
-            await SendCommandAsync(conn, "Runtime.evaluate", new
-            {
-                expression = focusCheckExpr,
-                contextId = ctxId,
-                returnByValue = true,
-            }, 500, sid);
+            await EvaluateInIsolatedWorldAsync(conn, sid, "__amBatchFocus", focusCheckExpr, 500, userGesture: true);
+        }
+        catch { }
+    }
+
+    public async Task<ScrollCalibrationSnapshot?> ReadMasterScrollSnapshotAsync(int debugPort, IntPtr hwnd, double cssX, double cssY)
+    {
+        if (debugPort <= 0) return null;
+        try
+        {
+            var conn = await EnsureActivePageConnectionAsync(debugPort, hwnd, refreshActiveTab: false);
+            if (conn == null) return null;
+            string sx = cssX.ToString("F1", CultureInfo.InvariantCulture);
+            string sy = cssY.ToString("F1", CultureInfo.InvariantCulture);
+            string expr = $@"(() => {{
+                try {{
+                    const deepHit = (x, y) => {{
+                        let el = document.elementFromPoint(x, y);
+                        for (let i = 0; i < 8 && el && el.shadowRoot; i++) {{
+                            const inner = el.shadowRoot.elementFromPoint(x, y);
+                            if (!inner || inner === el) break;
+                            el = inner;
+                        }}
+                        return el;
+                    }};
+                    const isScrollable = (el) => {{
+                        if (!el || el === document.body || el === document.documentElement) return false;
+                        const st = getComputedStyle(el);
+                        const oy = st.overflowY, ox = st.overflowX;
+                        const canY = (oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight + 2;
+                        const canX = (ox === 'auto' || ox === 'scroll' || ox === 'overlay') && el.scrollWidth > el.clientWidth + 2;
+                        return canY || canX;
+                    }};
+                    let cur = deepHit({sx}, {sy});
+                    let scroller = null;
+                    while (cur) {{
+                        if (isScrollable(cur)) {{ scroller = cur; break; }}
+                        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+                    }}
+                    return JSON.stringify({{
+                        wx: Math.round((window.scrollX || document.documentElement.scrollLeft || 0) * 10) / 10,
+                        wy: Math.round((window.scrollY || document.documentElement.scrollTop || 0) * 10) / 10,
+                        il: scroller ? Math.round(scroller.scrollLeft * 10) / 10 : null,
+                        it: scroller ? Math.round(scroller.scrollTop * 10) / 10 : null
+                    }});
+                }} catch (_) {{ return ''; }}
+            }})()";
+
+            string? json = await EvaluateInIsolatedWorldAsync(conn, null, "__amSyncScroll", expr, 400);
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            double wx = r.TryGetProperty("wx", out var wxEl) && wxEl.ValueKind == JsonValueKind.Number ? wxEl.GetDouble() : 0;
+            double wy = r.TryGetProperty("wy", out var wyEl) && wyEl.ValueKind == JsonValueKind.Number ? wyEl.GetDouble() : 0;
+            double? il = r.TryGetProperty("il", out var ilEl) && ilEl.ValueKind == JsonValueKind.Number ? ilEl.GetDouble() : null;
+            double? it = r.TryGetProperty("it", out var itEl) && itEl.ValueKind == JsonValueKind.Number ? itEl.GetDouble() : null;
+            return new ScrollCalibrationSnapshot(wx, wy, il, it);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task AlignSlaveScrollSnapshotAsync(
+        int debugPort,
+        IntPtr hwnd,
+        ScrollCalibrationSnapshot snapshot,
+        double masterCssX,
+        double masterCssY,
+        double masterCssW,
+        double masterCssH,
+        double normX,
+        double normY)
+    {
+        if (debugPort <= 0) return;
+        try
+        {
+            var conn = await EnsureActivePageConnectionAsync(debugPort, hwnd, refreshActiveTab: false);
+            if (conn == null) return;
+            bool sameVp = masterCssW > 30 && masterCssH > 30 &&
+                          Math.Abs(conn.CssViewportWidth - masterCssW) <= 8 &&
+                          Math.Abs(conn.CssViewportHeight - masterCssH) <= 8;
+            double sx = sameVp ? Math.Clamp(masterCssX, 0, conn.CssViewportWidth) : Math.Clamp(normX, 0.0, 1.0) * conn.CssViewportWidth;
+            double sy = sameVp ? Math.Clamp(masterCssY, 0, conn.CssViewportHeight) : Math.Clamp(normY, 0.0, 1.0) * conn.CssViewportHeight;
+
+            string sxS = sx.ToString("F1", CultureInfo.InvariantCulture);
+            string syS = sy.ToString("F1", CultureInfo.InvariantCulture);
+            string wxS = snapshot.WinX.ToString("F1", CultureInfo.InvariantCulture);
+            string wyS = snapshot.WinY.ToString("F1", CultureInfo.InvariantCulture);
+            string ilS = snapshot.InnerLeft.HasValue ? snapshot.InnerLeft.Value.ToString("F1", CultureInfo.InvariantCulture) : "null";
+            string itS = snapshot.InnerTop.HasValue ? snapshot.InnerTop.Value.ToString("F1", CultureInfo.InvariantCulture) : "null";
+
+            string expr = $@"(() => {{
+                try {{
+                    const wx = {wxS}, wy = {wyS}, il = {ilS}, it = {itS};
+                    if (il !== null || it !== null) {{
+                        const deepHit = (x, y) => {{
+                            let el = document.elementFromPoint(x, y);
+                            for (let i = 0; i < 8 && el && el.shadowRoot; i++) {{
+                                const inner = el.shadowRoot.elementFromPoint(x, y);
+                                if (!inner || inner === el) break;
+                                el = inner;
+                            }}
+                            return el;
+                        }};
+                        const isScrollable = (el) => {{
+                            if (!el || el === document.body || el === document.documentElement) return false;
+                            const st = getComputedStyle(el);
+                            const oy = st.overflowY, ox = st.overflowX;
+                            const canY = (oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight + 2;
+                            const canX = (ox === 'auto' || ox === 'scroll' || ox === 'overlay') && el.scrollWidth > el.clientWidth + 2;
+                            return canY || canX;
+                        }};
+                        let cur = deepHit({sxS}, {syS});
+                        while (cur) {{
+                            if (isScrollable(cur)) {{
+                                const nl = il !== null && Math.abs(cur.scrollLeft - il) > 2 ? il : cur.scrollLeft;
+                                const nt = it !== null && Math.abs(cur.scrollTop - it) > 2 ? it : cur.scrollTop;
+                                if (nl !== cur.scrollLeft || nt !== cur.scrollTop) {{
+                                    try {{ cur.scrollTo({{ left: nl, top: nt, behavior: 'instant' }}); }}
+                                    catch (_) {{ cur.scrollLeft = nl; cur.scrollTop = nt; }}
+                                }}
+                                break;
+                            }}
+                            cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+                        }}
+                    }}
+                    const curX = window.scrollX || document.documentElement.scrollLeft || 0;
+                    const curY = window.scrollY || document.documentElement.scrollTop || 0;
+                    if (Math.abs(curX - wx) > 2 || Math.abs(curY - wy) > 2) {{
+                        try {{ window.scrollTo({{ left: wx, top: wy, behavior: 'instant' }}); }}
+                        catch (_) {{ window.scrollTo(wx, wy); }}
+                    }}
+                    return 'OK';
+                }} catch (_) {{ return ''; }}
+            }})()";
+
+            await EvaluateInIsolatedWorldAsync(conn, null, "__amSyncScroll", expr, 400);
         }
         catch { }
     }

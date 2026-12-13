@@ -1758,12 +1758,14 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 .profile-table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
 
 .profile-table thead th {
-  position: sticky; top: 0; z-index: 2;
+  position: sticky; top: 0; z-index: 12;
   padding: 0 12px; height: 42px; overflow: hidden;
   background: var(--surface); border-bottom: 1px solid var(--line);
+  box-shadow: 0 1px 0 var(--line);
   color: var(--ink-soft); font-family: var(--font); font-size: var(--t-base); font-weight: 500; letter-spacing: 0; text-transform: none;
   text-align: left; white-space: nowrap; user-select: none;
 }
+.profile-table thead th.chk { left: 0; z-index: 14; }
 .profile-table thead th.sortable { cursor: pointer; }
 .profile-table thead th.sortable:hover { color: var(--ink); background: var(--surface-active); }
 .profile-table thead th .th-inner { display: inline-flex; align-items: center; gap: 4px; }
@@ -2000,8 +2002,8 @@ td.col-no, td.col-name, td.col-platform, td.col-tags, td.col-proxy, td.col-notes
 .platform-quick-search input::placeholder { color: var(--faint); user-select: none; }
 .platform-quick-list { display: flex; flex-direction: column; gap: 2px; max-height: 230px; overflow-y: auto; }
 
-/* Column resize handle. The Action column scrolls with the roster, so it can be resized too. */
-.profile-table thead th { position: relative; }
+/* Column resize handle. The Action column scrolls with the roster, so it can be resized too.
+   Keep `thead th` sticky (never override to `position: relative`) — sticky already establishes the containing block for .col-resize-handle. */
 .col-resize-handle {
   position: absolute; right: 0; top: 0; bottom: 0; width: 6px;
   cursor: col-resize; z-index: 2; background: transparent; transition: background var(--motion-fast);
@@ -2114,9 +2116,23 @@ td.col-no, td.col-name, td.col-platform, td.col-tags, td.col-proxy, td.col-notes
   font-size: 12.5px; line-height: 24px; color: var(--muted);
   user-select: none; overflow: visible; text-align: left;
 }
-.morelogin-gutter-row { display: flex; justify-content: space-between; gap: 8px; height: 24px; align-items: center; }
+.morelogin-gutter-row { display: flex; justify-content: space-between; gap: 8px; height: 24px; align-items: center; cursor: pointer; }
 .morelogin-gutter-idx { opacity: 0.65; min-width: 22px; }
 .morelogin-gutter-no { color: var(--ink-2); font-weight: 600; }
+.morelogin-lines {
+  flex: 1; min-width: 0; padding: 8px 10px;
+  display: flex; flex-direction: column;
+  overflow-y: hidden; overflow-x: auto;
+}
+.morelogin-line-input {
+  width: 100%; height: 24px; line-height: 24px;
+  border: none !important; outline: none !important; box-shadow: none !important;
+  padding: 0 4px; margin: 0; border-radius: 4px;
+  background: transparent; color: var(--ink);
+  font-family: var(--font); font-size: 12.5px;
+}
+.morelogin-line-input:hover { background: color-mix(in srgb, var(--accent-soft) 45%, transparent); }
+.morelogin-line-input:focus { background: color-mix(in srgb, var(--accent-soft) 75%, transparent); }
 .morelogin-textarea {
   flex: 1; min-width: 0; border: none !important; outline: none !important; box-shadow: none !important;
   padding: 8px 10px; resize: none; background: transparent; color: var(--ink);

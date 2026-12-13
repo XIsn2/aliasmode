@@ -196,9 +196,46 @@
             <StackPanel Grid.Row="3" Margin="20,2,20,8">
                 <CheckBox x:Name="ChkOverwrite" Style="{StaticResource MlCheckBox}" Content="覆盖输入框原有内容" IsChecked="True" Margin="0,0,0,8"/>
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                    <CheckBox x:Name="ChkUseInputDelay" Style="{StaticResource MlCheckBox}"
-                              Content="输入延迟  ⓘ" ToolTip="勾选后按「设置 → 文本输入延迟」随机逐字仿真输入；不勾选则瞬间填入"
-                              Margin="0,0,22,0"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,22,0">
+                        <CheckBox x:Name="ChkUseInputDelay" Style="{StaticResource MlCheckBox}"
+                                  Content="输入延迟" Margin="0"/>
+                        <Border x:Name="BtnInputDelayHelp" Width="16" Height="16" CornerRadius="8" Margin="6,0,0,0"
+                                Background="#F1F5F9" BorderBrush="#CBD5E1" BorderThickness="1"
+                                Cursor="Hand" VerticalAlignment="Center"
+                                MouseEnter="BtnInputDelayHelp_MouseEnter" MouseLeave="BtnInputDelayHelp_MouseLeave">
+                            <Canvas Width="14" Height="14">
+                                <Path x:Name="IconInputDelayHelpPath"
+                                      Stroke="#64748B" StrokeThickness="1.35"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M5.1,5.1 C5.1,3.9 6.0,3.2 7.0,3.2 C8.1,3.2 8.9,3.9 8.9,4.9 C8.9,5.8 8.2,6.3 7.5,6.7 C7.1,6.95 7.0,7.25 7.0,7.8"/>
+                                <Ellipse x:Name="IconInputDelayHelpDot" Width="1.6" Height="1.6" Fill="#64748B" Canvas.Left="6.2" Canvas.Top="9.7"/>
+                            </Canvas>
+                        </Border>
+                        <Popup x:Name="PopupInputDelayPreview"
+                               PlacementTarget="{Binding ElementName=BtnInputDelayHelp}"
+                               Placement="Top" VerticalOffset="-8" HorizontalOffset="-14"
+                               AllowsTransparency="True" PopupAnimation="Fade" StaysOpen="True">
+                            <Border Margin="8" MouseEnter="PopupInputDelayPreview_MouseEnter" MouseLeave="PopupInputDelayPreview_MouseLeave">
+                                <Border Background="#1E2433" BorderBrush="#334155" BorderThickness="1"
+                                        CornerRadius="10" Padding="12,10" Width="282">
+                                    <Border.Effect>
+                                        <DropShadowEffect BlurRadius="16" ShadowDepth="4" Opacity="0.28" Color="#0F172A"/>
+                                    </Border.Effect>
+                                    <StackPanel>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,6">
+                                            <Border Width="6" Height="6" CornerRadius="3" Background="#386BFF" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                            <TextBlock Text="输入延迟预览" FontSize="12.5" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                                        </StackPanel>
+                                        <TextBlock Text="勾选后将按「设置 → 文本输入延迟」区间随机逐字仿真输入，模拟人工打字节奏；不勾选则瞬间整段填入。"
+                                                   FontSize="11.5" Foreground="#CBD5E1" LineHeight="18" TextWrapping="Wrap"/>
+                                        <Border Background="#273147" CornerRadius="6" Padding="8,5" Margin="0,8,0,0">
+                                            <TextBlock x:Name="TxtInputDelayPreviewRange" FontSize="11.5" FontWeight="SemiBold" Foreground="#93C5FD"/>
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
+                            </Border>
+                        </Popup>
+                    </StackPanel>
                     <CheckBox x:Name="ChkAutoEnterAfter" Style="{StaticResource MlCheckBox}"
                               Content="输入后自动回车提交" ToolTip="填入完成后自动向各窗口发送 Enter 回车键"/>
                 </StackPanel>

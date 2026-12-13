@@ -527,7 +527,8 @@ describe("F2: Staggered Batch Launch Toolbar & Server-Side UI Preferences", () =
       const appSrc = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8");
       expect(appSrc).toContain('className="launch-interval-ctl"');
       expect(appSrc).toContain('t("Staggered open ({sec}s)"');
-      expect(appSrc).toContain('t("Opened {current} / {total} · Waiting {sec}s before next…"');
+      expect(appSrc).toContain('t("Launching {current} / {total}…"');
+      expect(appSrc).not.toContain('Opened {current} / {total} · Waiting {sec}s before next…');
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
@@ -724,6 +725,100 @@ describe("UI Polish: Bulk Toolbar, Move-Group Inline Create/Rename, Sidebar Orde
     expect(extTsx).toContain("Extension settings");
     expect(extTsx).toContain("Pin to toolbar");
     expect(extTsx).toContain("Auto-enable");
+
+    // 6. Sticky profile table header stays pinned & clickable during vertical/horizontal scroll
+    expect(cssSrc).toContain("position: sticky; top: 0; z-index: 12;");
+    expect(cssSrc).toContain(".profile-table thead th.chk { left: 0; z-index: 14; }");
+    expect(cssSrc).not.toContain(".profile-table thead th { position: relative; }");
+  });
+
+  test("Batch Launch & Synchronizer Foreground UX: launching-only progress bar & forceful Z-order wake", () => {
+    const appSrc = readFileSync(join(__dirname, "web", "app.tsx"), "utf8");
+    const rustSrc = readFileSync(join(__dirname, "src-tauri", "src", "lib.rs"), "utf8");
+    const syncCs = readFileSync(join(__dirname, "sync-engine", "MainWindow.xaml.cs"), "utf8");
+
+    // 1. Batch launch bar always stays in Launching state without waiting-phase text, while preserving interval timer
+    expect(appSrc).toContain('t("Launching {current} / {total}…"');
+    expect(appSrc).not.toContain('phase: "waiting"');
+    expect(appSrc).not.toContain("Opened {current} / {total} · Waiting {sec}s before next…");
+    expect(appSrc).toContain("intervalSec * 1000");
+
+    // 2. Sidebar synchronizer button grants foreground handoff + raises sync window, permitted by Tauri ACL
+    const windowToml = readFileSync(join(__dirname, "src-tauri", "permissions", "window.toml"), "utf8");
+    const syncTs = readFileSync(join(__dirname, "window-sync.ts"), "utf8");
+    expect(windowToml).toContain('"allow_foreground_handoff"');
+    expect(windowToml).toContain('"raise_sync_window"');
+    expect(appSrc).toContain('"allow_foreground_handoff"');
+    expect(appSrc).toContain('"raise_sync_window"');
+    expect(rustSrc).toContain("fn allow_foreground_handoff()");
+    expect(rustSrc).toContain("fn raise_sync_window()");
+    expect(rustSrc).toContain("AllowSetForegroundWindow(ASFW_ANY)");
+    expect(syncTs).toContain("socket.end(");
+
+    // 3. WPF synchronizer forcefully moves to front with settle delay while preserving _isPinnedTop state
+    expect(syncCs).toContain("BringToFrontForcefully()");
+    expect(syncCs).toContain("MainWindow_ContentRendered");
+    expect(syncCs).toContain("_bringToFrontSeq");
+    expect(syncCs).toContain("Task.Delay(120)");
+    expect(syncCs).toContain("if (!_isPinnedTop)");
+    expect(syncCs).toContain("Win32.HWND_NOTOPMOST");
+
+    // 4. Closing environments clears stale IsSelected/IsSynced & UpdateCountsAndEmptyState tracks visible selection
+    expect(syncCs).toContain("p.IsSelected = false;");
+    expect(syncCs).toContain("p.IsSynced = false;");
+    expect(syncCs).toContain("_lockedSyncProfileIds?.Remove(p.ProfileId);");
+    expect(syncCs).toContain("_shiftBaseSelected?.Remove(p.ProfileId);");
+    expect(syncCs).toContain("var visibleItems = _profilesView.Cast<ProfileItem>().ToList();");
+    expect(syncCs).toContain("int selectedCount = visibleItems.Count(p => p.IsSelected);");
+    expect(syncCs).toContain("ChkSelectAllVisible.IsChecked = visibleItems.Count > 0 && selectedCount == visibleItems.Count;");
+    expect(syncCs).toContain("p.IsRunning && (p.IsMaster || p.IsSelected)");
+
+    // 5. Synchronizer Batch Input disk persistence, auto-stop on master/synced close, and per-row clickable proxy inputs
+    const modelsCs = readFileSync(join(__dirname, "sync-engine", "Models", "ProfileItem.cs"), "utf8");
+    const batchCs = readFileSync(join(__dirname, "sync-engine", "BatchInputDialog.xaml.cs"), "utf8");
+    expect(modelsCs).toContain("BatchDistinctTexts");
+    expect(modelsCs).toContain("BatchDistinctTexts2");
+    expect(modelsCs).toContain("BatchSameText");
+    expect(modelsCs).toContain("BatchRandomMin");
+    expect(modelsCs).toContain("BatchRandomMax");
+    expect(batchCs).toContain("SyncConfig");
+    expect(batchCs).toContain("SaveToDisk()");
+    expect(batchCs).toContain("LoadPersistedBatchState()");
+    expect(syncCs).toContain("masterClosedDuringSync || remainingLockedRunning < 2");
+    expect(syncCs).toContain("_profiles.Where(p => p.IsRunning && p.IsSelected).ToList()");
+    expect(appSrc).toContain("morelogin-lines");
+    expect(appSrc).toContain("morelogin-line-input");
+    expect(appSrc).toContain("handleBatchDiffPaste");
+    expect(appSrc).toContain('e.key === "ArrowDown"');
+    expect(appSrc).toContain('e.key === "ArrowUp"');
+
+    // 6. Web page IME double-char deduplication (am_ime_world + WH_KEYBOARD_LL vs compositionend)
+    const cdpCs = readFileSync(join(__dirname, "sync-engine", "Services", "CdpController.cs"), "utf8");
+    const syncSvcCs = readFileSync(join(__dirname, "sync-engine", "Services", "GlobalInputSyncService.cs"), "utf8");
+    expect(cdpCs).toContain("Runtime.executionContextCreated");
+    expect(cdpCs).toContain("NormalizeAndDedupeMasterImePayload");
+    expect(cdpCs).toContain("window.__amSyncMasterIme('C' + tsTag(e) + ':' + String(e.data))");
+    const frameNavSlice = cdpCs.slice(cdpCs.indexOf('if (method == "Page.frameNavigated"'), cdpCs.indexOf('if ((conn.IsMasterConnection || conn.DebugPort == _watchedMasterPort) &&'));
+    expect(frameNavSlice).not.toContain("AttachIsolatedWorldSingleFrameAsync");
+    expect(syncSvcCs).toContain("RecordDirectTypedChar");
+    expect(syncSvcCs).toContain("TryConsumeRecentDirectTypedText");
+    expect(syncSvcCs).toContain("TryConsumeRecentDirectTypedText(DirectKeySurface.MainWeb, committedText)");
+    expect(syncSvcCs).toContain("TryConsumeRecentDirectTypedText(DirectKeySurface.ExtensionPopup, committedText)");
+    expect(syncSvcCs).toContain("TryConsumeRecentDirectTypedText(DirectKeySurface.SidePanel, committedText)");
+
+    // 7. BatchInputDialog input delay vector help badge + hover preview card & reliable overwrite clearing
+    const batchXaml = readFileSync(join(__dirname, "sync-engine", "BatchInputDialog.xaml"), "utf8");
+    expect(batchXaml).not.toContain("输入延迟  ⓘ");
+    expect(batchXaml).toContain("BtnInputDelayHelp");
+    expect(batchXaml).toContain("PopupInputDelayPreview");
+    expect(batchXaml).toContain("TxtInputDelayPreviewRange");
+    expect(batchCs).toContain("TxtInputDelayPreviewRange.Text");
+    expect(batchCs).toContain("InputDelayMinSec");
+    expect(cdpCs).toContain("userGesture");
+    expect(cdpCs).toContain("getBoundingClientRect");
+    expect(cdpCs).toContain("a._valueTracker.setValue");
+    expect(cdpCs).toContain('await SendCommandAsync(conn, "Input.insertText"');
+    expect(syncSvcCs).toContain("OmniboxAutomationHelper.TrySetOmniboxText(target.Hwnd, sanitized)");
   });
 });
 

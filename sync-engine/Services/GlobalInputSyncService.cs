@@ -97,10 +97,15 @@ public class GlobalInputSyncService : IDisposable
     private long _lastMouseMoveTick;
     private long _mainWebMouseSeq;
     private long _zoomMetricsRefreshGen;
+    private long _wheelCalibrateSeq;
     private long _lastLeftClickTick;
     private long _lastMasterImeProcessKeyTick;
     private Win32.POINT _lastLeftClickPt;
     private Win32.POINT _leftDownScreenPt;
+
+    private enum DirectKeySurface { MainWeb, ExtensionPopup, SidePanel }
+    private readonly object _directTypedLock = new();
+    private readonly List<(DirectKeySurface Surface, string Text, long Tick)> _recentDirectTypedChars = new();
 
     public bool IsSyncing => _isSyncing;
     public bool IsPaused => _isPaused;
@@ -226,6 +231,60 @@ public class GlobalInputSyncService : IDisposable
         _activeMasterPopupTarget = null;
         _lastHoverSurface = ActiveHoverSurface.None;
         _pendingDelayedPress = null;
+        lock (_directTypedLock)
+            _recentDirectTypedChars.Clear();
+    }
+
+    private void RecordDirectTypedChar(DirectKeySurface surface, string text, long tickOverride = 0)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        long now = tickOverride > 0 ? tickOverride : Environment.TickCount64;
+        lock (_directTypedLock)
+        {
+            _recentDirectTypedChars.RemoveAll(e => (now - e.Tick) > 2000);
+            if (_recentDirectTypedChars.Count >= 32)
+                _recentDirectTypedChars.RemoveRange(0, _recentDirectTypedChars.Count - 31);
+            _recentDirectTypedChars.Add((surface, text, now));
+        }
+    }
+
+    private bool TryConsumeRecentDirectTypedText(DirectKeySurface surface, string committedText)
+    {
+        if (string.IsNullOrEmpty(committedText)) return false;
+        long now = Environment.TickCount64;
+        lock (_directTypedLock)
+        {
+            _recentDirectTypedChars.RemoveAll(e => (now - e.Tick) > 2000);
+            for (int start = 0; start < _recentDirectTypedChars.Count; start++)
+            {
+                if (_recentDirectTypedChars[start].Surface != surface) continue;
+                var matchedIndices = new List<int>();
+                string built = "";
+                long prevTick = _recentDirectTypedChars[start].Tick;
+                for (int i = start; i < _recentDirectTypedChars.Count; i++)
+                {
+                    if (_recentDirectTypedChars[i].Surface != surface) continue;
+                    if (matchedIndices.Count > 0 && (_recentDirectTypedChars[i].Tick - prevTick) > 1500)
+                        break;
+                    matchedIndices.Add(i);
+                    built += _recentDirectTypedChars[i].Text;
+                    prevTick = _recentDirectTypedChars[i].Tick;
+                    if (built == committedText)
+                    {
+                        if ((now - prevTick) <= 400)
+                        {
+                            for (int k = matchedIndices.Count - 1; k >= 0; k--)
+                                _recentDirectTypedChars.RemoveAt(matchedIndices[k]);
+                            return true;
+                        }
+                        break;
+                    }
+                    if (!committedText.StartsWith(built, StringComparison.Ordinal))
+                        break;
+                }
+            }
+        }
+        return false;
     }
 
     public void WarmUpAllConnections()
@@ -482,6 +541,13 @@ public class GlobalInputSyncService : IDisposable
         string? committedText = ExtractImePayloadText(payload);
         if (string.IsNullOrEmpty(committedText)) return;
 
+        if (!_chromeUiMode && payload.StartsWith("C:", StringComparison.Ordinal) &&
+            TryConsumeRecentDirectTypedText(DirectKeySurface.MainWeb, committedText))
+        {
+            DiagLog("master", "ime-deduped", $"surface=main text={QuoteOmni(committedText)}");
+            return;
+        }
+
         Func<int>? delaySampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
 
         if (_chromeUiMode)
@@ -518,6 +584,13 @@ public class GlobalInputSyncService : IDisposable
         string? committedText = ExtractImePayloadText(payload);
         if (string.IsNullOrEmpty(committedText)) return;
 
+        if (payload.StartsWith("C:", StringComparison.Ordinal) &&
+            TryConsumeRecentDirectTypedText(DirectKeySurface.ExtensionPopup, committedText))
+        {
+            DiagLog("master", "ime-deduped", $"surface=popup text={QuoteOmni(committedText)}");
+            return;
+        }
+
         Func<int>? delaySampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
         DispatchToSlaves(isClickAction: false, slave =>
             _cdp.InsertPopupTextAsync(slave.DebugPort, slave.Pid, slave.Hwnd, popTarget, preferBubble, committedText, delaySampler, clearFirst: false));
@@ -546,6 +619,13 @@ public class GlobalInputSyncService : IDisposable
         string? committedText = ExtractImePayloadText(payload);
         if (string.IsNullOrEmpty(committedText)) return;
 
+        if (payload.StartsWith("C:", StringComparison.Ordinal) &&
+            TryConsumeRecentDirectTypedText(DirectKeySurface.SidePanel, committedText))
+        {
+            DiagLog("master", "ime-deduped", $"surface=sidepanel text={QuoteOmni(committedText)}");
+            return;
+        }
+
         Func<int>? delaySampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
         DispatchToSlaves(isClickAction: false, slave =>
             _cdp.InsertSidePanelTextAsync(slave.DebugPort, slave.Pid, slave.Hwnd, spTarget, committedText, delaySampler, clearFirst: false));
@@ -562,6 +642,17 @@ public class GlobalInputSyncService : IDisposable
             return payload[2..];
         }
         return payload;
+    }
+
+    public async Task PrepareBatchTargetsAsync(IEnumerable<ProfileItem> targets)
+    {
+        var master = _getMaster();
+        if (_chromeUiMode && _omniboxFocused) return;
+        if (IsExtensionPopupActive) return;
+        if (_sidePanelFocused && master != null && HasMasterSidePanelPhysicallyOpen(master)) return;
+        await Task.WhenAll(targets
+            .Where(t => t.IsRunning && t.DebugPort > 0)
+            .Select(t => _cdp.PrepareBatchInputTargetAsync(t.DebugPort, t.Hwnd)));
     }
 
     public async Task SendBatchTextToProfileAsync(ProfileItem target, string text, bool clearFirst, bool useInputDelay)
@@ -605,14 +696,25 @@ public class GlobalInputSyncService : IDisposable
         if (_chromeUiMode && _omniboxFocused && target.Hwnd != IntPtr.Zero && Win32.IsWindow(target.Hwnd))
         {
             DiagLog(SlaveTag(target.Hwnd), "batch-omnibox-entry", $"len={text.Length} clear={clearFirst}");
+            string sanitized = SanitizeOmniboxPasteText(text);
             if (clearFirst)
             {
-                FocusAndSelectAllSlaveOmnibox(target.Hwnd);
-                await Task.Delay(20);
-                SendOmniboxKey(target.Hwnd, 0x08);
-                await Task.Delay(15);
+                if (!useInputDelay && OmniboxAutomationHelper.TrySetOmniboxText(target.Hwnd, sanitized) &&
+                    OmniboxAutomationHelper.TryGetOmniboxText(target.Hwnd, out string verifiedOmni) &&
+                    string.Equals(verifiedOmni, sanitized, StringComparison.Ordinal))
+                {
+                    return;
+                }
+                if (!OmniboxAutomationHelper.TrySetOmniboxText(target.Hwnd, ""))
+                {
+                    FocusAndSelectAllSlaveOmnibox(target.Hwnd);
+                    await Task.Delay(20);
+                    SendOmniboxKey(target.Hwnd, 0x08);
+                    await Task.Delay(15);
+                }
             }
-            await SendOmniboxStringAsync(target.Hwnd, SanitizeOmniboxPasteText(text), sampler, stripInlineAutocomplete: true, caller: "batch");
+            if (!string.IsNullOrEmpty(sanitized))
+                await SendOmniboxStringAsync(target.Hwnd, sanitized, sampler, stripInlineAutocomplete: true, caller: "batch");
             return;
         }
 
@@ -1054,11 +1156,12 @@ public class GlobalInputSyncService : IDisposable
                     return;
                 }
 
-                double cdpDeltaY = -wheelDelta;
+                double cdpDeltaY = Win32.WheelDeltaToCssPixels(wheelDelta, effMasterCssH);
                 DispatchToSlaves(isClickAction: false, slave =>
                     _cdp.DispatchSmartMouseAsync(slave.DebugPort, slave.Hwnd, "mouseWheel",
                         masterCssX, masterCssY, effMasterCssW, effMasterCssH, normX, normY,
                         "none", 0, 0, modifiers, null, false, 0, cdpDeltaY));
+                SchedulePostWheelScrollCalibration(master, masterCssX, masterCssY, effMasterCssW, effMasterCssH, normX, normY);
                 return;
             }
 
@@ -1588,7 +1691,7 @@ public class GlobalInputSyncService : IDisposable
         if (isWheel)
         {
             short wheelDelta = unchecked((short)((hs.mouseData >> 16) & 0xFFFF));
-            double cdpDeltaY = -wheelDelta;
+            double cdpDeltaY = Win32.WheelDeltaToCssPixels(wheelDelta, effCssH);
             DispatchToSlaves(isClickAction: false, async slave =>
             {
                 var spTarget = await spTargetTask;
@@ -1915,7 +2018,7 @@ public class GlobalInputSyncService : IDisposable
         if (isWheel)
         {
             short wheelDelta = unchecked((short)((hs.mouseData >> 16) & 0xFFFF));
-            double cdpDeltaY = -wheelDelta;
+            double cdpDeltaY = Win32.WheelDeltaToCssPixels(wheelDelta, effCssH);
             DispatchToSlaves(isClickAction: false, async slave =>
             {
                 var popTarget = await popupTargetTask;
@@ -2968,6 +3071,7 @@ public class GlobalInputSyncService : IDisposable
             if (vk == Win32.VK_PACKET && kb.scanCode > 0)
             {
                 string unicodeStr = ((char)kb.scanCode).ToString();
+                RecordDirectTypedChar(DirectKeySurface.ExtensionPopup, unicodeStr);
                 Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
                 DispatchToSlaves(false, async slave =>
                 {
@@ -3029,6 +3133,7 @@ public class GlobalInputSyncService : IDisposable
                 if (!string.IsNullOrEmpty(ch))
                 {
                     string chCopy = ch;
+                    RecordDirectTypedChar(DirectKeySurface.ExtensionPopup, chCopy);
                     Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
                     DispatchToSlaves(false, async slave =>
                     {
@@ -3079,6 +3184,7 @@ public class GlobalInputSyncService : IDisposable
                 if (vk == Win32.VK_PACKET && kb.scanCode > 0)
                 {
                     string unicodeStr = ((char)kb.scanCode).ToString();
+                    RecordDirectTypedChar(DirectKeySurface.SidePanel, unicodeStr);
                     Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
                     DispatchToSlaves(false, async slave =>
                     {
@@ -3140,6 +3246,7 @@ public class GlobalInputSyncService : IDisposable
                     if (!string.IsNullOrEmpty(ch))
                     {
                         string chCopy = ch;
+                        RecordDirectTypedChar(DirectKeySurface.SidePanel, chCopy);
                         Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
                         DispatchToSlaves(false, async slave =>
                         {
@@ -3166,7 +3273,10 @@ public class GlobalInputSyncService : IDisposable
             if (_chromeUiMode)
                 DispatchToSlaves(false, slave => SendOmniboxStringAsync(slave.Hwnd, unicodeStr, sampler, caller: "vk-packet"));
             else
+            {
+                RecordDirectTypedChar(DirectKeySurface.MainWeb, unicodeStr);
                 DispatchToSlaves(false, slave => _cdp.InsertTextAsync(slave.DebugPort, unicodeStr, sampler, false, slave.Hwnd));
+            }
             return;
         }
 
@@ -3478,6 +3588,7 @@ public class GlobalInputSyncService : IDisposable
             if (!string.IsNullOrEmpty(ch))
             {
                 string chCopy = ch;
+                long keyTick = Environment.TickCount64;
                 Func<int>? sampler = _config.EnableLiveInputDelay ? _config.SampleInputDelayMs : null;
 
                 if (!_surfaceFocusKnownSinceStart)
@@ -3501,6 +3612,7 @@ public class GlobalInputSyncService : IDisposable
                         else
                         {
                             _surfaceFocusKnownSinceStart = true;
+                            RecordDirectTypedChar(DirectKeySurface.MainWeb, chCopy, keyTick);
                             DispatchToSlaves(false, async slave =>
                             {
                                 if (sampler != null)
@@ -3515,6 +3627,7 @@ public class GlobalInputSyncService : IDisposable
                     return;
                 }
 
+                RecordDirectTypedChar(DirectKeySurface.MainWeb, chCopy, keyTick);
                 DispatchToSlaves(false, async slave =>
                 {
                     if (sampler != null)
@@ -3775,6 +3888,39 @@ public class GlobalInputSyncService : IDisposable
                 .Append((master.DebugPort, master.Hwnd))
                 .ToList();
             _cdp.InvalidateAllMetrics(targets);
+        });
+    }
+
+    private void SchedulePostWheelScrollCalibration(
+        ProfileItem master,
+        double masterCssX,
+        double masterCssY,
+        double masterCssW,
+        double masterCssH,
+        double normX,
+        double normY)
+    {
+        if (master.DebugPort <= 0) return;
+        long seq = Interlocked.Increment(ref _wheelCalibrateSeq);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(180);
+            if (Volatile.Read(ref _wheelCalibrateSeq) != seq || !_isSyncing || _isPaused)
+                return;
+
+            var snap = await _cdp.ReadMasterScrollSnapshotAsync(master.DebugPort, master.Hwnd, masterCssX, masterCssY);
+            if (snap == null || Volatile.Read(ref _wheelCalibrateSeq) != seq || !_isSyncing || _isPaused)
+                return;
+
+            var slaves = _getOrderedSlaves()
+                .Where(s => s.IsRunning && s.DebugPort > 0 && ValidateSlaveHwnd(s))
+                .ToList();
+            if (slaves.Count == 0) return;
+
+            await Task.WhenAll(slaves.Select(s =>
+                _cdp.AlignSlaveScrollSnapshotAsync(
+                    s.DebugPort, s.Hwnd, snap,
+                    masterCssX, masterCssY, masterCssW, masterCssH, normX, normY)));
         });
     }
 

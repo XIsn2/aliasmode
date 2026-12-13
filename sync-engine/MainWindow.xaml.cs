@@ -28,12 +28,17 @@ public partial class MainWindow : Window, ISyncBarHost
     private GlobalHotkeyManager? _hotkeyManager;
     private FloatingBarWindow? _floatingBar;
     private BatchInputDialog? _batchInputDialog;
-    private ProfileItem? _lastShiftAnchor;
+    private string? _lastShiftAnchorId;
+    private bool _shiftTargetSelected = true;
+    private HashSet<string>? _shiftBaseSelected;
     private int _scanBusy;
     private bool _initialFilterEvaluated;
     private bool _hasAuthoritativeApiRoster;
     private bool _isPinnedTop;
+    private bool _initialBringToFrontDone;
+    private int _bringToFrontSeq;
     private HashSet<string>? _pendingSelect;
+    private HashSet<string>? _lockedSyncProfileIds;
 
     public SyncConfig Config { get; } = SyncConfig.LoadOrDefault();
 
@@ -70,6 +75,7 @@ public partial class MainWindow : Window, ISyncBarHost
             OnMasterWindowMoved);
 
         Loaded += MainWindow_Loaded;
+        ContentRendered += MainWindow_ContentRendered;
         Closing += MainWindow_Closing;
     }
 
@@ -153,8 +159,16 @@ public partial class MainWindow : Window, ISyncBarHost
     {
         RegisterGlobalHotkeys();
         UpdateHotkeyHints();
+        BringToFrontForcefully();
         await ReloadProfilesFromMlioNixAsync();
         _scanTimer.Start();
+    }
+
+    private void MainWindow_ContentRendered(object? sender, EventArgs e)
+    {
+        if (_initialBringToFrontDone) return;
+        _initialBringToFrontDone = true;
+        BringToFrontForcefully();
     }
 
     private void MainWindow_Closing(object? sender, CancelEventArgs e)
@@ -242,6 +256,7 @@ public partial class MainWindow : Window, ISyncBarHost
     private void FilterTab_Changed(object sender, RoutedEventArgs e)
     {
         if (_profilesView == null) return;
+        ClearShiftAnchor();
         _profilesView.Refresh();
         UpdateCountsAndEmptyState();
     }
@@ -327,15 +342,72 @@ public partial class MainWindow : Window, ISyncBarHost
         UpdateCountsAndEmptyState();
     }
 
+    private void BringToFrontForcefully()
+    {
+        if (!IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+
+        IntPtr hwnd = new WindowInteropHelper(this).EnsureHandle();
+        if (hwnd == IntPtr.Zero)
+        {
+            Activate();
+            return;
+        }
+
+        Win32.ShowWindow(hwnd, Win32.IsIconic(hwnd) ? Win32.SW_RESTORE : Win32.SW_SHOW);
+
+        IntPtr fgHwnd = Win32.GetForegroundWindow();
+        uint fgTid = fgHwnd != IntPtr.Zero ? Win32.GetWindowThreadProcessId(fgHwnd, out _) : 0;
+        uint curTid = Win32.GetCurrentThreadId();
+        bool attached = false;
+        if (fgTid != 0 && fgTid != curTid)
+        {
+            attached = Win32.AttachThreadInput(curTid, fgTid, true);
+        }
+
+        try
+        {
+            int seq = ++_bringToFrontSeq;
+            Win32.SetWindowPos(
+                hwnd,
+                Win32.HWND_TOPMOST,
+                0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_SHOWWINDOW);
+            Win32.BringWindowToTop(hwnd);
+            Win32.SetForegroundWindow(hwnd);
+            Activate();
+            if (!_isPinnedTop)
+            {
+                _ = Dispatcher.InvokeAsync(async () =>
+                {
+                    await Task.Delay(120);
+                    if (_bringToFrontSeq != seq || _isPinnedTop) return;
+                    IntPtr currentHwnd = new WindowInteropHelper(this).Handle;
+                    if (currentHwnd == IntPtr.Zero) return;
+                    Win32.BringWindowToTop(currentHwnd);
+                    Win32.SetForegroundWindow(currentHwnd);
+                    Win32.SetWindowPos(
+                        currentHwnd,
+                        Win32.HWND_NOTOPMOST,
+                        0, 0, 0, 0,
+                        Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+                }, DispatcherPriority.ApplicationIdle);
+            }
+        }
+        finally
+        {
+            if (attached)
+            {
+                Win32.AttachThreadInput(curTid, fgTid, false);
+            }
+        }
+    }
+
     public void ActivateFromExternal(string? selectCsv)
     {
         Dispatcher.Invoke(() =>
         {
-            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-            Show();
-            Activate();
-            Topmost = true;
-            Topmost = _isPinnedTop;
+            BringToFrontForcefully();
             if (!string.IsNullOrWhiteSpace(selectCsv))
             {
                 _pendingSelect = ParseSelect(selectCsv);
@@ -363,17 +435,22 @@ public partial class MainWindow : Window, ISyncBarHost
                     if (!knownIds.Contains(kv.Key))
                     {
                         int sn = int.TryParse(kv.Key, out int parsed) ? parsed : 0;
+                        bool joinSync = !_syncService.IsSyncing;
                         _profiles.Add(new ProfileItem
                         {
                             ProfileId = kv.Key,
                             Name = kv.Key,
                             SerialNumber = sn,
-                            IsSelected = true,
-                            IsSynced = true,
+                            IsSelected = joinSync,
+                            IsSynced = joinSync,
                         });
                     }
                 }
             }
+
+            bool wasSyncing = _syncService.IsSyncing;
+            string? activeMasterId = wasSyncing ? GetMasterProfile()?.ProfileId : null;
+            bool masterClosedDuringSync = false;
 
             foreach (var p in _profiles)
             {
@@ -392,33 +469,64 @@ public partial class MainWindow : Window, ISyncBarHost
                     p.MaxFpHeightPx = win.MaxFpHeightDip;
                     if (newlyOpened)
                     {
-                        p.IsSelected = true;
-                        p.IsSynced = true;
+                        bool joinSync = !_syncService.IsSyncing;
+                        p.IsSelected = joinSync;
+                        p.IsSynced = joinSync;
                     }
                     runningCount++;
                 }
                 else if (p.IsRunning)
                 {
+                    if (wasSyncing && (p.IsMaster || string.Equals(p.ProfileId, activeMasterId, StringComparison.Ordinal)))
+                        masterClosedDuringSync = true;
                     p.IsRunning = false;
                     p.IsMaster = false;
+                    p.IsSelected = false;
+                    p.IsSynced = false;
                     p.Pid = 0;
                     p.Hwnd = IntPtr.Zero;
                     p.RenderHwnd = IntPtr.Zero;
                     p.PopupHwnd = IntPtr.Zero;
                     p.DebugPort = 0;
                     p.WindowTitle = "";
+                    _lockedSyncProfileIds?.Remove(p.ProfileId);
+                    _shiftBaseSelected?.Remove(p.ProfileId);
                 }
             }
 
-            if (runningCount > 0 && !_profiles.Any(p => p.IsRunning && p.IsMaster))
+            // Exit sync immediately when Master closes or fewer than 2 locked synced windows remain,
+            // BEFORE auto-master promotion so unrelated running windows are never pulled into sync.
+            bool exitedSyncOnClose = false;
+            if (wasSyncing)
             {
-                var first = LayoutEngine.OrderForLayout(_profiles.Where(p => p.IsRunning).ToList(), Config).FirstOrDefault()
-                            ?? _profiles.First(p => p.IsRunning);
-                first.IsMaster = true;
-                first.IsSelected = true;
-                first.IsSynced = true;
-                if (_syncService.IsSyncing)
-                    _syncService.AttachMasterImeIfPossible();
+                int remainingLockedRunning = _lockedSyncProfileIds != null
+                    ? _profiles.Count(p => p.IsRunning && _lockedSyncProfileIds.Contains(p.ProfileId))
+                    : 0;
+                if (masterClosedDuringSync || remainingLockedRunning < 2)
+                {
+                    StopSyncAndReturnToSelector();
+                    SetNotice(masterClosedDuringSync
+                        ? "主控窗口已关闭，已自动退出同步状态"
+                        : "正在同步的环境已关闭，已自动退出同步状态");
+                    exitedSyncOnClose = true;
+                }
+            }
+
+            if (!exitedSyncOnClose && runningCount > 0 && !_profiles.Any(p => p.IsRunning && p.IsMaster))
+            {
+                var masterPool = _syncService.IsSyncing && _lockedSyncProfileIds != null
+                    ? _profiles.Where(p => p.IsRunning && _lockedSyncProfileIds.Contains(p.ProfileId)).ToList()
+                    : _profiles.Where(p => p.IsRunning && p.IsSelected).ToList();
+                var first = LayoutEngine.OrderForLayout(masterPool, Config).FirstOrDefault()
+                            ?? masterPool.FirstOrDefault();
+                if (first != null)
+                {
+                    first.IsMaster = true;
+                    first.IsSelected = true;
+                    first.IsSynced = true;
+                    if (_syncService.IsSyncing)
+                        _syncService.AttachMasterImeIfPossible();
+                }
             }
 
             // On initial startup, if environments are already running, auto-select the "运行中" view like MoreLogin!
@@ -435,11 +543,10 @@ public partial class MainWindow : Window, ISyncBarHost
             UpdateCountsAndEmptyState();
             if (_syncService.IsSyncing) RefreshMasterIndicator();
 
-            // If user closed all browser windows (e.g. clicked ❌ on Master which closed all Slaves!), cleanly exit sync mode back to selector!
-            if (_syncService.IsSyncing && runningCount == 0)
+            if (!exitedSyncOnClose && _syncService.IsSyncing && GetOrderedSyncedProfiles().Count < 2)
             {
                 StopSyncAndReturnToSelector();
-                SetNotice("所有浏览器窗口已同步关闭，已自动退出同步状态");
+                SetNotice("正在同步的环境已关闭，已自动退出同步状态");
             }
         }
         finally
@@ -450,13 +557,15 @@ public partial class MainWindow : Window, ISyncBarHost
 
     private void UpdateCountsAndEmptyState()
     {
+        var visibleItems = _profilesView.Cast<ProfileItem>().ToList();
         int runningCount = _profiles.Count(p => p.IsRunning);
-        int selectedCount = _profiles.Count(p => p.IsSelected);
+        int selectedCount = visibleItems.Count(p => p.IsSelected);
         int syncedCount = GetOrderedSyncedProfiles().Count;
 
         RbFilterRunning.Content = $"运行中 ({runningCount})";
         RbFilterAll.Content = $"全部 ({_profiles.Count})";
         TxtSelectedCount.Text = $"已选 {selectedCount} 个";
+        ChkSelectAllVisible.IsChecked = visibleItems.Count > 0 && selectedCount == visibleItems.Count;
 
         bool emptyRunningView = RbFilterRunning.IsChecked == true && runningCount == 0;
         TxtEmptyHint.Visibility = emptyRunningView ? Visibility.Visible : Visibility.Collapsed;
@@ -471,7 +580,9 @@ public partial class MainWindow : Window, ISyncBarHost
 
     public IReadOnlyList<ProfileItem> GetOrderedSyncedProfiles()
     {
-        var raw = _profiles.Where(p => p.IsRunning && (p.IsMaster || (p.IsSelected && p.IsSynced))).ToList();
+        var raw = _syncService.IsSyncing && _lockedSyncProfileIds != null
+            ? _profiles.Where(p => p.IsRunning && (p.IsMaster || _lockedSyncProfileIds.Contains(p.ProfileId))).ToList()
+            : _profiles.Where(p => p.IsRunning && (p.IsMaster || p.IsSelected)).ToList();
         return LayoutEngine.OrderForLayout(raw, Config);
     }
 
@@ -484,8 +595,20 @@ public partial class MainWindow : Window, ISyncBarHost
 
     public void StartSyncAndEnterFloatingMode()
     {
-        var synced = GetOrderedSyncedProfiles();
         var master = GetMasterProfile();
+        if (master == null)
+        {
+            var selectedRunning = _profiles.Where(p => p.IsRunning && p.IsSelected).ToList();
+            var candidate = LayoutEngine.OrderForLayout(selectedRunning, Config).FirstOrDefault()
+                            ?? selectedRunning.FirstOrDefault();
+            if (candidate != null)
+            {
+                candidate.IsMaster = true;
+                candidate.IsSynced = true;
+                master = candidate;
+            }
+        }
+        var synced = GetOrderedSyncedProfiles();
         if (master == null || synced.Count == 0)
         {
             System.Windows.MessageBox.Show("尚未检测到运行中的浏览器环境！\n请先启动至少 2 个环境后再点击「开始同步」。",
@@ -518,9 +641,17 @@ public partial class MainWindow : Window, ISyncBarHost
             LayoutEngine.BringAllToFront(synced, barHwnd);
         }
 
+        var lockedIds = synced.Select(p => p.ProfileId).ToHashSet(StringComparer.Ordinal);
+        _lockedSyncProfileIds = lockedIds;
+        foreach (var p in _profiles)
+            p.IsSynced = lockedIds.Contains(p.ProfileId);
+
         // Start sync & warm up CDP connections AFTER tiling so post-tile viewport dimensions are 100% exact from frame 1!
         if (!_syncService.StartSync())
+        {
+            _lockedSyncProfileIds = null;
             return;
+        }
 
         _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
         _floatingBar.RefreshStatus(synced.Count, _syncService.IsPaused);
@@ -624,13 +755,15 @@ public partial class MainWindow : Window, ISyncBarHost
     {
         _masterResizeWatcher.Stop();
         _syncService.StopSync();
+        _lockedSyncProfileIds = null;
         _ = _api.SetWindowFitPausedAsync(false);
         _masterIndicator.Clear();
+        _batchInputDialog?.PersistBatchStateNow();
         _batchInputDialog?.Hide();
         _floatingBar?.Hide();
-        Show();
-        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        Activate();
+        _profilesView.Refresh();
+        UpdateCountsAndEmptyState();
+        BringToFrontForcefully();
     }
 
     private void RefreshMasterIndicator()
@@ -846,7 +979,7 @@ public partial class MainWindow : Window, ISyncBarHost
     {
         if (_batchInputDialog == null)
         {
-            _batchInputDialog = new BatchInputDialog(GetOrderedSyncedProfiles, _syncService, _cdp);
+            _batchInputDialog = new BatchInputDialog(GetOrderedSyncedProfiles, _syncService, _cdp, Config);
             _batchInputDialog.Closed += (_, _) => _batchInputDialog = null;
         }
         _batchInputDialog.ReloadTargetRows();
@@ -961,8 +1094,16 @@ public partial class MainWindow : Window, ISyncBarHost
     private void BtnMinimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void BtnClose_Click(object sender, RoutedEventArgs e) => Close();
 
+    private void ClearShiftAnchor()
+    {
+        _lastShiftAnchorId = null;
+        _shiftTargetSelected = true;
+        _shiftBaseSelected = null;
+    }
+
     private void ChkSelectAllVisible_Click(object sender, RoutedEventArgs e)
     {
+        ClearShiftAnchor();
         bool want = ChkSelectAllVisible.IsChecked == true;
         foreach (var item in _profilesView.Cast<ProfileItem>())
             item.IsSelected = want;
@@ -975,24 +1116,37 @@ public partial class MainWindow : Window, ISyncBarHost
             return;
 
         bool shiftHeld = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
-        if (shiftHeld && _lastShiftAnchor != null && _lastShiftAnchor != clicked)
+        if (shiftHeld && !string.IsNullOrEmpty(_lastShiftAnchorId))
         {
             var visible = _profilesView.Cast<ProfileItem>().ToList();
-            int i1 = visible.IndexOf(_lastShiftAnchor);
+            int i1 = visible.FindIndex(p => string.Equals(p.ProfileId, _lastShiftAnchorId, StringComparison.Ordinal));
             int i2 = visible.IndexOf(clicked);
             if (i1 >= 0 && i2 >= 0)
             {
-                bool targetState = !clicked.IsSelected;
+                if (_shiftBaseSelected != null)
+                {
+                    foreach (var item in visible)
+                        item.IsSelected = _shiftBaseSelected.Contains(item.ProfileId);
+                }
                 for (int i = Math.Min(i1, i2); i <= Math.Max(i1, i2); i++)
-                    visible[i].IsSelected = targetState;
-                _lastShiftAnchor = clicked;
+                    visible[i].IsSelected = _shiftTargetSelected;
                 UpdateCountsAndEmptyState();
                 e.Handled = true;
                 return;
             }
         }
 
-        _lastShiftAnchor = clicked;
+        bool nextState = !clicked.IsSelected;
+        _lastShiftAnchorId = clicked.ProfileId;
+        _shiftTargetSelected = nextState;
+        var baseSet = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var p in _profiles)
+        {
+            if (p.IsSelected) baseSet.Add(p.ProfileId);
+        }
+        if (nextState) baseSet.Add(clicked.ProfileId);
+        else baseSet.Remove(clicked.ProfileId);
+        _shiftBaseSelected = baseSet;
         Dispatcher.BeginInvoke(UpdateCountsAndEmptyState, DispatcherPriority.Background);
     }
 
@@ -1026,6 +1180,7 @@ public partial class MainWindow : Window, ISyncBarHost
             }
         }
 
+        ClearShiftAnchor();
         int count = 0;
         foreach (var p in _profiles)
         {

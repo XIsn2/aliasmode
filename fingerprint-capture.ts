@@ -16,6 +16,23 @@ import type { FingerprintVerdict, ObservedFingerprint, Profile } from "./types.t
 
 const DEFAULT_CAPTURE_TIMEOUT_MS = 15_000;
 
+/**
+ * Whether a profile still needs a launch-time fingerprint capture tab.
+ *
+ * Skips opening `fingerprint.mlionix.invalid` once the profile already has a
+ * stored observation, its Chromium 155 hardware core count (if applicable),
+ * and any required imported attestation verdict. Editing or refreshing
+ * fingerprint parameters clears `fpObserved` so the next launch re-measures once.
+ */
+export function needsLaunchFingerprintCapture(profile: Profile): boolean {
+  if (!profile.fpObserved) return true;
+  if (profile.chromiumRuntime && !profile.hardware) return true;
+  const expected = profile.fpExpected;
+  const comparable = !!expected && VERDICT_FIELDS.some((field) => expected[field] !== undefined && expected[field] !== "");
+  if (comparable && !profile.fpVerdict) return true;
+  return false;
+}
+
 /** Read the live fingerprint over CDP from an isolated secure page. */
 export async function captureFingerprint(
   ws: string,

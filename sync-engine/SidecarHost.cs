@@ -1059,9 +1059,9 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
                         text = entries[i].Text ?? "";
                     }
 
-                    if (text != null && (!string.IsNullOrEmpty(text) || clearFirst))
+                    if (text != null || clearFirst)
                     {
-                        tasks.Add(SendBatchTextWithTabsAsync(target, text, clearFirst, useDelay));
+                        tasks.Add(SendBatchTextWithTabsAsync(target, text ?? "", clearFirst, useDelay));
                     }
                 }
                 await Task.WhenAll(tasks);

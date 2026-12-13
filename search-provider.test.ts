@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { existingSearchProvider } from "./search-provider.ts";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { existingSearchProvider, isBaiduDefaultOnDisk } from "./search-provider.ts";
 
 test("replaces DuckDuckGo or any functional non-Baidu search provider", () => {
   expect(existingSearchProvider([
@@ -34,5 +37,31 @@ test("requires an official HTTPS Baidu query URL", () => {
     expect(existingSearchProvider([
       { default: true, name: "百度", url },
     ])).toBeNull();
+  }
+});
+
+test("isBaiduDefaultOnDisk recognizes persisted Baidu prefs without spawning settings tabs", () => {
+  const root = mkdtempSync(join(tmpdir(), "mlionix-baidu-disk-"));
+  try {
+    expect(isBaiduDefaultOnDisk(root)).toBe(false);
+    mkdirSync(join(root, "Default"), { recursive: true });
+    writeFileSync(join(root, "Default", "Preferences"), "{corrupt");
+    expect(isBaiduDefaultOnDisk(root)).toBe(false);
+
+    writeFileSync(join(root, "Default", "Preferences"), JSON.stringify({
+      default_search_provider_data: {
+        mirrored_template_url_data: { url: "https://duckduckgo.com/?q={searchTerms}" },
+      },
+    }));
+    expect(isBaiduDefaultOnDisk(root)).toBe(false);
+
+    writeFileSync(join(root, "Default", "Secure Preferences"), JSON.stringify({
+      default_search_provider_data: {
+        template_url_data: { url: "https://www.baidu.com/#ie={inputEncoding}&wd={searchTerms}" },
+      },
+    }));
+    expect(isBaiduDefaultOnDisk(root)).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

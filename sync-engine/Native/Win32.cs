@@ -514,6 +514,38 @@ public static class Win32
         int processInformationLength,
         out int returnLength);
 
+    private const uint SPI_GETWHEELSCROLLLINES = 0x0068;
+    private const uint WHEEL_PAGESCROLL = uint.MaxValue;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out uint pvParam, uint fWinIni);
+
+    /// <summary>
+    /// Converts a Win32 WM_MOUSEWHEEL delta (+120 up / -120 down) into the exact CSS pixel
+    /// deltaY that Chromium computes internally on Windows: (-wheelDelta / 120) * lines * (100 / 3).
+    /// With default Windows setting SPI_GETWHEELSCROLLLINES=3, one notch (+120/-120) equals 100 CSS px
+    /// instead of raw 120 px.
+    /// </summary>
+    public static double WheelDeltaToCssPixels(short wheelDelta, double viewportCssHeight = 600.0)
+    {
+        if (wheelDelta == 0) return 0.0;
+        uint scrollLines = 3;
+        if (!SystemParametersInfo(SPI_GETWHEELSCROLLLINES, 0, out scrollLines, 0))
+            scrollLines = 3;
+
+        double notches = -wheelDelta / 120.0;
+        if (scrollLines == WHEEL_PAGESCROLL)
+        {
+            double pagePx = Math.Max(100.0, viewportCssHeight * 0.875);
+            return notches * pagePx;
+        }
+        if (scrollLines == 0) return 0.0;
+
+        // Blink ui/events/blink/web_input_event_builders_win.cc: kWheelScrollLinesMultiplier = 100 / 3.0f
+        return notches * scrollLines * (100.0 / 3.0);
+    }
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 

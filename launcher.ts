@@ -67,11 +67,11 @@ import {
   type StartupPresetSettings,
   type WebRtcProxyMode,
 } from "./settings-presets.ts";
-import type { SearchProviderBootstrapOptions, SearchProviderSetupResult } from "./search-provider.ts";
+import { isBaiduDefaultOnDisk, type SearchProviderBootstrapOptions, type SearchProviderSetupResult } from "./search-provider.ts";
 import { assertSafeProfileId } from "./profile-id.ts";
 import { buildNewProfile } from "./create.ts";
 import { dpapiKeysReadable, localStateDpapiKey } from "./dpapi.ts";
-import { captureFingerprint, recordCapture } from "./fingerprint-capture.ts";
+import { captureFingerprint, needsLaunchFingerprintCapture, recordCapture } from "./fingerprint-capture.ts";
 import type { FingerprintSample } from "./diagnose.ts";
 import { claimedScreenArea, watchWindowFit } from "./window-fit.ts";
 import { applyWindowsTaskbarIcon, removeWindowsTaskbarIcon, type TaskbarIconApplier } from "./taskbar-icon.ts";
@@ -2721,15 +2721,17 @@ export class Launcher {
       // than an account one: reading canvas and WebGL inside a live x.com tab
       // is exactly the behaviour a detection script watches for.
       let sample: FingerprintSample | null = null;
-      const capturedFingerprint = await recordCapture({
-        profile,
-        capture: async () => (sample = await this.captureFingerprintFn(ws)),
-        save: (id, observed, verdict) => this.store.saveObservedFingerprint(id, observed, verdict),
-        log: (msg) => this.log(msg),
-        // Mirrors buildArgs exactly: mlionix forces the policy whenever the
-        // profile has a proxy, so the recorded value must use the same test.
-        webrtc: webRtcPolicy(profile),
-      });
+      const capturedFingerprint = needsLaunchFingerprintCapture(profile)
+        ? await recordCapture({
+            profile,
+            capture: async () => (sample = await this.captureFingerprintFn(ws)),
+            save: (id, observed, verdict) => this.store.saveObservedFingerprint(id, observed, verdict),
+            log: (msg) => this.log(msg),
+            // Mirrors buildArgs exactly: mlionix forces the policy whenever the
+            // profile has a proxy, so the recorded value must use the same test.
+            webrtc: webRtcPolicy(profile),
+          })
+        : false;
       if (capturedFingerprint) {
         // Our own bookkeeping write makes the identity snapshot stale, and the
         // next requireUnchangedProfile would read it as a concurrent edit and
@@ -3222,11 +3224,13 @@ export class Launcher {
       let nativeSessionRestored = restoreLastSession && startupStatus.pageTargets.some((target) => canonicalUserPageUrl(target.url));
       // The capture comes before the tabs: it can then use the empty first window, and no extra
       // window opens and closes in front of the user.
-      const captured = await recordCapture({
-        profile, capture: () => this.captureFingerprintFn(launch.ws),
-        save: (id, observed, verdict) => this.store.saveObservedFingerprint(id, observed, verdict),
-        log: (msg) => this.log(msg), webrtc: webRtcPolicy(profile),
-      });
+      const captured = needsLaunchFingerprintCapture(profile)
+        ? await recordCapture({
+            profile, capture: () => this.captureFingerprintFn(launch.ws),
+            save: (id, observed, verdict) => this.store.saveObservedFingerprint(id, observed, verdict),
+            log: (msg) => this.log(msg), webrtc: webRtcPolicy(profile),
+          })
+        : false;
       if (captured) {
         profile = this.store.getProfile(profileId)!;
         snapshot = JSON.stringify(profile);
@@ -3668,6 +3672,11 @@ export class Launcher {
 
     const marker = join(options.userDataDir, SEARCH_PROVIDER_BOOTSTRAP_MARKER);
     if (existsSync(marker)) return true;
+
+    if (isBaiduDefaultOnDisk(options.userDataDir)) {
+      this.log(`${profileId}: Baidu is already the address-bar search provider (on disk)`);
+      return this.writeSearchBootstrapMarker(profileId, options.userDataDir);
+    }
 
     try {
       const result = await this.ensureSearchProviderFn(options);

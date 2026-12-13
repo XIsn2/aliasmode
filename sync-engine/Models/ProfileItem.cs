@@ -253,6 +253,20 @@ public class SyncConfig : INotifyPropertyChanged
     public int CustomLayoutWidth { get => _customLayoutWidth; set => SetField(ref _customLayoutWidth, Math.Max(500, value)); }
     public int CustomLayoutHeight { get => _customLayoutHeight; set => SetField(ref _customLayoutHeight, Math.Max(200, value)); }
 
+    // 批量输入记忆（不同文本按行号持久化，切换环境/关闭弹窗/重启同步器后仍记忆直到被覆盖或清空）
+    public List<string> BatchDistinctTexts { get; set; } = new();
+    public List<string> BatchDistinctTexts2 { get; set; } = new();
+    public bool BatchDistinctSecondColEnabled { get; set; }
+    public string BatchSameText { get; set; } = "";
+    public string BatchRandomMin { get; set; } = "0.00022";
+    public string BatchRandomMax { get; set; } = "0.00029";
+    public int BatchActiveTab { get; set; }
+    public bool BatchOverwrite { get; set; } = true;
+    public bool BatchUseInputDelay { get; set; }
+    public bool BatchAutoEnterAfter { get; set; }
+    public bool BatchCustomDelimiterEnabled { get; set; }
+    public string BatchCustomDelimiter { get; set; } = "----";
+
     public bool MatchesAnyGlobalHotkey(bool ctrl, bool alt, bool shift, uint vk)
     {
         return (Services.HotkeyChord.TryParse(_hotkeyStartPause, out var c1) && c1.Matches(ctrl, alt, shift, vk))
@@ -289,7 +303,16 @@ public class SyncConfig : INotifyPropertyChanged
             {
                 string json = File.ReadAllText(ConfigFilePath);
                 var loaded = JsonSerializer.Deserialize<SyncConfig>(json);
-                if (loaded != null) return loaded;
+                if (loaded != null)
+                {
+                    loaded.BatchDistinctTexts ??= new();
+                    loaded.BatchDistinctTexts2 ??= new();
+                    loaded.BatchSameText ??= "";
+                    loaded.BatchRandomMin ??= "0.00022";
+                    loaded.BatchRandomMax ??= "0.00029";
+                    loaded.BatchCustomDelimiter ??= "----";
+                    return loaded;
+                }
             }
         }
         catch { }

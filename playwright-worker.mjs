@@ -1073,7 +1073,15 @@ async function searchProvider(chromium, payload) {
   }
   const timeout = Math.max(1, Math.min(Number(payload.connectTimeoutMs) || 20_000, 120_000));
   return withBrowser(chromium, payload.endpoint, timeout, "search-provider", async (_browser, context) => {
-    const page = await context.newPage();
+    const reusable = context.pages().find((candidate) => {
+      try {
+        const u = typeof candidate.url === "function" ? candidate.url() : "";
+        return u === "about:blank" || u === UNGOOGLED_FIRST_RUN_URL || isInternalNewTabUrl(u);
+      } catch {
+        return false;
+      }
+    });
+    const page = reusable ?? await context.newPage();
     try {
       await page.goto("chrome://settings/searchEngines", { waitUntil: "domcontentloaded", timeout: 10_000 });
       return await page.evaluate(async () => {
@@ -1201,7 +1209,13 @@ async function searchProvider(chromium, payload) {
       }
       throw new Error("Baidu was not persisted as default");
       });
-    } finally { await page.close().catch(() => {}); }
+    } finally {
+      if (reusable) {
+        await page.goto("about:blank", { waitUntil: "domcontentloaded", timeout: 5_000 }).catch(() => {});
+      } else {
+        await page.close().catch(() => {});
+      }
+    }
   });
 }
 
@@ -1391,7 +1405,11 @@ export async function chromiumFingerprint(endpoint, script, timeout) {
   const cdp = await openCdp(endpoint, timeout);
   let targetId;
   try {
-    ({ targetId } = await cdp.send("Target.createTarget", { url: "about:blank", background: true }));
+    try {
+      ({ targetId } = await cdp.send("Target.createTarget", { url: "about:blank", background: true, hidden: true }));
+    } catch {
+      ({ targetId } = await cdp.send("Target.createTarget", { url: "about:blank", background: true }));
+    }
     const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
     const page = (method, params) => cdp.send(method, params, sessionId);
     let intercepted = false;

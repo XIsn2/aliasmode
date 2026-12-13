@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { runPlaywrightWorker } from "./playwright-runtime.ts";
 
 export type SearchProviderSetupResult = {
@@ -57,4 +59,20 @@ function isBaidu(engine: SearchEngineSummary): boolean {
   } catch {
     return false;
   }
+}
+
+/** Return true when Chromium's persisted profile preferences already default to official HTTPS Baidu. */
+export function isBaiduDefaultOnDisk(userDataDir: string): boolean {
+  for (const rel of [join("Default", "Secure Preferences"), join("Default", "Preferences")]) {
+    const file = join(userDataDir, rel);
+    if (!existsSync(file)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as any;
+      const url =
+        parsed?.default_search_provider_data?.template_url_data?.url
+        ?? parsed?.default_search_provider_data?.mirrored_template_url_data?.url;
+      if (isBaidu({ url })) return true;
+    } catch {}
+  }
+  return false;
 }
