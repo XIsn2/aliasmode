@@ -555,8 +555,30 @@ public partial class MainWindow : Window, ISyncBarHost
         }
     }
 
+    private void ReconcileMasterWithSelection()
+    {
+        if (_syncService.IsSyncing) return;
+
+        foreach (var p in _profiles)
+        {
+            if (p.IsMaster && (!p.IsRunning || !p.IsSelected))
+                p.IsMaster = false;
+        }
+
+        if (!_profiles.Any(p => p.IsRunning && p.IsSelected && p.IsMaster))
+        {
+            var selectedRunning = _profiles.Where(p => p.IsRunning && p.IsSelected).ToList();
+            var candidate = LayoutEngine.OrderForLayout(selectedRunning, Config).FirstOrDefault()
+                            ?? selectedRunning.FirstOrDefault();
+            if (candidate != null)
+                candidate.IsMaster = true;
+        }
+    }
+
     private void UpdateCountsAndEmptyState()
     {
+        ReconcileMasterWithSelection();
+
         var visibleItems = _profilesView.Cast<ProfileItem>().ToList();
         int runningCount = _profiles.Count(p => p.IsRunning);
         int selectedCount = visibleItems.Count(p => p.IsSelected);
@@ -576,13 +598,15 @@ public partial class MainWindow : Window, ISyncBarHost
     // ==================== CORE PROFILE QUERIES ====================
 
     public ProfileItem? GetMasterProfile()
-        => _profiles.FirstOrDefault(p => p.IsRunning && p.IsMaster);
+        => _syncService.IsSyncing
+            ? _profiles.FirstOrDefault(p => p.IsRunning && p.IsMaster)
+            : _profiles.FirstOrDefault(p => p.IsRunning && p.IsSelected && p.IsMaster);
 
     public IReadOnlyList<ProfileItem> GetOrderedSyncedProfiles()
     {
         var raw = _syncService.IsSyncing && _lockedSyncProfileIds != null
-            ? _profiles.Where(p => p.IsRunning && (p.IsMaster || _lockedSyncProfileIds.Contains(p.ProfileId))).ToList()
-            : _profiles.Where(p => p.IsRunning && (p.IsMaster || p.IsSelected)).ToList();
+            ? _profiles.Where(p => p.IsRunning && _lockedSyncProfileIds.Contains(p.ProfileId)).ToList()
+            : _profiles.Where(p => p.IsRunning && p.IsSelected).ToList();
         return LayoutEngine.OrderForLayout(raw, Config);
     }
 
@@ -595,26 +619,26 @@ public partial class MainWindow : Window, ISyncBarHost
 
     public void StartSyncAndEnterFloatingMode()
     {
-        var master = GetMasterProfile();
-        if (master == null)
+        var selectedRunning = _profiles.Where(p => p.IsRunning && p.IsSelected).ToList();
+        if (selectedRunning.Count == 0)
         {
-            var selectedRunning = _profiles.Where(p => p.IsRunning && p.IsSelected).ToList();
-            var candidate = LayoutEngine.OrderForLayout(selectedRunning, Config).FirstOrDefault()
-                            ?? selectedRunning.FirstOrDefault();
-            if (candidate != null)
-            {
-                candidate.IsMaster = true;
-                candidate.IsSynced = true;
-                master = candidate;
-            }
-        }
-        var synced = GetOrderedSyncedProfiles();
-        if (master == null || synced.Count == 0)
-        {
-            System.Windows.MessageBox.Show("尚未检测到运行中的浏览器环境！\n请先启动至少 2 个环境后再点击「开始同步」。",
+            System.Windows.MessageBox.Show("尚未勾选运行中的浏览器环境！\n请先勾选要同步的运行中环境后再点击「开始同步」。",
                 "MlioNix 同步器", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
+
+        ReconcileMasterWithSelection();
+        var master = GetMasterProfile();
+        if (master == null)
+        {
+            foreach (var p in _profiles) p.IsMaster = false;
+            var candidate = LayoutEngine.OrderForLayout(selectedRunning, Config).FirstOrDefault()
+                            ?? selectedRunning.First();
+            candidate.IsMaster = true;
+            candidate.IsSynced = true;
+            master = candidate;
+        }
+        var synced = LayoutEngine.OrderForLayout(selectedRunning, Config);
 
         // Refresh RenderHwnd right before starting
         foreach (var p in synced)
@@ -1296,6 +1320,9 @@ public partial class MainWindow : Window, ISyncBarHost
 
     private void SetNotice(string msg)
     {
-        Dispatcher.BeginInvoke(() => TxtFooterNotice.Text = msg);
+        if (string.IsNullOrWhiteSpace(msg)) return;
+        string trimmed = msg.Trim();
+        if (trimmed.StartsWith("[DIAG", StringComparison.OrdinalIgnoreCase)) return;
+        Dispatcher.BeginInvoke(() => TxtFooterNotice.Text = trimmed);
     }
 }

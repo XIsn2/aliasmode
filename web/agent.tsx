@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useExitTransition } from "./use-exit-transition.ts";
 import { useTranslation } from "./i18n.tsx";
 import { Markdown } from "./markdown.tsx";
@@ -19,6 +19,8 @@ import {
   type AgentConversation,
   type AgentConversationSummary,
   type AgentMessage,
+  type AgentReasoningEffort,
+  type AgentReasoningFormat,
   type AgentSettingsView,
 } from "./api.ts";
 import type { AiUsageResponse, GetWalletResponse } from "../contracts/cloud-v1.ts";
@@ -26,11 +28,97 @@ import type { AiUsageResponse, GetWalletResponse } from "../contracts/cloud-v1.t
 const POLL_MS = 1500;
 const STEP_TEXT_MAX = 2000;
 const DAY_MS = 86_400_000;
+const LAUNCHER_SIZE = 56;
+const LAUNCHER_EDGE_X = 22;
+const LAUNCHER_TOP_MIN = 16;
+const LAUNCHER_BOTTOM_MIN = 22;
+const LAUNCHER_DRAG_THRESHOLD = 5;
+const LAUNCHER_POS_KEY = "mlionix.agent.launcher.pos";
+
+interface LauncherSnapPos {
+  side: "left" | "right";
+  y: number;
+}
+
+function clampValue(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), max);
+}
+
+function clampLauncherY(y: number, viewportHeight: number): number {
+  const maxY = Math.max(LAUNCHER_TOP_MIN, viewportHeight - LAUNCHER_SIZE - LAUNCHER_BOTTOM_MIN);
+  return clampValue(y, LAUNCHER_TOP_MIN, maxY);
+}
+
+function readLauncherSnapPos(viewportHeight: number): LauncherSnapPos {
+  const fallbackY = clampLauncherY(viewportHeight - LAUNCHER_SIZE - LAUNCHER_BOTTOM_MIN, viewportHeight);
+  try {
+    const raw = window.localStorage.getItem(LAUNCHER_POS_KEY);
+    if (!raw) return { side: "right", y: fallbackY };
+    const parsed = JSON.parse(raw) as Partial<LauncherSnapPos>;
+    const side = parsed.side === "left" ? "left" : "right";
+    const y = typeof parsed.y === "number" && Number.isFinite(parsed.y)
+      ? clampLauncherY(parsed.y, viewportHeight)
+      : fallbackY;
+    return { side, y };
+  } catch {
+    return { side: "right", y: fallbackY };
+  }
+}
+
+function saveLauncherSnapPos(pos: LauncherSnapPos): void {
+  try {
+    window.localStorage.setItem(LAUNCHER_POS_KEY, JSON.stringify(pos));
+  } catch {}
+}
+
+let agentAudioCtx: AudioContext | null = null;
+function unlockAgentAudioContext(): AudioContext | null {
+  try {
+    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return null;
+    if (!agentAudioCtx) agentAudioCtx = new Ctx();
+    if (agentAudioCtx.state === "suspended") void agentAudioCtx.resume();
+    return agentAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+function playAgentReplyChime(): void {
+  const ctx = unlockAgentAudioContext();
+  if (!ctx) return;
+  const trigger = () => {
+    try {
+      const t0 = ctx.currentTime + 0.01;
+      const playTone = (freq: number, offset: number, duration: number, peak: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, t0 + offset);
+        gain.gain.setValueAtTime(0.0001, t0 + offset);
+        gain.gain.linearRampToValueAtTime(peak, t0 + offset + 0.018);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + offset + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0 + offset);
+        osc.stop(t0 + offset + duration + 0.02);
+      };
+      playTone(1046.5, 0, 0.16, 0.12);
+      playTone(1318.5, 0.11, 0.26, 0.14);
+    } catch {}
+  };
+  if (ctx.state === "suspended") {
+    ctx.resume().then(trigger).catch(() => {});
+  } else {
+    trigger();
+  }
+}
 
 type Translate = (source: string, values?: Record<string, string | number>) => string;
 
 const GLYPHS = {
   sparkle: <><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" /></>,
+  image: <><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="8.5" cy="9.5" r="1.5" /><path d="m21 15-4.5-4.5a1.5 1.5 0 0 0-2.1 0L6 19" /></>,
   arrowUp: <path d="M12 19V5M5.5 11.5L12 5l6.5 6.5" />,
   arrowDown: <path d="M12 5v14M5.5 12.5L12 19l6.5-6.5" />,
   stop: <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none" />,
@@ -39,6 +127,7 @@ const GLYPHS = {
   chevronDown: <path d="M6 9l6 6 6-6" />,
   chevronRight: <path d="M9 6l6 6-6 6" />,
   expand: <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />,
+  minimize: <path d="M5 12h14" />,
   close: <path d="M18 6L6 18M6 6l12 12" />,
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
   globe: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18" /></>,
@@ -144,14 +233,14 @@ export function describeStep(step: { name: string; args: string }, t: Translate)
 }
 
 export interface AgentStep { id: string; name: string; args: string; result?: string }
-export type AgentTurn = { role: "user"; text: string } | { role: "agent"; steps: AgentStep[]; texts: string[] };
+export type AgentTurn = { role: "user"; text: string; images?: string[] } | { role: "agent"; steps: AgentStep[]; texts: string[] };
 
 /** Groups the transcript: each user message, then one agent turn with its tool steps and its text. */
 export function agentTurns(messages: AgentMessage[]): AgentTurn[] {
   const turns: AgentTurn[] = [];
   const steps = new Map<string, AgentStep>();
   for (const message of messages) {
-    if (message.role === "user") { turns.push({ role: "user", text: message.content ?? "" }); continue; }
+    if (message.role === "user") { turns.push({ role: "user", text: message.content ?? "", ...(message.images?.length ? { images: message.images } : {}) }); continue; }
     if (message.role === "tool") {
       const step = steps.get(message.tool_call_id ?? "");
       if (step) step.result = message.content ?? "";
@@ -209,6 +298,7 @@ function useAgentController(visible: boolean) {
   const [conversation, setConversation] = useState<AgentConversation | null>(null);
   const [usage, setUsage] = useState<AiUsageResponse | null>(null);
   const [composer, setComposer] = useState("");
+  const [images, setImages] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [focusKey, setFocusKey] = useState(0);
@@ -274,7 +364,7 @@ function useAgentController(visible: boolean) {
   };
   const running = conversation?.status === "running";
   return {
-    settings, setSettings, conversations, selectedId, conversation, usage, loadUsage, composer, setComposer, busy, error,
+    settings, setSettings, conversations, selectedId, conversation, usage, loadUsage, composer, setComposer, images, setImages, busy, error,
     focusKey, focus, running, anyRunning, open, newChat,
     remove: (id: string, question: string) => {
       if (!confirm(question)) return;
@@ -286,10 +376,12 @@ function useAgentController(visible: boolean) {
     },
     send: () => {
       const prompt = composer.trim();
-      if (!prompt || busy || running) return;
+      if ((!prompt && images.length === 0) || busy || running) return;
+      const attached = images.length > 0 ? [...images] : undefined;
       void act(async () => {
-        show(conversation ? await sendAgentMessage(conversation.id, prompt) : await startAgentConversation(prompt));
+        show(conversation ? await sendAgentMessage(conversation.id, prompt, attached) : await startAgentConversation(prompt, attached));
         setComposer("");
+        setImages([]);
       });
     },
     resume: () => conversation && void act(async () => show(await resumeAgentConversation(conversation.id))),
@@ -318,26 +410,208 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
   onOpenPage: () => void;
 }) {
   const { t } = useTranslation();
+  const [hasOpenedPanel, setHasOpenedPanel] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
   const [agentTab, setAgentTab] = useState<"chat" | "ai-connect" | "developer" | "channels">("chat");
-  const panelExit = useExitTransition(panelOpen ? true : null, 180);
   const walletExit = useExitTransition(walletOpen ? true : null);
   const agent = useAgentController(active || panelOpen);
   const launcherRef = useRef<HTMLButtonElement>(null);
+  const openRafRef = useRef<number | null>(null);
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== "undefined" ? window.innerWidth : 1280,
+    h: typeof window !== "undefined" ? window.innerHeight : 800,
+  }));
+  const [snapPos, setSnapPos] = useState<LauncherSnapPos>(() =>
+    readLauncherSnapPos(typeof window !== "undefined" ? window.innerHeight : 800),
+  );
+  const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    dragged: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const [hasUnreadReply, setHasUnreadReply] = useState(false);
+  const [replyPulse, setReplyPulse] = useState(false);
+  const replyPulseTimerRef = useRef<number | null>(null);
+  const replyPulseRafRef = useRef<number | null>(null);
+  const replyTrackerRef = useRef<{
+    initialized: boolean;
+    anyRunning: boolean;
+    convId: string | null;
+    assistantSig: string;
+  }>({ initialized: false, anyRunning: false, convId: null, assistantSig: "" });
+
+  const cancelOpenRaf = () => {
+    if (openRafRef.current !== null) {
+      cancelAnimationFrame(openRafRef.current);
+      openRafRef.current = null;
+    }
+  };
+  useEffect(() => () => {
+    cancelOpenRaf();
+    if (replyPulseTimerRef.current !== null) window.clearTimeout(replyPulseTimerRef.current);
+    if (replyPulseRafRef.current !== null) cancelAnimationFrame(replyPulseRafRef.current);
+  }, []);
+
+  useEffect(() => {
+    const onResize = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      setViewport({ w, h });
+      setSnapPos((prev) => ({ side: prev.side, y: clampLauncherY(prev.y, h) }));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const launcherX = dragPos
+    ? dragPos.x
+    : snapPos.side === "left"
+      ? LAUNCHER_EDGE_X
+      : Math.max(LAUNCHER_EDGE_X, viewport.w - LAUNCHER_SIZE - LAUNCHER_EDGE_X);
+  const launcherY = dragPos ? dragPos.y : clampLauncherY(snapPos.y, viewport.h);
+
+  const panelWidth = Math.min(420, viewport.w);
+  const panelLeft = viewport.w - panelWidth;
+  const originX = Math.round(launcherX + LAUNCHER_SIZE / 2 - panelLeft);
+  const originY = Math.round(launcherY + LAUNCHER_SIZE / 2);
+
+  const openPanel = () => {
+    unlockAgentAudioContext();
+    setHasUnreadReply(false);
+    setReplyPulse(false);
+    cancelOpenRaf();
+    if (!hasOpenedPanel) {
+      setHasOpenedPanel(true);
+      openRafRef.current = requestAnimationFrame(() => {
+        openRafRef.current = requestAnimationFrame(() => {
+          openRafRef.current = null;
+          setPanelOpen(true);
+        });
+      });
+      return;
+    }
+    setPanelOpen(true);
+  };
+  const minimizePanel = () => {
+    cancelOpenRaf();
+    setPanelOpen(false);
+    requestAnimationFrame(() => launcherRef.current?.focus());
+  };
 
   useEffect(() => {
     if (!draft.key) return;
     agent.newChat(draft.text);
-    if (!active) setPanelOpen(true);
+    if (!active) openPanel();
   }, [draft.key]);
-  useEffect(() => { if (active) setPanelOpen(false); }, [active]);
+  useEffect(() => {
+    if (active) {
+      cancelOpenRaf();
+      setPanelOpen(false);
+    }
+    if (active || panelOpen) {
+      setHasUnreadReply(false);
+      setReplyPulse(false);
+    }
+  }, [active, panelOpen]);
+
+  useEffect(() => {
+    const conv = agent.conversation;
+    const convId = conv?.id ?? agent.selectedId;
+    const assistantMessages = (conv?.messages ?? []).filter((m) => m.role === "assistant" && (m.content ?? "").trim().length > 0);
+    const lastAssistant = assistantMessages.at(-1);
+    const assistantSig = lastAssistant
+      ? `${assistantMessages.length}:${(lastAssistant.content ?? "").length}`
+      : "0:0";
+    const hasAssistantContent = assistantMessages.length > 0;
+    const prev = replyTrackerRef.current;
+
+    if (!prev.initialized) {
+      replyTrackerRef.current = { initialized: true, anyRunning: agent.anyRunning, convId, assistantSig };
+      return;
+    }
+
+    const finishedRun = prev.anyRunning && !agent.anyRunning;
+    const newReplyInConv = !!conv && conv.id === prev.convId && assistantSig !== prev.assistantSig && hasAssistantContent;
+    replyTrackerRef.current = { initialized: true, anyRunning: agent.anyRunning, convId, assistantSig };
+
+    if (!active && !panelOpen && (finishedRun || newReplyInConv)) {
+      setHasUnreadReply(true);
+      if (replyPulseTimerRef.current !== null) window.clearTimeout(replyPulseTimerRef.current);
+      if (replyPulseRafRef.current !== null) cancelAnimationFrame(replyPulseRafRef.current);
+      setReplyPulse(false);
+      replyPulseRafRef.current = requestAnimationFrame(() => {
+        replyPulseRafRef.current = null;
+        setReplyPulse(true);
+        replyPulseTimerRef.current = window.setTimeout(() => {
+          replyPulseTimerRef.current = null;
+          setReplyPulse(false);
+        }, 1150);
+      });
+      playAgentReplyChime();
+    }
+  }, [active, panelOpen, agent.anyRunning, agent.selectedId, agent.conversation]);
+
+  const onLauncherPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return;
+    unlockAgentAudioContext();
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: launcherX,
+      originY: launcherY,
+      dragged: false,
+    };
+  };
+
+  const onLauncherPointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const state = dragRef.current;
+    if (!state || state.pointerId !== event.pointerId) return;
+    const dx = event.clientX - state.startX;
+    const dy = event.clientY - state.startY;
+    if (!state.dragged && Math.hypot(dx, dy) < LAUNCHER_DRAG_THRESHOLD) return;
+    state.dragged = true;
+    const maxX = Math.max(8, viewport.w - LAUNCHER_SIZE - 8);
+    const maxY = Math.max(LAUNCHER_TOP_MIN, viewport.h - LAUNCHER_SIZE - LAUNCHER_BOTTOM_MIN);
+    setDragPos({
+      x: clampValue(state.originX + dx, 8, maxX),
+      y: clampValue(state.originY + dy, LAUNCHER_TOP_MIN, maxY),
+    });
+  };
+
+  const finishLauncherDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const state = dragRef.current;
+    if (!state || state.pointerId !== event.pointerId) return;
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {}
+    dragRef.current = null;
+    if (state.dragged) {
+      const dx = event.clientX - state.startX;
+      const dy = event.clientY - state.startY;
+      const maxX = Math.max(8, viewport.w - LAUNCHER_SIZE - 8);
+      const finalX = clampValue(state.originX + dx, 8, maxX);
+      const finalY = clampLauncherY(state.originY + dy, viewport.h);
+      const side: "left" | "right" = finalX + LAUNCHER_SIZE / 2 < viewport.w / 2 ? "left" : "right";
+      const nextPos: LauncherSnapPos = { side, y: finalY };
+      setSnapPos(nextPos);
+      saveLauncherSnapPos(nextPos);
+      suppressClickRef.current = true;
+      window.setTimeout(() => { suppressClickRef.current = false; }, 80);
+    }
+    setDragPos(null);
+  };
 
   const openWallet = () => { setWalletOpen(true); void onReloadWallet(); };
-  const closePanel = () => {
-    setPanelOpen(false);
-    requestAnimationFrame(() => launcherRef.current?.focus());
-  };
   const chat = (compact: boolean) => <AgentChat agent={agent} compact={compact} cloudMode={cloudMode} canTopUp={owner && !!wallet}
     onAddFunds={openWallet} onUseCloud={onUseCloud} />;
 
@@ -398,22 +672,61 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
       </div>
     </div>}
 
-    {!active && !panelOpen && <button ref={launcherRef} type="button" className="agent-launcher" data-tip={t("Agent")}
-      aria-label={agent.anyRunning ? t("Open the agent (working)") : t("Open the agent")} onClick={() => setPanelOpen(true)}>
-      <Glyph name="sparkle" />
+    {!active && <button ref={launcherRef} type="button"
+      className={`agent-launcher${panelOpen ? " is-hidden" : ""}${dragPos ? " is-dragging" : ""}${snapPos.side === "right" ? " is-right" : " is-left"}${replyPulse ? " is-replying" : ""}`}
+      style={{ left: `${launcherX}px`, top: `${launcherY}px` }}
+      aria-hidden={panelOpen} tabIndex={panelOpen ? -1 : 0}
+      aria-label={agent.anyRunning ? t("Open the agent (working)") : t("Open the agent")}
+      onPointerDown={onLauncherPointerDown}
+      onPointerMove={onLauncherPointerMove}
+      onPointerUp={finishLauncherDrag}
+      onPointerCancel={finishLauncherDrag}
+      onClick={() => {
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false;
+          return;
+        }
+        openPanel();
+      }}>
+      <span className="agent-launcher-surface" aria-hidden="true" />
+      <svg className="agent-launcher-ai" viewBox="0 0 36 22" fill="none" aria-hidden="true">
+        <path
+          d="M6.85 17.5 L14.45 4.5 L22.05 17.5"
+          stroke="#ffffff"
+          strokeWidth="3.3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M10.45 14.3 H18.45"
+          stroke="#ffffff"
+          strokeWidth="2.8"
+          strokeLinecap="round"
+        />
+        <path
+          d="M29.05 4.8 V17.3"
+          stroke="#ffffff"
+          strokeWidth="3.5"
+          strokeLinecap="round"
+        />
+      </svg>
       {agent.anyRunning && <span className="agent-launcher-dot" aria-hidden="true" />}
+      {!agent.anyRunning && hasUnreadReply && <span className="agent-launcher-unread" aria-hidden="true" />}
     </button>}
 
-    {!active && panelExit.shouldRender && <aside className={panelExit.isExiting ? "agent-panel is-exiting" : "agent-panel"} role="dialog" aria-label={t("Agent")}
+    {!active && hasOpenedPanel && <aside className={`agent-panel${panelOpen ? " is-open" : " is-minimized"}`}
+      style={{ "--agent-origin-x": `${originX}px`, "--agent-origin-y": `${originY}px` } as CSSProperties}
+      role="dialog" aria-label={t("Agent")}
+      aria-hidden={!panelOpen} tabIndex={panelOpen ? undefined : -1}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !document.querySelector(".agent-panel .agent-pop")) { event.preventDefault(); closePanel(); }
+        if (panelOpen && event.key === "Escape" && !document.querySelector(".agent-panel .agent-pop")) { event.preventDefault(); minimizePanel(); }
       }}>
       <header className="agent-panel-head">
         <ChatSwitcher agent={agent} />
         <button type="button" className="agent-iconbtn" title={t("New chat")} aria-label={t("New chat")} onClick={() => agent.newChat()}><Glyph name="compose" /></button>
         <button type="button" className="agent-iconbtn" title={t("Open full screen")} aria-label={t("Open full screen")}
-          onClick={() => { setPanelOpen(false); onOpenPage(); }}><Glyph name="expand" /></button>
-        <button type="button" className="agent-iconbtn" title={t("Close")} aria-label={t("Close")} onClick={closePanel}><Glyph name="close" /></button>
+          onClick={() => { cancelOpenRaf(); setPanelOpen(false); onOpenPage(); }}><Glyph name="expand" /></button>
+        <button type="button" className="agent-iconbtn" title={t("Minimize")} aria-label={t("Minimize")} onClick={minimizePanel}><Glyph name="minimize" /></button>
       </header>
       {chat(true)}
     </aside>}
@@ -480,6 +793,9 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   const { t, language } = useTranslation();
   const [modelOpen, setModelOpen] = useState(false);
   const [away, setAway] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [lightbox, setLightbox] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
@@ -520,6 +836,40 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   const send = () => { stick.current = true; agent.send(); };
   const onComposerKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
+  };
+
+  const appendImageFiles = async (files: Iterable<File>) => {
+    const picked: File[] = [];
+    for (const file of files) {
+      if (file.type.startsWith("image/")) picked.push(file);
+    }
+    if (!picked.length) return;
+    const encoded = await Promise.all(picked.slice(0, 4).map(readImageAsDataUrl));
+    agent.setImages((prev) => [...prev, ...encoded.filter(Boolean)].slice(0, 4));
+  };
+
+  const onComposerPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    const imgFiles: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const f = item.getAsFile();
+        if (f) imgFiles.push(f);
+      }
+    }
+    if (imgFiles.length > 0) {
+      event.preventDefault();
+      void appendImageFiles(imgFiles);
+    }
+  };
+
+  const onComposerDrop = (event: DragEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setDragOver(false);
+    if (event.dataTransfer?.files?.length) {
+      void appendImageFiles(event.dataTransfer.files);
+    }
   };
 
   const ownModel = settings?.source === "own";
@@ -568,7 +918,12 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
         </div> : <>
           {cloudCard}
           {turns.map((turn, index) => turn.role === "user"
-            ? <div key={index} className="agent-turn user"><div className="agent-bubble">{turn.text}</div></div>
+            ? <div key={index} className="agent-turn user"><div className="agent-bubble">
+                {turn.images && turn.images.length > 0 && <div className="agent-bubble-images">
+                  {turn.images.map((src, i) => <img key={i} className="agent-bubble-img" src={src} alt="" onClick={() => setLightbox(src)} />)}
+                </div>}
+                {turn.text && <span>{turn.text}</span>}
+              </div></div>
             : <AgentReply key={index} turn={turn} live={running && index === turns.length - 1} />)}
           {conversation?.status === "error" && <div className="agent-notice danger" role="alert">
             <span className="agent-notice-icon"><Glyph name="alert" /></span>
@@ -599,14 +954,38 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
       {away && !empty && <button type="button" className="agent-jump" aria-label={t("Jump to latest")} title={t("Jump to latest")}
         onClick={() => { stick.current = true; toBottom(true); }}><Glyph name="arrowDown" /></button>}
       {agent.error && <div className="agent-error" role="alert"><Glyph name="alert" className="sm" />{agent.error}</div>}
-      <form className="agent-composer" onSubmit={(event) => { event.preventDefault(); send(); }}
+      <form className={`agent-composer${dragOver ? " is-dragover" : ""}`}
+        onSubmit={(event) => { event.preventDefault(); send(); }}
+        onDragOver={(event) => { event.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={onComposerDrop}
         onMouseDown={(event) => { if (event.target === event.currentTarget) { event.preventDefault(); composerRef.current?.focus(); } }}>
-        <textarea ref={composerRef} rows={1} value={agent.composer} aria-label={t("Message to the agent")} placeholder={t("Message the agent…")}
-          onChange={(event) => agent.setComposer(event.target.value)} onKeyDown={onComposerKey} />
+        <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden
+          onChange={(event) => {
+            if (event.target.files?.length) void appendImageFiles(event.target.files);
+            event.target.value = "";
+          }} />
+        <div className="agent-composer-wrap">
+          {agent.images.length > 0 && <div className="agent-attachments">
+            {agent.images.map((src, idx) => <div key={idx} className="agent-att-thumb">
+              <img src={src} alt="" />
+              <button type="button" className="agent-att-remove" aria-label={t("Remove image")}
+                onClick={() => agent.setImages((prev) => prev.filter((_, i) => i !== idx))}>×</button>
+            </div>)}
+          </div>}
+          <div className="agent-composer-row">
+            <button type="button" className="agent-attach-btn" title={t("Attach image")} aria-label={t("Attach image")}
+              disabled={busy || agent.images.length >= 4}
+              onClick={() => fileInputRef.current?.click()}><Glyph name="image" /></button>
+            <textarea ref={composerRef} rows={1} value={agent.composer} aria-label={t("Message to the agent")} placeholder={t("Message the agent…")}
+              onChange={(event) => agent.setComposer(event.target.value)} onKeyDown={onComposerKey} onPaste={onComposerPaste} />
+          </div>
+        </div>
         {running
           ? <button type="button" className="agent-send stop" title={t("Stop")} aria-label={t("Stop")} disabled={busy} onClick={agent.stop}><Glyph name="stop" /></button>
-          : <button type="submit" className="agent-send" title={t("Send")} aria-label={t("Send")} disabled={!agent.composer.trim() || busy}><Glyph name="arrowUp" /></button>}
+          : <button type="submit" className="agent-send" title={t("Send")} aria-label={t("Send")} disabled={(!agent.composer.trim() && agent.images.length === 0) || busy}><Glyph name="arrowUp" /></button>}
       </form>
+      {lightbox && <div className="agent-lightbox" onClick={() => setLightbox(null)}><img src={lightbox} alt="" /></div>}
       {compact ? <div className="agent-footnote">
         <div className="agent-footnote-row">{model}<span className="spacer" />{cost}</div>
         {credits && <div className="agent-footnote-row">{credits}</div>}
@@ -683,14 +1062,101 @@ function ModelMenu({ settings, open, up, onToggle, onSaved }: {
   const { t } = useTranslation();
   const ref = useDismiss<HTMLDivElement>(open, () => onToggle(false));
   const modelExit = useExitTransition(open ? true : null);
+  const effort = settings?.source === "own" ? settings.reasoningEffort : undefined;
   const label = settings?.source === "own" ? settings.model || t("Your own model") : "MlioNix AI";
+  const title = effort ? `${label} · ${t("Reasoning effort")}: ${effort}` : t("Model");
   return <div className="agent-model" ref={ref}>
-    <button type="button" className="agent-model-chip" aria-haspopup="dialog" aria-expanded={open} title={t("Model")} disabled={!settings}
+    <button type="button" className="agent-model-chip" aria-haspopup="dialog" aria-expanded={open} title={title} disabled={!settings}
       onClick={() => onToggle(!open)}>
-      <Glyph name="sparkle" className="sm" /><span>{label}</span><Glyph name="chevronDown" className="sm" />
+      <Glyph name="sparkle" className="sm" /><span>{label}</span>{effort && <span style={{ opacity: 0.72, fontSize: "0.88em" }}>· {effort}</span>}<Glyph name="chevronDown" className="sm" />
     </button>
     {modelExit.shouldRender && settings && <div className={`popover agent-pop agent-model-pop${up ? " up" : ""}${modelExit.isExiting ? " is-exiting" : ""}`} role="dialog" aria-label={t("Model")}>
       <AgentSettingsPanel settings={settings} onSaved={(next) => { onSaved(next); onToggle(false); }} onClose={() => onToggle(false)} />
+    </div>}
+  </div>;
+}
+
+function AgentSelect<T extends string>({ value, options, ariaLabel, onChange }: {
+  value: T;
+  options: ReadonlyArray<{ value: T; label: string }>;
+  ariaLabel: string;
+  onChange: (value: T) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(() => Math.max(0, options.findIndex((o) => o.value === value)));
+  const ref = useDismiss<HTMLDivElement>(open, () => setOpen(false));
+  const exit = useExitTransition(open ? true : null);
+  const current = options.find((o) => o.value === value) ?? options[0]!;
+
+  const toggle = () => {
+    if (!open) {
+      const idx = options.findIndex((o) => o.value === value);
+      setActiveIndex(idx >= 0 ? idx : 0);
+    }
+    setOpen((prev) => !prev);
+  };
+
+  const selectAt = (idx: number) => {
+    const opt = options[idx];
+    if (!opt) return;
+    onChange(opt.value);
+    setOpen(false);
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (!open) { setOpen(true); return; }
+      setActiveIndex((i) => (i + 1) % options.length);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!open) { setOpen(true); return; }
+      setActiveIndex((i) => (i - 1 + options.length) % options.length);
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (!open) { setOpen(true); return; }
+      selectAt(activeIndex);
+    } else if (event.key === "Escape" && open) {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    }
+  };
+
+  return <div className="agent-select" ref={ref}>
+    <button
+      type="button"
+      className="agent-select-trigger"
+      aria-haspopup="listbox"
+      aria-expanded={open}
+      aria-label={ariaLabel}
+      onClick={toggle}
+      onKeyDown={onKeyDown}
+    >
+      <span>{current.label}</span>
+      <Glyph name="chevronDown" className="sm agent-select-chevron" />
+    </button>
+    {exit.shouldRender && <div
+      className={`agent-select-menu${exit.isExiting ? " is-exiting" : ""}`}
+      role="listbox"
+      aria-label={ariaLabel}
+    >
+      {options.map((opt, idx) => {
+        const selected = opt.value === value;
+        const active = idx === activeIndex;
+        return <button
+          key={opt.value}
+          type="button"
+          role="option"
+          aria-selected={selected}
+          className={`agent-select-opt${selected ? " selected" : ""}${active ? " active" : ""}`}
+          onMouseEnter={() => setActiveIndex(idx)}
+          onClick={() => selectAt(idx)}
+        >
+          <span>{opt.label}</span>
+          <Glyph name="check" className="sm agent-select-check" />
+        </button>;
+      })}
     </div>}
   </div>;
 }
@@ -704,13 +1170,15 @@ function AgentSettingsPanel({ settings, onSaved, onClose }: {
   const [source, setSource] = useState(settings.source);
   const [baseUrl, setBaseUrl] = useState(settings.baseUrl);
   const [model, setModel] = useState(settings.model);
+  const [reasoningEffort, setReasoningEffort] = useState<AgentReasoningEffort | "">(settings.reasoningEffort ?? "");
+  const [reasoningFormat, setReasoningFormat] = useState<AgentReasoningFormat>(settings.reasoningFormat ?? "auto");
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const save = async (key: string | undefined) => {
     setBusy(true); setError(null);
     try {
-      onSaved(await saveAgentSettings(source === "own" ? { source, baseUrl: baseUrl.trim(), model: model.trim(), apiKey: key } : { source }));
+      onSaved(await saveAgentSettings(source === "own" ? { source, baseUrl: baseUrl.trim(), model: model.trim(), reasoningEffort, reasoningFormat, apiKey: key } : { source }));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally { setBusy(false); }
@@ -729,6 +1197,36 @@ function AgentSettingsPanel({ settings, onSaved, onClose }: {
     {source === "own" && <div className="agent-own">
       <label className="fld"><span>{t("Server URL")}</span><input className="input" value={baseUrl} placeholder="http://localhost:11434/v1" onChange={(event) => setBaseUrl(event.target.value)} /></label>
       <label className="fld"><span>{t("Model")}</span><input className="input" value={model} placeholder="llama3.1" onChange={(event) => setModel(event.target.value)} /></label>
+      <div className="fld">
+        <span>{t("Reasoning effort")}</span>
+        <AgentSelect<AgentReasoningEffort | "">
+          value={reasoningEffort}
+          ariaLabel={t("Reasoning effort")}
+          onChange={setReasoningEffort}
+          options={[
+            { value: "", label: t("Effort default") },
+            { value: "low", label: t("Effort low") },
+            { value: "medium", label: t("Effort medium") },
+            { value: "high", label: t("Effort high") },
+            { value: "max", label: t("Effort max") },
+          ]}
+        />
+      </div>
+      <div className="fld">
+        <span>{t("Reasoning parameter format")}</span>
+        <AgentSelect<AgentReasoningFormat>
+          value={reasoningFormat}
+          ariaLabel={t("Reasoning parameter format")}
+          onChange={setReasoningFormat}
+          options={[
+            { value: "auto", label: t("Format auto") },
+            { value: "openai", label: "OpenAI" },
+            { value: "openrouter", label: "OpenRouter" },
+            { value: "siliconflow", label: t("Format siliconflow") },
+            { value: "anthropic", label: "Anthropic" },
+          ]}
+        />
+      </div>
       <label className="fld"><span>{t("API key")}</span><input className="input" type="password" autoComplete="off" value={apiKey} placeholder={settings.hasKey ? t("Saved. Leave blank to keep it.") : t("Optional")} onChange={(event) => setApiKey(event.target.value)} /></label>
       {settings.hasKey && <button type="button" className="agent-link agent-remove-key" disabled={busy} onClick={() => void save("")}>{t("Remove saved key")}</button>}
     </div>}
@@ -739,4 +1237,36 @@ function AgentSettingsPanel({ settings, onSaved, onClose }: {
       <button type="submit" className="btn primary sm" disabled={busy || (source === "own" && (!baseUrl.trim() || !model.trim()))}>{busy ? t("Saving…") : t("Save")}</button>
     </div>
   </form>;
+}
+
+
+async function readImageAsDataUrl(file: File): Promise<string> {
+  return await new Promise<string>((resolve) => {
+    const reader = new FileReader();
+    reader.onerror = () => resolve("");
+    reader.onload = () => {
+      const raw = typeof reader.result === "string" ? reader.result : "";
+      if (!raw || file.type === "image/gif" || raw.length <= 1_800_000) {
+        resolve(raw);
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => resolve(raw);
+      img.onload = () => {
+        const maxDim = 1920;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) { resolve(raw); return; }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL("image/jpeg", 0.88));
+      };
+      img.src = raw;
+    };
+    reader.readAsDataURL(file);
+  });
 }

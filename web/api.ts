@@ -51,8 +51,8 @@ import type {
   ScriptSummary,
 } from "../contracts/cloud-v1.ts";
 import type { ScriptRun } from "../scripts.ts";
-import type { AgentConversation, AgentConversationSummary, AgentMessage, AgentSettingsView } from "../agent-runner.ts";
-import type { AuthorizedChat, ChannelsSnapshot, FeishuChannelInput, FeishuChannelView, FeishuDomain, PairingCodeView, TelegramChannelInput, TelegramChannelView } from "../channels/types.ts";
+import type { AgentConversation, AgentConversationSummary, AgentMessage, AgentReasoningEffort, AgentReasoningFormat, AgentSettingsView } from "../agent-runner.ts";
+import type { AuthorizedChat, ChannelsSnapshot, DingTalkChannelInput, DingTalkChannelView, FeishuChannelInput, FeishuChannelView, FeishuDomain, PairingCodeView, TelegramChannelInput, TelegramChannelView, WeComChannelInput, WeComChannelView } from "../channels/types.ts";
 import type { PythonRuntimeStatus } from "../python-runtime.ts";
 import type { ServicesResult } from "../services-directory.ts";
 import type { RuntimeDownload } from "../runtime-download.ts";
@@ -1564,7 +1564,7 @@ export async function fetchScriptLog(runId: string, offset: number): Promise<{ t
 }
 
 // ---- AI agent -------------------------------------------------------------------
-export type { AgentConversation, AgentConversationSummary, AgentMessage, AgentSettingsView };
+export type { AgentConversation, AgentConversationSummary, AgentMessage, AgentReasoningEffort, AgentReasoningFormat, AgentSettingsView };
 
 /** The desktop window sends its script capability; the dashboard in a browser (source checkout) needs none. */
 async function agentRequest(path: string, init: RequestInit = {}): Promise<any> {
@@ -1587,20 +1587,27 @@ export async function fetchAgentUsage(): Promise<AiUsageResponse | null> {
   return (await agentRequest("/ui/api/agent/usage")).usage ?? null;
 }
 
-export async function saveAgentSettings(input: { source: "mlionix" | "own"; baseUrl?: string; model?: string; apiKey?: string }): Promise<AgentSettingsView> {
+export async function saveAgentSettings(input: {
+  source: "mlionix" | "own";
+  baseUrl?: string;
+  model?: string;
+  reasoningEffort?: AgentReasoningEffort | "";
+  reasoningFormat?: AgentReasoningFormat;
+  apiKey?: string;
+}): Promise<AgentSettingsView> {
   return (await agentRequest("/ui/api/agent/settings", { method: "POST", body: JSON.stringify(input) })).settings;
 }
 
-export async function startAgentConversation(prompt: string): Promise<AgentConversation> {
-  return (await agentRequest("/ui/api/agent/conversations", { method: "POST", body: JSON.stringify({ prompt }) })).conversation;
+export async function startAgentConversation(prompt: string, images?: string[]): Promise<AgentConversation> {
+  return (await agentRequest("/ui/api/agent/conversations", { method: "POST", body: JSON.stringify({ prompt, ...(images?.length ? { images } : {}) }) })).conversation;
 }
 
 export async function fetchAgentConversation(id: string): Promise<AgentConversation> {
   return (await agentRequest(`/ui/api/agent/conversations/${encodeURIComponent(id)}`)).conversation;
 }
 
-export async function sendAgentMessage(id: string, prompt: string): Promise<AgentConversation> {
-  return (await agentRequest(`/ui/api/agent/conversations/${encodeURIComponent(id)}/messages`, { method: "POST", body: JSON.stringify({ prompt }) })).conversation;
+export async function sendAgentMessage(id: string, prompt: string, images?: string[]): Promise<AgentConversation> {
+  return (await agentRequest(`/ui/api/agent/conversations/${encodeURIComponent(id)}/messages`, { method: "POST", body: JSON.stringify({ prompt, ...(images?.length ? { images } : {}) }) })).conversation;
 }
 
 export async function resumeAgentConversation(id: string): Promise<AgentConversation> {
@@ -1615,7 +1622,7 @@ export async function deleteAgentConversation(id: string): Promise<void> {
   await agentRequest(`/ui/api/agent/conversations/${encodeURIComponent(id)}`, { method: "DELETE", body: "{}" });
 }
 
-export type { AuthorizedChat, ChannelsSnapshot, FeishuChannelInput, FeishuChannelView, FeishuDomain, PairingCodeView, TelegramChannelInput, TelegramChannelView };
+export type { AuthorizedChat, ChannelsSnapshot, DingTalkChannelInput, DingTalkChannelView, FeishuChannelInput, FeishuChannelView, FeishuDomain, PairingCodeView, TelegramChannelInput, TelegramChannelView, WeComChannelInput, WeComChannelView };
 
 export async function fetchAgentChannels(): Promise<ChannelsSnapshot> {
   return (await agentRequest("/ui/api/agent/channels")).channels;
@@ -1653,6 +1660,40 @@ export async function revokeFeishuChat(chatId: string): Promise<FeishuChannelVie
 
 export async function sendFeishuTestMessage(chatId: string): Promise<void> {
   await agentRequest("/ui/api/agent/channels/feishu/test", { method: "POST", body: JSON.stringify({ chatId }) });
+}
+
+export async function saveWeComChannel(input: WeComChannelInput): Promise<WeComChannelView> {
+  return (await agentRequest("/ui/api/agent/channels/wecom", { method: "POST", body: JSON.stringify(input) })).wecom;
+}
+
+export async function createWeComPairingCode(): Promise<{ pairing: PairingCodeView; wecom: WeComChannelView }> {
+  const body = await agentRequest("/ui/api/agent/channels/wecom/pair", { method: "POST", body: "{}" });
+  return { pairing: body.pairing, wecom: body.wecom };
+}
+
+export async function revokeWeComChat(chatId: string): Promise<WeComChannelView> {
+  return (await agentRequest(`/ui/api/agent/channels/wecom/chats/${encodeURIComponent(chatId)}`, { method: "DELETE", body: "{}" })).wecom;
+}
+
+export async function sendWeComTestMessage(chatId: string): Promise<void> {
+  await agentRequest("/ui/api/agent/channels/wecom/test", { method: "POST", body: JSON.stringify({ chatId }) });
+}
+
+export async function saveDingTalkChannel(input: DingTalkChannelInput): Promise<DingTalkChannelView> {
+  return (await agentRequest("/ui/api/agent/channels/dingtalk", { method: "POST", body: JSON.stringify(input) })).dingtalk;
+}
+
+export async function createDingTalkPairingCode(): Promise<{ pairing: PairingCodeView; dingtalk: DingTalkChannelView }> {
+  const body = await agentRequest("/ui/api/agent/channels/dingtalk/pair", { method: "POST", body: "{}" });
+  return { pairing: body.pairing, dingtalk: body.dingtalk };
+}
+
+export async function revokeDingTalkChat(chatId: string): Promise<DingTalkChannelView> {
+  return (await agentRequest(`/ui/api/agent/channels/dingtalk/chats/${encodeURIComponent(chatId)}`, { method: "DELETE", body: "{}" })).dingtalk;
+}
+
+export async function sendDingTalkTestMessage(chatId: string): Promise<void> {
+  await agentRequest("/ui/api/agent/channels/dingtalk/test", { method: "POST", body: JSON.stringify({ chatId }) });
 }
 
 // ---- Saved Proxy Library (F5) + Batch Proxy Modify (F4) --------------------

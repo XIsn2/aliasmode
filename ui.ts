@@ -1111,10 +1111,40 @@ export async function handleUiRequest(
         if (feishuChatMatch && req.method === "DELETE") {
           return noStoreJson({ ok: true, feishu: channels.revokeFeishuChat(decodeURIComponent(feishuChatMatch[1]!)) });
         }
+        if (pathname === "/ui/api/agent/channels/wecom" && req.method === "POST") {
+          return noStoreJson({ ok: true, wecom: await channels.saveWeComConfig(await req.json()) });
+        }
+        if (pathname === "/ui/api/agent/channels/wecom/pair" && req.method === "POST") {
+          return noStoreJson({ ok: true, pairing: channels.createWeComPairingCode(), wecom: channels.wecomView() });
+        }
+        if (pathname === "/ui/api/agent/channels/wecom/test" && req.method === "POST") {
+          const body = (await req.json()) as { chatId?: string };
+          await channels.testWeComChat(String(body?.chatId ?? ""));
+          return noStoreJson({ ok: true });
+        }
+        const wecomChatMatch = pathname.match(/^\/ui\/api\/agent\/channels\/wecom\/chats\/([^/]+)$/);
+        if (wecomChatMatch && req.method === "DELETE") {
+          return noStoreJson({ ok: true, wecom: channels.revokeWeComChat(decodeURIComponent(wecomChatMatch[1]!)) });
+        }
+        if (pathname === "/ui/api/agent/channels/dingtalk" && req.method === "POST") {
+          return noStoreJson({ ok: true, dingtalk: await channels.saveDingTalkConfig(await req.json()) });
+        }
+        if (pathname === "/ui/api/agent/channels/dingtalk/pair" && req.method === "POST") {
+          return noStoreJson({ ok: true, pairing: channels.createDingTalkPairingCode(), dingtalk: channels.dingtalkView() });
+        }
+        if (pathname === "/ui/api/agent/channels/dingtalk/test" && req.method === "POST") {
+          const body = (await req.json()) as { chatId?: string };
+          await channels.testDingTalkChat(String(body?.chatId ?? ""));
+          return noStoreJson({ ok: true });
+        }
+        const dingtalkChatMatch = pathname.match(/^\/ui\/api\/agent\/channels\/dingtalk\/chats\/([^/]+)$/);
+        if (dingtalkChatMatch && req.method === "DELETE") {
+          return noStoreJson({ ok: true, dingtalk: channels.revokeDingTalkChat(decodeURIComponent(dingtalkChatMatch[1]!)) });
+        }
         return noStoreJson({ ok: false, error: "Unknown channel operation" }, 404);
       }
       if (pathname === "/ui/api/agent/conversations" && req.method === "POST") {
-        return noStoreJson({ ok: true, conversation: agent.start((await req.json())?.prompt) });
+        const body = await req.json(); return noStoreJson({ ok: true, conversation: agent.start(body?.prompt, body?.images) });
       }
       const match = pathname.match(/^\/ui\/api\/agent\/conversations\/([^/]+)(?:\/(messages|resume|stop))?$/);
       if (match) {
@@ -1126,7 +1156,7 @@ export async function handleUiRequest(
           return noStoreJson({ ok: true });
         }
         if (action === "messages" && req.method === "POST") {
-          return noStoreJson({ ok: true, conversation: agent.send(id, (await req.json())?.prompt) });
+          const body = await req.json(); return noStoreJson({ ok: true, conversation: agent.send(id, body?.prompt, body?.images) });
         }
         if (action === "resume" && req.method === "POST") return noStoreJson({ ok: true, conversation: agent.resume(id) });
         if (action === "stop" && req.method === "POST") return noStoreJson({ ok: true, conversation: await agent.stop(id) });

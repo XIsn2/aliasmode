@@ -2459,8 +2459,6 @@ public class GlobalInputSyncService : IDisposable
         string line;
         try { line = $"[DIAG {DateTime.Now:HH:mm:ss.fff} slave={slaveTag} {evt}] {detail}"; }
         catch { return; }
-        try { _log(line); }
-        catch { }
         EnqueueDiagFileLine(line);
     }
 

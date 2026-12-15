@@ -235,11 +235,25 @@ describe("AgentRunner", () => {
     const { agent, root } = runner(async () => ({ message: { role: "assistant", content: "ok" } }));
     expect(() => agent.saveSettings({ source: "own", baseUrl: "localhost:11434", model: "qwen" })).toThrow("model server URL");
     const view = agent.saveSettings({ source: "own", baseUrl: "http://localhost:11434/v1/", model: "qwen3", apiKey: "secret" });
-    expect(view).toEqual({ source: "own", baseUrl: "http://localhost:11434/v1", model: "qwen3", hasKey: true });
+    expect(view).toEqual({ source: "own", baseUrl: "http://localhost:11434/v1", model: "qwen3", reasoningFormat: "auto", hasKey: true });
     expect(JSON.stringify(view)).not.toContain("secret");
     if (process.platform !== "win32") expect(statSync(join(root, "agent", "settings.json")).mode & 0o777).toBe(0o600);
     expect(agent.saveSettings({ source: "mlionix" }).hasKey).toBe(true);
     expect(agent.saveSettings({ source: "mlionix", apiKey: "" }).hasKey).toBe(false);
+
+    // Persists, echoes, clears, validates reasoningEffort, and preserves legacy compatibility
+    const withEffort = agent.saveSettings({ source: "own", baseUrl: "http://127.0.0.1:8788/v1", model: "deepseek-v4.1-flash", reasoningEffort: "high" });
+    expect(withEffort.reasoningEffort).toBe("high");
+    expect(agent.settingsView().reasoningEffort).toBe("high");
+    expect(() => agent.saveSettings({ source: "own", baseUrl: "http://127.0.0.1:8788/v1", model: "deepseek-v4.1-flash", reasoningEffort: "extreme" })).toThrow("Invalid reasoning effort");
+    const cleared = agent.saveSettings({ source: "own", baseUrl: "http://127.0.0.1:8788/v1", model: "deepseek-v4.1-flash", reasoningEffort: "" });
+    expect(cleared.reasoningEffort).toBeUndefined();
+    expect(agent.settingsView().reasoningEffort).toBeUndefined();
+    expect(agent.settingsView().reasoningFormat).toBe("auto");
+    const withFormat = agent.saveSettings({ source: "own", baseUrl: "http://127.0.0.1:8788/v1", model: "claude-sonnet", reasoningEffort: "high", reasoningFormat: "anthropic" });
+    expect(withFormat.reasoningFormat).toBe("anthropic");
+    expect(agent.settingsView().reasoningFormat).toBe("anthropic");
+    expect(() => agent.saveSettings({ source: "own", baseUrl: "http://127.0.0.1:8788/v1", model: "claude-sonnet", reasoningFormat: "bogus" })).toThrow("Invalid reasoning format");
   });
 
   test("MlioNix credits need a Cloud account", () => {
@@ -287,6 +301,88 @@ describe("model providers", () => {
     expect(seen!.url).toBe("http://localhost:11434/v1/chat/completions");
     expect(new Headers(seen!.init.headers).get("authorization")).toBe("Bearer k");
     expect(JSON.parse(String(seen!.init.body)).model).toBe("qwen3");
+    expect("reasoning_effort" in JSON.parse(String(seen!.init.body))).toBe(false);
+    expect("reasoning" in JSON.parse(String(seen!.init.body))).toBe(false);
+  });
+
+  test("own model sends reasoning_effort for OpenAI-compatible servers and reasoning.effort for openrouter.ai", async () => {
+    let openaiBody: Record<string, unknown> | undefined;
+    const openaiChat = ownModelChat({ baseUrl: "http://127.0.0.1:8788/v1", model: "deepseek-v4.1-flash", reasoningEffort: "high" }, (async (_url: string, init: RequestInit) => {
+      openaiBody = JSON.parse(String(init.body));
+      return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+    }) as typeof fetch);
+    await openaiChat({ messages: [{ role: "user", content: "hi" }], tools: [] }, new AbortController().signal);
+    expect(openaiBody?.reasoning_effort).toBe("high");
+    expect("reasoning" in (openaiBody ?? {})).toBe(false);
+
+    let orBody: Record<string, unknown> | undefined;
+    const orChat = ownModelChat({ baseUrl: "https://openrouter.ai/api/v1", model: "openai/o3", reasoningEffort: "max" }, (async (_url: string, init: RequestInit) => {
+      orBody = JSON.parse(String(init.body));
+      return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+    }) as typeof fetch);
+    await orChat({ messages: [{ role: "user", content: "hi" }], tools: [] }, new AbortController().signal);
+    expect(orBody?.reasoning).toEqual({ effort: "max" });
+    expect("reasoning_effort" in (orBody ?? {})).toBe(false);
+
+    // auto -> siliconflow
+    let sfBody: Record<string, unknown> | undefined;
+    const sfChat = ownModelChat({ baseUrl: "https://api.siliconflow.cn/v1", model: "deepseek-r1", reasoningEffort: "medium", reasoningFormat: "auto" }, (async (_url: string, init: RequestInit) => {
+      sfBody = JSON.parse(String(init.body));
+      return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+    }) as typeof fetch);
+    await sfChat({ messages: [{ role: "user", content: "hi" }], tools: [] }, new AbortController().signal);
+    expect(sfBody?.enable_thinking).toBe(true);
+    expect(sfBody?.thinking_budget).toBe(8192);
+    expect("reasoning_effort" in (sfBody ?? {})).toBe(false);
+
+    // auto -> api.deepseek.com omits reasoning params
+    let dsBody: Record<string, unknown> | undefined;
+    const dsChat = ownModelChat({ baseUrl: "https://api.deepseek.com/v1", model: "deepseek-reasoner", reasoningEffort: "high", reasoningFormat: "auto" }, (async (_url: string, init: RequestInit) => {
+      dsBody = JSON.parse(String(init.body));
+      return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+    }) as typeof fetch);
+    await dsChat({ messages: [{ role: "user", content: "hi" }], tools: [] }, new AbortController().signal);
+    expect("reasoning_effort" in (dsBody ?? {})).toBe(false);
+    expect("reasoning" in (dsBody ?? {})).toBe(false);
+    expect("enable_thinking" in (dsBody ?? {})).toBe(false);
+    expect("thinking" in (dsBody ?? {})).toBe(false);
+
+    // explicit anthropic format
+    let anthBody: Record<string, unknown> | undefined;
+    const anthChat = ownModelChat({ baseUrl: "https://proxy.example.com/v1", model: "claude-3-7-sonnet", reasoningEffort: "low", reasoningFormat: "anthropic" }, (async (_url: string, init: RequestInit) => {
+      anthBody = JSON.parse(String(init.body));
+      return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+    }) as typeof fetch);
+    await anthChat({ messages: [{ role: "user", content: "hi" }], tools: [] }, new AbortController().signal);
+    expect(anthBody?.thinking).toEqual({ type: "enabled", budget_tokens: 2048 });
+    expect("reasoning_effort" in (anthBody ?? {})).toBe(false);
+
+    // omitting reasoningEffort omits all reasoning params even when format is explicit
+    let noEffortBody: Record<string, unknown> | undefined;
+    const noEffortChat = ownModelChat({ baseUrl: "https://proxy.example.com/v1", model: "claude-3-7-sonnet", reasoningFormat: "anthropic" }, (async (_url: string, init: RequestInit) => {
+      noEffortBody = JSON.parse(String(init.body));
+      return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+    }) as typeof fetch);
+    await noEffortChat({ messages: [{ role: "user", content: "hi" }], tools: [] }, new AbortController().signal);
+    expect("thinking" in (noEffortBody ?? {})).toBe(false);
+    expect("reasoning_effort" in (noEffortBody ?? {})).toBe(false);
+  });
+
+  test("own model automatically strips reasoning fields and retries once on HTTP 400 unsupported-field errors", async () => {
+    const sentBodies: Array<Record<string, unknown>> = [];
+    const fallbackChat = ownModelChat({ baseUrl: "https://relay.example.com/v1", model: "custom-model", reasoningEffort: "high", reasoningFormat: "openai" }, (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      sentBodies.push(body);
+      if (sentBodies.length === 1) {
+        return Response.json({ error: { message: "extra_forbidden: reasoning_effort is not supported" } }, { status: 400 });
+      }
+      return Response.json({ choices: [{ message: { role: "assistant", content: "recovered" } }] });
+    }) as typeof fetch);
+    const res = await fallbackChat({ messages: [{ role: "user", content: "hi" }], tools: [] }, new AbortController().signal);
+    expect(res.message.content).toBe("recovered");
+    expect(sentBodies.length).toBe(2);
+    expect(sentBodies[0]?.reasoning_effort).toBe("high");
+    expect("reasoning_effort" in (sentBodies[1] ?? {})).toBe(false);
   });
 
   test("own model errors name the server", async () => {

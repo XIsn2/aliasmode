@@ -366,10 +366,10 @@ export function serveDashboard(opts: DashboardServerOptions) {
         join(dirname(process.execPath), process.platform === "win32" ? "mlionix-mcp.exe" : "mlionix-mcp"),
         { ...helperEnvironment(), MLIONIX_INTERNAL_CAPABILITY: internalAgentCapability },
         filesDir,
-      ))
+      ), filesDir)
       // A computed path keeps the compiled sidecar from bundling the MCP host and Playwright.
-      : () => new InProcessToolSession(async () => (await import(pathToFileURL(join(import.meta.dir, "agent", "in-process-host.mjs")).href))
-        .connectInProcess(agentControl.connect())),
+      : (filesDir) => new InProcessToolSession(async () => (await import(pathToFileURL(join(import.meta.dir, "agent", "in-process-host.mjs")).href))
+        .connectInProcess(agentControl.connect()), filesDir),
     cloudChat: () => {
       const client = runtimeMode === "cloud" && opts.cloudConnection?.accountId() ? opts.cloudConnection.client : undefined;
       return client ? cloudChat((body, signal) => client.aiChat(body, signal)) : undefined;

@@ -10,6 +10,8 @@ import { CloudApiError } from "./cloud-client.ts";
 export interface AgentMessage {
   role: "user" | "assistant" | "tool";
   content: string | null;
+  /** Optional base64 image data URLs attached by the user (converted to OpenAI image_url parts at request time). */
+  images?: string[];
   tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
   tool_call_id?: string;
 }
@@ -32,10 +34,42 @@ export interface AgentConversation {
 
 export type AgentConversationSummary = Omit<AgentConversation, "messages">;
 
+export const AGENT_REASONING_EFFORTS = ["low", "medium", "high", "max"] as const;
+export type AgentReasoningEffort = (typeof AGENT_REASONING_EFFORTS)[number];
+
+/** Parse a persisted reasoning effort string, returning undefined for empty/invalid values. */
+export function parseReasoningEffort(value: unknown): AgentReasoningEffort | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  return (AGENT_REASONING_EFFORTS as readonly string[]).includes(normalized)
+    ? (normalized as AgentReasoningEffort)
+    : undefined;
+}
+
+export const AGENT_REASONING_FORMATS = ["auto", "openai", "openrouter", "siliconflow", "anthropic"] as const;
+export type AgentReasoningFormat = (typeof AGENT_REASONING_FORMATS)[number];
+
+const REASONING_BUDGET_TOKENS: Record<AgentReasoningEffort, number> = {
+  low: 2048,
+  medium: 8192,
+  high: 16384,
+  max: 32768,
+};
+
+function parseReasoningFormat(value: unknown): AgentReasoningFormat | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  return (AGENT_REASONING_FORMATS as readonly string[]).includes(normalized)
+    ? (normalized as AgentReasoningFormat)
+    : undefined;
+}
+
 export interface AgentSettings {
   source: "mlionix" | "own";
   baseUrl?: string;
   model?: string;
+  reasoningEffort?: AgentReasoningEffort;
+  reasoningFormat?: AgentReasoningFormat;
   apiKey?: string;
 }
 
@@ -43,6 +77,8 @@ export interface AgentSettingsView {
   source: "mlionix" | "own";
   baseUrl: string;
   model: string;
+  reasoningEffort?: AgentReasoningEffort;
+  reasoningFormat?: AgentReasoningFormat;
   hasKey: boolean;
 }
 
@@ -91,7 +127,7 @@ const COMPACTED = "[Older tool output removed to save space. Call the tool again
 /** Tools that return files or images the agent cannot use. */
 /** Tools that return files or images the agent cannot use, and browser_run_code: it runs in a Node `vm`,
     which is no sandbox, so a page that talks the agent into calling it could run code on this computer. */
-const HIDDEN_TOOLS = new Set(["browser_take_screenshot", "browser_pdf_save", "browser_start_tracing", "browser_stop_tracing", "browser_install", "browser_run_code"]);
+const HIDDEN_TOOLS = new Set(["browser_pdf_save", "browser_start_tracing", "browser_stop_tracing", "browser_install", "browser_run_code"]);
 /** Downloads and upload files live in one folder; above this size the oldest files are deleted after a run. */
 export const AGENT_FILES_MAX_BYTES = 1024 ** 3;
 /** Older chats beyond this many are deleted when a new chat starts. */
@@ -103,6 +139,7 @@ How to work:
 - Do the whole task yourself. Do not ask for confirmation; ask a question only when the task cannot be done without the answer.
 - To act on a website in a profile: call mlionix_browser_open without startupUrls (it opens the profile and selects it), then browser_navigate in the current tab. Profiles restore their saved tabs, so do not pile up new ones. Only one browser is selected at a time; use mlionix_browser_select to switch between open browsers.
 - Read pages with browser_snapshot and act with the element refs it returns. Prefer browser_navigate to a known URL over clicking through menus.
+- Use browser_take_screenshot when the user asks to capture or send a screenshot of the page (prefer a relative filename so it saves in the files folder).
 - Use mlionix_profiles_list to find profiles by name, group, or proxy. When you create profiles that reuse proxies from other profiles, copy those proxy settings.
 - Deleting a profile moves it to Trash. You can list Trash and restore profiles from it. You cannot empty Trash; only the user can.
 - Close browsers you opened when the task no longer needs them, unless the user wants them open.
@@ -135,7 +172,7 @@ export interface AgentRunnerOptions {
   openTools: (filesDir: string) => AgentToolSession;
   /** Model provider: MlioNix credits (undefined without a Cloud account) or the user's own model. */
   cloudChat?: () => AgentChat | undefined;
-  ownChat?: (settings: Required<Pick<AgentSettings, "baseUrl" | "model">> & { apiKey?: string }) => AgentChat;
+  ownChat?: (settings: Required<Pick<AgentSettings, "baseUrl" | "model">> & { reasoningEffort?: AgentReasoningEffort; reasoningFormat?: AgentReasoningFormat; apiKey?: string }) => AgentChat;
   trash: (operation: "list" | "restore", profileIds?: string[]) => Promise<unknown>;
   log?: (message: string) => void;
 }
@@ -176,10 +213,14 @@ export class AgentRunner {
   settings(): AgentSettings {
     try {
       const raw = JSON.parse(readFileSync(this.settingsPath(), "utf8"));
+      const reasoningEffort = parseReasoningEffort(raw.reasoningEffort);
+      const reasoningFormat = parseReasoningFormat(raw.reasoningFormat);
       return {
         source: raw.source === "own" ? "own" : "mlionix",
         ...(typeof raw.baseUrl === "string" ? { baseUrl: raw.baseUrl } : {}),
         ...(typeof raw.model === "string" ? { model: raw.model } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(reasoningFormat ? { reasoningFormat } : {}),
         ...(typeof raw.apiKey === "string" && raw.apiKey ? { apiKey: raw.apiKey } : {}),
       };
     } catch {
@@ -189,7 +230,14 @@ export class AgentRunner {
 
   settingsView(): AgentSettingsView {
     const settings = this.settings();
-    return { source: settings.source, baseUrl: settings.baseUrl ?? "", model: settings.model ?? "", hasKey: !!settings.apiKey };
+    return {
+      source: settings.source,
+      baseUrl: settings.baseUrl ?? "",
+      model: settings.model ?? "",
+      ...(settings.reasoningEffort ? { reasoningEffort: settings.reasoningEffort } : {}),
+      reasoningFormat: settings.reasoningFormat ?? "auto",
+      hasKey: !!settings.apiKey,
+    };
   }
 
   /** `apiKey` undefined keeps the saved key; an empty string removes it. */
@@ -203,8 +251,35 @@ export class AgentRunner {
       if (!baseUrl || !/^https?:\/\//.test(baseUrl)) throw new AgentError("Enter the model server URL, for example http://localhost:11434/v1");
       if (!model) throw new AgentError("Enter the model name");
     }
+    let reasoningEffort = current.reasoningEffort;
+    if (body.reasoningEffort !== undefined) {
+      if (body.reasoningEffort === null || (typeof body.reasoningEffort === "string" && !body.reasoningEffort.trim())) {
+        reasoningEffort = undefined;
+      } else {
+        const parsedEffort = parseReasoningEffort(body.reasoningEffort);
+        if (!parsedEffort) throw new AgentError("Invalid reasoning effort");
+        reasoningEffort = parsedEffort;
+      }
+    }
+    let reasoningFormat: AgentReasoningFormat | undefined = current.reasoningFormat;
+    if (body.reasoningFormat !== undefined) {
+      if (body.reasoningFormat === null || (typeof body.reasoningFormat === "string" && !body.reasoningFormat.trim())) {
+        reasoningFormat = "auto";
+      } else {
+        const parsedFormat = parseReasoningFormat(body.reasoningFormat);
+        if (!parsedFormat) throw new AgentError("Invalid reasoning format");
+        reasoningFormat = parsedFormat;
+      }
+    }
     const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : current.apiKey;
-    const next: AgentSettings = { source: body.source, ...(baseUrl ? { baseUrl } : {}), ...(model ? { model } : {}), ...(apiKey ? { apiKey } : {}) };
+    const next: AgentSettings = {
+      source: body.source,
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(model ? { model } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(reasoningFormat ? { reasoningFormat } : {}),
+      ...(apiKey ? { apiKey } : {}),
+    };
     writeJson(this.settingsPath(), next, true);
     return this.settingsView();
   }
@@ -249,8 +324,10 @@ export class AgentRunner {
     return () => { this.pauses--; };
   }
 
-  start(prompt: unknown): AgentConversation {
-    const text = cleanPrompt(prompt);
+  start(prompt: unknown, images?: unknown): AgentConversation {
+    const validImages = cleanImages(images);
+    const text = cleanPrompt(prompt, validImages.length > 0);
+    this.persistUserImages(validImages);
     const now = new Date().toISOString();
     const conversation: AgentConversation = {
       id: randomUUID(),
@@ -259,7 +336,7 @@ export class AgentRunner {
       updatedAt: now,
       status: "idle",
       billedMicro: 0,
-      messages: [{ role: "user", content: text }],
+      messages: [{ role: "user", content: text, ...(validImages.length ? { images: validImages } : {}) }],
     };
     this.save(conversation);
     for (const old of this.list().slice(AGENT_MAX_CONVERSATIONS)) {
@@ -268,13 +345,30 @@ export class AgentRunner {
     return this.launch(conversation);
   }
 
-  send(id: string, prompt: unknown): AgentConversation {
-    const text = cleanPrompt(prompt);
+  send(id: string, prompt: unknown, images?: unknown): AgentConversation {
+    const validImages = cleanImages(images);
+    const text = cleanPrompt(prompt, validImages.length > 0);
     if (this.active.has(id)) throw new AgentError("The agent is still working on this chat", 409);
+    this.persistUserImages(validImages);
     const conversation = this.read(id);
-    conversation.messages.push({ role: "user", content: text });
+    conversation.messages.push({ role: "user", content: text, ...(validImages.length ? { images: validImages } : {}) });
     this.save(conversation);
     return this.launch(conversation);
+  }
+
+  private persistUserImages(images: string[]): void {
+    if (!images.length) return;
+    try {
+      const dir = this.filesDir();
+      mkdirSync(dir, { recursive: true });
+      for (const dataUrl of images) {
+        const m = dataUrl.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,(.+)$/i);
+        if (!m) continue;
+        const ext = m[1]!.toLowerCase() === "jpeg" ? "jpg" : m[1]!.toLowerCase();
+        const filePath = join(dir, `upload-${Date.now()}-${randomUUID().slice(0, 6)}.${ext}`);
+        writeFileSync(filePath, Buffer.from(m[2]!, "base64"));
+      }
+    } catch {}
   }
 
   /** Continues a paused or failed run from where it stopped. */
@@ -346,7 +440,13 @@ export class AgentRunner {
     const settings = this.settings();
     if (settings.source === "own") {
       if (!settings.baseUrl || !settings.model || !this.options.ownChat) throw new AgentError("Set up your own model in Agent settings");
-      return this.options.ownChat({ baseUrl: settings.baseUrl, model: settings.model, apiKey: settings.apiKey });
+      return this.options.ownChat({
+        baseUrl: settings.baseUrl,
+        model: settings.model,
+        ...(settings.reasoningEffort ? { reasoningEffort: settings.reasoningEffort } : {}),
+        ...(settings.reasoningFormat ? { reasoningFormat: settings.reasoningFormat } : {}),
+        apiKey: settings.apiKey,
+      });
     }
     const chat = this.options.cloudChat?.();
     if (!chat) throw new AgentError("Sign in to MlioNix Cloud to use MlioNix credits, or set up your own model in Agent settings", 401);
@@ -496,10 +596,58 @@ export function pruneFiles(dir: string, maxBytes: number): void {
   }
 }
 
-function cleanPrompt(prompt: unknown): string {
+const IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_MESSAGE_IMAGES = 4;
+const MAX_IMAGE_DATA_URL_CHARS = 12 * 1024 * 1024;
+
+function cleanImages(images: unknown): string[] {
+  if (images === undefined || images === null) return [];
+  if (!Array.isArray(images)) throw new AgentError("Invalid image attachments");
+  const out: string[] = [];
+  for (const item of images.slice(0, MAX_MESSAGE_IMAGES)) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    if (!IMAGE_DATA_URL_RE.test(trimmed) || trimmed.length > MAX_IMAGE_DATA_URL_CHARS) {
+      throw new AgentError("Unsupported or oversized image attachment");
+    }
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function cleanPrompt(prompt: unknown, hasImages = false): string {
   const text = typeof prompt === "string" ? prompt.trim() : "";
-  if (!text) throw new AgentError("Write what the agent should do");
-  return text;
+  if (!text && !hasImages) throw new AgentError("Write what the agent should do");
+  return text || "请查看附图";
+}
+
+function toWireMessages(messages: AgentChatRequest["messages"]): unknown[] {
+  return messages.map((msg) => {
+    if ("images" in msg && Array.isArray(msg.images) && msg.images.length > 0) {
+      const parts: Array<Record<string, unknown>> = [];
+      if (msg.content) parts.push({ type: "text", text: msg.content });
+      for (const url of msg.images) {
+        parts.push({ type: "image_url", image_url: { url } });
+      }
+      return { role: msg.role, content: parts };
+    }
+    if ("images" in msg) {
+      const { images: _dropped, ...rest } = msg;
+      return rest;
+    }
+    return msg;
+  });
+}
+
+function stripWireImages(messages: AgentChatRequest["messages"]): unknown[] {
+  return messages.map((msg) => {
+    if ("images" in msg) {
+      const { images: _dropped, ...rest } = msg;
+      return rest;
+    }
+    return msg;
+  });
 }
 
 /** Drops old tool output in one step when the transcript grows large, so later requests reuse a stable prefix. */
@@ -522,9 +670,40 @@ function writeJson(path: string, value: unknown, secret: boolean): void {
 }
 
 /** Text of an MCP tools/call result; images become a note, since the agent reads snapshots instead. */
-export function toolResultText(result: any): string {
+export function toolResultText(result: any, saveImageDir?: string): string {
   const parts = Array.isArray(result?.content) ? result.content : [];
-  const text = parts.map((part: any) => part?.type === "text" ? String(part.text ?? "") : `[${part?.type ?? "content"} omitted]`).join("\n");
+  const rawTexts = parts
+    .filter((part: any) => part?.type === "text")
+    .map((part: any) => String(part.text ?? ""))
+    .join("\n");
+  const alreadySavedInDir = Boolean(
+    saveImageDir
+    && /\.(png|jpe?g|webp|gif)\b/i.test(rawTexts)
+    && existsSync(saveImageDir)
+    && readdirSync(saveImageDir).some((f) => /\.(png|jpe?g|webp|gif)$/i.test(f) && rawTexts.includes(f)),
+  );
+  let savedOne = alreadySavedInDir;
+  const lines: string[] = [];
+  for (const part of parts) {
+    if (part?.type === "text") {
+      lines.push(String(part.text ?? ""));
+    } else if (part?.type === "image" && typeof part.data === "string" && part.data && saveImageDir && !savedOne) {
+      try {
+        const mime = String(part.mimeType ?? "").toLowerCase();
+        const ext = mime.includes("jpeg") || mime.includes("jpg") ? "jpg" : mime.includes("webp") ? "webp" : "png";
+        mkdirSync(saveImageDir, { recursive: true });
+        const filePath = join(saveImageDir, `screenshot-${Date.now()}-${randomUUID().slice(0, 6)}.${ext}`);
+        writeFileSync(filePath, Buffer.from(part.data, "base64"));
+        savedOne = true;
+        lines.push(`[Screenshot saved to ${filePath}]`);
+      } catch {
+        lines.push("[image omitted]");
+      }
+    } else {
+      lines.push(`[${part?.type ?? "content"} omitted]`);
+    }
+  }
+  const text = lines.join("\n");
   return result?.isError ? `Error: ${text}` : text;
 }
 
@@ -538,7 +717,7 @@ export class McpHelperSession implements AgentToolSession {
   exited = false;
   private readonly ready: Promise<void>;
 
-  constructor(spawnChild: () => HelperChild) {
+  constructor(spawnChild: () => HelperChild, private readonly saveImageDir?: string) {
     this.child = spawnChild();
     createInterface({ input: this.child.stdout, crlfDelay: Infinity }).on("line", (line) => {
       let message: any;
@@ -585,7 +764,7 @@ export class McpHelperSession implements AgentToolSession {
 
   async callTool(name: string, args: Record<string, unknown>): Promise<string> {
     await this.ready;
-    return toolResultText(await this.request("tools/call", { name, arguments: args }));
+    return toolResultText(await this.request("tools/call", { name, arguments: args }), this.saveImageDir);
   }
 
   close(): void {
@@ -601,7 +780,7 @@ export class InProcessToolSession implements AgentToolSession {
   exited = false;
   private readonly host: Promise<{ client: any; close(): Promise<void> }>;
 
-  constructor(connect: () => Promise<{ client: any; close(): Promise<void> }>) {
+  constructor(connect: () => Promise<{ client: any; close(): Promise<void> }>, private readonly saveImageDir?: string) {
     this.host = connect();
     this.host.catch(() => { this.exited = true; });
   }
@@ -612,7 +791,7 @@ export class InProcessToolSession implements AgentToolSession {
 
   async callTool(name: string, args: Record<string, unknown>): Promise<string> {
     // Opening a profile can take minutes; the SDK default would give up after one.
-    return toolResultText(await (await this.host).client.callTool({ name, arguments: args }, undefined, { timeout: 30 * 60_000 }));
+    return toolResultText(await (await this.host).client.callTool({ name, arguments: args }, undefined, { timeout: 30 * 60_000 }), this.saveImageDir);
   }
 
   close(): void {
@@ -632,33 +811,123 @@ export function spawnMcpHelper(helperPath: string, env: NodeJS.ProcessEnv, cwd: 
   });
 }
 
+const REASONING_FALLBACK_PATTERN = /reasoning|thinking|unknown|unrecognized|extra_forbidden/i;
+
+function buildReasoningFields(
+  baseUrl: string,
+  effort: AgentReasoningEffort | undefined,
+  format: AgentReasoningFormat = "auto",
+): Record<string, unknown> {
+  if (!effort) return {};
+  const budget = REASONING_BUDGET_TOKENS[effort];
+  const lowerUrl = baseUrl.toLowerCase();
+
+  let resolved: Exclude<AgentReasoningFormat, "auto"> | "none";
+  if (format === "auto") {
+    if (lowerUrl.includes("openrouter.ai")) {
+      resolved = "openrouter";
+    } else if (lowerUrl.includes("siliconflow")) {
+      resolved = "siliconflow";
+    } else if (lowerUrl.includes("api.deepseek.com")) {
+      resolved = "none";
+    } else {
+      resolved = "openai";
+    }
+  } else {
+    resolved = format;
+  }
+
+  switch (resolved) {
+    case "openrouter":
+      return { reasoning: { effort } };
+    case "siliconflow":
+      return { enable_thinking: true, thinking_budget: budget };
+    case "anthropic":
+      return { thinking: { type: "enabled", budget_tokens: budget } };
+    case "openai":
+      return { reasoning_effort: effort };
+    case "none":
+      return {};
+  }
+}
+
 /** OpenAI-compatible chat completions on the user's own server (Ollama, LM Studio, OpenRouter, OpenAI...). */
 export function ownModelChat(
-  settings: { baseUrl: string; model: string; apiKey?: string },
+  settings: {
+    baseUrl: string;
+    model: string;
+    reasoningEffort?: AgentReasoningEffort;
+    reasoningFormat?: AgentReasoningFormat;
+    apiKey?: string;
+  },
   fetchFn: typeof fetch = fetch,
 ): AgentChat {
   return async (request, signal) => {
-    let response: Response;
-    try {
-      response = await fetchFn(`${settings.baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...(settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {}),
-        },
-        body: JSON.stringify({ model: settings.model, messages: request.messages, tools: request.tools }),
-        signal,
-      });
-    } catch (error) {
-      if (signal.aborted) throw error;
-      throw new AgentError(`Your model server at ${settings.baseUrl} did not answer`, 502);
+    const wireMessages = toWireMessages(request.messages);
+    const hasImages = request.messages.some((m) => "images" in m && Array.isArray(m.images) && m.images.length > 0);
+    const basePayload: Record<string, unknown> = {
+      model: settings.model,
+      messages: wireMessages,
+      tools: request.tools,
+    };
+    const reasoningFields = buildReasoningFields(
+      settings.baseUrl,
+      settings.reasoningEffort,
+      settings.reasoningFormat ?? "auto",
+    );
+    const hasReasoningParams = Object.keys(reasoningFields).length > 0;
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      ...(settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {}),
+    };
+
+    const sendPayload = async (payload: Record<string, unknown>) => {
+      let response: Response;
+      try {
+        response = await fetchFn(`${settings.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+          signal,
+        });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        throw new AgentError(`Your model server at ${settings.baseUrl} did not answer`, 502);
+      }
+      const rawText = await response.text().catch(() => "");
+      let body: any = undefined;
+      if (rawText) {
+        try {
+          body = JSON.parse(rawText);
+        } catch {}
+      }
+      return { response, rawText, body };
+    };
+
+    let result = await sendPayload(hasReasoningParams ? { ...basePayload, ...reasoningFields } : basePayload);
+    if (result.response.status === 400 && (hasReasoningParams || hasImages)) {
+      const errDetail = typeof result.body?.error === "string"
+        ? result.body.error
+        : (result.body?.error?.message ?? result.body?.message ?? result.rawText ?? "");
+      const combinedErr = `${String(errDetail)} ${result.rawText}`;
+      if (hasReasoningParams && REASONING_FALLBACK_PATTERN.test(combinedErr)) {
+        result = await sendPayload(basePayload);
+      }
+      if (result.response.status === 400 && hasImages && /image_url|vision|multimodal|expected.*string|content.*array/i.test(combinedErr)) {
+        result = await sendPayload({ ...basePayload, messages: stripWireImages(request.messages) });
+      }
     }
-    const body = await response.json().catch(() => undefined) as any;
-    if (!response.ok) {
-      const detail = typeof body?.error === "string" ? body.error : body?.error?.message;
-      throw new AgentError(`Your model server answered ${response.status}${detail ? `: ${String(detail).slice(0, 300)}` : ""}`, 502);
+
+    if (!result.response.ok) {
+      const detail = typeof result.body?.error === "string"
+        ? result.body.error
+        : (result.body?.error?.message ?? result.body?.message ?? (result.rawText || undefined));
+      throw new AgentError(
+        `Your model server answered ${result.response.status}${detail ? `: ${String(detail).slice(0, 300)}` : ""}`,
+        502,
+      );
     }
-    const message = body?.choices?.[0]?.message;
+    const message = result.body?.choices?.[0]?.message;
     if (!message) throw new AgentError("Your model server sent no answer", 502);
     return { message };
   };
@@ -669,7 +938,7 @@ export function cloudChat(call: (body: unknown, signal: AbortSignal) => Promise<
   return async (request, signal) => {
     let body: any;
     try {
-      body = await call({ messages: request.messages, tools: request.tools }, signal);
+      body = await call({ messages: toWireMessages(request.messages), tools: request.tools }, signal);
     } catch (error) {
       if (error instanceof CloudApiError && error.status === 402) throw new AgentCreditsError(error.message);
       throw error;

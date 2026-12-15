@@ -314,41 +314,144 @@
 .md td + td, .md th + th { border-left: 1px solid var(--line-soft); }
 
 /* Launcher and side panel ---------------------------------------------------------- */
-/* Keep the roster pager clear of the launcher. */
-.main:has(> .agent-launcher) .statusbar { padding-right: 84px; }
+/* Keep the roster pager clear of the launcher when docked on the right. */
+.main:has(> .agent-launcher.is-right:not(.is-hidden)) .statusbar { padding-right: 84px; }
 .agent-launcher {
-  position: fixed; right: 22px; bottom: 22px; z-index: 55;
+  position: fixed; left: 0; top: 0; z-index: 55;
   display: grid; place-items: center; width: 56px; height: 56px; padding: 0;
-  color: #fff; background: var(--accent-fill); border: 0; border-radius: 50%;
-  box-shadow: 0 8px 22px rgba(51, 102, 230, .34), 0 2px 6px rgba(var(--shadow-rgb), .14);
-  transition: background .15s var(--ease), transform .15s var(--ease), box-shadow .15s var(--ease);
-  animation: agent-launcher-in .2s var(--ease);
+  color: #fff; border: 0; border-radius: 50%;
+  background:
+    radial-gradient(120% 100% at 30% 18%, rgba(147, 197, 253, .52) 0%, rgba(59, 130, 246, 0) 52%),
+    linear-gradient(145deg, #5b9bff 0%, #3366e6 48%, #2145b8 100%);
+  cursor: grab; touch-action: none; user-select: none;
+  box-shadow:
+    inset 0 1.5px 2px rgba(255, 255, 255, .48),
+    inset 0 -3px 7px rgba(15, 36, 112, .38),
+    0 8px 22px rgba(51, 102, 230, .36),
+    0 2px 6px rgba(var(--shadow-rgb), .16);
+  transition: left 320ms cubic-bezier(0.22, 1.15, 0.36, 1), top 320ms cubic-bezier(0.22, 1.15, 0.36, 1), transform 280ms cubic-bezier(0.22, 1.18, 0.36, 1), opacity 200ms var(--ease), box-shadow .2s var(--ease), filter .2s var(--ease);
+  will-change: transform, opacity;
 }
-.agent-launcher .icon { width: 24px; height: 24px; stroke-width: 1.8; }
-.agent-launcher:hover { background: var(--accent-fill-hover); transform: translateY(-1px) scale(1.04); box-shadow: 0 10px 26px rgba(51, 102, 230, .42), 0 3px 8px rgba(var(--shadow-rgb), .16); }
+.agent-launcher:not(.is-hidden):not(.is-dragging):not(.is-replying) {
+  animation: agent-orb-breathe 4.2s ease-in-out infinite;
+}
+.agent-launcher.is-dragging {
+  cursor: grabbing;
+  transition: box-shadow .15s var(--ease), filter .15s var(--ease);
+  transform: scale(1.06);
+  box-shadow:
+    inset 0 1.5px 2px rgba(255, 255, 255, .52),
+    inset 0 -3px 7px rgba(15, 36, 112, .38),
+    0 14px 32px rgba(51, 102, 230, .48),
+    0 4px 12px rgba(var(--shadow-rgb), .2);
+}
+.agent-launcher.is-hidden { opacity: 0; transform: scale(0.42) rotate(-16deg); pointer-events: none; }
+.agent-launcher.is-replying { animation: agent-launcher-bounce .92s cubic-bezier(0.22, 1.25, 0.36, 1); }
+.agent-launcher.is-replying::before {
+  content: ""; position: absolute; inset: -4px; border-radius: 50%;
+  border: 2px solid rgba(51, 102, 230, .72); pointer-events: none;
+  animation: agent-launcher-ripple 1.05s cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
+}
+.agent-launcher-surface {
+  position: absolute; inset: 0; border-radius: 50%; overflow: hidden; pointer-events: none;
+}
+.agent-launcher-surface::before {
+  content: ""; position: absolute; left: 10%; right: 10%; top: 5%; height: 42%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 20%, rgba(255, 255, 255, .44) 0%, rgba(255, 255, 255, 0) 74%);
+}
+.agent-launcher-surface::after {
+  content: ""; position: absolute; inset: -25% -60%;
+  background: linear-gradient(110deg, rgba(255, 255, 255, 0) 24%, rgba(255, 255, 255, .42) 50%, rgba(255, 255, 255, 0) 76%);
+  transform: translateX(-140%);
+  transition: transform 620ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.agent-launcher:not(.is-hidden):not(.is-dragging):hover .agent-launcher-surface::after {
+  transform: translateX(140%);
+}
+.agent-launcher-ai {
+  position: relative; z-index: 1; display: block; width: 34px; height: 21px; overflow: visible;
+  filter: drop-shadow(0 1.5px 3px rgba(12, 30, 96, .36));
+  transform: skewX(-30deg);
+  transition: transform 240ms cubic-bezier(0.22, 1.18, 0.36, 1);
+}
+.agent-launcher:not(.is-hidden):not(.is-dragging):hover .agent-launcher-ai {
+  transform: skewX(-30deg) scale(1.04);
+}
+.agent-launcher:not(.is-hidden):not(.is-dragging):hover {
+  transform: translateY(-1.5px) scale(1.04);
+  filter: brightness(1.05);
+  box-shadow:
+    inset 0 1.5px 2.5px rgba(255, 255, 255, .58),
+    inset 0 -3px 8px rgba(15, 36, 112, .38),
+    0 12px 28px rgba(51, 102, 230, .48),
+    0 3px 10px rgba(var(--shadow-rgb), .18);
+}
 .agent-launcher:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.agent-launcher::after {
-  content: attr(data-tip); position: absolute; right: calc(100% + 12px); top: 50%; transform: translate(4px, -50%);
-  padding: 5px 9px; border-radius: var(--r-sm); background: var(--ink); color: var(--surface);
-  font-size: 11.5px; font-weight: 550; white-space: nowrap; box-shadow: 0 4px 12px rgba(27, 26, 24, .22);
-  opacity: 0; pointer-events: none; transition: opacity .12s var(--ease) .2s, transform .12s var(--ease) .2s;
+@keyframes agent-orb-breathe {
+  0%, 100% {
+    box-shadow:
+      inset 0 1.5px 2px rgba(255, 255, 255, .48),
+      inset 0 -3px 7px rgba(15, 36, 112, .38),
+      0 8px 22px rgba(51, 102, 230, .34),
+      0 2px 6px rgba(var(--shadow-rgb), .16);
+  }
+  50% {
+    box-shadow:
+      inset 0 1.5px 2.5px rgba(255, 255, 255, .56),
+      inset 0 -3px 7px rgba(15, 36, 112, .34),
+      0 10px 28px rgba(66, 128, 255, .52),
+      0 2px 8px rgba(var(--shadow-rgb), .18);
+  }
 }
-.agent-launcher:hover::after, .agent-launcher:focus-visible::after { opacity: 1; transform: translate(0, -50%); }
 .agent-launcher-dot {
   position: absolute; top: 1px; right: 1px; width: 14px; height: 14px; border-radius: 50%;
   background: var(--success); border: 2.5px solid var(--bg); animation: agent-dot-pulse 1.6s ease-in-out infinite;
 }
+.agent-launcher-unread {
+  position: absolute; top: 1px; right: 1px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--danger, #ef4444); border: 2.5px solid var(--bg);
+  box-shadow: 0 2px 6px rgba(239, 68, 68, .45);
+  animation: agent-dot-pulse 1.8s ease-in-out infinite;
+}
 @keyframes agent-dot-pulse { 50% { transform: scale(.82); } }
-@keyframes agent-launcher-in { from { opacity: 0; transform: scale(.85); } to { opacity: 1; transform: none; } }
+@keyframes agent-launcher-bounce {
+  0% { transform: scale(1); }
+  22% { transform: translateY(-6px) scale(1.13); }
+  45% { transform: translateY(1px) scale(0.95); }
+  68% { transform: translateY(-3px) scale(1.05); }
+  100% { transform: scale(1); }
+}
+@keyframes agent-launcher-ripple {
+  0% { transform: scale(.92); opacity: .88; }
+  100% { transform: scale(1.85); opacity: 0; }
+}
 
 .agent-panel {
   position: fixed; top: 0; right: 0; bottom: 0; z-index: 55;
   display: flex; flex-direction: column; width: min(420px, 100vw);
+  overflow: hidden;
   background: var(--surface); border-left: 1px solid var(--line);
   box-shadow: -18px 0 48px rgba(var(--shadow-rgb), .12), -2px 0 8px rgba(var(--shadow-rgb), .04);
-  animation: agent-panel-in .24s var(--ease);
+  transform-origin: var(--agent-origin-x, calc(100% - 50px)) var(--agent-origin-y, calc(100% - 50px));
+  will-change: transform, opacity, border-radius;
 }
-@keyframes agent-panel-in { from { transform: translateX(40px); opacity: 0; } to { transform: none; opacity: 1; } }
+.agent-panel.is-open {
+  transform: translate3d(0, 0, 0) scale(1);
+  opacity: 1;
+  border-radius: 0;
+  visibility: visible;
+  pointer-events: auto;
+  transition: transform 320ms cubic-bezier(0.22, 1.12, 0.36, 1), opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 300ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+}
+.agent-panel.is-minimized {
+  transform: translate3d(0, 0, 0) scale(0.11);
+  opacity: 0;
+  border-radius: 96px;
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 260ms cubic-bezier(0.4, 0, 0.2, 1), opacity 190ms cubic-bezier(0.4, 0, 1, 1), border-radius 240ms cubic-bezier(0.4, 0, 0.2, 1), visibility 0s linear 260ms;
+}
 .agent-panel-head { display: flex; align-items: center; gap: 2px; height: 60px; flex: 0 0 auto; padding: 0 10px; border-bottom: 1px solid var(--line-soft); }
 .agent-iconbtn {
   display: grid; place-items: center; flex-shrink: 0; width: 34px; height: 34px; padding: 0;
@@ -401,8 +504,13 @@
 :root[data-theme="dark"] .agent-composer { background: var(--surface-hover); border-color: var(--line-strong); box-shadow: 0 8px 24px rgba(0, 0, 0, .35); }
 :root[data-theme="dark"] .agent-bubble { background: var(--surface-active); }
 :root[data-theme="dark"] .agent-send:disabled { background: var(--raised); }
-:root[data-theme="dark"] .agent-launcher-dot { border-color: var(--bg); }
-:root[data-theme="dark"] .agent-launcher::after { background: var(--surface-active); color: var(--ink); }
+:root[data-theme="dark"] .agent-launcher {
+  background:
+    radial-gradient(120% 100% at 30% 18%, rgba(147, 197, 253, .42) 0%, rgba(59, 130, 246, 0) 52%),
+    linear-gradient(145deg, #4b8dff 0%, #2a5be0 50%, #19379d 100%);
+}
+:root[data-theme="dark"] .agent-launcher-dot,
+:root[data-theme="dark"] .agent-launcher-unread { border-color: var(--bg); }
 :root[data-theme="dark"] .agent-panel { box-shadow: -18px 0 48px rgba(0, 0, 0, .5); }
 
 @media (max-width: 980px) {
@@ -411,11 +519,128 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agent-panel, .agent-launcher, .agent-launcher-dot, .agent-avatar.live, .agent-jump { animation: none; }
+  .agent-panel, .agent-launcher, .agent-launcher-ai, .agent-launcher-surface::after { transition: none; }
+  .agent-panel, .agent-launcher, .agent-launcher::before, .agent-launcher-dot, .agent-launcher-unread, .agent-avatar.live, .agent-jump { animation: none; }
   .agent-shimmer { animation: none; color: var(--muted); background: none; }
   .agent-suggestions button:hover, .agent-launcher:hover { transform: none; }
 }
 
-/* Phase 2 — panel exit (2026-12-03). */
-@keyframes agent-panel-out { from { transform: none; opacity: 1; } to { transform: translateX(40px); opacity: 0; } }
-.agent-panel.is-exiting { animation: agent-panel-out var(--motion-base) var(--ease-out-swift) forwards; }
+/* Custom sleek select dropdown (Reasoning effort & format) */
+.agent-select { position: relative; width: 100%; }
+.agent-select-trigger {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; height: 34px; padding: 0 10px 0 12px;
+  color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--r-md);
+  font-size: 13px; font-weight: 500; text-align: left; cursor: pointer;
+  transition: border-color .14s var(--ease), box-shadow .14s var(--ease), background .14s var(--ease);
+}
+.agent-select-trigger:hover { background: var(--surface-hover); border-color: var(--line-strong, var(--accent-line)); }
+.agent-select-trigger[aria-expanded="true"],
+.agent-select-trigger:focus-visible {
+  outline: none; border-color: var(--accent-line); box-shadow: var(--ring);
+}
+.agent-select-chevron {
+  flex: 0 0 auto; color: var(--faint);
+  transition: transform .18s var(--ease), color .14s var(--ease);
+}
+.agent-select-trigger[aria-expanded="true"] .agent-select-chevron {
+  color: var(--accent); transform: rotate(180deg);
+}
+.agent-select-menu {
+  position: absolute; top: calc(100% + 5px); left: 0; right: 0; z-index: 40;
+  display: flex; flex-direction: column; gap: 2px; padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, .14), 0 2px 6px rgba(15, 23, 42, .06);
+  transform-origin: top center;
+  animation: agentSelectIn .16s var(--ease) both;
+}
+.agent-select-menu.is-exiting {
+  animation: agentSelectOut .13s var(--ease) both;
+  pointer-events: none;
+}
+@keyframes agentSelectIn {
+  from { opacity: 0; transform: translateY(-4px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes agentSelectOut {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(-3px) scale(.98); }
+}
+.agent-select-opt {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; height: 32px; padding: 0 10px;
+  color: var(--ink); background: transparent; border: 0; border-radius: 8px;
+  font-size: 13px; font-weight: 500; text-align: left; cursor: pointer;
+  transition: background .12s var(--ease), color .12s var(--ease);
+}
+.agent-select-opt:hover,
+.agent-select-opt.active { background: var(--surface-hover); }
+.agent-select-opt.selected {
+  background: var(--accent-soft); color: var(--accent); font-weight: 600;
+}
+.agent-select-opt.selected:hover { background: var(--accent-soft); }
+.agent-select-check {
+  flex: 0 0 auto; color: var(--accent); opacity: 0;
+  transform: scale(.85);
+  transition: opacity .12s var(--ease), transform .12s var(--ease);
+}
+.agent-select-opt.selected .agent-select-check { opacity: 1; transform: scale(1); }
+
+/* Image paste / upload attachments in composer & user bubbles */
+.agent-composer.is-dragover {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.agent-composer-wrap {
+  display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0;
+}
+.agent-composer-row {
+  display: flex; align-items: flex-end; gap: 8px; width: 100%;
+}
+.agent-attach-btn {
+  display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px; padding: 0;
+  color: var(--muted); background: transparent; border: 0; border-radius: 50%; cursor: pointer;
+  transition: background .13s var(--ease), color .13s var(--ease), transform .08s var(--ease);
+}
+.agent-attach-btn:hover:not(:disabled) { color: var(--ink); background: var(--surface-hover); }
+.agent-attach-btn:active:not(:disabled) { transform: scale(.94); }
+.agent-attach-btn:disabled { opacity: .4; cursor: default; }
+.agent-attachments {
+  display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 2px 2px;
+}
+.agent-att-thumb {
+  position: relative; width: 56px; height: 56px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--surface-hover); overflow: hidden;
+  animation: agentSelectIn .14s var(--ease) both;
+}
+.agent-att-thumb img {
+  width: 100%; height: 100%; object-fit: cover; display: block;
+}
+.agent-att-remove {
+  position: absolute; top: 3px; right: 3px;
+  display: grid; place-items: center; width: 18px; height: 18px; padding: 0;
+  color: #fff; background: rgba(15, 23, 42, .68); border: 0; border-radius: 50%;
+  font-size: 12px; line-height: 1; cursor: pointer;
+  transition: background .12s var(--ease), transform .08s var(--ease);
+}
+.agent-att-remove:hover { background: rgba(15, 23, 42, .9); transform: scale(1.06); }
+.agent-bubble-images {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px;
+}
+.agent-bubble-img {
+  width: 112px; height: 112px; border-radius: 10px; object-fit: cover; display: block;
+  border: 1px solid rgba(255, 255, 255, .18); cursor: zoom-in;
+  transition: transform .14s var(--ease);
+}
+.agent-bubble-img:hover { transform: scale(1.02); }
+.agent-lightbox {
+  position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 28px;
+  background: rgba(10, 15, 28, .76); backdrop-filter: blur(6px);
+  animation: fade-in .14s ease-out;
+}
+.agent-lightbox img {
+  max-width: min(92vw, 1100px); max-height: 88vh; border-radius: 12px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+}

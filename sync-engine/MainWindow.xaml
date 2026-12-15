@@ -246,10 +246,17 @@
                         Background="#FAFBFD" CornerRadius="0,0,14,14">
                     <StackPanel>
                         <Grid Margin="0,0,0,10">
-                            <CheckBox x:Name="ChkAutoTileOnStart" Style="{StaticResource MlCheckBox}"
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <CheckBox Grid.Column="0" x:Name="ChkAutoTileOnStart" Style="{StaticResource MlCheckBox}"
                                       Content="开始同步时自动平铺窗口" IsChecked="True" FontSize="12.5" Foreground="#5B6370"/>
-                            <TextBlock x:Name="TxtFooterNotice" Text="Ctrl+Alt+S 启停 ｜ Ctrl+Alt+E 停止"
-                                       FontSize="11.5" Foreground="#8F959E" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="1" x:Name="TxtFooterNotice" Text="Ctrl+Alt+S 启停 ｜ Ctrl+Alt+E 停止"
+                                       Margin="12,0,0,0" FontSize="11.5" Foreground="#8F959E"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center"
+                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                         </Grid>
                         <Button x:Name="BtnStartSync" Style="{StaticResource MlPrimaryBtn}"
                                 Content="开始同步" Height="42" FontSize="14.5" Click="BtnStartSync_Click"/>
