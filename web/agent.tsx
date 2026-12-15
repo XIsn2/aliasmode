@@ -673,7 +673,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
     </div>}
 
     {!active && <button ref={launcherRef} type="button"
-      className={`agent-launcher${panelOpen ? " is-hidden" : ""}${dragPos ? " is-dragging" : ""}${snapPos.side === "right" ? " is-right" : " is-left"}${replyPulse ? " is-replying" : ""}`}
+      className={`agent-launcher${panelOpen ? " is-hidden" : ""}${dragPos ? " is-dragging" : ""}${agent.anyRunning ? " is-working" : ""}${snapPos.side === "right" ? " is-right" : " is-left"}${replyPulse ? " is-replying" : ""}`}
       style={{ left: `${launcherX}px`, top: `${launcherY}px` }}
       aria-hidden={panelOpen} tabIndex={panelOpen ? -1 : 0}
       aria-label={agent.anyRunning ? t("Open the agent (working)") : t("Open the agent")}
@@ -688,27 +688,96 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
         }
         openPanel();
       }}>
-      <span className="agent-launcher-surface" aria-hidden="true" />
-      <svg className="agent-launcher-ai" viewBox="0 0 36 22" fill="none" aria-hidden="true">
-        <path
-          d="M6.85 17.5 L14.45 4.5 L22.05 17.5"
-          stroke="#ffffff"
-          strokeWidth="3.3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M10.45 14.3 H18.45"
-          stroke="#ffffff"
-          strokeWidth="2.8"
-          strokeLinecap="round"
-        />
-        <path
-          d="M29.05 4.8 V17.3"
-          stroke="#ffffff"
-          strokeWidth="3.5"
-          strokeLinecap="round"
-        />
+      <span className="robot-shadow" aria-hidden="true" />
+      <svg className="agent-robot-svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <defs>
+          <radialGradient id="mnxRobotShell" cx="34%" cy="22%" r="76%">
+            <stop offset="0%" stopColor="#ffffff" />
+            <stop offset="56%" stopColor="#eef4ff" />
+            <stop offset="86%" stopColor="#d4e2fc" />
+            <stop offset="100%" stopColor="#b8cdf6" />
+          </radialGradient>
+          <linearGradient id="mnxRobotEar" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#7bb4ff" />
+            <stop offset="52%" stopColor="#3568e8" />
+            <stop offset="100%" stopColor="#1c3c9e" />
+          </linearGradient>
+          <linearGradient id="mnxRobotVisor" x1="15%" y1="0%" x2="85%" y2="100%">
+            <stop offset="0%" stopColor="#1b3161" />
+            <stop offset="48%" stopColor="#0d1a38" />
+            <stop offset="100%" stopColor="#071024" />
+          </linearGradient>
+          <linearGradient id="mnxRobotEye" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stopColor="#b8fbff" />
+            <stop offset="55%" stopColor="#5be7ff" />
+            <stop offset="100%" stopColor="#38a6ff" />
+          </linearGradient>
+          <linearGradient id="mnxRobotGloss" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stopColor="#ffffff" stopOpacity="0.82" />
+            <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+
+        <g className="robot-head">
+          {/* Left & right rounded headphone earcups */}
+          <rect className="robot-ear-shell" x="3.5" y="23" width="8.5" height="19" rx="4.25" fill="url(#mnxRobotEar)" />
+          <rect className="robot-ear-led" x="5.4" y="27.5" width="2.4" height="10" rx="1.2" fill="#7df4ff" />
+          <rect className="robot-ear-shell" x="52" y="23" width="8.5" height="19" rx="4.25" fill="url(#mnxRobotEar)" />
+          <rect className="robot-ear-led" x="56.2" y="27.5" width="2.4" height="10" rx="1.2" fill="#7df4ff" />
+
+          {/* Main sleek liquid white 3D head shell */}
+          <rect x="9.5" y="10.5" width="45" height="43" rx="20.5" fill="url(#mnxRobotShell)" stroke="#ffffff" strokeOpacity="0.85" strokeWidth="1.2" />
+          {/* Top forehead specular gloss */}
+          <ellipse cx="32" cy="15.2" rx="13.5" ry="3.2" fill="url(#mnxRobotGloss)" />
+
+          {/* Recessed deep navy-blue glass visor */}
+          <rect x="14.5" y="19.5" width="35" height="24.5" rx="12" fill="url(#mnxRobotVisor)" stroke="#4c82f7" strokeOpacity="0.32" strokeWidth="1" />
+          {/* Visor subtle top-left glass reflection */}
+          <path d="M21 22.2 C25.5 20.6, 33 20.6, 38.5 22" stroke="#9ec5ff" strokeOpacity="0.28" strokeWidth="1.6" strokeLinecap="round" />
+
+          {/* Soft rosy cheeks (shown on hover / happy reply) */}
+          <g className="robot-cheeks">
+            <ellipse cx="20.5" cy="36.2" rx="3.1" ry="1.8" fill="#ff85a8" fillOpacity="0.65" />
+            <ellipse cx="43.5" cy="36.2" rx="3.1" ry="1.8" fill="#ff85a8" fillOpacity="0.65" />
+          </g>
+
+          {/* State 1: Idle blinking glowing digital eyes */}
+          <g className="robot-eyes robot-eyes-idle">
+            <g className="robot-eye-blink">
+              <rect x="21.5" y="26.5" width="6.2" height="9.2" rx="3.1" fill="url(#mnxRobotEye)" />
+              <circle cx="23.6" cy="29.1" r="1.15" fill="#ffffff" fillOpacity="0.92" />
+              <rect x="36.3" y="26.5" width="6.2" height="9.2" rx="3.1" fill="url(#mnxRobotEye)" />
+              <circle cx="38.4" cy="29.1" r="1.15" fill="#ffffff" fillOpacity="0.92" />
+            </g>
+            {/* Subtle cute smile dot/curve */}
+            <path d="M29.4 38.2 Q32 40.1 34.6 38.2" stroke="#6ee7ff" strokeOpacity="0.65" strokeWidth="1.6" strokeLinecap="round" />
+          </g>
+
+          {/* State 2: Hover / Reply happy smiling crescent eyes */}
+          <g className="robot-eyes robot-eyes-happy">
+            <path d="M20.6 32.8 Q24.6 26.8 28.6 32.8" stroke="url(#mnxRobotEye)" strokeWidth="2.9" strokeLinecap="round" />
+            <path d="M35.4 32.8 Q39.4 26.8 43.4 32.8" stroke="url(#mnxRobotEye)" strokeWidth="2.9" strokeLinecap="round" />
+            <path d="M28.5 37.6 Q32 40.8 35.5 37.6" stroke="#7df4ff" strokeWidth="1.8" strokeLinecap="round" />
+          </g>
+
+          {/* State 3: Dragging surprised wide-open eyes */}
+          <g className="robot-eyes robot-eyes-drag">
+            <circle cx="24.6" cy="31" r="4.1" stroke="url(#mnxRobotEye)" strokeWidth="2.4" fill="#0d234d" />
+            <circle cx="23.5" cy="29.6" r="1.15" fill="#ffffff" />
+            <circle cx="39.4" cy="31" r="4.1" stroke="url(#mnxRobotEye)" strokeWidth="2.4" fill="#0d234d" />
+            <circle cx="38.3" cy="29.6" r="1.15" fill="#ffffff" />
+            <circle cx="32" cy="38.3" r="1.5" fill="#7df4ff" />
+          </g>
+
+          {/* State 4: Working focused scanning eyes */}
+          <g className="robot-eyes robot-eyes-work">
+            <g className="robot-eye-scan">
+              <rect x="21.4" y="28.3" width="6.6" height="5.4" rx="2.7" fill="url(#mnxRobotEye)" />
+              <rect x="36.0" y="28.3" width="6.6" height="5.4" rx="2.7" fill="url(#mnxRobotEye)" />
+            </g>
+            <line x1="28.5" y1="38.4" x2="35.5" y2="38.4" stroke="#60d5ff" strokeOpacity="0.8" strokeWidth="1.7" strokeLinecap="round" />
+          </g>
+        </g>
       </svg>
       {agent.anyRunning && <span className="agent-launcher-dot" aria-hidden="true" />}
       {!agent.anyRunning && hasUnreadReply && <span className="agent-launcher-unread" aria-hidden="true" />}
