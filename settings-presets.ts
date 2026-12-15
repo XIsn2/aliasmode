@@ -12,6 +12,27 @@ export interface TranslateSettings {
   googleTranslatePrompt: boolean;
 }
 
+export type BrowserUiLocaleMode = "fixed" | "follow_fingerprint";
+
+export interface BrowserUiLocaleSettings {
+  mode: BrowserUiLocaleMode;
+  locale: string;
+}
+
+export const SUPPORTED_BROWSER_UI_LOCALES = [
+  "zh-CN",
+  "zh-TW",
+  "en-US",
+  "en-GB",
+  "ja",
+  "ko",
+  "de",
+  "fr",
+  "es",
+  "ru",
+  "pt-BR",
+] as const;
+
 export interface AccessControlPresetSettings {
   localAccessEnabled: boolean;
   localAccessUrls: string[];
@@ -59,6 +80,11 @@ export const DEFAULT_STARTUP_PRESET: StartupPresetSettings = {
 
 export const DEFAULT_TRANSLATE_SETTINGS: TranslateSettings = {
   googleTranslatePrompt: true,
+};
+
+export const DEFAULT_BROWSER_UI_LOCALE_SETTINGS: BrowserUiLocaleSettings = {
+  mode: "fixed",
+  locale: "zh-CN",
 };
 
 export const DEFAULT_ACCESS_CONTROL_PRESET: AccessControlPresetSettings = {
@@ -154,6 +180,78 @@ export function parseTranslateSettings(raw: unknown): TranslateSettings {
   return {
     googleTranslatePrompt: r.googleTranslatePrompt !== false,
   };
+}
+
+const BROWSER_UI_LOCALE_ALIASES: Record<string, string> = {
+  zh: "zh-CN",
+  "zh-cn": "zh-CN",
+  "zh-hans": "zh-CN",
+  "zh-tw": "zh-TW",
+  "zh-hk": "zh-TW",
+  "zh-hant": "zh-TW",
+  en: "en-US",
+  "en-us": "en-US",
+  "en-gb": "en-GB",
+  ja: "ja",
+  "ja-jp": "ja",
+  ko: "ko",
+  "ko-kr": "ko",
+  de: "de",
+  "de-de": "de",
+  fr: "fr",
+  "fr-fr": "fr",
+  es: "es",
+  "es-es": "es",
+  ru: "ru",
+  "ru-ru": "ru",
+  "pt-br": "pt-BR",
+};
+
+export function normalizeBrowserUiLocale(raw: unknown): string {
+  if (typeof raw !== "string") return DEFAULT_BROWSER_UI_LOCALE_SETTINGS.locale;
+  const cleaned = raw.trim().replace(/_/g, "-");
+  if (!cleaned) return DEFAULT_BROWSER_UI_LOCALE_SETTINGS.locale;
+  const alias = BROWSER_UI_LOCALE_ALIASES[cleaned.toLowerCase()];
+  if (alias) return alias;
+  const supported = SUPPORTED_BROWSER_UI_LOCALES.find((item) => item.toLowerCase() === cleaned.toLowerCase());
+  if (supported) return supported;
+  if (/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(cleaned) && cleaned.length <= 24) {
+    return cleaned;
+  }
+  return DEFAULT_BROWSER_UI_LOCALE_SETTINGS.locale;
+}
+
+export function parseBrowserUiLocaleSettings(raw: unknown): BrowserUiLocaleSettings {
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      obj = null;
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { ...DEFAULT_BROWSER_UI_LOCALE_SETTINGS };
+  }
+  const r = obj as Record<string, unknown>;
+  const mode: BrowserUiLocaleMode = r.mode === "follow_fingerprint" ? "follow_fingerprint" : "fixed";
+  return {
+    mode,
+    locale: normalizeBrowserUiLocale(r.locale),
+  };
+}
+
+export function acceptLanguagesForLocale(locale: string): string {
+  const clean = locale.trim().replace(/_/g, "-");
+  if (!clean) return "";
+  const dash = clean.indexOf("-");
+  if (dash > 0) {
+    const base = clean.slice(0, dash);
+    if (base && base.toLowerCase() !== clean.toLowerCase()) {
+      return `${clean},${base}`;
+    }
+  }
+  return clean;
 }
 
 export function normalizeLocalAccessEntries(input: unknown): string[] {

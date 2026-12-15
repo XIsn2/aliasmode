@@ -52,6 +52,7 @@ import {
 } from "./concurrency.ts";
 import {
   DEFAULT_ACCESS_CONTROL_PRESET,
+  DEFAULT_BROWSER_UI_LOCALE_SETTINGS,
   DEFAULT_CACHE_MANAGEMENT_SETTINGS,
   DEFAULT_DOWNLOAD_SETTINGS,
   DEFAULT_IP_CHANNEL_SETTINGS,
@@ -61,6 +62,7 @@ import {
   DEFAULT_WEBRTC_SETTINGS,
   normalizeIpLookupChannel,
   parseAccessControlPreset,
+  parseBrowserUiLocaleSettings,
   parseCacheManagementSettings,
   parseDownloadSettings,
   parseIpChannelSettings,
@@ -69,6 +71,7 @@ import {
   parseTranslateSettings,
   parseWebRtcSettings,
   type AccessControlPresetSettings,
+  type BrowserUiLocaleSettings,
   type CacheManagementSettings,
   type DownloadSettings,
   type IpChannelSettings,
@@ -287,6 +290,7 @@ const SETTINGS_SECTIONS = [
   { id: "settings-appearance", label: "Appearance" },
   { id: "settings-profile-label", label: "Profile window label" },
   { id: "settings-startup", label: "Browser startup page" },
+  { id: "settings-browser-ui-locale", label: "Browser UI language" },
   { id: "settings-translate", label: "Webpage translation" },
   { id: "settings-access-control", label: "Media resource control" },
   { id: "settings-simulated-paste", label: "Simulated paste settings" },
@@ -307,6 +311,7 @@ interface SettingsDraftState {
   servicesHidden: boolean;
   profileLabelMode: ProfileLabelMode;
   startupPreset: StartupPresetSettings;
+  browserUiLocaleSettings: BrowserUiLocaleSettings;
   translateSettings: TranslateSettings;
   accessControlPreset: AccessControlPresetSettings;
   simulatedPasteSettings: SimulatedPasteSettings;
@@ -3232,6 +3237,7 @@ function App() {
         }
       }
       if (prefs.startupPreset) setStartupPreset(prefs.startupPreset);
+      if (prefs.browserUiLocaleSettings) setBrowserUiLocaleSettings(prefs.browserUiLocaleSettings);
       if (prefs.translateSettings) setTranslateSettings(prefs.translateSettings);
       if (prefs.accessControlPreset) {
         setAccessControlPreset({ ...prefs.accessControlPreset, localAccessEnabled: false, localAccessUrls: [] });
@@ -3621,6 +3627,7 @@ function App() {
   };
 
   const [startupPreset, setStartupPreset] = useState<StartupPresetSettings>(DEFAULT_STARTUP_PRESET);
+  const [browserUiLocaleSettings, setBrowserUiLocaleSettings] = useState<BrowserUiLocaleSettings>(DEFAULT_BROWSER_UI_LOCALE_SETTINGS);
   const [translateSettings, setTranslateSettings] = useState<TranslateSettings>(DEFAULT_TRANSLATE_SETTINGS);
   const [accessControlPreset, setAccessControlPreset] = useState<AccessControlPresetSettings>(DEFAULT_ACCESS_CONTROL_PRESET);
   const [simulatedPasteSettings, setSimulatedPasteSettings] = useState<SimulatedPasteSettings>(DEFAULT_SIMULATED_PASTE_SETTINGS);
@@ -3638,6 +3645,7 @@ function App() {
       servicesHidden: appMode?.servicesHidden === true,
       profileLabelMode,
       startupPreset,
+      browserUiLocaleSettings,
       translateSettings,
       accessControlPreset,
       simulatedPasteSettings,
@@ -3646,7 +3654,7 @@ function App() {
       downloadSettings,
       cacheSettings,
     }),
-    [theme, language, appMode?.servicesHidden, profileLabelMode, startupPreset, translateSettings, accessControlPreset, simulatedPasteSettings, ipChannelSettings, webRtcSettings, downloadSettings, cacheSettings],
+    [theme, language, appMode?.servicesHidden, profileLabelMode, startupPreset, browserUiLocaleSettings, translateSettings, accessControlPreset, simulatedPasteSettings, ipChannelSettings, webRtcSettings, downloadSettings, cacheSettings],
   );
   const [settingsDraft, setSettingsDraft] = useState<SettingsDraftState>(committedSettings);
   const prevCommittedRef = useRef<SettingsDraftState>(committedSettings);
@@ -3661,6 +3669,9 @@ function App() {
       startupPreset: JSON.stringify(draft.startupPreset) === JSON.stringify(prev.startupPreset)
         ? committedSettings.startupPreset
         : draft.startupPreset,
+      browserUiLocaleSettings: JSON.stringify(draft.browserUiLocaleSettings) === JSON.stringify(prev.browserUiLocaleSettings)
+        ? committedSettings.browserUiLocaleSettings
+        : draft.browserUiLocaleSettings,
       translateSettings: JSON.stringify(draft.translateSettings) === JSON.stringify(prev.translateSettings)
         ? committedSettings.translateSettings
         : draft.translateSettings,
@@ -3697,6 +3708,7 @@ function App() {
         settingsDraft.servicesHidden !== committedSettings.servicesHidden,
       profileLabel: settingsDraft.profileLabelMode !== committedSettings.profileLabelMode,
       startup: JSON.stringify(settingsDraft.startupPreset) !== JSON.stringify(committedSettings.startupPreset),
+      browserUiLocale: JSON.stringify(settingsDraft.browserUiLocaleSettings) !== JSON.stringify(committedSettings.browserUiLocaleSettings),
       translate: JSON.stringify(settingsDraft.translateSettings) !== JSON.stringify(committedSettings.translateSettings),
       accessControl: JSON.stringify(settingsDraft.accessControlPreset) !== JSON.stringify(committedSettings.accessControlPreset),
       simulatedPaste: JSON.stringify(settingsDraft.simulatedPasteSettings) !== JSON.stringify(committedSettings.simulatedPasteSettings),
@@ -3714,6 +3726,7 @@ function App() {
     settingsDirtyBySection.appearance ||
     settingsDirtyBySection.profileLabel ||
     settingsDirtyBySection.startup ||
+    settingsDirtyBySection.browserUiLocale ||
     settingsDirtyBySection.translate ||
     settingsDirtyBySection.accessControl ||
     settingsDirtyBySection.simulatedPaste ||
@@ -3740,6 +3753,7 @@ function App() {
       }
       if (
         settingsDirtyBySection.startup ||
+        settingsDirtyBySection.browserUiLocale ||
         settingsDirtyBySection.translate ||
         settingsDirtyBySection.accessControl ||
         settingsDirtyBySection.simulatedPaste ||
@@ -3748,6 +3762,7 @@ function App() {
         settingsDirtyBySection.cacheManagement
       ) {
         const nextStartup = parseStartupPreset(settingsDraft.startupPreset);
+        const nextBrowserUiLocale = parseBrowserUiLocaleSettings(settingsDraft.browserUiLocaleSettings);
         const nextTranslate = parseTranslateSettings(settingsDraft.translateSettings);
         const nextAccessControl = {
           ...parseAccessControlPreset(settingsDraft.accessControlPreset),
@@ -3761,6 +3776,7 @@ function App() {
         const nextCache = parseCacheManagementSettings(settingsDraft.cacheSettings, cacheSettings.cacheDir);
         const savedOk = await saveUiPreferences({
           startupPreset: nextStartup,
+          browserUiLocaleSettings: nextBrowserUiLocale,
           translateSettings: nextTranslate,
           accessControlPreset: nextAccessControl,
           simulatedPasteSettings: nextSimulatedPaste,
@@ -3771,6 +3787,7 @@ function App() {
         });
         if (!savedOk) throw new Error(t("Failed to save settings"));
         setStartupPreset(nextStartup);
+        setBrowserUiLocaleSettings(nextBrowserUiLocale);
         setTranslateSettings(nextTranslate);
         setAccessControlPreset(nextAccessControl);
         setSimulatedPasteSettings(nextSimulatedPaste);
@@ -3781,6 +3798,7 @@ function App() {
         setSettingsDraft((draft) => ({
           ...draft,
           startupPreset: nextStartup,
+          browserUiLocaleSettings: nextBrowserUiLocale,
           translateSettings: nextTranslate,
           accessControlPreset: nextAccessControl,
           simulatedPasteSettings: nextSimulatedPaste,
@@ -4789,7 +4807,16 @@ function App() {
         setEditEngine(p.engine === "firefox" ? "firefox" : "chromium");
         setEditChromiumRuntime(p.chromiumRuntime ?? "");
         setEditChromiumVersion((p as { chromiumVersion?: string }).chromiumVersion ?? "");
-        fetchChromiumKernels().then((snap) => setEditKernels(snap.kernels)).catch(() => {});
+        fetchChromiumKernels().then((snap) => {
+          setEditKernels(snap.kernels);
+          setEditChromiumVersion((prev) => {
+            if (prev && !snap.kernels.some((k) => k.id === prev) && /^155\.0\.8059\.85-mlionix\.\d+$/.test(prev)) {
+              const merged155 = snap.kernels.find((k) => k.id === "155.0.8059.85-mlionix.5" || k.major === 155);
+              return merged155 ? merged155.id : prev;
+            }
+            return prev;
+          });
+        }).catch(() => {});
         setEditHardware(p.hardware);
         setEditExts(p.extensions ?? []);
         setEditInitialExts(p.extensions ?? []);
@@ -8110,6 +8137,7 @@ function App() {
                   (sec.id === "settings-appearance" && settingsDirtyBySection.appearance) ||
                   (sec.id === "settings-profile-label" && settingsDirtyBySection.profileLabel) ||
                   (sec.id === "settings-startup" && settingsDirtyBySection.startup) ||
+                  (sec.id === "settings-browser-ui-locale" && settingsDirtyBySection.browserUiLocale) ||
                   (sec.id === "settings-translate" && settingsDirtyBySection.translate) ||
                   (sec.id === "settings-access-control" && settingsDirtyBySection.accessControl) ||
                   (sec.id === "settings-simulated-paste" && settingsDirtyBySection.simulatedPaste) ||
@@ -8511,6 +8539,64 @@ function App() {
                         />
                         <span className="be-switch-track" aria-hidden="true" />
                       </label>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section
+                id="settings-browser-ui-locale"
+                data-settings-section="settings-browser-ui-locale"
+                ref={(el) => { settingsSectionRefs.current["settings-browser-ui-locale"] = el; }}
+                className="settings-section"
+              >
+                <h2 className="sect-title">{t("Browser UI language")}</h2>
+                <div className="settings-grouped-card">
+                  <div className="settings-group-block">
+                    <div className="settings-toggle-row">
+                      <div className="settings-toggle-copy">
+                        <span className="settings-toggle-title">{t("Browser menu & settings display language")}</span>
+                        <span className="settings-toggle-desc">{t("Only changes Chrome's own UI menus, tabs, and settings pages. Webpage fingerprint languages (navigator.language, Intl, Accept-Language, WebWorker) continue matching each profile's IP/locale. Takes effect after restarting the profile (requires MlioNix Chromium 155 kernel with UI locale patch).")}</span>
+                      </div>
+                      <select
+                        className="select"
+                        style={{ width: 220, flex: "none" }}
+                        aria-label={t("Browser UI language")}
+                        value={
+                          settingsDraft.browserUiLocaleSettings.mode === "follow_fingerprint"
+                            ? "follow_fingerprint"
+                            : `fixed:${settingsDraft.browserUiLocaleSettings.locale}`
+                        }
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === "follow_fingerprint") {
+                            updateSettingsDraft({
+                              browserUiLocaleSettings: {
+                                mode: "follow_fingerprint",
+                                locale: settingsDraft.browserUiLocaleSettings.locale || "zh-CN",
+                              },
+                            });
+                            return;
+                          }
+                          const locale = raw.startsWith("fixed:") ? raw.slice("fixed:".length) : "zh-CN";
+                          updateSettingsDraft({
+                            browserUiLocaleSettings: { mode: "fixed", locale },
+                          });
+                        }}
+                      >
+                        <option value="fixed:zh-CN">简体中文 (zh-CN)</option>
+                        <option value="fixed:zh-TW">繁體中文 (zh-TW)</option>
+                        <option value="follow_fingerprint">{t("Follow profile fingerprint language")}</option>
+                        <option value="fixed:en-US">English (en-US)</option>
+                        <option value="fixed:en-GB">English (en-GB)</option>
+                        <option value="fixed:ja">日本語 (ja)</option>
+                        <option value="fixed:ko">한국어 (ko)</option>
+                        <option value="fixed:de">Deutsch (de)</option>
+                        <option value="fixed:fr">Français (fr)</option>
+                        <option value="fixed:es">Español (es)</option>
+                        <option value="fixed:ru">Русский (ru)</option>
+                        <option value="fixed:pt-BR">Português (pt-BR)</option>
+                      </select>
                     </div>
                   </div>
                 </div>
@@ -9785,7 +9871,14 @@ function App() {
                       <span>浏览器内核版本（新的在上，老的在下 · 自动匹配 UA）</span>
                       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                         <select
-                          value={editChromiumVersion || editKernels[0]?.id || ""}
+                          value={(() => {
+                            const raw = editChromiumVersion || editKernels[0]?.id || "";
+                            if (raw && !editKernels.some((k) => k.id === raw) && /^155\.0\.8059\.85-mlionix\.\d+$/.test(raw)) {
+                              const merged155 = editKernels.find((k) => k.id === "155.0.8059.85-mlionix.5" || k.major === 155);
+                              if (merged155) return merged155.id;
+                            }
+                            return raw;
+                          })()}
                           onChange={(e) => setEditChromiumVersion(e.target.value)}
                           disabled={editKernelBusy || editSaving}
                           style={{ flex: 1 }}

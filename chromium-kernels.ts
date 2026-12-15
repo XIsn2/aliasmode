@@ -203,6 +203,29 @@ export function scanLocalChromiumKernels(
   return found;
 }
 
+const BUILTIN_UPGRADE_PATTERN = /^155\.0\.8059\.85-mlionix\.(\d+)$/;
+
+/**
+ * Return the highest locally installed Chromium 155 revision newer than the pinned
+ * `.5` release (e.g. `155.0.8059.85-mlionix.6`), or `null` if none exists on disk.
+ */
+export function findPreferredLocalBuiltinKernel(
+  runtimeRoot: string,
+  platform: NodeJS.Platform = process.platform,
+): ChromiumKernelEntry | null {
+  let best: { rev: number; entry: ChromiumKernelEntry } | null = null;
+  for (const entry of scanLocalChromiumKernels(runtimeRoot, platform)) {
+    const match = BUILTIN_UPGRADE_PATTERN.exec(entry.id);
+    if (!match) continue;
+    const rev = Number.parseInt(match[1]!, 10);
+    if (!Number.isInteger(rev) || rev <= 5) continue;
+    if (!best || rev > best.rev) {
+      best = { rev, entry };
+    }
+  }
+  return best?.entry ?? null;
+}
+
 interface StoredManifestCache {
   checkedAt: number;
   lastError?: string;
@@ -306,8 +329,16 @@ export function listChromiumKernels(
 
   // 1. Builtin baseline (Chromium 155)
   const builtin = builtinKernelEntry(platform);
+  const preferredLocal155 = findPreferredLocalBuiltinKernel(runtimeRoot, platform);
   const builtinExePath = mlionixChromiumExecutable(runtimeRoot, platform);
-  if (existsSync(builtinExePath)) {
+  if (preferredLocal155) {
+    builtin.dir = preferredLocal155.dir;
+    builtin.executable = preferredLocal155.executable;
+    builtin.executablePath = preferredLocal155.executablePath;
+    builtin.executableSha256 = "";
+    builtin.installed = true;
+    builtin.notes = "MlioNix 本机定制内核（零 AliasMode、工具栏编号与零泄露界面语言解耦）";
+  } else if (existsSync(builtinExePath)) {
     builtin.installed = true;
     builtin.executablePath = builtinExePath;
   }
@@ -317,6 +348,9 @@ export function listChromiumKernels(
   const cache = readManifestCache(store);
   for (const item of cache.runtimes) {
     const id = item.id.trim();
+    if (preferredLocal155 && BUILTIN_UPGRADE_PATTERN.test(id) && id !== BUILTIN_CHROMIUM_KERNEL_ID) {
+      continue;
+    }
     const version = item.version.trim();
     const major = typeof item.major === "number" && item.major >= 50 ? item.major : extractMajorFromKernelId(version);
     const dir = (item.dir?.trim() || `chromium-${id}`).replace(/[\\/]/g, "");
@@ -347,6 +381,18 @@ export function listChromiumKernels(
 
   // 3. Local runtimes/ directory scan
   for (const local of scanLocalChromiumKernels(runtimeRoot, platform)) {
+    if (preferredLocal155 && BUILTIN_UPGRADE_PATTERN.test(local.id)) {
+      const merged = byId.get(BUILTIN_CHROMIUM_KERNEL_ID);
+      if (merged) {
+        merged.dir = preferredLocal155.dir;
+        merged.executable = preferredLocal155.executable;
+        merged.executablePath = preferredLocal155.executablePath;
+        merged.executableSha256 = "";
+        merged.installed = true;
+        merged.notes = "MlioNix 本机定制内核（零 AliasMode、工具栏编号与零泄露界面语言解耦）";
+      }
+      continue;
+    }
     const existing = byId.get(local.id);
     if (existing) {
       existing.installed = true;
@@ -379,7 +425,7 @@ export function resolveChromiumKernel(
 ): ChromiumKernelEntry {
   const snapshot = listChromiumKernels(store, runtimeRoot, platform);
   const rawQuery = (versionOrId ?? "").trim();
-  const query = rawQuery === "155.0.8059.85-mlionix.5" ? BUILTIN_CHROMIUM_KERNEL_ID : rawQuery;
+  const query = BUILTIN_UPGRADE_PATTERN.test(rawQuery) ? BUILTIN_CHROMIUM_KERNEL_ID : rawQuery;
   if (query) {
     const exact = snapshot.kernels.find((k) => k.id === query || k.version === query);
     if (exact) return exact;

@@ -1,0 +1,48 @@
+From: MlioNix <dev@mlionix.local>
+Subject: [PATCH] omnibox: hide Chrome product-name chip on internal pages
+
+Completely removes the product-name capsule/text ("MlioNix Chrome" /
+"Chromium") on the left side of the Omnibox for chrome:// and
+chrome-untrusted:// pages such as chrome://settings and chrome://newtab,
+while preserving normal HTTP/HTTPS security state labels.
+
+Target: Chromium 159 (v159.0.8154.34)
+---
+ .../views/location_bar/location_icon_state_helper.cc | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/browser/ui/views/location_bar/location_icon_state_helper.cc b/chrome/browser/ui/views/location_bar/location_icon_state_helper.cc
+--- a/chrome/browser/ui/views/location_bar/location_icon_state_helper.cc
++++ b/chrome/browser/ui/views/location_bar/location_icon_state_helper.cc
+@@ -44,8 +44,12 @@ std::u16string GetSecurityChipText(const LocationBarModel* model,
+     return std::u16string();
+   }
+ 
+-  if (model->GetURL().SchemeIs(content::kChromeUIScheme) ||
+-      (contextual_tasks::ShouldShowExpandedSecurityChip() &&
++  const GURL& current_url = model->GetURL();
++  if (current_url.SchemeIs(content::kChromeUIScheme) ||
++      current_url.SchemeIs(content::kChromeUIUntrustedScheme)) {
++    return std::u16string();
++  }
++  if ((contextual_tasks::ShouldShowExpandedSecurityChip() &&
+        model->IsContextualTasksPage())) {
+     return l10n_util::GetStringUTF16(IDS_SHORT_PRODUCT_NAME);
+   }
+@@ -88,8 +92,12 @@ bool ShouldShowSecurityChipText(const LocationBarModel* model,
+   }
+ 
+   const GURL& url = model->GetURL();
+-  if (url.SchemeIs(content::kChromeUIScheme) ||
+-      url.SchemeIs(extensions::kExtensionScheme) ||
++  if (url.SchemeIs(content::kChromeUIScheme) ||
++      url.SchemeIs(content::kChromeUIUntrustedScheme)) {
++    return false;
++  }
++
++  if (url.SchemeIs(extensions::kExtensionScheme) ||
+       url.SchemeIs(url::kFileScheme) ||
+       url.SchemeIs(web_distiller::kWebDistillerScheme) ||
+       (model->IsContextualTasksPage() &&
+-- 
+2.47.0

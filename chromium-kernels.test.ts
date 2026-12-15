@@ -6,6 +6,7 @@ import {
   BUILTIN_CHROMIUM_KERNEL_ID,
   compareKernelVersionDesc,
   deleteInstalledChromiumKernel,
+  findPreferredLocalBuiltinKernel,
   listChromiumKernels,
   resolveChromiumKernel,
   scanLocalChromiumKernels,
@@ -81,6 +82,43 @@ describe("chromium-kernels multi-version registry & UA smart-matching", () => {
       expect(() =>
         deleteInstalledChromiumKernel(store, runtimesDir, "156.0.9001.10-mlionix.1", [], "win32"),
       ).toThrow();
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("findPreferredLocalBuiltinKernel prefers locally compiled 155 builds newer than .5 and listChromiumKernels merges them", () => {
+    const root = mkdtempSync(join(tmpdir(), "mlionix-local-155-"));
+    const store = new ProfileStore(join(root, "store.sqlite"));
+    const runtimesDir = join(root, "runtimes");
+    try {
+      const dir5 = join(runtimesDir, "chromium-155.0.8059.85-mlionix.5");
+      mkdirSync(dir5, { recursive: true });
+      writeFileSync(join(dir5, "chrome.exe"), "pinned-5");
+      expect(findPreferredLocalBuiltinKernel(runtimesDir, "win32")).toBeNull();
+
+      const dir6 = join(runtimesDir, "chromium-155.0.8059.85-mlionix.6");
+      mkdirSync(dir6, { recursive: true });
+      writeFileSync(join(dir6, "chrome.exe"), "local-6");
+      const preferred6 = findPreferredLocalBuiltinKernel(runtimesDir, "win32");
+      expect(preferred6?.id).toBe("155.0.8059.85-mlionix.6");
+
+      const snap = listChromiumKernels(store, runtimesDir, "win32");
+      const list155 = snap.kernels.filter((k) => k.major === 155);
+      expect(list155.length).toBe(1);
+      expect(list155[0]?.id).toBe(BUILTIN_CHROMIUM_KERNEL_ID);
+      expect(list155[0]?.dir).toBe("chromium-155.0.8059.85-mlionix.6");
+      expect(list155[0]?.installed).toBe(true);
+      expect(resolveChromiumKernel(store, runtimesDir, "155.0.8059.85-mlionix.6", "win32").dir).toBe("chromium-155.0.8059.85-mlionix.6");
+      expect(resolveChromiumKernel(store, runtimesDir, "155", "win32").dir).toBe("chromium-155.0.8059.85-mlionix.6");
+
+      const dir7 = join(runtimesDir, "chromium-155.0.8059.85-mlionix.7");
+      mkdirSync(dir7, { recursive: true });
+      writeFileSync(join(dir7, "chrome.exe"), "local-7");
+      const preferred7 = findPreferredLocalBuiltinKernel(runtimesDir, "win32");
+      expect(preferred7?.id).toBe("155.0.8059.85-mlionix.7");
+      expect(listChromiumKernels(store, runtimesDir, "win32").kernels.filter((k) => k.major === 155).length).toBe(1);
     } finally {
       store.close();
       rmSync(root, { recursive: true, force: true });

@@ -15,6 +15,7 @@ import {
   Launcher as ProductionLauncher,
   buildProxyHostResolverRules,
   buildToolbarNoSwitches,
+  buildUiLocaleSwitches,
   buildWindowLabel,
   profileDisplayNo,
   collectLinuxProcessTree,
@@ -5583,18 +5584,25 @@ test("Chromium 155 names its window with a launch switch instead of a page title
     await launcher.start(chromium155.id);
     await launcher.stop(chromium155.id);
     store.close();
-    return { label, scripted, switches: spawnedArgs[0]!.filter((arg) => arg.startsWith("--aliasmode-window-label=")) };
+    return {
+      label,
+      scripted,
+      switches: spawnedArgs[0]!.filter((arg) => arg.startsWith("--mlionix-window-label=")),
+      omniboxSwitches: spawnedArgs[0]!.filter((arg) => arg.startsWith("--mlionix-omnibox-label=")),
+    };
   };
 
   const native = await launch("win32", "mlionix");
   expect(native.label).toBe("sophie · #1 — ");
   // The engine adds the trailing space itself; Windows would strip it from a switch value.
-  expect(native.switches).toEqual(["--aliasmode-window-label=sophie · #1 —"]);
+  expect(native.switches).toEqual(["--mlionix-window-label=sophie · #1 —"]);
+  expect(native.omniboxSwitches).toEqual([]);
   expect(native.scripted).toEqual([]);
   // MlioNix's own Linux and Mac builds take the same switch.
   for (const host of ["linux", "darwin"] as const) {
     const own = await launch(host, "mlionix");
-    expect(own.switches).toEqual(["--aliasmode-window-label=sophie · #1 —"]);
+    expect(own.switches).toEqual(["--mlionix-window-label=sophie · #1 —"]);
+    expect(own.omniboxSwitches).toEqual([]);
     expect(own.scripted).toEqual([]);
   }
   // CloakBrowser on Windows has no such switch, so it keeps the page script.
@@ -5625,7 +5633,7 @@ test("a Cloud launch of Chromium 155 keeps the browser after its last window; ot
     await launcher.start(chromium155.id, [], { keepAliveWithoutWindows });
     await launcher.stop(chromium155.id);
     store.close();
-    return spawnedArgs[0]!.includes("--aliasmode-keep-alive");
+    return spawnedArgs[0]!.includes("--mlionix-keep-alive");
   };
   expect(await launch("win32", "mlionix", true)).toBe(true);
   expect(await launch("linux", "mlionix", true)).toBe(true);
@@ -6473,6 +6481,50 @@ test("MlioNix Access Control loads only on demand when media limits or simulated
     await launcher.stop(id);
   } finally {
     await launcher.stop(id);
+    store.close();
+    rmSync(testDataRoot(store), { recursive: true, force: true });
+  }
+});
+
+test("buildUiLocaleSwitches decouples browser UI locale from fingerprint locale cleanly", () => {
+  expect(buildUiLocaleSwitches({ mode: "fixed", locale: "zh-CN" }, "en-US")).toEqual([
+    "--mlionix-ui-locale=zh-CN",
+  ]);
+  expect(buildUiLocaleSwitches({ mode: "fixed", locale: "zh-CN" }, "zh-cn")).toEqual([]);
+  expect(buildUiLocaleSwitches({ mode: "follow_fingerprint", locale: "zh-CN" }, "en-US")).toEqual([]);
+  expect(buildUiLocaleSwitches({ mode: "fixed", locale: "  " }, "en-US")).toEqual([]);
+});
+
+test("Launcher defaults to --mlionix-ui-locale=zh-CN alongside --fingerprint-locale and aligns Preferences accept_languages", async () => {
+  const store = seeded();
+  const profile = store.getProfile("k1d0cd11")!;
+  const spawnedArgs: string[][] = [];
+  const launcher = newLauncher(store, fleet(), spawnedArgs);
+  const prefsPath = join(testDataRoot(store), profile.id, "Default", "Preferences");
+
+  try {
+    // 1. Default setting: fixed zh-CN UI + IP/profile fingerprint locale (en-US) + defensive Preferences accept_languages
+    await launcher.start(profile.id);
+    expect(spawnedArgs[0]).toContain("--fingerprint-locale=en-US");
+    expect(spawnedArgs[0]).toContain("--mlionix-ui-locale=zh-CN");
+    const prefs = JSON.parse(readFileSync(prefsPath, "utf8"));
+    expect(prefs.intl?.accept_languages).toBe("en-US,en");
+    expect(prefs.intl?.selected_languages).toBe("en-US,en");
+    await launcher.stop(profile.id);
+
+    // 2. Headless launch omits --mlionix-ui-locale
+    await launcher.start(profile.id, undefined, { headless: true });
+    expect(spawnedArgs[1]).toContain("--fingerprint-locale=en-US");
+    expect(spawnedArgs[1]?.some((a) => a.startsWith("--mlionix-ui-locale="))).toBe(false);
+    await launcher.stop(profile.id);
+
+    // 3. Follow fingerprint mode omits --mlionix-ui-locale on headful launch
+    store.setUiPreference("browserUiLocaleSettings", JSON.stringify({ mode: "follow_fingerprint", locale: "zh-CN" }));
+    await launcher.start(profile.id);
+    expect(spawnedArgs[2]?.some((a) => a.startsWith("--mlionix-ui-locale="))).toBe(false);
+    await launcher.stop(profile.id);
+  } finally {
+    await launcher.stop(profile.id);
     store.close();
     rmSync(testDataRoot(store), { recursive: true, force: true });
   }

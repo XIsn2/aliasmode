@@ -4,6 +4,7 @@ import { useTranslation } from "./i18n.tsx";
 import { Markdown } from "./markdown.tsx";
 import { WalletPanel, formatUsd } from "./store.tsx";
 import { AiConnectPanel, DeveloperConsolePanel } from "./dev-hub.tsx";
+import { AgentChannelsPanel } from "./agent-channels.tsx";
 import "./dev-hub.css";
 import {
   deleteAgentConversation,
@@ -319,7 +320,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
   const { t } = useTranslation();
   const [panelOpen, setPanelOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
-  const [agentTab, setAgentTab] = useState<"chat" | "ai-connect" | "developer">("chat");
+  const [agentTab, setAgentTab] = useState<"chat" | "ai-connect" | "developer" | "channels">("chat");
   const panelExit = useExitTransition(panelOpen ? true : null, 180);
   const walletExit = useExitTransition(walletOpen ? true : null);
   const agent = useAgentController(active || panelOpen);
@@ -372,6 +373,15 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
             >
               开发者 API / CLI
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={agentTab === "channels"}
+              className={`agent-top-tab${agentTab === "channels" ? " active" : ""}`}
+              onClick={() => setAgentTab("channels")}
+            >
+              远程Bot
+            </button>
           </div>
         </header>
         <div className="agent-page-body">
@@ -383,7 +393,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
               <ChatList agent={agent} />
             </aside>
             <section className="agent-main">{chat(false)}</section>
-          </> : agentTab === "ai-connect" ? <AiConnectPanel /> : <DeveloperConsolePanel />}
+          </> : agentTab === "ai-connect" ? <AiConnectPanel /> : agentTab === "developer" ? <DeveloperConsolePanel /> : <AgentChannelsPanel />}
         </div>
       </div>
     </div>}

@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ProfileStore } from "./store.ts";
+import { handleUiRequest } from "./ui.ts";
+import type { Launcher } from "./launcher.ts";
+import type { Profile } from "./types.ts";
 
 // NOTE: parse.ts is deliberately NOT imported here. Loading it pulls in the
 // whole sidecar dependency tree (firefox-config, camoufox-js, ...), which the
@@ -70,4 +75,86 @@ test("fingerprint batch modal renders timezone and language directly without add
   expect(modals).toContain("<span>语言</span>");
   expect(modals).toContain('kind: "fingerprint_params"');
   expect(modals).toContain("timezone: { mode: fpTzMode, value: fpTzValue }");
+});
+
+test("batch fingerprint_params IP-match saves 60+ proxied profiles instantly without blocking GeoIP fetch", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mlionix-fp-batch-"));
+  const store = new ProfileStore(join(dir, "test.sqlite"));
+  try {
+    const ids: string[] = [];
+    for (let i = 1; i <= 60; i++) {
+      const id = `fp_${i}`;
+      ids.push(id);
+      const profile: Profile = {
+        id,
+        accId: "",
+        name: `Env ${i}`,
+        group: "",
+        platform: "",
+        username: "",
+        password: "",
+        twofa: "",
+        proxy: { type: "http", host: "127.0.0.1", port: String(10000 + i), user: "u", pass: "p" },
+        ua: "",
+        timezone: "America/New_York",
+        timezoneManual: true,
+        locale: "en-US",
+        localeManual: true,
+        screenWidth: 1920,
+        screenHeight: 1080,
+        fingerprintSeed: i,
+        cookies: [],
+        seeded: false,
+      };
+      store.upsertProfile(profile);
+    }
+    store.setProxyCheckStatus("fp_1", { status: "working", country: "JP", ip: "1.2.3.4", checkedAt: Date.now() });
+
+    let fetchCalls = 0;
+    const mockLauncher = { running: () => new Set<string>() } as unknown as Launcher;
+    const t0 = performance.now();
+    const res = await handleUiRequest(
+      new Request("http://127.0.0.1:58221/ui/api/profiles/batch-update", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ids,
+          action: {
+            kind: "fingerprint_params",
+            timezone: { mode: "ip" },
+            locale: { mode: "ip" },
+          },
+        }),
+      }),
+      mockLauncher,
+      store,
+      null,
+      {
+        timezoneFetch: async () => {
+          fetchCalls++;
+          throw new Error("Should not call timezoneFetch during batch save");
+        },
+      },
+    );
+    const elapsedMs = performance.now() - t0;
+    const body = (await res!.json()) as { ok?: boolean; updated?: number };
+
+    expect(body.ok).toBe(true);
+    expect(body.updated).toBe(60);
+    expect(fetchCalls).toBe(0);
+    expect(elapsedMs).toBeLessThan(500);
+
+    const p1 = store.getProfile("fp_1")!;
+    expect(p1.timezoneManual).toBeUndefined();
+    expect(p1.localeManual).toBeUndefined();
+    expect(p1.locale).toBe("ja-JP");
+
+    const p2 = store.getProfile("fp_2")!;
+    expect(p2.timezoneManual).toBeUndefined();
+    expect(p2.localeManual).toBeUndefined();
+    expect(p2.locale).toBe("en-US");
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

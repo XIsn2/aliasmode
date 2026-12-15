@@ -970,6 +970,16 @@ export class ProfileStore {
       .run(id);
   }
 
+  /** Clear cached fingerprint observations/verdicts for many profiles in a single SQLite transaction. */
+  clearObservedFingerprints(ids: readonly string[]): void {
+    if (!ids.length) return;
+    const stmt = this.db.query(`UPDATE profiles SET fp_observed_json = '', fp_verdict_json = '' WHERE id = ?`);
+    const apply = this.transaction((list: readonly string[]) => {
+      for (const id of list) stmt.run(id);
+    });
+    apply(ids);
+  }
+
   /** Apply a prevalidated profile batch atomically (all rows or none). */
   upsertProfiles(profiles: Profile[], sessions: ReadonlyMap<string, string> = new Map()): void {
     const apply = this.transaction((items: Profile[]) => {

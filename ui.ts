@@ -86,6 +86,7 @@ import {
   normalizeIpLookupChannel,
   normalizeWebRtcProxyMode,
   parseAccessControlPreset,
+  parseBrowserUiLocaleSettings,
   parseCacheManagementSettings,
   parseDownloadSettings,
   parseIpChannelSettings,
@@ -129,6 +130,7 @@ import { getSystemErrorLogsSnapshot, recordSystemError, resolveErrorLogDir } fro
 import { validAgentAuthorization } from "./agent-control.ts";
 import { ScriptError, prefetchPythonFor, type ScriptLibrary, type ScriptSupervisor } from "./scripts.ts";
 import { AgentError, type AgentRunner } from "./agent-runner.ts";
+import type { ChannelGateway } from "./channels/gateway.ts";
 import type { PythonRuntime } from "./python-runtime.ts";
 import { runtimeDownloads } from "./runtime-download.ts";
 import { loadServices } from "./services-directory.ts";
@@ -853,6 +855,8 @@ export interface UiRuntimeOptions {
   scripts?: { library: ScriptLibrary; runner: ScriptSupervisor; nonce: string; python?: PythonRuntime };
   /** The in-app AI agent; desktop only, authorized like scripts. */
   agent?: AgentRunner;
+  /** Messaging channel gateway (Telegram, etc.) bridged to the in-app agent. */
+  channels?: ChannelGateway;
   appConfig?: AppConfigStore;
   paths?: StatePaths;
   defaultCloudUrl?: string;
@@ -1070,6 +1074,44 @@ export async function handleUiRequest(
       }
       if (pathname === "/ui/api/agent/settings" && req.method === "POST") {
         return noStoreJson({ ok: true, settings: agent.saveSettings(await req.json()) });
+      }
+      if (pathname === "/ui/api/agent/channels" || pathname.startsWith("/ui/api/agent/channels/")) {
+        const channels = options.channels;
+        if (!channels) return noStoreJson({ ok: false, error: "Messaging channels are unavailable" }, 503);
+        if (pathname === "/ui/api/agent/channels" && req.method === "GET") {
+          return noStoreJson({ ok: true, channels: channels.snapshot() });
+        }
+        if (pathname === "/ui/api/agent/channels/telegram" && req.method === "POST") {
+          return noStoreJson({ ok: true, telegram: await channels.saveTelegramConfig(await req.json()) });
+        }
+        if (pathname === "/ui/api/agent/channels/telegram/pair" && req.method === "POST") {
+          return noStoreJson({ ok: true, pairing: channels.createTelegramPairingCode(), telegram: channels.telegramView() });
+        }
+        if (pathname === "/ui/api/agent/channels/telegram/test" && req.method === "POST") {
+          const body = (await req.json()) as { chatId?: string };
+          await channels.testTelegramChat(String(body?.chatId ?? ""));
+          return noStoreJson({ ok: true });
+        }
+        const chatMatch = pathname.match(/^\/ui\/api\/agent\/channels\/telegram\/chats\/([^/]+)$/);
+        if (chatMatch && req.method === "DELETE") {
+          return noStoreJson({ ok: true, telegram: channels.revokeTelegramChat(decodeURIComponent(chatMatch[1]!)) });
+        }
+        if (pathname === "/ui/api/agent/channels/feishu" && req.method === "POST") {
+          return noStoreJson({ ok: true, feishu: await channels.saveFeishuConfig(await req.json()) });
+        }
+        if (pathname === "/ui/api/agent/channels/feishu/pair" && req.method === "POST") {
+          return noStoreJson({ ok: true, pairing: channels.createFeishuPairingCode(), feishu: channels.feishuView() });
+        }
+        if (pathname === "/ui/api/agent/channels/feishu/test" && req.method === "POST") {
+          const body = (await req.json()) as { chatId?: string };
+          await channels.testFeishuChat(String(body?.chatId ?? ""));
+          return noStoreJson({ ok: true });
+        }
+        const feishuChatMatch = pathname.match(/^\/ui\/api\/agent\/channels\/feishu\/chats\/([^/]+)$/);
+        if (feishuChatMatch && req.method === "DELETE") {
+          return noStoreJson({ ok: true, feishu: channels.revokeFeishuChat(decodeURIComponent(feishuChatMatch[1]!)) });
+        }
+        return noStoreJson({ ok: false, error: "Unknown channel operation" }, 404);
       }
       if (pathname === "/ui/api/agent/conversations" && req.method === "POST") {
         return noStoreJson({ ok: true, conversation: agent.start((await req.json())?.prompt) });
@@ -2275,6 +2317,7 @@ export async function handleUiRequest(
     const profileLabelModeRaw = store.getUiPreference("profileLabelMode");
     const themeRaw = store.getUiPreference("theme");
     const startupPreset = parseStartupPreset(store.getUiPreference("startupPreset"));
+    const browserUiLocaleSettings = parseBrowserUiLocaleSettings(store.getUiPreference("browserUiLocaleSettings"));
     const translateSettings = parseTranslateSettings(store.getUiPreference("translateSettings"));
     const accessControlPreset = parseAccessControlPreset(store.getUiPreference("accessControlPreset"));
     const simulatedPasteSettings = parseSimulatedPasteSettings(store.getUiPreference("simulatedPasteSettings"));
@@ -2314,6 +2357,7 @@ export async function handleUiRequest(
       profileLabelMode,
       ...(themeRaw && themeRaw.length <= 32 ? { theme: themeRaw } : {}),
       startupPreset,
+      browserUiLocaleSettings,
       translateSettings,
       accessControlPreset,
       simulatedPasteSettings,
@@ -2336,6 +2380,7 @@ export async function handleUiRequest(
         profileLabelMode?: unknown;
         theme?: unknown;
         startupPreset?: unknown;
+        browserUiLocaleSettings?: unknown;
         translateSettings?: unknown;
         accessControlPreset?: unknown;
         simulatedPasteSettings?: unknown;
@@ -2373,6 +2418,9 @@ export async function handleUiRequest(
       }
       if (body.startupPreset !== undefined && typeof body.startupPreset === "object" && body.startupPreset !== null) {
         store.setUiPreference("startupPreset", JSON.stringify(parseStartupPreset(body.startupPreset)));
+      }
+      if (body.browserUiLocaleSettings !== undefined && typeof body.browserUiLocaleSettings === "object" && body.browserUiLocaleSettings !== null) {
+        store.setUiPreference("browserUiLocaleSettings", JSON.stringify(parseBrowserUiLocaleSettings(body.browserUiLocaleSettings)));
       }
       if (body.translateSettings !== undefined && typeof body.translateSettings === "object" && body.translateSettings !== null) {
         store.setUiPreference("translateSettings", JSON.stringify(parseTranslateSettings(body.translateSettings)));
@@ -3192,7 +3240,7 @@ export async function handleUiRequest(
           }
         }
         store.upsertProfiles(targets);
-        for (const p of targets) store.clearObservedFingerprint(p.id);
+        store.clearObservedFingerprints(targets.map((p) => p.id));
         return noStoreJson({ ok: true, updated: targets.length, errors: [] });
       }
 
@@ -3225,30 +3273,18 @@ export async function handleUiRequest(
           customLocale = norm;
         }
 
-        const needIpLookup = (tzCfg?.mode === "ip" || locCfg?.mode === "ip") && targets.some((p) => !!p.proxy);
-        const exitMap = new Map<string, { timezone?: string; country?: string }>();
-        if (needIpLookup) {
-          const withProxy = targets.filter((p) => !!p.proxy);
-          const CONCURRENCY = 6;
-          for (let i = 0; i < withProxy.length; i += CONCURRENCY) {
-            const batch = withProxy.slice(i, i + CONCURRENCY);
-            await Promise.all(batch.map(async (p) => {
-              if (!p.proxy) return;
-              const loc = await lookupExitLocation(p.proxy, options.timezoneFetch).catch(() => null);
-              if (loc) exitMap.set(p.id, { timezone: loc.timezone, country: loc.country });
-            }));
-          }
-        }
+        // IP-matching is resolved live on profile launch (`launcher.ts` looks up the active exit IP
+        // whenever `timezoneManual` / `localeManual` are absent), so saving 200+ profiles must NOT
+        // block on synchronous proxy GeoIP probes. Reuse any already-cached proxy country locally.
+        const cachedChecks = locCfg?.mode === "ip" ? store.listProxyCheckStatuses() : null;
 
         for (const p of targets) {
-          const exitInfo = exitMap.get(p.id);
           if (tzCfg) {
             if (tzCfg.mode === "custom") {
               p.timezone = customTz;
               p.timezoneManual = true;
             } else {
               delete p.timezoneManual;
-              if (exitInfo?.timezone) p.timezone = exitInfo.timezone;
             }
             syncFirefoxTimezone(p);
           }
@@ -3258,9 +3294,10 @@ export async function handleUiRequest(
               p.localeManual = true;
             } else {
               delete p.localeManual;
+              const cachedCountry = cachedChecks?.get(p.id)?.country;
               const derived =
-                (exitInfo?.country ? localeForCountry(exitInfo.country) : undefined) ??
-                localeForTimezone(exitInfo?.timezone ?? p.timezone);
+                (cachedCountry ? localeForCountry(cachedCountry) : undefined) ??
+                (p.timezone ? localeForTimezone(p.timezone) : undefined);
               if (derived) p.locale = derived;
             }
             if (p.firefox && p.locale) {
@@ -3271,7 +3308,7 @@ export async function handleUiRequest(
           }
         }
         store.upsertProfiles(targets);
-        for (const p of targets) store.clearObservedFingerprint(p.id);
+        store.clearObservedFingerprints(targets.map((p) => p.id));
         return noStoreJson({ ok: true, updated: targets.length, errors: [] });
       }
 
@@ -3351,7 +3388,7 @@ export async function handleUiRequest(
           }
         }
         store.upsertProfiles(targets);
-        for (const p of targets) store.clearObservedFingerprint(p.id);
+        store.clearObservedFingerprints(targets.map((p) => p.id));
         return noStoreJson({ ok: true, updated: targets.length, errors: [] });
       }
 

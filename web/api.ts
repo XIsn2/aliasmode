@@ -52,6 +52,7 @@ import type {
 } from "../contracts/cloud-v1.ts";
 import type { ScriptRun } from "../scripts.ts";
 import type { AgentConversation, AgentConversationSummary, AgentMessage, AgentSettingsView } from "../agent-runner.ts";
+import type { AuthorizedChat, ChannelsSnapshot, FeishuChannelInput, FeishuChannelView, FeishuDomain, PairingCodeView, TelegramChannelInput, TelegramChannelView } from "../channels/types.ts";
 import type { PythonRuntimeStatus } from "../python-runtime.ts";
 import type { ServicesResult } from "../services-directory.ts";
 import type { RuntimeDownload } from "../runtime-download.ts";
@@ -62,6 +63,7 @@ import {
 } from "../cloud-diagnostics.ts";
 import {
   parseAccessControlPreset,
+  parseBrowserUiLocaleSettings,
   parseCacheManagementSettings,
   parseDownloadSettings,
   parseIpChannelSettings,
@@ -70,6 +72,7 @@ import {
   parseTranslateSettings,
   parseWebRtcSettings,
   type AccessControlPresetSettings,
+  type BrowserUiLocaleSettings,
   type CacheManagementSettings,
   type DownloadSettings,
   type IpChannelSettings,
@@ -1612,6 +1615,46 @@ export async function deleteAgentConversation(id: string): Promise<void> {
   await agentRequest(`/ui/api/agent/conversations/${encodeURIComponent(id)}`, { method: "DELETE", body: "{}" });
 }
 
+export type { AuthorizedChat, ChannelsSnapshot, FeishuChannelInput, FeishuChannelView, FeishuDomain, PairingCodeView, TelegramChannelInput, TelegramChannelView };
+
+export async function fetchAgentChannels(): Promise<ChannelsSnapshot> {
+  return (await agentRequest("/ui/api/agent/channels")).channels;
+}
+
+export async function saveTelegramChannel(input: TelegramChannelInput): Promise<TelegramChannelView> {
+  return (await agentRequest("/ui/api/agent/channels/telegram", { method: "POST", body: JSON.stringify(input) })).telegram;
+}
+
+export async function createTelegramPairingCode(): Promise<{ pairing: PairingCodeView; telegram: TelegramChannelView }> {
+  const body = await agentRequest("/ui/api/agent/channels/telegram/pair", { method: "POST", body: "{}" });
+  return { pairing: body.pairing, telegram: body.telegram };
+}
+
+export async function revokeTelegramChat(chatId: string): Promise<TelegramChannelView> {
+  return (await agentRequest(`/ui/api/agent/channels/telegram/chats/${encodeURIComponent(chatId)}`, { method: "DELETE", body: "{}" })).telegram;
+}
+
+export async function sendTelegramTestMessage(chatId: string): Promise<void> {
+  await agentRequest("/ui/api/agent/channels/telegram/test", { method: "POST", body: JSON.stringify({ chatId }) });
+}
+
+export async function saveFeishuChannel(input: FeishuChannelInput): Promise<FeishuChannelView> {
+  return (await agentRequest("/ui/api/agent/channels/feishu", { method: "POST", body: JSON.stringify(input) })).feishu;
+}
+
+export async function createFeishuPairingCode(): Promise<{ pairing: PairingCodeView; feishu: FeishuChannelView }> {
+  const body = await agentRequest("/ui/api/agent/channels/feishu/pair", { method: "POST", body: "{}" });
+  return { pairing: body.pairing, feishu: body.feishu };
+}
+
+export async function revokeFeishuChat(chatId: string): Promise<FeishuChannelView> {
+  return (await agentRequest(`/ui/api/agent/channels/feishu/chats/${encodeURIComponent(chatId)}`, { method: "DELETE", body: "{}" })).feishu;
+}
+
+export async function sendFeishuTestMessage(chatId: string): Promise<void> {
+  await agentRequest("/ui/api/agent/channels/feishu/test", { method: "POST", body: JSON.stringify({ chatId }) });
+}
+
 // ---- Saved Proxy Library (F5) + Batch Proxy Modify (F4) --------------------
 
 export interface SavedProxyView {
@@ -1731,6 +1774,7 @@ export async function fetchUiPreferences(): Promise<{
   profileLabelMode?: "name" | "number";
   theme?: string;
   startupPreset?: StartupPresetSettings;
+  browserUiLocaleSettings?: BrowserUiLocaleSettings;
   translateSettings?: TranslateSettings;
   accessControlPreset?: AccessControlPresetSettings;
   simulatedPasteSettings?: SimulatedPasteSettings;
@@ -1750,6 +1794,7 @@ export async function fetchUiPreferences(): Promise<{
     ...(body.profileLabelMode === "name" || body.profileLabelMode === "number" ? { profileLabelMode: body.profileLabelMode } : {}),
     ...(typeof body.theme === "string" && body.theme ? { theme: body.theme } : {}),
     ...(body.startupPreset ? { startupPreset: parseStartupPreset(body.startupPreset) } : {}),
+    ...(body.browserUiLocaleSettings ? { browserUiLocaleSettings: parseBrowserUiLocaleSettings(body.browserUiLocaleSettings) } : {}),
     ...(body.translateSettings ? { translateSettings: parseTranslateSettings(body.translateSettings) } : {}),
     ...(body.accessControlPreset ? { accessControlPreset: parseAccessControlPreset(body.accessControlPreset) } : {}),
     ...(body.simulatedPasteSettings ? { simulatedPasteSettings: parseSimulatedPasteSettings(body.simulatedPasteSettings) } : {}),
@@ -1768,6 +1813,7 @@ export async function saveUiPreferences(prefs: {
   profileLabelMode?: "name" | "number";
   theme?: string;
   startupPreset?: StartupPresetSettings;
+  browserUiLocaleSettings?: BrowserUiLocaleSettings;
   translateSettings?: TranslateSettings;
   accessControlPreset?: AccessControlPresetSettings;
   simulatedPasteSettings?: SimulatedPasteSettings;

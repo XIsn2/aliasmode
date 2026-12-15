@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { ProfileStore } from "./store.ts";
 import {
   DEFAULT_ACCESS_CONTROL_PRESET,
+  DEFAULT_BROWSER_UI_LOCALE_SETTINGS,
   DEFAULT_CACHE_MANAGEMENT_SETTINGS,
   DEFAULT_DOWNLOAD_SETTINGS,
   DEFAULT_IP_CHANNEL_SETTINGS,
@@ -11,12 +12,15 @@ import {
   DEFAULT_STARTUP_PRESET,
   DEFAULT_TRANSLATE_SETTINGS,
   DEFAULT_WEBRTC_SETTINGS,
+  acceptLanguagesForLocale,
   accessControlFromPreset,
   matchesLocalAccessRule,
+  normalizeBrowserUiLocale,
   normalizeLocalAccessEntries,
   normalizeStartupUrl,
   normalizeWebRtcProxyMode,
   parseAccessControlPreset,
+  parseBrowserUiLocaleSettings,
   parseCacheManagementSettings,
   parseDownloadSettings,
   parseIpChannelSettings,
@@ -116,6 +120,7 @@ test("UI preferences API persists presets, syncs existing profiles immediately, 
       skipDetectionPage: false,
     },
     translateSettings: { googleTranslatePrompt: false },
+    browserUiLocaleSettings: { mode: "fixed", locale: "zh-TW" },
     accessControlPreset: {
       localAccessEnabled: true,
       localAccessUrls: ["10.0.0.0/8", "*.lan"],
@@ -136,6 +141,7 @@ test("UI preferences API persists presets, syncs existing profiles immediately, 
   expect(getJson.startupPreset.startupMode).toBe("urls");
   expect(getJson.startupPreset.startupUrls).toEqual(["https://news.ycombinator.com/"]);
   expect(getJson.translateSettings).toEqual({ googleTranslatePrompt: false });
+  expect(getJson.browserUiLocaleSettings).toEqual({ mode: "fixed", locale: "zh-TW" });
   expect(getJson.accessControlPreset.localAccessEnabled).toBe(false);
   expect(getJson.accessControlPreset.muteAudio).toBe(true);
   expect(getJson.accessControlPreset.blockImagesOverKb).toBe(16);
@@ -425,4 +431,22 @@ test("parseWebRtcSettings normalizes global default and per-profile overrides", 
   expect(normalizeWebRtcProxyMode("proxy_ip")).toBe("proxy_ip");
   expect(normalizeWebRtcProxyMode("disable_non_proxied_udp_only")).toBe("disable_non_proxied_udp_only");
   expect(normalizeWebRtcProxyMode("")).toBeUndefined();
+});
+
+test("parseBrowserUiLocaleSettings defaults to fixed zh-CN and normalizes locales and Accept-Language", () => {
+  expect(DEFAULT_BROWSER_UI_LOCALE_SETTINGS).toEqual({ mode: "fixed", locale: "zh-CN" });
+  expect(parseBrowserUiLocaleSettings(null)).toEqual({ mode: "fixed", locale: "zh-CN" });
+  expect(parseBrowserUiLocaleSettings("{bad json")).toEqual({ mode: "fixed", locale: "zh-CN" });
+  expect(parseBrowserUiLocaleSettings({ mode: "fixed", locale: "zh_tw" })).toEqual({ mode: "fixed", locale: "zh-TW" });
+  expect(parseBrowserUiLocaleSettings(JSON.stringify({ mode: "follow_fingerprint", locale: "ja-JP" }))).toEqual({
+    mode: "follow_fingerprint",
+    locale: "ja",
+  });
+  expect(normalizeBrowserUiLocale("bad!locale")).toBe("zh-CN");
+  expect(normalizeBrowserUiLocale("fr-CH")).toBe("fr-CH");
+
+  expect(acceptLanguagesForLocale("en-US")).toBe("en-US,en");
+  expect(acceptLanguagesForLocale("zh-CN")).toBe("zh-CN,zh");
+  expect(acceptLanguagesForLocale("en")).toBe("en");
+  expect(acceptLanguagesForLocale("   ")).toBe("");
 });

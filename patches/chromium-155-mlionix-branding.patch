@@ -1,0 +1,38 @@
+From: MlioNix <dev@mlionix.local>
+Subject: [PATCH] branding: rename Chromium / legacy product name to MlioNix Chrome
+
+Updates Chromium branding strings, Windows PE VersionInfo metadata
+(CompanyName / CompanyShortName / ProductName), copyright, and macOS bundle
+identifier to MlioNix / MlioNix Chrome across
+all generated binaries and locale .pak files.
+
+Target: Chromium 155 (v155.0.8059.85)
+---
+ chrome/app/theme/chromium/BRANDING | 18 +++++++++---------
+ 1 file changed, 9 insertions(+), 9 deletions(-)
+
+diff --git a/chrome/app/theme/chromium/BRANDING b/chrome/app/theme/chromium/BRANDING
+index 1111111111111..2222222222222 100644
+--- a/chrome/app/theme/chromium/BRANDING
++++ b/chrome/app/theme/chromium/BRANDING
+@@ -1,9 +1,9 @@
+-COMPANY_FULLNAME=The Chromium Authors
+-COMPANY_SHORTNAME=The Chromium Authors
+-PRODUCT_FULLNAME=Chromium
+-PRODUCT_SHORTNAME=Chromium
+-PRODUCT_INSTALLER_FULLNAME=Chromium Installer
+-PRODUCT_INSTALLER_SHORTNAME=Chromium Installer
+-COPYRIGHT=Copyright @LASTCHANGE_YEAR@ The Chromium Authors. All rights reserved.
+-MAC_BUNDLE_ID=org.chromium.Chromium
+-MAC_CREATOR_CODE=Cr24
++COMPANY_FULLNAME=MlioNix
++COMPANY_SHORTNAME=MlioNix
++PRODUCT_FULLNAME=MlioNix Chrome
++PRODUCT_SHORTNAME=MlioNix Chrome
++PRODUCT_INSTALLER_FULLNAME=MlioNix Chrome Installer
++PRODUCT_INSTALLER_SHORTNAME=MlioNix Chrome Installer
++COPYRIGHT=Copyright @LASTCHANGE_YEAR@ MlioNix. All rights reserved.
++MAC_BUNDLE_ID=com.mlionix.chrome
++MAC_CREATOR_CODE=Mlnx
+-- 
+2.47.0

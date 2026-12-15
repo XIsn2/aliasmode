@@ -33,6 +33,7 @@ import {
 import { handleUiRequest, type UiHealthMetadata } from "./ui.ts";
 import { ScriptLibrary, ScriptSupervisor, prefetchPythonFor } from "./scripts.ts";
 import { AgentRunner, InProcessToolSession, McpHelperSession, cloudChat, ownModelChat, spawnMcpHelper } from "./agent-runner.ts";
+import { ChannelGateway } from "./channels/gateway.ts";
 import { handleTrashRequest } from "./trash.ts";
 import { PythonRuntime } from "./python-runtime.ts";
 import { resolvePlaywrightRuntime } from "./playwright-runtime.ts";
@@ -386,6 +387,10 @@ export function serveDashboard(opts: DashboardServerOptions) {
     },
     log,
   }) : undefined;
+  const channels = agent && opts.paths ? new ChannelGateway({ root: opts.paths.root, agent, log }) : undefined;
+  if (channels) {
+    void channels.start().catch((error) => log(`channel gateway start failed: ${error instanceof Error ? error.message : String(error)}`));
+  }
   if (library && python) {
     python.prune();
     // A user who already has a Python script gets the runtime before the first run.
@@ -477,6 +482,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
           health: opts.health,
           scripts,
           agent,
+          channels,
           runtimeMode,
           sync,
           ephemeral: ephemeralManager,
@@ -510,8 +516,8 @@ export function serveDashboard(opts: DashboardServerOptions) {
     stop: (closeActiveConnections?: boolean): Promise<void> => {
       clearInterval(walMaintenanceTimer);
       store.checkpointWal("TRUNCATE");
-      return Promise.all([Promise.resolve(originalStop(closeActiveConnections)), sync.dispose(), ephemeralManager.shutdownAll()]).then(() => {});
+      return Promise.all([Promise.resolve(originalStop(closeActiveConnections)), channels?.shutdown(), sync.dispose(), ephemeralManager.shutdownAll()]).then(() => {});
     },
-    stopScripts: () => Promise.all([scripts?.runner.shutdown(), agent?.shutdown(), sync.dispose(), ephemeralManager.shutdownAll()]).then(() => {}),
+    stopScripts: () => Promise.all([scripts?.runner.shutdown(), channels?.shutdown(), agent?.shutdown(), sync.dispose(), ephemeralManager.shutdownAll()]).then(() => {}),
   });
 }

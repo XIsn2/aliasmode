@@ -31,13 +31,13 @@ const WINDOWS_BUILD = {
   executable: "chrome.exe",
   executableSha256: "0ef4de1bef7c12534031318e07ac89fa7942916a3abc89057985aafefbca619f",
   // Pages read and draw at --force-device-scale-factor, and
-  // --aliasmode-window-label names the window without touching page titles.
+  // --mlionix-window-label names the window without touching page titles.
   hostScale: true,
   windowLabel: true,
   // Behind an HTTP proxy, where WebRTC has no UDP, --fingerprint-webrtc-ip still gives a page
   // an mDNS host candidate and a server-reflexive candidate at that address, and sends nothing.
   webRtcIp: true,
-  // --aliasmode-keep-alive keeps the browser running after its last window closes.
+  // --mlionix-keep-alive keeps the browser running after its last window closes.
   keepAlive: true,
 };
 // The Mac build is ad-hoc signed by the linker only (not notarized). The app downloads it with
@@ -78,11 +78,11 @@ export const MLIONIX_CHROMIUM_ARCHIVE_SHA256 = BUILD.archiveSha256;
 export const MLIONIX_CHROMIUM_EXECUTABLE_SHA256 = BUILD.executableSha256;
 /** The pinned Windows build can draw pages at the display's own scale; an earlier build must get scale 1. */
 export const MLIONIX_CHROMIUM_HOST_SCALE = WINDOWS_BUILD.hostScale;
-/** The pinned builds take --aliasmode-window-label. */
+/** The pinned builds take --mlionix-window-label. */
 export const MLIONIX_CHROMIUM_WINDOW_LABEL = WINDOWS_BUILD.windowLabel;
 /** The pinned builds show --fingerprint-webrtc-ip behind an HTTP proxy, where WebRTC has no UDP. */
 export const MLIONIX_CHROMIUM_WEBRTC_IP = WINDOWS_BUILD.webRtcIp;
-/** The pinned builds take --aliasmode-keep-alive. */
+/** The pinned builds take --mlionix-keep-alive. */
 export const MLIONIX_CHROMIUM_KEEP_ALIVE = WINDOWS_BUILD.keepAlive;
 
 /** One downloadable, hash-pinned browser runtime under the runtimes root. */

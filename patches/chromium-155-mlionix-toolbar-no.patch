@@ -1,13 +1,13 @@
-Subject: [PATCH] toolbar: render MlioNix profile number between reload and omnibox
+From: MlioNix <dev@mlionix.local>
+Subject: [PATCH] toolbar: render MlioNix profile number after reload button
 
---mlionix-toolbar-no=<number> renders the profile's dynamic number (e.g. 0,
-12, 10644) as a minimalist native views::Label directly between the Reload
-button and the LocationBarView in Chromium's ToolbarView.
+--mlionix-toolbar-no=<number> renders the profile's dynamic number as a
+minimalist native views::Label directly after the Reload button in
+Chromium's ToolbarView. --mlionix-toolbar-tooltip=<text> sets hover tooltip.
 
---mlionix-toolbar-tooltip=<text> sets the optional hover tooltip text (e.g.
-full profile name and profile ID).
+---
 diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
-index bfc981b7ee..4c99d7fdb3 100644
+index e100adfcc8..cc5fdbaf4f 100644
 --- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
 +++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
 @@ -18,6 +18,7 @@
@@ -18,7 +18,7 @@ index bfc981b7ee..4c99d7fdb3 100644
  #include "base/strings/utf_string_conversions.h"
  #include "base/trace_event/trace_event.h"
  #include "build/build_config.h"
-@@ -157,8 +158,10 @@
+@@ -160,8 +161,10 @@
  #include "ui/views/accessibility/view_accessibility.h"
  #include "ui/views/actions/action_view_controller.h"
  #include "ui/views/background.h"
@@ -29,7 +29,7 @@ index bfc981b7ee..4c99d7fdb3 100644
  #include "ui/views/controls/separator.h"
  #include "ui/views/layout/fill_layout.h"
  #include "ui/views/layout/flex_layout.h"
-@@ -185,6 +188,9 @@ DEFINE_UI_CLASS_PROPERTY_KEY(bool, kActionItemUnderlineIndicatorKey, false)
+@@ -192,6 +195,9 @@ DEFINE_UI_CLASS_PROPERTY_KEY(ActionItemEngagedIndicatorStyle,
  
  namespace {
  
@@ -39,12 +39,12 @@ index bfc981b7ee..4c99d7fdb3 100644
  // Gets the display mode for a given browser.
  ToolbarView::DisplayMode GetDisplayMode(BrowserWindowInterface* browser) {
    // Checked in this order because even tabbed PWAs use the CUSTOM_TAB
-@@ -453,6 +459,47 @@ void ToolbarView::Init() {
-         InitialWebUIWindowMetricsManager::From(browser_)));
+@@ -463,6 +469,47 @@ void ToolbarView::Init() {
+         window_manager ? &window_manager->GetMetricsDispatcher() : nullptr));
    }
  
-+  // MlioNix: render minimalist native profile number directly between the
-+  // Reload button and the LocationBarView (Omnibox).
++  // MlioNix: render minimalist native profile number directly after the
++  // Reload button.
 +  if (display_mode_ == DisplayMode::kNormal) {
 +    const base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
 +    if (cmd && cmd->HasSwitch(kMlioNixToolbarNoSwitch)) {
@@ -88,24 +88,22 @@ index bfc981b7ee..4c99d7fdb3 100644
      home_ = AddChildView(std::make_unique<HomeButton>(
          browser_, base::BindRepeating(callback, browser_, IDC_HOME)));
 diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/views/toolbar/toolbar_view.h
-index 0520c29012..c828d7f957 100644
+index ac6b8d0867..b6dc97ab6d 100644
 --- a/chrome/browser/ui/views/toolbar/toolbar_view.h
 +++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
-@@ -58,6 +58,9 @@ class HomeButton;
- class ExtensionsToolbarCoordinator;
- class MediaToolbarButton;
- class ReloadButton;
-+namespace views {
+@@ -71,6 +71,7 @@ class PerformanceInterventionButton;
+ 
+ namespace views {
+ class FlexLayout;
 +class Label;
-+}
- class WebUIToolbarWebView;
- class PinnedToolbarActionsContainer;
- class ToolbarButton;
-@@ -410,6 +413,7 @@ class ToolbarView : public views::AccessiblePaneView,
+ class LabelButton;
+ }  // namespace views
+ 
+@@ -417,6 +418,7 @@ class ToolbarView : public views::AccessiblePaneView,
    raw_ptr<ToolbarButton> back_ = nullptr;
    raw_ptr<ToolbarButton> forward_ = nullptr;
    raw_ptr<ReloadButton> reload_ = nullptr;
 +  raw_ptr<views::Label> mlionix_toolbar_no_label_ = nullptr;
    raw_ptr<WebUIToolbarWebView> toolbar_webview_ = nullptr;
-   std::unique_ptr<WebUIToolbarWebView> detached_toolbar_webview_;
    raw_ptr<HomeButton> home_ = nullptr;
+   raw_ptr<SplitTabsToolbarButton> split_tabs_ = nullptr;

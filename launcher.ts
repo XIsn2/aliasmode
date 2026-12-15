@@ -41,7 +41,6 @@ import type { AutofillBridge } from "./autofill-bridge.ts";
 import { AUTOFILL_EXTENSION_REVISION, autofillExtensionDir, profileHasAutofillCredentials } from "./autofill-extension.ts";
 import { accessControlExtensionDir, normalizeMediaControlConfig, syncAccessControlExtension, type MediaControlRuntimeConfig } from "./access-control-extension.ts";
 import { connectImageFetchMonitor, type ImageFetchMonitor } from "./media-fetch-guard.ts";
-import { parseProfileLabelMode, resolveProfileDisplayLabel } from "./profile-card-extension.ts";
 import { localeForCountry, localeForTimezone } from "./profile-locale.ts";
 import { isFirefoxAddonId } from "./extensions.ts";
 import { allocatePort } from "./ports.ts";
@@ -53,16 +52,24 @@ export { isMobileUserAgent } from "./fingerprint.ts";
 import { startProxyRelay, type ProxyRelay } from "./proxy-relay.ts";
 import { checkProxy as runProxyCheck, type ProxyCheckResult } from "./proxy-check.ts";
 import { DirectBypassManager } from "./direct-bypass.ts";
-import { BUILTIN_CHROMIUM_KERNEL_ID, installChromiumKernel, resolveChromiumKernel } from "./chromium-kernels.ts";
 import {
+  BUILTIN_CHROMIUM_KERNEL_ID,
+  findPreferredLocalBuiltinKernel,
+  installChromiumKernel,
+  resolveChromiumKernel,
+} from "./chromium-kernels.ts";
+import {
+  acceptLanguagesForLocale,
   matchesLocalAccessRule,
   parseAccessControlPreset,
+  parseBrowserUiLocaleSettings,
   parseCacheManagementSettings,
   parseDownloadSettings,
   parseSimulatedPasteSettings,
   parseStartupPreset,
   parseTranslateSettings,
   parseWebRtcSettings,
+  type BrowserUiLocaleSettings,
   type SimulatedPasteSettings,
   type StartupPresetSettings,
   type WebRtcProxyMode,
@@ -1469,11 +1476,24 @@ export class Launcher {
           throw new BrowserLaunchError("preflight", "chromium155_download");
         }
       } else {
-        try {
-          binaryPath = await this.ensureMlionixChromiumFn(this.chromiumRuntimeRoot);
-        } catch (error) {
-          this.log(`MlioNix Chromium install failed: ${error instanceof Error ? error.message : String(error)}`);
-          throw new BrowserLaunchError("preflight", "chromium155_download");
+        const localUpgraded155 = !customChromiumOverride()
+          ? findPreferredLocalBuiltinKernel(this.chromiumRuntimeRoot, this.hostPlatform)
+          : null;
+        if (localUpgraded155) {
+          try {
+            binaryPath = await installChromiumKernel(this.chromiumRuntimeRoot, localUpgraded155, this.hostPlatform);
+            skipPinHash = true;
+          } catch (error) {
+            this.log(`MlioNix Chromium (${localUpgraded155.id}) launch failed: ${error instanceof Error ? error.message : String(error)}`);
+            throw new BrowserLaunchError("preflight", "chromium155_download");
+          }
+        } else {
+          try {
+            binaryPath = await this.ensureMlionixChromiumFn(this.chromiumRuntimeRoot);
+          } catch (error) {
+            this.log(`MlioNix Chromium install failed: ${error instanceof Error ? error.message : String(error)}`);
+            throw new BrowserLaunchError("preflight", "chromium155_download");
+          }
         }
       }
     } else if (engine === "chromium" && this.downloadsCloakBrowser()) {
@@ -1765,15 +1785,13 @@ export class Launcher {
     const displayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profile.id));
     if (this.nativeWindowLabel(profile)) {
       // Windows drops trailing spaces from switch values, so the engine adds the space itself.
-      args.push(`--aliasmode-window-label=${buildWindowLabel(profile.name, displayNo).trimEnd()}`);
-      if (!headless) {
-        const labelMode = parseProfileLabelMode(this.store.getUiPreference("profileLabelMode"));
-        const omniboxLabel = resolveProfileDisplayLabel(profile.name, displayNo, labelMode);
-        if (omniboxLabel) args.push(`--mlionix-omnibox-label=${omniboxLabel}`);
-      }
+      args.push(`--mlionix-window-label=${buildWindowLabel(profile.name, displayNo).trimEnd()}`);
     }
     if (!headless && displayNo !== null) {
       args.push(...buildToolbarNoSwitches(profile, displayNo));
+    }
+    if (!headless) {
+      args.push(...buildUiLocaleSwitches(this.resolveBrowserUiLocaleSettings(), profile.locale));
     }
     args.push(`--force-webrtc-ip-handling-policy=${webRtcPolicy(profile)}`);
     // The engine sends no WebRTC packet behind the proxy, and shows a page the proxy's exit IP as
@@ -1794,7 +1812,7 @@ export class Launcher {
     // Only MlioNix's own builds keep running after the last window closes with a usable browser
     // context. On macOS the process stays without it, but reading cookies then fails.
     if (keepAlive && profile.chromiumRuntime && MLIONIX_CHROMIUM_KEEP_ALIVE) {
-      args.push("--aliasmode-keep-alive");
+      args.push("--mlionix-keep-alive");
     }
     // Relayed proxies use a loopback HTTP endpoint. Everything else uses the
     // upstream proxy flag directly.
@@ -2533,13 +2551,20 @@ export class Launcher {
     // Firefox returns via startFreshFirefox above, so this point is Chromium-only.
     const windowAppearancePref = profile.windowAppearance;
     const hasAppearancePref = windowAppearancePref !== undefined;
-    if (profile.proxy || hasStartupPref || hasTranslatePref || hasDownloadPref || hasAppearancePref || hasExtensionPolicies) {
+    const uiLocaleSwitches = !headless
+      ? buildUiLocaleSwitches(this.resolveBrowserUiLocaleSettings(), profile.locale)
+      : [];
+    const acceptLanguagesPref = uiLocaleSwitches.length > 0 && profile.locale
+      ? acceptLanguagesForLocale(profile.locale)
+      : undefined;
+    if (profile.proxy || hasStartupPref || hasTranslatePref || hasDownloadPref || hasAppearancePref || hasExtensionPolicies || acceptLanguagesPref) {
       await this.persistLaunchPreferences(profileId, {
         webRtcProxy: !!profile.proxy,
         ...(hasStartupPref ? { startupMode: effectiveStartupMode, startupUrls: configuredStartupUrls } : {}),
         ...(hasTranslatePref ? { translateEnabled: this.resolveTranslateSettings().googleTranslatePrompt } : {}),
         ...(hasDownloadPref ? { downloadPromptForDownload: parseDownloadSettings(this.store.getUiPreference("downloadSettings")).askBeforeDownload } : {}),
         ...(hasAppearancePref ? { windowAppearance: windowAppearancePref } : {}),
+        ...(acceptLanguagesPref ? { acceptLanguages: acceptLanguagesPref } : {}),
         ...(hasExtensionPolicies ? { extensionPolicies } : {}),
       });
     }
@@ -4842,6 +4867,10 @@ export class Launcher {
     };
   }
 
+  private resolveBrowserUiLocaleSettings(): BrowserUiLocaleSettings {
+    return parseBrowserUiLocaleSettings(this.store.getUiPreference("browserUiLocaleSettings"));
+  }
+
   private resolveTranslateSettings() {
     return parseTranslateSettings(this.store.getUiPreference("translateSettings"));
   }
@@ -5034,6 +5063,7 @@ export class Launcher {
       translateEnabled?: boolean;
       downloadPromptForDownload?: boolean;
       windowAppearance?: "system" | "light" | "dark";
+      acceptLanguages?: string;
       extensionPolicies?: {
         pinIds: string[];
         unpinIds: string[];
@@ -5131,6 +5161,16 @@ export class Launcher {
           color_scheme: colorScheme,
           color_scheme2: colorScheme,
         },
+      };
+    }
+    if (opts.acceptLanguages) {
+      const priorIntl = prefs.intl && typeof prefs.intl === "object" && !Array.isArray(prefs.intl)
+        ? prefs.intl
+        : {};
+      prefs.intl = {
+        ...priorIntl,
+        accept_languages: opts.acceptLanguages,
+        selected_languages: opts.acceptLanguages,
       };
     }
     if (opts.extensionPolicies) {
@@ -6933,6 +6973,23 @@ export function buildToolbarNoSwitches(
     `--mlionix-toolbar-no=${cleanNo}`,
     `--mlionix-toolbar-tooltip=${tooltip}`,
   ];
+}
+
+/**
+ * Launch switch for the custom Chromium browser-process UI locale patch
+ * (`patches/chromium-155-mlionix-ui-locale.patch`). Unpatched Chromium builds
+ * safely ignore unknown `--mlionix-*` flags.
+ */
+export function buildUiLocaleSwitches(
+  settings: BrowserUiLocaleSettings,
+  fingerprintLocale: string | undefined,
+): string[] {
+  if (settings.mode !== "fixed") return [];
+  const uiLocale = settings.locale.trim();
+  if (!uiLocale) return [];
+  const fpLocale = (fingerprintLocale ?? "").trim();
+  if (fpLocale && uiLocale.toLowerCase() === fpLocale.toLowerCase()) return [];
+  return [`--mlionix-ui-locale=${uiLocale}`];
 }
 
 /**
