@@ -1,3 +1,4 @@
+import type { ScheduledPlan, ScheduledPlanRun, ScheduledPlanSchedule, ScheduledPlanTargetEnv } from "./scheduled-plans.ts";
 /**
  * SQLite-backed profile + runtime store for the CloakBrowser manager.
  *
@@ -706,6 +707,40 @@ export class ProfileStore {
       );
       CREATE INDEX IF NOT EXISTS idx_dev_audit_created ON dev_audit_events(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_dev_audit_source_created ON dev_audit_events(source, created_at DESC);
+      CREATE TABLE IF NOT EXISTS scheduled_plans (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        definition_revision INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'active',
+        schedule_json TEXT NOT NULL,
+        run_location TEXT NOT NULL DEFAULT 'local',
+        environment_mode TEXT NOT NULL DEFAULT 'local-browser',
+        execution_mode TEXT NOT NULL DEFAULT 'parallel',
+        target_environments_json TEXT NOT NULL DEFAULT '[]',
+        instruction TEXT NOT NULL,
+        missed_policy TEXT NOT NULL DEFAULT 'skip',
+        timezone TEXT NOT NULL DEFAULT 'UTC',
+        next_run_at_ms INTEGER,
+        last_run_at_ms INTEGER,
+        last_run_status TEXT NOT NULL DEFAULT '',
+        last_error_code TEXT NOT NULL DEFAULT '',
+        last_error_message TEXT NOT NULL DEFAULT '',
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS scheduled_plan_runs (
+        run_id TEXT PRIMARY KEY,
+        plan_id TEXT NOT NULL,
+        plan_name TEXT NOT NULL,
+        trigger_kind TEXT NOT NULL DEFAULT 'scheduled',
+        status TEXT NOT NULL DEFAULT 'running',
+        started_at_ms INTEGER NOT NULL,
+        completed_at_ms INTEGER,
+        conversation_ids_json TEXT NOT NULL DEFAULT '[]',
+        error_code TEXT NOT NULL DEFAULT '',
+        error_message TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_scheduled_plan_runs_plan ON scheduled_plan_runs(plan_id, started_at_ms DESC);
     `);
     for (const col of [
       "last_region TEXT NOT NULL DEFAULT ''",
@@ -2394,6 +2429,126 @@ export class ProfileStore {
       `SELECT * FROM dev_audit_events ORDER BY created_at DESC LIMIT ?`,
     ).all(limit).map(rowToDevAuditEvent);
   }
+
+  // ---- Scheduled Plans ----
+
+  listScheduledPlans(): ScheduledPlan[] {
+    return this.db.query<any, []>(
+      `SELECT * FROM scheduled_plans ORDER BY updated_at_ms DESC, created_at_ms DESC`,
+    ).all().map(rowToScheduledPlan);
+  }
+
+  getScheduledPlan(id: string): ScheduledPlan | null {
+    const row = this.db.query<any, [string]>(
+      `SELECT * FROM scheduled_plans WHERE id = ?`,
+    ).get(id);
+    return row ? rowToScheduledPlan(row) : null;
+  }
+
+  upsertScheduledPlan(plan: ScheduledPlan): void {
+    this.db.query(`
+      INSERT INTO scheduled_plans (
+        id, name, definition_revision, status, schedule_json,
+        run_location, environment_mode, execution_mode, target_environments_json,
+        instruction, missed_policy, timezone, next_run_at_ms, last_run_at_ms,
+        last_run_status, last_error_code, last_error_message, created_at_ms, updated_at_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        definition_revision = excluded.definition_revision,
+        status = excluded.status,
+        schedule_json = excluded.schedule_json,
+        run_location = excluded.run_location,
+        environment_mode = excluded.environment_mode,
+        execution_mode = excluded.execution_mode,
+        target_environments_json = excluded.target_environments_json,
+        instruction = excluded.instruction,
+        missed_policy = excluded.missed_policy,
+        timezone = excluded.timezone,
+        next_run_at_ms = excluded.next_run_at_ms,
+        last_run_at_ms = excluded.last_run_at_ms,
+        last_run_status = excluded.last_run_status,
+        last_error_code = excluded.last_error_code,
+        last_error_message = excluded.last_error_message,
+        updated_at_ms = excluded.updated_at_ms
+    `).run(
+      plan.id,
+      plan.name,
+      plan.definitionRevision,
+      plan.status,
+      JSON.stringify(plan.schedule),
+      plan.runLocation,
+      plan.environmentMode,
+      plan.executionMode,
+      JSON.stringify(plan.targetEnvironments),
+      plan.instruction,
+      plan.missedPolicy,
+      plan.timezone,
+      plan.nextRunAtMs,
+      plan.lastRunAtMs,
+      plan.lastRunStatus,
+      plan.lastErrorCode,
+      plan.lastErrorMessage,
+      plan.createdAtMs,
+      plan.updatedAtMs,
+    );
+  }
+
+  deleteScheduledPlan(id: string): boolean {
+    const res = this.db.query(`DELETE FROM scheduled_plans WHERE id = ?`).run(id);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  listScheduledPlanRuns(planId?: string, limit = 50): ScheduledPlanRun[] {
+    const clamped = Math.max(1, Math.min(200, limit));
+    if (planId) {
+      return this.db.query<any, [string, number]>(
+        `SELECT * FROM scheduled_plan_runs WHERE plan_id = ? ORDER BY started_at_ms DESC LIMIT ?`,
+      ).all(planId, clamped).map(rowToScheduledPlanRun);
+    }
+    return this.db.query<any, [number]>(
+      `SELECT * FROM scheduled_plan_runs ORDER BY started_at_ms DESC LIMIT ?`,
+    ).all(clamped).map(rowToScheduledPlanRun);
+  }
+
+  upsertScheduledPlanRun(run: ScheduledPlanRun): void {
+    this.db.query(`
+      INSERT INTO scheduled_plan_runs (
+        run_id, plan_id, plan_name, trigger_kind, status,
+        started_at_ms, completed_at_ms, conversation_ids_json, error_code, error_message
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(run_id) DO UPDATE SET
+        plan_name = excluded.plan_name,
+        status = excluded.status,
+        completed_at_ms = excluded.completed_at_ms,
+        conversation_ids_json = excluded.conversation_ids_json,
+        error_code = excluded.error_code,
+        error_message = excluded.error_message
+    `).run(
+      run.runId,
+      run.planId,
+      run.planName,
+      run.triggerKind,
+      run.status,
+      run.startedAtMs,
+      run.completedAtMs,
+      JSON.stringify(run.conversationIds),
+      run.errorCode,
+      run.errorMessage,
+    );
+  }
+
+  markInterruptedScheduledPlanRuns(nowMs: number): number {
+    const res = this.db.query(`
+      UPDATE scheduled_plan_runs
+      SET status = 'interrupted',
+          completed_at_ms = ?,
+          error_code = 'runtime_interrupted',
+          error_message = 'Application restarted while scheduled plan was running'
+      WHERE status = 'running'
+    `).run(nowMs);
+    return Number(res.changes ?? 0);
+  }
 }
 
 function normalizeExtensionIds(ids: string[]): string[] {
@@ -2689,5 +2844,68 @@ function rowToDevAuditEvent(row: any): DevAuditEvent {
     idempotencyKey: String(row.idempotency_key ?? ""),
     detailJson: String(row.detail_json ?? "{}"),
     createdAt: Number(row.created_at ?? 0),
+  };
+}
+
+function rowToScheduledPlan(row: any): ScheduledPlan {
+  let schedule: ScheduledPlanSchedule = { frequency: "daily", hour: 9, minute: 0 };
+  try {
+    const parsed = JSON.parse(String(row.schedule_json ?? "{}"));
+    if (parsed && typeof parsed === "object") schedule = parsed as ScheduledPlanSchedule;
+  } catch { /* fallback */ }
+  let targetEnvironments: ScheduledPlanTargetEnv[] = [];
+  try {
+    const parsed = JSON.parse(String(row.target_environments_json ?? "[]"));
+    if (Array.isArray(parsed)) targetEnvironments = parsed as ScheduledPlanTargetEnv[];
+  } catch { /* fallback */ }
+  const status = row.status === "paused" || row.status === "completed" || row.status === "expired"
+    ? row.status
+    : "active";
+  return {
+    id: String(row.id),
+    name: String(row.name ?? ""),
+    definitionRevision: Number(row.definition_revision ?? 1),
+    status,
+    schedule,
+    runLocation: "local",
+    environmentMode: "local-browser",
+    executionMode: row.execution_mode === "serial" ? "serial" : "parallel",
+    targetEnvironments,
+    instruction: String(row.instruction ?? ""),
+    missedPolicy: row.missed_policy === "catch_up" ? "catch_up" : "skip",
+    timezone: String(row.timezone || "UTC"),
+    nextRunAtMs: row.next_run_at_ms == null ? null : Number(row.next_run_at_ms),
+    lastRunAtMs: row.last_run_at_ms == null ? null : Number(row.last_run_at_ms),
+    lastRunStatus: String(row.last_run_status ?? ""),
+    lastErrorCode: String(row.last_error_code ?? ""),
+    lastErrorMessage: String(row.last_error_message ?? ""),
+    createdAtMs: Number(row.created_at_ms ?? 0),
+    updatedAtMs: Number(row.updated_at_ms ?? 0),
+  };
+}
+
+function rowToScheduledPlanRun(row: any): ScheduledPlanRun {
+  let conversationIds: string[] = [];
+  try {
+    const parsed = JSON.parse(String(row.conversation_ids_json ?? "[]"));
+    if (Array.isArray(parsed)) conversationIds = parsed.map(String);
+  } catch { /* fallback */ }
+  const triggerKind = row.trigger_kind === "manual" || row.trigger_kind === "catch_up"
+    ? row.trigger_kind
+    : "scheduled";
+  const status = row.status === "completed" || row.status === "failed" || row.status === "interrupted"
+    ? row.status
+    : "running";
+  return {
+    runId: String(row.run_id),
+    planId: String(row.plan_id),
+    planName: String(row.plan_name ?? ""),
+    triggerKind,
+    status,
+    startedAtMs: Number(row.started_at_ms ?? 0),
+    completedAtMs: row.completed_at_ms == null ? null : Number(row.completed_at_ms),
+    conversationIds,
+    errorCode: String(row.error_code ?? ""),
+    errorMessage: String(row.error_message ?? ""),
   };
 }

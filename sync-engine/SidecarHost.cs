@@ -14,6 +14,38 @@ using MlioNixSync.Services;
 
 namespace MlioNixSync;
 
+public sealed class SidecarHotkeysDto
+{
+    public string StartPause { get; set; } = SyncConfig.DefaultHotkeyStartPause;
+    public string StopSync { get; set; } = SyncConfig.DefaultHotkeyStopSync;
+    public string ToggleBar { get; set; } = SyncConfig.DefaultHotkeyToggleBar;
+    public string ShowWindows { get; set; } = SyncConfig.DefaultHotkeyShowWindows;
+}
+
+public sealed class SidecarAvoidRegionDto
+{
+    public int Left { get; set; }
+    public int Top { get; set; }
+    public int Width { get; set; }
+    public int Height { get; set; }
+}
+
+public sealed class SidecarCustomLayoutDto
+{
+    public bool Advanced { get; set; }
+    public bool FollowMasterMove { get; set; }
+    public int Rows { get; set; } = 2;
+    public int Cols { get; set; } = 2;
+    public bool AllowOverflowX { get; set; }
+    public bool AllowOverflowY { get; set; }
+    public int GapPx { get; set; }
+    public int GapYPx { get; set; }
+    public int StartX { get; set; }
+    public int StartY { get; set; }
+    public int Width { get; set; } = 800;
+    public int Height { get; set; } = 600;
+}
+
 public sealed class SidecarWireConfig
 {
     public bool SyncKeyboard { get; set; } = true;
@@ -30,6 +62,11 @@ public sealed class SidecarWireConfig
     public string SortRule { get; set; } = "SerialAsc";
     public string AutoTileOnStart { get; set; } = "Uniform";
     public bool ShowFloatingBar { get; set; } = true;
+    public string MasterPosition { get; set; } = "AlwaysFirst";
+    public int MasterFixedIndex { get; set; } = 1;
+    public SidecarHotkeysDto Hotkeys { get; set; } = new();
+    public SidecarAvoidRegionDto AvoidRegion { get; set; } = new();
+    public SidecarCustomLayoutDto CustomLayout { get; set; } = new();
 }
 
 public sealed class SyncRosterEntryDto
@@ -85,6 +122,13 @@ internal sealed class SidecarEventEnvelope
     public string? Reason { get; init; }
 
     public required SyncStateSnapshotDto State { get; init; }
+}
+
+internal sealed class SidecarSyncEventEnvelope
+{
+    public string Type => "event";
+    public string Event => "syncEvent";
+    public required SyncReceiptEventDto Payload { get; init; }
 }
 
 /// <summary>
@@ -270,6 +314,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
     public void Start()
     {
+        _syncService.SyncReceiptEmitted += OnSyncReceiptEmitted;
         RegisterMessageOnlyHotkeys();
         WriteEvent("ready", reason: null);
 
@@ -1895,9 +1940,13 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
             if (GetDoubleProp(cfgEl, "typeDelayMaxSec") is { } tdMax) Config.InputDelayMaxSec = tdMax;
             if (GetStringProp(cfgEl, "sortRule") is { } sr)
             {
-                Config.SortOrder = string.Equals(sr.Trim(), "SerialDesc", StringComparison.OrdinalIgnoreCase)
-                    ? WindowSortOrder.BySerialDesc
-                    : WindowSortOrder.BySerialAsc;
+                Config.SortOrder = sr.Trim().ToLowerInvariant() switch
+                {
+                    "serialdesc" or "byserialdesc" => WindowSortOrder.BySerialDesc,
+                    "launchorder" or "bylaunchorder" => WindowSortOrder.ByLaunchOrder,
+                    "random" => WindowSortOrder.Random,
+                    _ => WindowSortOrder.BySerialAsc,
+                };
             }
             if (GetStringProp(cfgEl, "autoTileOnStart") is { } tile)
             {
@@ -1906,6 +1955,48 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
             if (GetBoolProp(cfgEl, "showFloatingBar") is { } sfb)
             {
                 Config.ShowFloatingBar = sfb;
+            }
+            if (GetStringProp(cfgEl, "masterPosition") is { } mp)
+            {
+                Config.MasterPosition = mp.Trim().ToLowerInvariant() switch
+                {
+                    "followsortorder" => MasterWindowPosition.FollowSortOrder,
+                    "fixedindex" => MasterWindowPosition.FixedIndex,
+                    _ => MasterWindowPosition.AlwaysFirst,
+                };
+            }
+            if (GetIntProp(cfgEl, "masterFixedIndex") is { } mfi)
+            {
+                Config.MasterFixedIndex = Math.Max(1, mfi);
+            }
+            if (TryGetPropertyCaseInsensitive(cfgEl, "hotkeys", out var hkEl) && hkEl.ValueKind == JsonValueKind.Object)
+            {
+                if (GetStringProp(hkEl, "startPause") is { } hkSp) Config.HotkeyStartPause = hkSp;
+                if (GetStringProp(hkEl, "stopSync") is { } hkSt) Config.HotkeyStopSync = hkSt;
+                if (GetStringProp(hkEl, "toggleBar") is { } hkTb) Config.HotkeyToggleBar = hkTb;
+                if (GetStringProp(hkEl, "showWindows") is { } hkSw) Config.HotkeyShowWindows = hkSw;
+            }
+            if (TryGetPropertyCaseInsensitive(cfgEl, "avoidRegion", out var arEl) && arEl.ValueKind == JsonValueKind.Object)
+            {
+                if (GetIntProp(arEl, "left") is { } arL) Config.AvoidRegionLeft = arL;
+                if (GetIntProp(arEl, "top") is { } arT) Config.AvoidRegionTop = arT;
+                if (GetIntProp(arEl, "width") is { } arW) Config.AvoidRegionWidth = Math.Max(0, arW);
+                if (GetIntProp(arEl, "height") is { } arH) Config.AvoidRegionHeight = Math.Max(0, arH);
+            }
+            if (TryGetPropertyCaseInsensitive(cfgEl, "customLayout", out var clEl) && clEl.ValueKind == JsonValueKind.Object)
+            {
+                if (GetBoolProp(clEl, "advanced") is { } clAdv) Config.CustomLayoutAdvanced = clAdv;
+                if (GetBoolProp(clEl, "followMasterMove") is { } clFm) Config.CustomLayoutFollowMasterMove = clFm;
+                if (GetIntProp(clEl, "rows") is { } clR) Config.CustomLayoutRows = Math.Max(1, clR);
+                if (GetIntProp(clEl, "cols") is { } clC) Config.CustomLayoutCols = Math.Max(1, clC);
+                if (GetBoolProp(clEl, "allowOverflowX") is { } clOx) Config.CustomLayoutAllowOverflowX = clOx;
+                if (GetBoolProp(clEl, "allowOverflowY") is { } clOy) Config.CustomLayoutAllowOverflowY = clOy;
+                if (GetIntProp(clEl, "gapPx") is { } clGx) Config.CustomLayoutGapPx = Math.Max(0, clGx);
+                if (GetIntProp(clEl, "gapYPx") is { } clGy) Config.CustomLayoutGapYPx = Math.Max(0, clGy);
+                if (GetIntProp(clEl, "startX") is { } clSx) Config.CustomLayoutStartX = Math.Max(0, clSx);
+                if (GetIntProp(clEl, "startY") is { } clSy) Config.CustomLayoutStartY = Math.Max(0, clSy);
+                if (GetIntProp(clEl, "width") is { } clW) Config.CustomLayoutWidth = Math.Max(500, clW);
+                if (GetIntProp(clEl, "height") is { } clH) Config.CustomLayoutHeight = Math.Max(200, clH);
             }
         }
         finally
@@ -1926,6 +2017,12 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
         };
     }
 
+    private void OnSyncReceiptEmitted(SyncReceiptEventDto receipt)
+    {
+        if (Volatile.Read(ref _shuttingDown) != 0) return;
+        WriteJsonLine(new SidecarSyncEventEnvelope { Payload = receipt });
+    }
+
     private SidecarWireConfig BuildWireConfig()
         => new()
         {
@@ -1940,9 +2037,51 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
             EnableTypeDelay = Config.EnableLiveInputDelay,
             TypeDelayMinSec = Config.InputDelayMinSec,
             TypeDelayMaxSec = Config.InputDelayMaxSec,
-            SortRule = Config.SortOrder == WindowSortOrder.BySerialDesc ? "SerialDesc" : "SerialAsc",
+            SortRule = Config.SortOrder switch
+            {
+                WindowSortOrder.BySerialDesc => "SerialDesc",
+                WindowSortOrder.ByLaunchOrder => "LaunchOrder",
+                WindowSortOrder.Random => "Random",
+                _ => "SerialAsc",
+            },
             AutoTileOnStart = NormalizeAutoTile(Config.AutoTileOnStart),
             ShowFloatingBar = Config.ShowFloatingBar,
+            MasterPosition = Config.MasterPosition switch
+            {
+                MasterWindowPosition.FollowSortOrder => "FollowSortOrder",
+                MasterWindowPosition.FixedIndex => "FixedIndex",
+                _ => "AlwaysFirst",
+            },
+            MasterFixedIndex = Math.Max(1, Config.MasterFixedIndex),
+            Hotkeys = new SidecarHotkeysDto
+            {
+                StartPause = Config.HotkeyStartPause,
+                StopSync = Config.HotkeyStopSync,
+                ToggleBar = Config.HotkeyToggleBar,
+                ShowWindows = Config.HotkeyShowWindows,
+            },
+            AvoidRegion = new SidecarAvoidRegionDto
+            {
+                Left = Config.AvoidRegionLeft,
+                Top = Config.AvoidRegionTop,
+                Width = Math.Max(0, Config.AvoidRegionWidth),
+                Height = Math.Max(0, Config.AvoidRegionHeight),
+            },
+            CustomLayout = new SidecarCustomLayoutDto
+            {
+                Advanced = Config.CustomLayoutAdvanced,
+                FollowMasterMove = Config.CustomLayoutFollowMasterMove,
+                Rows = Math.Max(1, Config.CustomLayoutRows),
+                Cols = Math.Max(1, Config.CustomLayoutCols),
+                AllowOverflowX = Config.CustomLayoutAllowOverflowX,
+                AllowOverflowY = Config.CustomLayoutAllowOverflowY,
+                GapPx = Math.Max(0, Config.CustomLayoutGapPx),
+                GapYPx = Math.Max(0, Config.CustomLayoutGapYPx),
+                StartX = Math.Max(0, Config.CustomLayoutStartX),
+                StartY = Math.Max(0, Config.CustomLayoutStartY),
+                Width = Math.Max(500, Config.CustomLayoutWidth),
+                Height = Math.Max(200, Config.CustomLayoutHeight),
+            },
         };
 
     private SyncStateSnapshotDto BuildStateSnapshot()
@@ -2025,6 +2164,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
         try { _shutdownCts.Cancel(); } catch { }
 
         // Always unhook low-level hooks immediately even before STA dispatch completes so zero orphan hooks can remain
+        try { _syncService.SyncReceiptEmitted -= OnSyncReceiptEmitted; } catch { }
         try { _syncService.StopSync(); } catch { }
 
         try

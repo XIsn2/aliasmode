@@ -12,6 +12,7 @@
 import { BrowserLaunchError, defaultSetCookies, launchIdentityChanged, type Launcher } from "./launcher.ts";
 import { CookieBotController, CookieBotError, type CookieBotConfigInput, type CookieBotStartInput } from "./cookie-bot.ts";
 import { RpaController, RpaError } from "./rpa-engine.ts";
+import { ScheduledPlanError, ScheduledPlanService } from "./scheduled-plans.ts";
 import type { RpaStartRunInput } from "./rpa-types.ts";
 import { SecretBroker, SecretBrokerError } from "./secret-broker.ts";
 import {
@@ -857,6 +858,8 @@ export interface UiRuntimeOptions {
   agent?: AgentRunner;
   /** Messaging channel gateway (Telegram, etc.) bridged to the in-app agent. */
   channels?: ChannelGateway;
+  /** Local scheduled plan scheduler and run-history service. */
+  scheduledPlans?: ScheduledPlanService;
   appConfig?: AppConfigStore;
   paths?: StatePaths;
   defaultCloudUrl?: string;
@@ -1044,6 +1047,81 @@ export async function handleUiRequest(
     }
   }
 
+  if (pathname === "/ui/api/scheduled-plans" || pathname.startsWith("/ui/api/scheduled-plans/")) {
+    const scheduledPlans = options.scheduledPlans;
+    if (!scheduledPlans) {
+      return noStoreJson({
+        ok: false,
+        code: "SCHEDULED_PLAN_RUNTIME_UNAVAILABLE",
+        error: "Scheduled plans are unavailable",
+      }, 503);
+    }
+    if (options.scripts && !validAgentAuthorization(req.headers.get("authorization"), options.scripts.nonce)) {
+      return noStoreJson({ ok: false, error: "Agent authorization failed" }, 401);
+    }
+    const origin = req.headers.get("origin");
+    if (origin && origin !== new URL(req.url).origin) {
+      return noStoreJson({ ok: false, error: "Cross-origin requests are forbidden" }, 403);
+    }
+    if (req.method !== "GET") {
+      const rejected = rejectUntrustedJsonMutation(req);
+      if (rejected) return rejected;
+    }
+    try {
+      if (pathname === "/ui/api/scheduled-plans" && req.method === "GET") {
+        return noStoreJson({ ok: true, plans: scheduledPlans.listPlans() });
+      }
+      if (pathname === "/ui/api/scheduled-plans" && req.method === "POST") {
+        const plan = scheduledPlans.createPlan(await req.json());
+        return noStoreJson({ ok: true, plan }, 201);
+      }
+      if (pathname === "/ui/api/scheduled-plans/runs" && req.method === "GET") {
+        const limit = Number(new URL(req.url).searchParams.get("limit") ?? 50);
+        return noStoreJson({ ok: true, runs: scheduledPlans.listRuns(undefined, Number.isFinite(limit) ? limit : 50) });
+      }
+      const planMatch = pathname.match(/^\/ui\/api\/scheduled-plans\/([^/]+)(?:\/(pause|resume|run-now|runs))?$/);
+      if (planMatch) {
+        const id = decodeURIComponent(planMatch[1]!);
+        const action = planMatch[2];
+        if (!action && req.method === "GET") {
+          const plan = scheduledPlans.getPlan(id);
+          if (!plan) {
+            return noStoreJson({ ok: false, code: "SCHEDULED_PLAN_NOT_FOUND", error: "Scheduled plan not found" }, 404);
+          }
+          return noStoreJson({ ok: true, plan, runs: scheduledPlans.listRuns(id, 30) });
+        }
+        if (!action && req.method === "PUT") {
+          const plan = scheduledPlans.updatePlan(id, await req.json());
+          return noStoreJson({ ok: true, plan });
+        }
+        if (!action && req.method === "DELETE") {
+          scheduledPlans.deletePlan(id);
+          return noStoreJson({ ok: true, deleted: true });
+        }
+        if (action === "pause" && req.method === "POST") {
+          return noStoreJson({ ok: true, plan: scheduledPlans.pausePlan(id) });
+        }
+        if (action === "resume" && req.method === "POST") {
+          return noStoreJson({ ok: true, plan: scheduledPlans.resumePlan(id) });
+        }
+        if (action === "run-now" && req.method === "POST") {
+          const run = await scheduledPlans.runPlanNow(id);
+          return noStoreJson({ ok: true, run, plan: scheduledPlans.getPlan(id) });
+        }
+        if (action === "runs" && req.method === "GET") {
+          const limit = Number(new URL(req.url).searchParams.get("limit") ?? 30);
+          return noStoreJson({ ok: true, runs: scheduledPlans.listRuns(id, Number.isFinite(limit) ? limit : 30) });
+        }
+      }
+      return noStoreJson({ ok: false, error: "Not found" }, 404);
+    } catch (error) {
+      if (error instanceof ScheduledPlanError) {
+        return noStoreJson({ ok: false, code: error.code, error: error.message }, error.status);
+      }
+      return noStoreJson({ ok: false, error: msg(error) }, 400);
+    }
+  }
+
   if (pathname === "/ui/api/agent" || pathname.startsWith("/ui/api/agent/")) {
     const agent = options.agent;
     if (!agent) return noStoreJson({ ok: false, error: "The agent is unavailable" }, 503);
@@ -1192,6 +1270,81 @@ export async function handleUiRequest(
         const status = error instanceof WindowSyncError ? error.status : 500;
         return noStoreJson({ ok: false, error: msg(error) }, status);
       }
+    }
+
+    if (pathname === "/ui/api/sync/events") {
+      if (req.method !== "GET") {
+        return noStoreJson({ ok: false, error: "GET is required" }, 405);
+      }
+      const reqUrl = new URL(req.url);
+      const afterParam = Number(reqUrl.searchParams.get("after") ?? req.headers.get("last-event-id") ?? "0");
+      const afterSeq = Number.isFinite(afterParam) && afterParam > 0 ? Math.trunc(afterParam) : 0;
+      const wantsStream =
+        reqUrl.searchParams.get("stream") === "1" ||
+        (req.headers.get("accept") ?? "").toLowerCase().includes("text/event-stream");
+
+      if (!wantsStream) {
+        return noStoreJson({ ok: true, ...sync.getEvents(afterSeq) });
+      }
+
+      const encoder = new TextEncoder();
+      let unsubscribe: (() => void) | null = null;
+      let keepalive: ReturnType<typeof setInterval> | null = null;
+      const cleanup = () => {
+        if (keepalive) { clearInterval(keepalive); keepalive = null; }
+        if (unsubscribe) { unsubscribe(); unsubscribe = null; }
+      };
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const sendEvent = (ev: { seq: number }) => {
+            try {
+              controller.enqueue(encoder.encode(`id: ${ev.seq}\nevent: syncEvent\ndata: ${JSON.stringify(ev)}\n\n`));
+            } catch {
+              cleanup();
+            }
+          };
+
+          try {
+            unsubscribe = sync.subscribeEvents(sendEvent);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            controller.enqueue(encoder.encode(`event: error\ndata: ${JSON.stringify({ error: message })}\n\n`));
+            controller.close();
+            return;
+          }
+
+          const replay = sync.getEvents(afterSeq);
+          for (const ev of replay.events) {
+            sendEvent(ev);
+          }
+
+          keepalive = setInterval(() => {
+            try {
+              controller.enqueue(encoder.encode(": keepalive\n\n"));
+            } catch {
+              cleanup();
+            }
+          }, 15_000);
+
+          req.signal.addEventListener("abort", () => {
+            cleanup();
+            try { controller.close(); } catch {}
+          }, { once: true });
+        },
+        cancel() {
+          cleanup();
+        },
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-store, must-revalidate",
+          "Connection": "keep-alive",
+        },
+      });
     }
 
     if (req.method !== "POST") {

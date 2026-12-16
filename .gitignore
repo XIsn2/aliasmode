@@ -46,3 +46,8 @@ src-tauri/resources/sync/
 
 # Bun runtime cache
 .bun-cache/
+
+.mlionix-local-token
+agent/settings.json
+agent/channels.json
+agent/local/

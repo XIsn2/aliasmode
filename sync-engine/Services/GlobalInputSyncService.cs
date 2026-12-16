@@ -17,6 +17,44 @@ namespace MlioNixSync.Services;
 /// 2. Full Browser Extension Side Panel (OKX Wallet sidepanel.html) + Sandboxed OOPIF (ses.html) + Toolbar Popup (popup.html)
 ///    + Standalone Notification Window (notification.html) + Narrowed Main Web Page synchronization!
 /// </summary>
+public sealed class SyncReceiptEventDto
+{
+    public required string Phase { get; init; }
+    public required string EventId { get; init; }
+    public required string Kind { get; init; }
+    public long Ts { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? TargetCount { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DelayRule { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProfileId { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? Hwnd { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Ok { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Code { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Error { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? ElapsedMs { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? OkCount { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? FailCount { get; init; }
+}
+
 public class GlobalInputSyncService : IDisposable
 {
     private enum ActiveHoverSurface
@@ -120,6 +158,16 @@ public class GlobalInputSyncService : IDisposable
 
     public event Action? StateChanged;
     public event Action<Win32.POINT>? GlobalLeftClickObserved;
+    public event Action<SyncReceiptEventDto>? SyncReceiptEmitted;
+
+    private readonly Channel<SyncReceiptEventDto> _receiptChannel =
+        Channel.CreateUnbounded<SyncReceiptEventDto>(new UnboundedChannelOptions { SingleReader = true });
+
+    private void EmitReceipt(SyncReceiptEventDto ev)
+    {
+        if (SyncReceiptEmitted == null) return;
+        _receiptChannel.Writer.TryWrite(ev);
+    }
 
     public GlobalInputSyncService(
         Func<ProfileItem?> getMaster,
@@ -163,6 +211,13 @@ public class GlobalInputSyncService : IDisposable
         _cdp.MasterSidePanelImeCommitted += OnMasterSidePanelImeCommitted;
         _cdp.MasterExtensionTargetOpened += OnMasterExtensionTargetOpened;
         _cdp.MasterSidePanelTargetOpened += OnMasterSidePanelTargetOpened;
+        _ = Task.Run(async () =>
+        {
+            await foreach (var ev in _receiptChannel.Reader.ReadAllAsync())
+            {
+                try { SyncReceiptEmitted?.Invoke(ev); } catch { }
+            }
+        });
 
         _serialChannel = Channel.CreateUnbounded<Func<Task>>(new UnboundedChannelOptions { SingleReader = true });
         _ = Task.Run(async () =>
@@ -790,7 +845,7 @@ public class GlobalInputSyncService : IDisposable
         }
     }
 
-    private void DispatchToSlaves(bool isClickAction, Func<ProfileItem, Task> action)
+    private void DispatchToSlaves(bool isClickAction, Func<ProfileItem, Task> action, string? eventKind = null)
     {
         var slaves = _getOrderedSlaves();
         if (slaves.Count == 0) return;
@@ -798,32 +853,202 @@ public class GlobalInputSyncService : IDisposable
         bool useDelay = isClickAction && _config.EnableClickDelay;
         var ct = _delayCts.Token;
 
+        string? receiptKind = eventKind ?? (isClickAction ? "mouse_click" : null);
+        bool trackReceipt = receiptKind != null && SyncReceiptEmitted != null;
+        string eventId = trackReceipt ? Guid.NewGuid().ToString("N")[..12] : "";
+        long batchStartMs = trackReceipt ? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() : 0;
+
         if (useDelay && _config.DelayRule == ClickDelayRule.Serial)
         {
             var snapshot = slaves.ToList();
+            if (trackReceipt)
+            {
+                EmitReceipt(new SyncReceiptEventDto
+                {
+                    Phase = "sync.before",
+                    EventId = eventId,
+                    Kind = receiptKind!,
+                    Ts = batchStartMs,
+                    TargetCount = snapshot.Count,
+                    DelayRule = "Serial",
+                });
+            }
             _serialChannel.Writer.TryWrite(async () =>
             {
+                int okCount = 0;
+                int failCount = 0;
                 foreach (var slave in snapshot)
                 {
-                    if (ct.IsCancellationRequested || !_isSyncing || _isPaused || !slave.IsRunning)
-                        break;
+                    if (ct.IsCancellationRequested || !_isSyncing || _isPaused)
+                    {
+                        if (trackReceipt)
+                        {
+                            failCount++;
+                            EmitReceipt(new SyncReceiptEventDto
+                            {
+                                Phase = "sync.window.after",
+                                EventId = eventId,
+                                Kind = receiptKind!,
+                                Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                ProfileId = slave.ProfileId,
+                                Hwnd = slave.Hwnd.ToInt64(),
+                                Ok = false,
+                                Code = "CANCELED",
+                                ElapsedMs = 0,
+                            });
+                        }
+                        continue;
+                    }
+                    if (!slave.IsRunning || (slave.Hwnd != IntPtr.Zero && !Win32.IsWindow(slave.Hwnd)))
+                    {
+                        if (trackReceipt)
+                        {
+                            failCount++;
+                            EmitReceipt(new SyncReceiptEventDto
+                            {
+                                Phase = "sync.window.after",
+                                EventId = eventId,
+                                Kind = receiptKind!,
+                                Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                ProfileId = slave.ProfileId,
+                                Hwnd = slave.Hwnd.ToInt64(),
+                                Ok = false,
+                                Code = "WINDOW_GONE",
+                                Error = "Target window is no longer valid",
+                                ElapsedMs = 0,
+                            });
+                        }
+                        continue;
+                    }
                     int d = _config.SampleClickDelayMs();
                     if (d > 0)
                     {
                         try { await Task.Delay(d, ct); }
-                        catch (OperationCanceledException) { break; }
+                        catch (OperationCanceledException)
+                        {
+                            if (trackReceipt)
+                            {
+                                failCount++;
+                                EmitReceipt(new SyncReceiptEventDto
+                                {
+                                    Phase = "sync.window.after",
+                                    EventId = eventId,
+                                    Kind = receiptKind!,
+                                    Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                    ProfileId = slave.ProfileId,
+                                    Hwnd = slave.Hwnd.ToInt64(),
+                                    Ok = false,
+                                    Code = "CANCELED",
+                                    ElapsedMs = 0,
+                                });
+                            }
+                            continue;
+                        }
                     }
-                    if (ct.IsCancellationRequested || !_isSyncing || _isPaused || !slave.IsRunning)
-                        break;
-                    try { await RunWithSlaveLockAsync(slave, action); } catch (Exception ex) { DiagLog(SlaveTag(slave.Hwnd), "serial-dispatch-err", ex.Message); }
+                    var sw = trackReceipt ? Stopwatch.StartNew() : null;
+                    try
+                    {
+                        await RunWithSlaveLockAsync(slave, action);
+                        if (trackReceipt)
+                        {
+                            okCount++;
+                            EmitReceipt(new SyncReceiptEventDto
+                            {
+                                Phase = "sync.window.after",
+                                EventId = eventId,
+                                Kind = receiptKind!,
+                                Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                ProfileId = slave.ProfileId,
+                                Hwnd = slave.Hwnd.ToInt64(),
+                                Ok = true,
+                                Code = "OK",
+                                ElapsedMs = (int)(sw?.ElapsedMilliseconds ?? 0),
+                            });
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        DiagLog(SlaveTag(slave.Hwnd), "serial-dispatch-err", ex.Message);
+                        if (trackReceipt)
+                        {
+                            failCount++;
+                            EmitReceipt(new SyncReceiptEventDto
+                            {
+                                Phase = "sync.window.after",
+                                EventId = eventId,
+                                Kind = receiptKind!,
+                                Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                ProfileId = slave.ProfileId,
+                                Hwnd = slave.Hwnd.ToInt64(),
+                                Ok = false,
+                                Code = ex is TimeoutException ? "TIMEOUT" : "CDP_ERROR",
+                                Error = ex.Message,
+                                ElapsedMs = (int)(sw?.ElapsedMilliseconds ?? 0),
+                            });
+                        }
+                    }
+                }
+                if (trackReceipt)
+                {
+                    long doneMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    EmitReceipt(new SyncReceiptEventDto
+                    {
+                        Phase = "sync.after",
+                        EventId = eventId,
+                        Kind = receiptKind!,
+                        Ts = doneMs,
+                        OkCount = okCount,
+                        FailCount = failCount,
+                        ElapsedMs = (int)Math.Max(0, doneMs - batchStartMs),
+                    });
                 }
             });
             return;
         }
 
-        foreach (var slave in slaves)
+        var targets = slaves.Where(s => s.IsRunning).ToList();
+        if (targets.Count == 0) return;
+
+        int remaining = targets.Count;
+        int parallelOk = 0;
+        int parallelFail = 0;
+
+        if (trackReceipt)
         {
-            if (!slave.IsRunning) continue;
+            EmitReceipt(new SyncReceiptEventDto
+            {
+                Phase = "sync.before",
+                EventId = eventId,
+                Kind = receiptKind!,
+                Ts = batchStartMs,
+                TargetCount = targets.Count,
+                DelayRule = _config.DelayRule == ClickDelayRule.Parallel ? "Random" : "Serial",
+            });
+        }
+
+        void RecordParallelDone(bool ok)
+        {
+            if (!trackReceipt) return;
+            if (ok) Interlocked.Increment(ref parallelOk);
+            else Interlocked.Increment(ref parallelFail);
+            if (Interlocked.Decrement(ref remaining) == 0)
+            {
+                long doneMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                EmitReceipt(new SyncReceiptEventDto
+                {
+                    Phase = "sync.after",
+                    EventId = eventId,
+                    Kind = receiptKind!,
+                    Ts = doneMs,
+                    OkCount = Volatile.Read(ref parallelOk),
+                    FailCount = Volatile.Read(ref parallelFail),
+                    ElapsedMs = (int)Math.Max(0, doneMs - batchStartMs),
+                });
+            }
+        }
+
+        foreach (var slave in targets)
+        {
             var target = slave;
             int delayMs = useDelay ? _config.SampleClickDelayMs() : 0;
 
@@ -845,11 +1070,111 @@ public class GlobalInputSyncService : IDisposable
                 if (delayMs > 0)
                 {
                     try { await Task.Delay(delayMs, ct); }
-                    catch (OperationCanceledException) { return; }
-                    if (ct.IsCancellationRequested || !_isSyncing || _isPaused || !target.IsRunning)
+                    catch (OperationCanceledException)
+                    {
+                        if (trackReceipt)
+                        {
+                            EmitReceipt(new SyncReceiptEventDto
+                            {
+                                Phase = "sync.window.after",
+                                EventId = eventId,
+                                Kind = receiptKind!,
+                                Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                ProfileId = target.ProfileId,
+                                Hwnd = target.Hwnd.ToInt64(),
+                                Ok = false,
+                                Code = "CANCELED",
+                                ElapsedMs = 0,
+                            });
+                            RecordParallelDone(false);
+                        }
                         return;
+                    }
                 }
-                await RunWithSlaveLockAsync(target, action);
+                if (ct.IsCancellationRequested || !_isSyncing || _isPaused)
+                {
+                    if (trackReceipt)
+                    {
+                        EmitReceipt(new SyncReceiptEventDto
+                        {
+                            Phase = "sync.window.after",
+                            EventId = eventId,
+                            Kind = receiptKind!,
+                            Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                            ProfileId = target.ProfileId,
+                            Hwnd = target.Hwnd.ToInt64(),
+                            Ok = false,
+                            Code = "CANCELED",
+                            ElapsedMs = 0,
+                        });
+                        RecordParallelDone(false);
+                    }
+                    return;
+                }
+                if (!target.IsRunning || (target.Hwnd != IntPtr.Zero && !Win32.IsWindow(target.Hwnd)))
+                {
+                    if (trackReceipt)
+                    {
+                        EmitReceipt(new SyncReceiptEventDto
+                        {
+                            Phase = "sync.window.after",
+                            EventId = eventId,
+                            Kind = receiptKind!,
+                            Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                            ProfileId = target.ProfileId,
+                            Hwnd = target.Hwnd.ToInt64(),
+                            Ok = false,
+                            Code = "WINDOW_GONE",
+                            Error = "Target window is no longer valid",
+                            ElapsedMs = 0,
+                        });
+                        RecordParallelDone(false);
+                    }
+                    return;
+                }
+
+                var sw = trackReceipt ? Stopwatch.StartNew() : null;
+                try
+                {
+                    await RunWithSlaveLockAsync(target, action);
+                    if (trackReceipt)
+                    {
+                        EmitReceipt(new SyncReceiptEventDto
+                        {
+                            Phase = "sync.window.after",
+                            EventId = eventId,
+                            Kind = receiptKind!,
+                            Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                            ProfileId = target.ProfileId,
+                            Hwnd = target.Hwnd.ToInt64(),
+                            Ok = true,
+                            Code = "OK",
+                            ElapsedMs = (int)(sw?.ElapsedMilliseconds ?? 0),
+                        });
+                        RecordParallelDone(true);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DiagLog(SlaveTag(target.Hwnd), "parallel-dispatch-err", ex.Message);
+                    if (trackReceipt)
+                    {
+                        EmitReceipt(new SyncReceiptEventDto
+                        {
+                            Phase = "sync.window.after",
+                            EventId = eventId,
+                            Kind = receiptKind!,
+                            Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                            ProfileId = target.ProfileId,
+                            Hwnd = target.Hwnd.ToInt64(),
+                            Ok = false,
+                            Code = ex is TimeoutException ? "TIMEOUT" : "CDP_ERROR",
+                            Error = ex.Message,
+                            ElapsedMs = (int)(sw?.ElapsedMilliseconds ?? 0),
+                        });
+                        RecordParallelDone(false);
+                    }
+                }
             });
         }
     }

@@ -34,6 +34,7 @@ import { handleUiRequest, type UiHealthMetadata } from "./ui.ts";
 import { ScriptLibrary, ScriptSupervisor, prefetchPythonFor } from "./scripts.ts";
 import { AgentRunner, InProcessToolSession, McpHelperSession, cloudChat, ownModelChat, spawnMcpHelper } from "./agent-runner.ts";
 import { ChannelGateway } from "./channels/gateway.ts";
+import { ScheduledPlanService } from "./scheduled-plans.ts";
 import { handleTrashRequest } from "./trash.ts";
 import { PythonRuntime } from "./python-runtime.ts";
 import { resolvePlaywrightRuntime } from "./playwright-runtime.ts";
@@ -391,6 +392,8 @@ export function serveDashboard(opts: DashboardServerOptions) {
   if (channels) {
     void channels.start().catch((error) => log(`channel gateway start failed: ${error instanceof Error ? error.message : String(error)}`));
   }
+  const scheduledPlans = new ScheduledPlanService({ store, agent, log });
+  scheduledPlans.start();
   if (library && python) {
     python.prune();
     // A user who already has a Python script gets the runtime before the first run.
@@ -426,6 +429,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
       const reqUrl = new URL(req.url);
       if ((reqUrl.pathname === "/ui/api/scripts" || reqUrl.pathname.startsWith("/ui/api/scripts/")
         || reqUrl.pathname === "/ui/api/agent" || reqUrl.pathname.startsWith("/ui/api/agent/")
+        || reqUrl.pathname === "/ui/api/scheduled-plans" || reqUrl.pathname.startsWith("/ui/api/scheduled-plans/")
         || reqUrl.pathname === "/ui/api/dev" || reqUrl.pathname.startsWith("/ui/api/dev/")
         || reqUrl.pathname === "/api/v1/ephemeral/profiles" || reqUrl.pathname.startsWith("/api/v1/sessions/")
         || reqUrl.pathname === "/api/v1/secrets" || reqUrl.pathname.startsWith("/api/v1/secrets/"))
@@ -483,6 +487,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
           scripts,
           agent,
           channels,
+          scheduledPlans,
           runtimeMode,
           sync,
           ephemeral: ephemeralManager,
@@ -515,6 +520,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
   return Object.assign(server, {
     stop: (closeActiveConnections?: boolean): Promise<void> => {
       clearInterval(walMaintenanceTimer);
+      scheduledPlans.stop();
       store.checkpointWal("TRUNCATE");
       return Promise.all([Promise.resolve(originalStop(closeActiveConnections)), channels?.shutdown(), sync.dispose(), ephemeralManager.shutdownAll()]).then(() => {});
     },

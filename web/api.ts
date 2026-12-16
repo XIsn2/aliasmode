@@ -2021,11 +2021,70 @@ export async function testDirectBypassHost(host: string): Promise<DirectBypassTe
 // ---- Multi-Window Synchronizer (/ui/api/sync/*) -----------------------------
 
 export type SyncDelayRule = "Serial" | "Random";
-export type SyncSortRule = "SerialAsc" | "SerialDesc";
+export type SyncSortRule = "SerialAsc" | "SerialDesc" | "LaunchOrder" | "Random";
+export type SyncMasterPosition = "AlwaysFirst" | "FollowSortOrder" | "FixedIndex";
 export type SyncAutoTileMode = "None" | "Uniform" | "MasterLeft" | "Cascade";
 export type SyncLayoutMode = "Uniform" | "Cascade" | "MasterLeft" | "Custom" | "UnifySize" | "BringAllToFront";
 export type SyncBatchInputMode = "Sequential" | "Same" | "RandomNumber";
 export type SyncTabAction = "UnifyToMaster" | "CloseOther" | "CloseCurrent" | "CloseBlank" | "OpenSameUrl" | "OpenDifferentUrls";
+
+export interface SyncHotkeys {
+  startPause: string;
+  stopSync: string;
+  toggleBar: string;
+  showWindows: string;
+}
+
+export interface SyncAvoidRegion {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface SyncCustomLayout {
+  advanced: boolean;
+  followMasterMove: boolean;
+  rows: number;
+  cols: number;
+  allowOverflowX: boolean;
+  allowOverflowY: boolean;
+  gapPx: number;
+  gapYPx: number;
+  startX: number;
+  startY: number;
+  width: number;
+  height: number;
+}
+
+export interface SyncReceiptEvent {
+  seq: number;
+  phase: "sync.before" | "sync.window.after" | "sync.after";
+  eventId: string;
+  kind: string;
+  ts: number;
+  targetCount?: number;
+  delayRule?: string;
+  profileId?: string;
+  hwnd?: number;
+  ok?: boolean;
+  code?: string;
+  error?: string;
+  elapsedMs?: number;
+  okCount?: number;
+  failCount?: number;
+}
+
+export interface SyncWindowHealth {
+  profileId: string;
+  status: "ok" | "degraded" | "gone";
+  lastCode: string;
+  lastError: string | null;
+  lastEventId: string;
+  lastAtMs: number;
+  okCount: number;
+  failCount: number;
+}
 
 export interface SyncConfig {
   syncKeyboard: boolean;
@@ -2042,6 +2101,11 @@ export interface SyncConfig {
   sortRule: SyncSortRule;
   autoTileOnStart: SyncAutoTileMode;
   showFloatingBar: boolean;
+  masterPosition?: SyncMasterPosition;
+  masterFixedIndex?: number;
+  hotkeys?: SyncHotkeys;
+  avoidRegion?: SyncAvoidRegion;
+  customLayout?: SyncCustomLayout;
 }
 
 export interface SyncRunningProfile {
@@ -2070,6 +2134,8 @@ export interface SyncStatus {
   config: SyncConfig;
   lastError: string | null;
   runningProfiles: SyncRunningProfile[];
+  lastEvent?: SyncReceiptEvent | null;
+  perWindowHealth?: Record<string, SyncWindowHealth>;
 }
 
 async function syncRequest(path: string, init?: RequestInit): Promise<SyncStatus> {
@@ -2083,6 +2149,26 @@ async function syncRequest(path: string, init?: RequestInit): Promise<SyncStatus
 
 export function fetchSyncStatus(signal?: AbortSignal): Promise<SyncStatus> {
   return syncRequest("/ui/api/sync/status", { cache: "no-store", signal });
+}
+
+export async function fetchSyncEvents(afterSeq = 0, signal?: AbortSignal): Promise<{
+  events: SyncReceiptEvent[];
+  lastSeq: number;
+  lastEvent: SyncReceiptEvent | null;
+  perWindowHealth: Record<string, SyncWindowHealth>;
+}> {
+  const path = afterSeq > 0 ? `/ui/api/sync/events?after=${Math.trunc(afterSeq)}` : "/ui/api/sync/events";
+  const response = await fetch(path, { cache: "no-store", signal });
+  const body = await apiJson(response, path);
+  if (!response.ok || body?.ok !== true) {
+    throw new Error(typeof body?.error === "string" && body.error ? body.error : "Failed to fetch sync events");
+  }
+  return {
+    events: Array.isArray(body.events) ? body.events : [],
+    lastSeq: typeof body.lastSeq === "number" ? body.lastSeq : 0,
+    lastEvent: body.lastEvent ?? null,
+    perWindowHealth: body.perWindowHealth ?? {},
+  };
 }
 
 export function startSync(input: {
@@ -3116,4 +3202,129 @@ export async function installDevCliShim(): Promise<{
 export async function fetchDevAudit(source = "all", limit = 40): Promise<{ ok: boolean; events: UiDevAuditEvent[] }> {
   const path = `/ui/api/dev/audit?source=${encodeURIComponent(source)}&limit=${limit}`;
   return apiJson(await fetch(path), path);
+}
+
+// ---- Scheduled Plans ------------------------------------------------------------
+export type ScheduledPlanFrequency = "hourly" | "daily" | "weekly" | "monthly" | "yearly" | "once";
+export type ScheduledPlanStatus = "active" | "paused" | "completed" | "expired";
+export type ScheduledPlanExecutionMode = "parallel" | "serial";
+export type ScheduledPlanMissedPolicy = "skip" | "catch_up";
+
+export interface ScheduledPlanSchedule {
+  frequency: ScheduledPlanFrequency;
+  minute: number;
+  hour?: number;
+  weekdays?: number[];
+  days?: number[];
+  month?: number;
+  day?: number;
+  year?: number;
+}
+
+export interface ScheduledPlanTargetEnv {
+  id: string;
+  label: string;
+  environmentKind: "browser";
+  envId: string;
+  envName?: string;
+}
+
+export interface ScheduledPlan {
+  id: string;
+  name: string;
+  definitionRevision: number;
+  status: ScheduledPlanStatus;
+  schedule: ScheduledPlanSchedule;
+  runLocation: "local";
+  environmentMode: "local-browser";
+  executionMode: ScheduledPlanExecutionMode;
+  targetEnvironments: ScheduledPlanTargetEnv[];
+  instruction: string;
+  missedPolicy: ScheduledPlanMissedPolicy;
+  timezone: string;
+  nextRunAtMs: number | null;
+  lastRunAtMs: number | null;
+  lastRunStatus: string;
+  lastErrorCode: string;
+  lastErrorMessage: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  isRunning?: boolean;
+}
+
+export interface ScheduledPlanRun {
+  runId: string;
+  planId: string;
+  planName: string;
+  triggerKind: "scheduled" | "manual" | "catch_up";
+  status: "running" | "completed" | "failed" | "interrupted";
+  startedAtMs: number;
+  completedAtMs: number | null;
+  conversationIds: string[];
+  errorCode: string;
+  errorMessage: string;
+}
+
+export interface ScheduledPlanInput {
+  name: string;
+  schedule: ScheduledPlanSchedule;
+  executionMode: ScheduledPlanExecutionMode;
+  targetEnvironments: ScheduledPlanTargetEnv[];
+  instruction: string;
+  missedPolicy: ScheduledPlanMissedPolicy;
+  status?: "active" | "paused";
+}
+
+export async function fetchScheduledPlans(): Promise<ScheduledPlan[]> {
+  return (await agentRequest("/ui/api/scheduled-plans")).plans ?? [];
+}
+
+export async function createScheduledPlan(input: ScheduledPlanInput): Promise<ScheduledPlan> {
+  return (await agentRequest("/ui/api/scheduled-plans", {
+    method: "POST",
+    body: JSON.stringify(input),
+  })).plan;
+}
+
+export async function updateScheduledPlan(id: string, input: Partial<ScheduledPlanInput>): Promise<ScheduledPlan> {
+  return (await agentRequest(`/ui/api/scheduled-plans/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: JSON.stringify(input),
+  })).plan;
+}
+
+export async function deleteScheduledPlan(id: string): Promise<void> {
+  await agentRequest(`/ui/api/scheduled-plans/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    body: "{}",
+  });
+}
+
+export async function pauseScheduledPlan(id: string): Promise<ScheduledPlan> {
+  return (await agentRequest(`/ui/api/scheduled-plans/${encodeURIComponent(id)}/pause`, {
+    method: "POST",
+    body: "{}",
+  })).plan;
+}
+
+export async function resumeScheduledPlan(id: string): Promise<ScheduledPlan> {
+  return (await agentRequest(`/ui/api/scheduled-plans/${encodeURIComponent(id)}/resume`, {
+    method: "POST",
+    body: "{}",
+  })).plan;
+}
+
+export async function runScheduledPlanNow(id: string): Promise<{ run: ScheduledPlanRun; plan: ScheduledPlan | null }> {
+  const body = await agentRequest(`/ui/api/scheduled-plans/${encodeURIComponent(id)}/run-now`, {
+    method: "POST",
+    body: "{}",
+  });
+  return { run: body.run, plan: body.plan ?? null };
+}
+
+export async function fetchScheduledPlanRuns(planId?: string, limit = 30): Promise<ScheduledPlanRun[]> {
+  const path = planId
+    ? `/ui/api/scheduled-plans/${encodeURIComponent(planId)}/runs?limit=${limit}`
+    : `/ui/api/scheduled-plans/runs?limit=${limit}`;
+  return (await agentRequest(path)).runs ?? [];
 }

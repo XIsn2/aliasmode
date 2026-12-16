@@ -5,6 +5,7 @@ import { Markdown } from "./markdown.tsx";
 import { WalletPanel, formatUsd } from "./store.tsx";
 import { AiConnectPanel, DeveloperConsolePanel } from "./dev-hub.tsx";
 import { AgentChannelsPanel } from "./agent-channels.tsx";
+import { ScheduledPlansPanel } from "./scheduled-plans-panel.tsx";
 import "./dev-hub.css";
 import {
   deleteAgentConversation,
@@ -516,6 +517,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
   const [panelOpen, setPanelOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
   const [agentTab, setAgentTab] = useState<"chat" | "ai-connect" | "developer" | "channels">("chat");
+  const [chatSubView, setChatSubView] = useState<"chat" | "plans">("chat");
   const walletExit = useExitTransition(walletOpen ? true : null);
   const agent = useAgentController(active || panelOpen);
   const launcherRef = useRef<HTMLButtonElement>(null);
@@ -816,12 +818,24 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
         <div className="agent-page-body">
           {agentTab === "chat" ? <>
             <aside className="agent-history" aria-label={t("Chats")}>
-              <button type="button" className="agent-newchat" onClick={() => agent.newChat()}>
+              <button type="button" className="agent-newchat" onClick={() => { setChatSubView("chat"); agent.newChat(); }}>
                 <Glyph name="compose" />{t("New chat")}
               </button>
-              <ChatList agent={agent} />
+              <button
+                type="button"
+                className={`agent-plans-nav${chatSubView === "plans" ? " active" : ""}`}
+                onClick={() => setChatSubView("plans")}
+              >
+                <span className="agent-plans-nav-dot" aria-hidden="true" />
+                {t("Scheduled plans")}
+              </button>
+              <ChatList agent={agent} onPicked={() => setChatSubView("chat")} />
             </aside>
-            <section className="agent-main">{chat(false)}</section>
+            <section className="agent-main">
+              {chatSubView === "plans"
+                ? <ScheduledPlansPanel onOpenConversation={(convId) => { setChatSubView("chat"); agent.open(convId); }} />
+                : chat(false)}
+            </section>
           </> : agentTab === "ai-connect" ? <AiConnectPanel /> : agentTab === "developer" ? <DeveloperConsolePanel /> : <AgentChannelsPanel />}
         </div>
       </div>

@@ -20,9 +20,68 @@ export const UNSUPPORTED_SYNC_PLATFORM_REASON =
   "Multi-window synchronizer is currently supported on Windows only.";
 
 export type SyncDelayRule = "Serial" | "Random";
-export type SyncSortRule = "SerialAsc" | "SerialDesc";
+export type SyncSortRule = "SerialAsc" | "SerialDesc" | "LaunchOrder" | "Random";
+export type SyncMasterPosition = "AlwaysFirst" | "FollowSortOrder" | "FixedIndex";
 export type SyncAutoTileMode = "None" | "Uniform" | "MasterLeft" | "Cascade";
 export type SyncEngineStatus = "stopped" | "running" | "paused";
+
+export interface SyncHotkeys {
+  startPause: string;
+  stopSync: string;
+  toggleBar: string;
+  showWindows: string;
+}
+
+export interface SyncAvoidRegion {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface SyncCustomLayout {
+  advanced: boolean;
+  followMasterMove: boolean;
+  rows: number;
+  cols: number;
+  allowOverflowX: boolean;
+  allowOverflowY: boolean;
+  gapPx: number;
+  gapYPx: number;
+  startX: number;
+  startY: number;
+  width: number;
+  height: number;
+}
+
+export interface SyncReceiptEvent {
+  seq: number;
+  phase: "sync.before" | "sync.window.after" | "sync.after";
+  eventId: string;
+  kind: string;
+  ts: number;
+  targetCount?: number;
+  delayRule?: string;
+  profileId?: string;
+  hwnd?: number;
+  ok?: boolean;
+  code?: string;
+  error?: string;
+  elapsedMs?: number;
+  okCount?: number;
+  failCount?: number;
+}
+
+export interface SyncWindowHealth {
+  profileId: string;
+  status: "ok" | "degraded" | "gone";
+  lastCode: string;
+  lastError: string | null;
+  lastEventId: string;
+  lastAtMs: number;
+  okCount: number;
+  failCount: number;
+}
 
 export type SyncLayoutMode =
   | "Uniform"
@@ -57,7 +116,41 @@ export interface SyncConfig {
   sortRule: SyncSortRule;
   autoTileOnStart: SyncAutoTileMode;
   showFloatingBar: boolean;
+  masterPosition: SyncMasterPosition;
+  masterFixedIndex: number;
+  hotkeys: SyncHotkeys;
+  avoidRegion: SyncAvoidRegion;
+  customLayout: SyncCustomLayout;
 }
+
+export const DEFAULT_SYNC_HOTKEYS: Readonly<SyncHotkeys> = Object.freeze({
+  startPause: "Ctrl + Alt + S",
+  stopSync: "Ctrl + Alt + E",
+  toggleBar: "Ctrl + Alt + H",
+  showWindows: "Ctrl + Alt + V",
+});
+
+export const DEFAULT_SYNC_AVOID_REGION: Readonly<SyncAvoidRegion> = Object.freeze({
+  left: 0,
+  top: 0,
+  width: 0,
+  height: 0,
+});
+
+export const DEFAULT_SYNC_CUSTOM_LAYOUT: Readonly<SyncCustomLayout> = Object.freeze({
+  advanced: false,
+  followMasterMove: false,
+  rows: 2,
+  cols: 2,
+  allowOverflowX: false,
+  allowOverflowY: false,
+  gapPx: 0,
+  gapYPx: 0,
+  startX: 0,
+  startY: 0,
+  width: 800,
+  height: 600,
+});
 
 export const DEFAULT_SYNC_CONFIG: Readonly<SyncConfig> = Object.freeze({
   syncKeyboard: true,
@@ -74,7 +167,21 @@ export const DEFAULT_SYNC_CONFIG: Readonly<SyncConfig> = Object.freeze({
   sortRule: "SerialAsc",
   autoTileOnStart: "Uniform",
   showFloatingBar: true,
+  masterPosition: "AlwaysFirst",
+  masterFixedIndex: 1,
+  hotkeys: DEFAULT_SYNC_HOTKEYS,
+  avoidRegion: DEFAULT_SYNC_AVOID_REGION,
+  customLayout: DEFAULT_SYNC_CUSTOM_LAYOUT,
 });
+
+function cloneSyncConfig(cfg: SyncConfig): SyncConfig {
+  return {
+    ...cfg,
+    hotkeys: { ...cfg.hotkeys },
+    avoidRegion: { ...cfg.avoidRegion },
+    customLayout: { ...cfg.customLayout },
+  };
+}
 
 export interface SyncRosterEntry {
   profileId: string;
@@ -116,6 +223,8 @@ export interface SyncStatus extends SyncStateSnapshot {
   binaryReady: boolean;
   unsupportedReason?: string;
   runningProfiles: SyncRunningProfile[];
+  lastEvent?: SyncReceiptEvent | null;
+  perWindowHealth?: Record<string, SyncWindowHealth>;
 }
 
 export interface SyncStartInput {
@@ -297,7 +406,10 @@ interface ResolvedLiveRoster {
 }
 
 const VALID_DELAY_RULES = new Set<SyncDelayRule>(["Serial", "Random"]);
-const VALID_SORT_RULES = new Set<SyncSortRule>(["SerialAsc", "SerialDesc"]);
+const VALID_SORT_RULES = new Set<SyncSortRule>(["SerialAsc", "SerialDesc", "LaunchOrder", "Random"]);
+const VALID_MASTER_POSITIONS = new Set<SyncMasterPosition>(["AlwaysFirst", "FollowSortOrder", "FixedIndex"]);
+const SYNC_EVENT_RING_MAX = 500;
+const MAX_SYNC_SSE_LISTENERS = 16;
 const VALID_AUTO_TILE_MODES = new Set<SyncAutoTileMode>(["None", "Uniform", "MasterLeft", "Cascade"]);
 const VALID_LAYOUT_MODES = new Set<SyncLayoutMode>([
   "Uniform",
@@ -327,7 +439,7 @@ function clampDelay(value: number, max = 60): number {
 
 /** Leniently parse persisted SQLite config JSON, falling back field-by-field to defaults. */
 export function parseStoredSyncConfig(raw: string | null | undefined): SyncConfig {
-  const base: SyncConfig = { ...DEFAULT_SYNC_CONFIG };
+  const base: SyncConfig = cloneSyncConfig(DEFAULT_SYNC_CONFIG);
   if (!raw) return base;
   let parsed: unknown;
   try {
@@ -371,6 +483,39 @@ export function parseStoredSyncConfig(raw: string | null | undefined): SyncConfi
     base.autoTileOnStart = parsed.autoTileOnStart as SyncAutoTileMode;
   }
   if (typeof parsed.showFloatingBar === "boolean") base.showFloatingBar = parsed.showFloatingBar;
+  if (typeof parsed.masterPosition === "string" && VALID_MASTER_POSITIONS.has(parsed.masterPosition as SyncMasterPosition)) {
+    base.masterPosition = parsed.masterPosition as SyncMasterPosition;
+  }
+  if (typeof parsed.masterFixedIndex === "number" && Number.isFinite(parsed.masterFixedIndex)) {
+    base.masterFixedIndex = Math.max(1, Math.trunc(parsed.masterFixedIndex));
+  }
+  if (isPlainObject(parsed.hotkeys)) {
+    if (typeof parsed.hotkeys.startPause === "string") base.hotkeys.startPause = parsed.hotkeys.startPause;
+    if (typeof parsed.hotkeys.stopSync === "string") base.hotkeys.stopSync = parsed.hotkeys.stopSync;
+    if (typeof parsed.hotkeys.toggleBar === "string") base.hotkeys.toggleBar = parsed.hotkeys.toggleBar;
+    if (typeof parsed.hotkeys.showWindows === "string") base.hotkeys.showWindows = parsed.hotkeys.showWindows;
+  }
+  if (isPlainObject(parsed.avoidRegion)) {
+    if (typeof parsed.avoidRegion.left === "number" && Number.isFinite(parsed.avoidRegion.left)) base.avoidRegion.left = Math.trunc(parsed.avoidRegion.left);
+    if (typeof parsed.avoidRegion.top === "number" && Number.isFinite(parsed.avoidRegion.top)) base.avoidRegion.top = Math.trunc(parsed.avoidRegion.top);
+    if (typeof parsed.avoidRegion.width === "number" && Number.isFinite(parsed.avoidRegion.width)) base.avoidRegion.width = Math.max(0, Math.trunc(parsed.avoidRegion.width));
+    if (typeof parsed.avoidRegion.height === "number" && Number.isFinite(parsed.avoidRegion.height)) base.avoidRegion.height = Math.max(0, Math.trunc(parsed.avoidRegion.height));
+  }
+  if (isPlainObject(parsed.customLayout)) {
+    const cl = parsed.customLayout;
+    if (typeof cl.advanced === "boolean") base.customLayout.advanced = cl.advanced;
+    if (typeof cl.followMasterMove === "boolean") base.customLayout.followMasterMove = cl.followMasterMove;
+    if (typeof cl.rows === "number" && Number.isFinite(cl.rows)) base.customLayout.rows = Math.max(1, Math.trunc(cl.rows));
+    if (typeof cl.cols === "number" && Number.isFinite(cl.cols)) base.customLayout.cols = Math.max(1, Math.trunc(cl.cols));
+    if (typeof cl.allowOverflowX === "boolean") base.customLayout.allowOverflowX = cl.allowOverflowX;
+    if (typeof cl.allowOverflowY === "boolean") base.customLayout.allowOverflowY = cl.allowOverflowY;
+    if (typeof cl.gapPx === "number" && Number.isFinite(cl.gapPx)) base.customLayout.gapPx = Math.max(0, Math.trunc(cl.gapPx));
+    if (typeof cl.gapYPx === "number" && Number.isFinite(cl.gapYPx)) base.customLayout.gapYPx = Math.max(0, Math.trunc(cl.gapYPx));
+    if (typeof cl.startX === "number" && Number.isFinite(cl.startX)) base.customLayout.startX = Math.max(0, Math.trunc(cl.startX));
+    if (typeof cl.startY === "number" && Number.isFinite(cl.startY)) base.customLayout.startY = Math.max(0, Math.trunc(cl.startY));
+    if (typeof cl.width === "number" && Number.isFinite(cl.width)) base.customLayout.width = Math.max(500, Math.trunc(cl.width));
+    if (typeof cl.height === "number" && Number.isFinite(cl.height)) base.customLayout.height = Math.max(200, Math.trunc(cl.height));
+  }
   return base;
 }
 
@@ -379,7 +524,7 @@ export function mergeValidatedSyncConfig(current: SyncConfig, patch: unknown): S
   if (!isPlainObject(patch)) {
     throw new WindowSyncError("config must be a JSON object", 400);
   }
-  const next: SyncConfig = { ...current };
+  const next: SyncConfig = cloneSyncConfig(current);
 
   const boolKeys = [
     "syncKeyboard",
@@ -444,7 +589,7 @@ export function mergeValidatedSyncConfig(current: SyncConfig, patch: unknown): S
 
   if (patch.sortRule !== undefined) {
     if (typeof patch.sortRule !== "string" || !VALID_SORT_RULES.has(patch.sortRule as SyncSortRule)) {
-      throw new WindowSyncError('sortRule must be "SerialAsc" or "SerialDesc"', 400);
+      throw new WindowSyncError('sortRule must be "SerialAsc", "SerialDesc", "LaunchOrder", or "Random"', 400);
     }
     next.sortRule = patch.sortRule as SyncSortRule;
   }
@@ -454,6 +599,62 @@ export function mergeValidatedSyncConfig(current: SyncConfig, patch: unknown): S
       throw new WindowSyncError('autoTileOnStart must be "None", "Uniform", "MasterLeft", or "Cascade"', 400);
     }
     next.autoTileOnStart = patch.autoTileOnStart as SyncAutoTileMode;
+  }
+
+  if (patch.masterPosition !== undefined) {
+    if (typeof patch.masterPosition !== "string" || !VALID_MASTER_POSITIONS.has(patch.masterPosition as SyncMasterPosition)) {
+      throw new WindowSyncError('masterPosition must be "AlwaysFirst", "FollowSortOrder", or "FixedIndex"', 400);
+    }
+    next.masterPosition = patch.masterPosition as SyncMasterPosition;
+  }
+
+  if (patch.masterFixedIndex !== undefined) {
+    if (typeof patch.masterFixedIndex !== "number" || !Number.isFinite(patch.masterFixedIndex) || patch.masterFixedIndex < 1) {
+      throw new WindowSyncError("masterFixedIndex must be an integer >= 1", 400);
+    }
+    next.masterFixedIndex = Math.trunc(patch.masterFixedIndex);
+  }
+
+  if (patch.hotkeys !== undefined) {
+    if (!isPlainObject(patch.hotkeys)) throw new WindowSyncError("hotkeys must be an object", 400);
+    for (const k of ["startPause", "stopSync", "toggleBar", "showWindows"] as const) {
+      if (patch.hotkeys[k] !== undefined) {
+        if (typeof patch.hotkeys[k] !== "string") throw new WindowSyncError(`hotkeys.${k} must be a string`, 400);
+        next.hotkeys[k] = patch.hotkeys[k];
+      }
+    }
+  }
+
+  if (patch.avoidRegion !== undefined) {
+    if (!isPlainObject(patch.avoidRegion)) throw new WindowSyncError("avoidRegion must be an object", 400);
+    for (const k of ["left", "top", "width", "height"] as const) {
+      if (patch.avoidRegion[k] !== undefined) {
+        const v = patch.avoidRegion[k];
+        if (typeof v !== "number" || !Number.isFinite(v)) throw new WindowSyncError(`avoidRegion.${k} must be a finite number`, 400);
+        next.avoidRegion[k] = (k === "width" || k === "height") ? Math.max(0, Math.trunc(v)) : Math.trunc(v);
+      }
+    }
+  }
+
+  if (patch.customLayout !== undefined) {
+    if (!isPlainObject(patch.customLayout)) throw new WindowSyncError("customLayout must be an object", 400);
+    const cl = patch.customLayout;
+    for (const k of ["advanced", "followMasterMove", "allowOverflowX", "allowOverflowY"] as const) {
+      if (cl[k] !== undefined) {
+        if (typeof cl[k] !== "boolean") throw new WindowSyncError(`customLayout.${k} must be a boolean`, 400);
+        next.customLayout[k] = cl[k];
+      }
+    }
+    const intBounds: Record<"rows" | "cols" | "gapPx" | "gapYPx" | "startX" | "startY" | "width" | "height", number> = {
+      rows: 1, cols: 1, gapPx: 0, gapYPx: 0, startX: 0, startY: 0, width: 500, height: 200,
+    };
+    for (const [k, minVal] of Object.entries(intBounds) as Array<[keyof typeof intBounds, number]>) {
+      if (cl[k] !== undefined) {
+        const v = cl[k];
+        if (typeof v !== "number" || !Number.isFinite(v)) throw new WindowSyncError(`customLayout.${k} must be a finite number`, 400);
+        next.customLayout[k] = Math.max(minVal, Math.trunc(v));
+      }
+    }
   }
 
   return next;
@@ -474,7 +675,29 @@ function configsEqual(a: SyncConfig, b: SyncConfig): boolean {
     a.typeDelayMaxSec === b.typeDelayMaxSec &&
     a.sortRule === b.sortRule &&
     a.autoTileOnStart === b.autoTileOnStart &&
-    a.showFloatingBar === b.showFloatingBar
+    a.showFloatingBar === b.showFloatingBar &&
+    a.masterPosition === b.masterPosition &&
+    a.masterFixedIndex === b.masterFixedIndex &&
+    a.hotkeys.startPause === b.hotkeys.startPause &&
+    a.hotkeys.stopSync === b.hotkeys.stopSync &&
+    a.hotkeys.toggleBar === b.hotkeys.toggleBar &&
+    a.hotkeys.showWindows === b.hotkeys.showWindows &&
+    a.avoidRegion.left === b.avoidRegion.left &&
+    a.avoidRegion.top === b.avoidRegion.top &&
+    a.avoidRegion.width === b.avoidRegion.width &&
+    a.avoidRegion.height === b.avoidRegion.height &&
+    a.customLayout.advanced === b.customLayout.advanced &&
+    a.customLayout.followMasterMove === b.customLayout.followMasterMove &&
+    a.customLayout.rows === b.customLayout.rows &&
+    a.customLayout.cols === b.customLayout.cols &&
+    a.customLayout.allowOverflowX === b.customLayout.allowOverflowX &&
+    a.customLayout.allowOverflowY === b.customLayout.allowOverflowY &&
+    a.customLayout.gapPx === b.customLayout.gapPx &&
+    a.customLayout.gapYPx === b.customLayout.gapYPx &&
+    a.customLayout.startX === b.customLayout.startX &&
+    a.customLayout.startY === b.customLayout.startY &&
+    a.customLayout.width === b.customLayout.width &&
+    a.customLayout.height === b.customLayout.height
   );
 }
 
@@ -524,6 +747,11 @@ export class WindowSyncController {
   private disposePromise: Promise<void> | null = null;
   private disposed = false;
   private requestSeq = 0;
+  private eventSeq = 0;
+  private readonly eventRing: SyncReceiptEvent[] = [];
+  private readonly perWindowHealth = new Map<string, SyncWindowHealth>();
+  private lastEvent: SyncReceiptEvent | null = null;
+  private readonly eventListeners = new Set<(ev: SyncReceiptEvent) => void>();
   private lastSyncedSignature: string | null = null;
   private readonly onProcessExit: () => void;
 
@@ -709,10 +937,101 @@ export class WindowSyncController {
       slaveProfileIds: [...this.state.slaveProfileIds],
       activeSlaveCount: this.state.activeSlaveCount,
       floatingBarVisible: this.state.floatingBarVisible,
-      config: { ...this.config },
+      config: cloneSyncConfig(this.config),
       lastError: this.state.lastError,
       runningProfiles,
+      lastEvent: this.lastEvent ? { ...this.lastEvent } : null,
+      perWindowHealth: this.getPerWindowHealth(),
     };
+  }
+
+  getEvents(afterSeq = 0): { events: SyncReceiptEvent[]; lastSeq: number; lastEvent: SyncReceiptEvent | null; perWindowHealth: Record<string, SyncWindowHealth> } {
+    const minSeq = Number.isFinite(afterSeq) && afterSeq > 0 ? Math.trunc(afterSeq) : 0;
+    const events = minSeq > 0
+      ? this.eventRing.filter((e) => e.seq > minSeq)
+      : [...this.eventRing];
+    return {
+      events,
+      lastSeq: this.eventSeq,
+      lastEvent: this.lastEvent ? { ...this.lastEvent } : null,
+      perWindowHealth: this.getPerWindowHealth(),
+    };
+  }
+
+  getPerWindowHealth(): Record<string, SyncWindowHealth> {
+    const out: Record<string, SyncWindowHealth> = {};
+    for (const [id, h] of this.perWindowHealth) {
+      out[id] = { ...h };
+    }
+    return out;
+  }
+
+  subscribeEvents(listener: (ev: SyncReceiptEvent) => void): () => void {
+    if (this.eventListeners.size >= MAX_SYNC_SSE_LISTENERS) {
+      throw new WindowSyncError("Too many active sync event streams", 429);
+    }
+    this.eventListeners.add(listener);
+    return () => {
+      this.eventListeners.delete(listener);
+    };
+  }
+
+  recordSyncReceiptEvent(raw: unknown): SyncReceiptEvent | null {
+    if (!isPlainObject(raw)) return null;
+    const phase = raw.phase;
+    if (phase !== "sync.before" && phase !== "sync.window.after" && phase !== "sync.after") return null;
+    const eventId = typeof raw.eventId === "string" && raw.eventId ? raw.eventId : `ev_${this.eventSeq + 1}`;
+    const kind = typeof raw.kind === "string" && raw.kind ? raw.kind : "input";
+    const ts = typeof raw.ts === "number" && Number.isFinite(raw.ts) ? raw.ts : Date.now();
+    const ev: SyncReceiptEvent = {
+      seq: ++this.eventSeq,
+      phase,
+      eventId,
+      kind,
+      ts,
+      ...(typeof raw.targetCount === "number" ? { targetCount: raw.targetCount } : {}),
+      ...(typeof raw.delayRule === "string" ? { delayRule: raw.delayRule } : {}),
+      ...(typeof raw.profileId === "string" ? { profileId: raw.profileId } : {}),
+      ...(typeof raw.hwnd === "number" ? { hwnd: raw.hwnd } : {}),
+      ...(typeof raw.ok === "boolean" ? { ok: raw.ok } : {}),
+      ...(typeof raw.code === "string" ? { code: raw.code } : {}),
+      ...(typeof raw.error === "string" ? { error: raw.error } : {}),
+      ...(typeof raw.elapsedMs === "number" ? { elapsedMs: raw.elapsedMs } : {}),
+      ...(typeof raw.okCount === "number" ? { okCount: raw.okCount } : {}),
+      ...(typeof raw.failCount === "number" ? { failCount: raw.failCount } : {}),
+    };
+
+    this.eventRing.push(ev);
+    if (this.eventRing.length > SYNC_EVENT_RING_MAX) {
+      this.eventRing.splice(0, this.eventRing.length - SYNC_EVENT_RING_MAX);
+    }
+    this.lastEvent = ev;
+
+    if (ev.phase === "sync.window.after" && ev.profileId) {
+      const prev = this.perWindowHealth.get(ev.profileId);
+      const ok = ev.ok === true;
+      const code = ev.code ?? (ok ? "OK" : "ERROR");
+      const status: SyncWindowHealth["status"] = ok
+        ? "ok"
+        : code === "WINDOW_GONE"
+          ? "gone"
+          : "degraded";
+      this.perWindowHealth.set(ev.profileId, {
+        profileId: ev.profileId,
+        status,
+        lastCode: code,
+        lastError: ok ? null : (ev.error ?? code),
+        lastEventId: ev.eventId,
+        lastAtMs: ev.ts,
+        okCount: (prev?.okCount ?? 0) + (ok ? 1 : 0),
+        failCount: (prev?.failCount ?? 0) + (ok ? 0 : 1),
+      });
+    }
+
+    for (const listener of this.eventListeners) {
+      try { listener(ev); } catch {}
+    }
+    return ev;
   }
 
   /**
@@ -1603,6 +1922,10 @@ export class WindowSyncController {
       }
       if (msg.event === "stateChanged") {
         this.applySidecarSnapshot(msg.state, true);
+        return;
+      }
+      if (msg.event === "syncEvent") {
+        this.recordSyncReceiptEvent(msg.payload);
         return;
       }
       return;

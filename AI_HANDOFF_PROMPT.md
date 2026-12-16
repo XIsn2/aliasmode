@@ -105,7 +105,7 @@ Copy-Item -Force resources\sync\mlio-sync-engine.exe src-tauri\resources\sync\ml
 
 ### 4. 修改了后端/前端 TS（`*.ts` / `web/*`）后：编译 Sidecar
 ```powershell
-& "E:\Antigravity_Acc2\Home\.build-tools\bun-1.2.21\bun-windows-x64-baseline\bun.exe" build --compile --target=bun-windows-x64-baseline cli.ts --outfile src-tauri\binaries\mlionix-sidecar-x86_64-pc-windows-msvc.exe
+& "E:\Antigravity_Acc2\Home\.build-tools\bun-1.2.21\bun-windows-x64-baseline\bun.exe" build --compile --target=bun-windows-x64-baseline --define=MLIONIX_COMPILED=true --external=playwright-core --external=chromium-bidi --external=electron sidecar-entry.ts --outfile src-tauri\binaries\mlionix-sidecar-x86_64-pc-windows-msvc.exe
 ```
 
 ### 5. 打包桌面 NSIS 离线安装包并输出到桌面

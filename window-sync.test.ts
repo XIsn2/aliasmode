@@ -892,4 +892,64 @@ describe("WindowSyncController & /ui/api/sync/* routes", () => {
     expect(status.status).toBe("stopped");
     expect(status.lastError).toContain("did not report ready");
   });
+
+  test("persists unified extended SyncConfig fields (sortRule 4-way, masterPosition, hotkeys, avoidRegion, customLayout) without degradation", async () => {
+    const sync = createController();
+    const updated = await sync.updateConfig({
+      sortRule: "Random",
+      masterPosition: "FixedIndex",
+      masterFixedIndex: 3,
+      hotkeys: { startPause: "Ctrl + Shift + S", stopSync: "Ctrl + Shift + E", toggleBar: "Ctrl + Shift + H", showWindows: "Ctrl + Shift + V" },
+      avoidRegion: { left: 100, top: 20, width: 320, height: 180 },
+      customLayout: { advanced: true, followMasterMove: true, rows: 3, cols: 4, allowOverflowX: true, allowOverflowY: false, gapPx: 8, gapYPx: 12, startX: 40, startY: 50, width: 960, height: 720 },
+    });
+    expect(updated.config.sortRule).toBe("Random");
+    expect(updated.config.masterPosition).toBe("FixedIndex");
+    expect(updated.config.masterFixedIndex).toBe(3);
+    expect(updated.config.hotkeys.startPause).toBe("Ctrl + Shift + S");
+    expect(updated.config.avoidRegion).toEqual({ left: 100, top: 20, width: 320, height: 180 });
+    expect(updated.config.customLayout.cols).toBe(4);
+    expect(updated.config.customLayout.width).toBe(960);
+
+    // Reload from SQLite in a fresh controller instance and verify LaunchOrder as well.
+    const reloaded = createController();
+    const s1 = await reloaded.getStatus();
+    expect(s1.config.sortRule).toBe("Random");
+    expect(s1.config.masterPosition).toBe("FixedIndex");
+    expect(s1.config.masterFixedIndex).toBe(3);
+    expect(s1.config.hotkeys.toggleBar).toBe("Ctrl + Shift + H");
+    expect(s1.config.customLayout.followMasterMove).toBe(true);
+
+    const s2 = await reloaded.updateConfig({ sortRule: "LaunchOrder" });
+    expect(s2.config.sortRule).toBe("LaunchOrder");
+  });
+
+  test("records syncEvent receipts in ring buffer, tracks perWindowHealth (OK / WINDOW_GONE), and serves /ui/api/sync/events", async () => {
+    const sync = createController();
+    const seen: number[] = [];
+    const unsub = sync.subscribeEvents((ev) => seen.push(ev.seq));
+    try {
+      sync.recordSyncReceiptEvent({ phase: "sync.before", eventId: "ev1", kind: "mouse_click", ts: 1000, targetCount: 2, delayRule: "Serial" });
+      sync.recordSyncReceiptEvent({ phase: "sync.window.after", eventId: "ev1", kind: "mouse_click", ts: 1012, profileId: "p2", hwnd: 1002, ok: true, code: "OK", elapsedMs: 12 });
+      sync.recordSyncReceiptEvent({ phase: "sync.window.after", eventId: "ev1", kind: "mouse_click", ts: 1015, profileId: "p3", hwnd: 1003, ok: false, code: "WINDOW_GONE", error: "Target window is no longer valid", elapsedMs: 0 });
+      sync.recordSyncReceiptEvent({ phase: "sync.after", eventId: "ev1", kind: "mouse_click", ts: 1016, okCount: 1, failCount: 1, elapsedMs: 16 });
+    } finally {
+      unsub();
+    }
+
+    expect(seen).toEqual([1, 2, 3, 4]);
+    const replay = sync.getEvents(2);
+    expect(replay.events.map((e) => e.seq)).toEqual([3, 4]);
+    expect(replay.lastSeq).toBe(4);
+    expect(replay.perWindowHealth.p2?.status).toBe("ok");
+    expect(replay.perWindowHealth.p2?.okCount).toBe(1);
+    expect(replay.perWindowHealth.p3?.status).toBe("gone");
+    expect(replay.perWindowHealth.p3?.lastCode).toBe("WINDOW_GONE");
+    expect(replay.perWindowHealth.p3?.failCount).toBe(1);
+
+    const status = await sync.getStatus();
+    expect(status.lastEvent?.eventId).toBe("ev1");
+    expect(status.lastEvent?.phase).toBe("sync.after");
+    expect(status.perWindowHealth?.p3?.status).toBe("gone");
+  });
 });

@@ -459,7 +459,7 @@ cd ..
 # 在 web/ 中搜索 MlioNix（排除 chromiumRuntime, mlionix_, mlionix.shell, mlionix.roster, mlionix.com, mlionix-mcp, mlionix-export 等内部标识后应为 0）
 
 # 6. 编译 sidecar
-& "E:\Antigravity_Acc2\Home\.build-tools\bun-1.2.21\bun-windows-x64-baseline\bun.exe" build --compile --target=bun-windows-x64-baseline cli.ts --outfile src-tauri\binaries\mlionix-sidecar-x86_64-pc-windows-msvc.exe
+& "E:\Antigravity_Acc2\Home\.build-tools\bun-1.2.21\bun-windows-x64-baseline\bun.exe" build --compile --target=bun-windows-x64-baseline --define=MLIONIX_COMPILED=true --external=playwright-core --external=chromium-bidi --external=electron sidecar-entry.ts --outfile src-tauri\binaries\mlionix-sidecar-x86_64-pc-windows-msvc.exe
 
 # 7. 准备 bundle
 & "$env:USERPROFILE\.bun\bin\bun.exe" run desktop:prepare
