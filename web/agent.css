@@ -68,11 +68,45 @@
 .agent-empty { display: flex; flex-direction: column; align-items: center; text-align: center; }
 .agent-empty-mark, .agent-avatar {
   display: grid; place-items: center; flex-shrink: 0; border-radius: 50%;
-  color: #fff; background: linear-gradient(150deg, var(--accent-fill), #7b5cf0 62%, var(--accent-2));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .25), 0 1px 3px rgba(51, 102, 230, .25);
+  background: transparent; box-shadow: none;
 }
-.agent-empty-mark { width: 44px; height: 44px; margin-bottom: 16px; }
-.agent-empty-mark .icon { width: 22px; height: 22px; }
+.agent-empty-mark { width: 54px; height: 54px; margin-bottom: 14px; }
+.agent-robot-avatar-svg {
+  width: 100%; height: 100%; display: block; overflow: visible;
+  filter: drop-shadow(0 2px 5px rgba(24, 62, 165, 0.22));
+}
+.agent-empty-mark .agent-robot-avatar-svg {
+  filter: drop-shadow(0 5px 12px rgba(24, 62, 165, 0.26));
+}
+.agent-robot-avatar-svg.is-idle-anim .robot-avatar-head {
+  transform-origin: 32px 32px;
+  animation: robot-idle-float 3.2s ease-in-out infinite;
+}
+.agent-robot-avatar-svg.is-idle-anim .robot-avatar-eyes-idle {
+  transform-origin: 32px 31.3px;
+  animation: robot-blink 4.6s ease-in-out infinite;
+}
+.robot-avatar-eyes-happy,
+.robot-avatar-cheeks {
+  opacity: 0;
+  transition: opacity 150ms var(--ease);
+}
+.agent-avatar:hover .robot-avatar-eyes-idle,
+.agent-empty-mark:hover .robot-avatar-eyes-idle {
+  opacity: 0;
+}
+.agent-avatar:hover .robot-avatar-eyes-happy,
+.agent-avatar:hover .robot-avatar-cheeks,
+.agent-empty-mark:hover .robot-avatar-eyes-happy,
+.agent-empty-mark:hover .robot-avatar-cheeks {
+  opacity: 1;
+}
+.agent-robot-avatar-svg.is-working .robot-avatar-eyes-work {
+  animation: robot-scan 1.35s ease-in-out infinite;
+}
+.agent-robot-avatar-svg.is-working .robot-avatar-ear-led {
+  animation: robot-ear-pulse 0.9s ease-in-out infinite;
+}
 .agent-empty h2 { margin: 0; color: var(--ink); font-size: 26px; font-weight: 650; line-height: 1.25; letter-spacing: -.03em; }
 .agent-empty > p { max-width: 520px; margin: 10px 0 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
 .agent-suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; width: 100%; margin-top: 30px; }
@@ -102,10 +136,9 @@
   color: var(--ink); background: var(--surface-hover);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.agent-turn.agent { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 14px; }
-.agent-avatar { width: 28px; height: 28px; }
-.agent-avatar .icon { width: 15px; height: 15px; }
-.agent-avatar.live { animation: agent-glow 1.8s ease-in-out infinite; }
+.agent-turn.agent { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 12px; }
+.agent-avatar { width: 32px; height: 32px; }
+.agent-avatar.live .agent-robot-avatar-svg { filter: drop-shadow(0 0 6px rgba(91, 231, 255, 0.55)); }
 @keyframes agent-glow { 0%, 100% { box-shadow: 0 0 0 0 rgba(94, 136, 240, .35); } 50% { box-shadow: 0 0 0 6px rgba(94, 136, 240, 0); } }
 .agent-turn-body { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding-top: 2px; color: var(--ink); }
 
@@ -320,7 +353,7 @@
   position: fixed; left: 0; top: 0; z-index: 55;
   display: grid; place-items: center; width: 56px; height: 56px; padding: 0;
   border: 0; border-radius: 50%; background: transparent;
-  cursor: grab; touch-action: none; user-select: none; overflow: visible;
+  cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2228%22%20height%3D%2228%22%20viewBox%3D%220%200%2028%2028%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%2360d5ff%22%2F%3E%3Cstop%20offset%3D%2255%25%22%20stop-color%3D%22%233568e8%22%2F%3E%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%231d4ed8%22%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%22s%22%20x%3D%22-20%25%22%20y%3D%22-20%25%22%20width%3D%22140%25%22%20height%3D%22140%25%22%3E%3CfeDropShadow%20dx%3D%220%22%20dy%3D%221.2%22%20stdDeviation%3D%221.1%22%20flood-color%3D%22%230f172a%22%20flood-opacity%3D%220.32%22%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3Cpath%20d%3D%22M5%203.5%20L5%2020.5%20L9.8%2016.3%20L13.2%2022.8%20L15.9%2021.4%20L12.5%2015%20L18.5%2014.5%20Z%22%20fill%3D%22url%28%23g%29%22%20stroke%3D%22%23ffffff%22%20stroke-width%3D%221.6%22%20stroke-linejoin%3D%22round%22%20filter%3D%22url%28%23s%29%22%2F%3E%3Cpath%20d%3D%22M21.5%204%20L22.4%206.6%20L25%207.5%20L22.4%208.4%20L21.5%2011%20L20.6%208.4%20L18%207.5%20L20.6%206.6%20Z%22%20fill%3D%22%237df4ff%22%20stroke%3D%22%233568e8%22%20stroke-width%3D%220.6%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E") 5 3, pointer; touch-action: none; user-select: none; overflow: visible;
   transition: left 320ms cubic-bezier(0.22, 1.15, 0.36, 1), top 320ms cubic-bezier(0.22, 1.15, 0.36, 1), transform 260ms cubic-bezier(0.22, 1.18, 0.36, 1), opacity 200ms var(--ease);
   will-change: transform, opacity;
 }
@@ -331,6 +364,53 @@
   transform: scale(1.08) rotate(5deg);
 }
 .agent-launcher:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+
+/* Hover greeting speech bubble */
+.robot-bubble {
+  position: absolute; top: 50%; z-index: 2;
+  padding: 5px 11px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; line-height: 1.35; letter-spacing: 0.01em;
+  white-space: nowrap; pointer-events: none; user-select: none;
+  color: var(--ink); background: var(--surface);
+  border: 1px solid var(--accent-line, rgba(53, 104, 232, 0.28));
+  box-shadow: 0 6px 18px rgba(var(--shadow-rgb), 0.14), 0 2px 6px rgba(53, 104, 232, 0.12);
+  opacity: 0;
+  transition: opacity 180ms var(--ease), transform 220ms cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+.robot-bubble::after {
+  content: ""; position: absolute; top: 50%; width: 7px; height: 7px;
+  background: var(--surface);
+  transform: translateY(-50%) rotate(45deg);
+}
+.agent-launcher.is-right .robot-bubble {
+  right: calc(100% + 12px);
+  transform: translateY(-50%) translateX(6px) scale(0.92);
+  transform-origin: right center;
+}
+.agent-launcher.is-right .robot-bubble::after {
+  right: -4px;
+  border-top: 1px solid var(--accent-line, rgba(53, 104, 232, 0.28));
+  border-right: 1px solid var(--accent-line, rgba(53, 104, 232, 0.28));
+}
+.agent-launcher.is-left .robot-bubble {
+  left: calc(100% + 12px);
+  transform: translateY(-50%) translateX(-6px) scale(0.92);
+  transform-origin: left center;
+}
+.agent-launcher.is-left .robot-bubble::after {
+  left: -4px;
+  border-bottom: 1px solid var(--accent-line, rgba(53, 104, 232, 0.28));
+  border-left: 1px solid var(--accent-line, rgba(53, 104, 232, 0.28));
+}
+.agent-launcher:hover:not(.is-dragging):not(.is-hidden) .robot-bubble {
+  opacity: 1;
+  transform: translateY(-50%) translateX(0) scale(1);
+}
+.agent-launcher.is-dragging .robot-bubble,
+.agent-launcher.is-hidden .robot-bubble {
+  opacity: 0 !important;
+  transition-duration: 90ms;
+}
 
 .robot-shadow {
   position: absolute; bottom: -2px; left: 50%; width: 34px; height: 7px;
@@ -517,15 +597,14 @@
 /* Compact chat in the panel */
 .agent-chat.compact { font-size: 14px; }
 .agent-chat.compact .agent-column { gap: 22px; padding: 20px 16px 28px; }
-.agent-chat.compact .agent-turn.agent { grid-template-columns: 24px minmax(0, 1fr); gap: 10px; }
-.agent-chat.compact .agent-avatar { width: 24px; height: 24px; }
-.agent-chat.compact .agent-avatar .icon { width: 13px; height: 13px; }
+.agent-chat.compact .agent-turn.agent { grid-template-columns: 28px minmax(0, 1fr); gap: 10px; }
+.agent-chat.compact .agent-avatar { width: 28px; height: 28px; }
 .agent-chat.compact .agent-turn-body { padding-top: 0; gap: 12px; }
 .agent-chat.compact .agent-bubble { max-width: 88%; padding: 9px 14px; border-radius: 18px; }
-.agent-chat.compact .agent-notice { margin-left: 34px; padding: 12px 14px; }
+.agent-chat.compact .agent-notice { margin-left: 38px; padding: 12px 14px; }
 .agent-chat.compact .agent-empty h2 { font-size: 20px; }
 .agent-chat.compact .agent-empty > p { font-size: 13px; }
-.agent-chat.compact .agent-empty-mark { width: 40px; height: 40px; margin-bottom: 14px; }
+.agent-chat.compact .agent-empty-mark { width: 48px; height: 48px; margin-bottom: 12px; }
 .agent-chat.compact .agent-suggestions { grid-template-columns: 1fr; gap: 8px; margin-top: 22px; }
 .agent-chat.compact .agent-suggestions button { align-items: center; padding: 11px 12px; }
 .agent-chat.compact .agent-suggestion-text span { -webkit-line-clamp: 1; }

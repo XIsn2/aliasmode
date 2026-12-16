@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useExitTransition } from "./use-exit-transition.ts";
 import { useTranslation } from "./i18n.tsx";
 import { Markdown } from "./markdown.tsx";
@@ -149,6 +149,81 @@ const GLYPHS = {
 } as const;
 
 type GlyphName = keyof typeof GLYPHS;
+
+
+function RobotAvatarSvg({ working = false, idleAnim = false }: { working?: boolean; idleAnim?: boolean }) {
+  const rawId = useId();
+  const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, "");
+  return (
+    <svg
+      className={`agent-robot-avatar-svg${working ? " is-working" : ""}${idleAnim ? " is-idle-anim" : ""}`}
+      viewBox="0 0 64 64"
+      fill="none"
+      aria-hidden="true"
+    >
+      <defs>
+        <radialGradient id={`${uid}-shell`} cx="34%" cy="22%" r="76%">
+          <stop offset="0%" stopColor="#ffffff" />
+          <stop offset="56%" stopColor="#eef4ff" />
+          <stop offset="86%" stopColor="#d4e2fc" />
+          <stop offset="100%" stopColor="#b8cdf6" />
+        </radialGradient>
+        <linearGradient id={`${uid}-ear`} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#7bb4ff" />
+          <stop offset="52%" stopColor="#3568e8" />
+          <stop offset="100%" stopColor="#1c3c9e" />
+        </linearGradient>
+        <linearGradient id={`${uid}-visor`} x1="15%" y1="0%" x2="85%" y2="100%">
+          <stop offset="0%" stopColor="#1b3161" />
+          <stop offset="48%" stopColor="#0d1a38" />
+          <stop offset="100%" stopColor="#071024" />
+        </linearGradient>
+        <linearGradient id={`${uid}-eye`} x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#b8fbff" />
+          <stop offset="55%" stopColor="#5be7ff" />
+          <stop offset="100%" stopColor="#38a6ff" />
+        </linearGradient>
+        <linearGradient id={`${uid}-gloss`} x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.82" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <g className="robot-avatar-head">
+        <rect x="3.5" y="23" width="8.5" height="19" rx="4.25" fill={`url(#${uid}-ear)`} />
+        <rect className="robot-avatar-ear-led" x="5.4" y="27.5" width="2.4" height="10" rx="1.2" fill="#7df4ff" />
+        <rect x="52" y="23" width="8.5" height="19" rx="4.25" fill={`url(#${uid}-ear)`} />
+        <rect className="robot-avatar-ear-led" x="56.2" y="27.5" width="2.4" height="10" rx="1.2" fill="#7df4ff" />
+        <rect x="9.5" y="10.5" width="45" height="43" rx="20.5" fill={`url(#${uid}-shell)`} stroke="#ffffff" strokeOpacity="0.9" strokeWidth="1.2" />
+        <ellipse cx="32" cy="15.2" rx="13.5" ry="3.2" fill={`url(#${uid}-gloss)`} />
+        <rect x="14.5" y="19.5" width="35" height="24.5" rx="12" fill={`url(#${uid}-visor)`} stroke="#4c82f7" strokeOpacity="0.35" strokeWidth="1" />
+        <path d="M21 22.2 C25.5 20.6, 33 20.6, 38.5 22" stroke="#9ec5ff" strokeOpacity="0.28" strokeWidth="1.6" strokeLinecap="round" />
+        <g className="robot-avatar-cheeks">
+          <ellipse cx="20.5" cy="36.2" rx="3.1" ry="1.8" fill="#ff85a8" fillOpacity="0.65" />
+          <ellipse cx="43.5" cy="36.2" rx="3.1" ry="1.8" fill="#ff85a8" fillOpacity="0.65" />
+        </g>
+        {working ? (
+          <g className="robot-avatar-eyes-work">
+            <rect x="20.5" y="29" width="7.2" height="5" rx="2.5" fill={`url(#${uid}-eye)`} />
+            <rect x="36.3" y="29" width="7.2" height="5" rx="2.5" fill={`url(#${uid}-eye)`} />
+          </g>
+        ) : (
+          <>
+            <g className="robot-avatar-eyes-idle">
+              <rect x="21.5" y="27" width="6.2" height="8.6" rx="3.1" fill={`url(#${uid}-eye)`} />
+              <circle cx="23.4" cy="29.4" r="1.15" fill="#ffffff" fillOpacity="0.92" />
+              <rect x="36.3" y="27" width="6.2" height="8.6" rx="3.1" fill={`url(#${uid}-eye)`} />
+              <circle cx="38.2" cy="29.4" r="1.15" fill="#ffffff" fillOpacity="0.92" />
+            </g>
+            <g className="robot-avatar-eyes-happy">
+              <path d="M20.6 32.6 Q24.6 26.8 28.6 32.6" stroke="#7df4ff" strokeWidth="3" strokeLinecap="round" fill="none" />
+              <path d="M35.4 32.6 Q39.4 26.8 43.4 32.6" stroke="#7df4ff" strokeWidth="3" strokeLinecap="round" fill="none" />
+            </g>
+          </>
+        )}
+      </g>
+    </svg>
+  );
+}
 
 function Glyph({ name, className }: { name: GlyphName; className?: string }) {
   return <svg className={className ? `icon ${className}` : "icon"} viewBox="0 0 24 24" aria-hidden="true">{GLYPHS[name]}</svg>;
@@ -688,6 +763,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
         }
         openPanel();
       }}>
+      <span className="robot-bubble" aria-hidden="true">{agent.anyRunning ? t("Working on it...") : hasUnreadReply ? t("New reply!") : t("Need a hand?")}</span>
       <span className="robot-shadow" aria-hidden="true" />
       <svg className="agent-robot-svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
         <defs>
@@ -974,7 +1050,7 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
     <div className="agent-scroll" ref={scrollRef} onScroll={onScroll}>
       <div className={`agent-column${empty ? " empty" : ""}`}>
         {empty ? <div className="agent-empty">
-          <span className="agent-empty-mark"><Glyph name="sparkle" /></span>
+          <span className="agent-empty-mark"><RobotAvatarSvg idleAnim /></span>
           <h2>{t("What should the agent do?")}</h2>
           <p>{t("The agent opens your profiles, browses like you and reports back. It keeps working in the background while you use MlioNix.")}</p>
           <div className="agent-suggestions">
@@ -1067,7 +1143,7 @@ function AgentReply({ turn, live }: { turn: Extract<AgentTurn, { role: "agent" }
   const { t } = useTranslation();
   const current = live ? turn.steps.at(-1) : undefined;
   return <div className="agent-turn agent">
-    <span className={`agent-avatar${live ? " live" : ""}`} aria-hidden="true"><Glyph name="sparkle" /></span>
+    <span className={`agent-avatar${live ? " live" : ""}`} aria-hidden="true"><RobotAvatarSvg working={live} /></span>
     <div className="agent-turn-body">
       {turn.steps.length > 0 && <ToolSteps steps={turn.steps} live={live} />}
       {turn.texts.map((text, index) => <Markdown key={index} text={text} />)}
