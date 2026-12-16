@@ -72,6 +72,33 @@ function saveLauncherSnapPos(pos: LauncherSnapPos): void {
 }
 
 let agentAudioCtx: AudioContext | null = null;
+const PANEL_WIDTH_KEY = "mlionix.agentPanelWidth.v1";
+const PANEL_WIDTH_DEFAULT = 420;
+const PANEL_WIDTH_MIN = 340;
+const PANEL_WIDTH_MAX_RATIO = 0.85;
+
+function clampPanelWidth(w: number, viewportWidth: number): number {
+  const maxW = Math.max(PANEL_WIDTH_MIN, Math.floor(viewportWidth * PANEL_WIDTH_MAX_RATIO));
+  return Math.min(Math.round(clampValue(w, PANEL_WIDTH_MIN, maxW)), viewportWidth);
+}
+
+function readPanelWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(PANEL_WIDTH_KEY);
+    if (!raw) return PANEL_WIDTH_DEFAULT;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= PANEL_WIDTH_MIN ? n : PANEL_WIDTH_DEFAULT;
+  } catch {
+    return PANEL_WIDTH_DEFAULT;
+  }
+}
+
+function savePanelWidth(w: number): void {
+  try {
+    window.localStorage.setItem(PANEL_WIDTH_KEY, String(Math.round(w)));
+  } catch {}
+}
+
 function unlockAgentAudioContext(): AudioContext | null {
   try {
     const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -551,7 +578,60 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
       : Math.max(LAUNCHER_EDGE_X, viewport.w - LAUNCHER_SIZE - LAUNCHER_EDGE_X);
   const launcherY = dragPos ? dragPos.y : clampLauncherY(snapPos.y, viewport.h);
 
-  const panelWidth = Math.min(420, viewport.w);
+  const [storedPanelWidth, setStoredPanelWidth] = useState<number>(() => readPanelWidth());
+  const [resizingPanel, setResizingPanel] = useState(false);
+  const resizeRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
+
+  useEffect(() => {
+    if (!resizingPanel) return;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = "ew-resize";
+    document.body.style.userSelect = "none";
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+    };
+  }, [resizingPanel]);
+
+  const panelWidth = clampPanelWidth(storedPanelWidth, viewport.w);
+
+  const onPanelResizeDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
+    resizeRef.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: panelWidth };
+    setResizingPanel(true);
+  };
+
+  const onPanelResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const st = resizeRef.current;
+    if (!st || st.pointerId !== event.pointerId) return;
+    const next = clampPanelWidth(st.startWidth + (st.startX - event.clientX), viewport.w);
+    setStoredPanelWidth(next);
+  };
+
+  const finishPanelResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const st = resizeRef.current;
+    if (!st || st.pointerId !== event.pointerId) return;
+    const next = clampPanelWidth(st.startWidth + (st.startX - event.clientX), viewport.w);
+    resizeRef.current = null;
+    setStoredPanelWidth(next);
+    savePanelWidth(next);
+    setResizingPanel(false);
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {}
+  };
+
+  const onPanelResizeDoubleClick = () => {
+    const reset = clampPanelWidth(PANEL_WIDTH_DEFAULT, viewport.w);
+    setStoredPanelWidth(reset);
+    savePanelWidth(reset);
+  };
   const panelLeft = viewport.w - panelWidth;
   const originX = Math.round(launcherX + LAUNCHER_SIZE / 2 - panelLeft);
   const originY = Math.round(launcherY + LAUNCHER_SIZE / 2);
@@ -859,13 +939,25 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
       {!agent.anyRunning && hasUnreadReply && <span className="agent-launcher-unread" aria-hidden="true" />}
     </button>}
 
-    {!active && hasOpenedPanel && <aside className={`agent-panel${panelOpen ? " is-open" : " is-minimized"}`}
-      style={{ "--agent-origin-x": `${originX}px`, "--agent-origin-y": `${originY}px` } as CSSProperties}
+    {!active && hasOpenedPanel && <aside className={`agent-panel${panelOpen ? " is-open" : " is-minimized"}${resizingPanel ? " is-resizing" : ""}`}
+      style={{ width: `${panelWidth}px`, "--agent-origin-x": `${originX}px`, "--agent-origin-y": `${originY}px` } as CSSProperties}
       role="dialog" aria-label={t("Agent")}
       aria-hidden={!panelOpen} tabIndex={panelOpen ? undefined : -1}
       onKeyDown={(event) => {
         if (panelOpen && event.key === "Escape" && !document.querySelector(".agent-panel .agent-pop")) { event.preventDefault(); minimizePanel(); }
       }}>
+      <div
+        className="agent-panel-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={t("Resize panel")}
+        title={t("Drag to resize · Double-click to reset")}
+        onPointerDown={onPanelResizeDown}
+        onPointerMove={onPanelResizeMove}
+        onPointerUp={finishPanelResize}
+        onPointerCancel={finishPanelResize}
+        onDoubleClick={onPanelResizeDoubleClick}
+      />
       <header className="agent-panel-head">
         <ChatSwitcher agent={agent} />
         <button type="button" className="agent-iconbtn" title={t("New chat")} aria-label={t("New chat")} onClick={() => agent.newChat()}><Glyph name="compose" /></button>

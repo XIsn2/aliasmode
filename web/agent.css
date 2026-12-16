@@ -566,7 +566,26 @@
   border-radius: 0;
   visibility: visible;
   pointer-events: auto;
-  transition: transform 320ms cubic-bezier(0.22, 1.12, 0.36, 1), opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 300ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+  transition: transform 320ms cubic-bezier(0.22, 1.12, 0.36, 1), opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 300ms cubic-bezier(0.22, 1, 0.36, 1), width 180ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+}
+.agent-panel.is-resizing {
+  transition: none !important;
+  user-select: none;
+}
+.agent-panel-resizer {
+  position: absolute; top: 0; bottom: 0; left: 0; width: 8px; z-index: 25;
+  cursor: ew-resize; touch-action: none;
+}
+.agent-panel-resizer::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 2.5px;
+  background: var(--accent, #3568e8);
+  opacity: 0; pointer-events: none;
+  transition: opacity 140ms var(--ease), box-shadow 140ms var(--ease);
+}
+.agent-panel-resizer:hover::after,
+.agent-panel.is-resizing .agent-panel-resizer::after {
+  opacity: 1;
+  box-shadow: 0 0 8px rgba(53, 104, 232, 0.45);
 }
 .agent-panel.is-minimized {
   transform: translate3d(0, 0, 0) scale(0.11);

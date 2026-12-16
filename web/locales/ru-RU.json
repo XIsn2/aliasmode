@@ -874,5 +874,7 @@
   "Access control": "Контроль доступа",
   "Need a hand?": "Чем помочь?",
   "Working on it...": "Работаю...",
-  "New reply!": "Новый ответ!"
+  "New reply!": "Новый ответ!",
+  "Resize panel": "Изменить ширину панели",
+  "Drag to resize · Double-click to reset": "Потяните для изменения · Двойной клик — сброс"
 }
