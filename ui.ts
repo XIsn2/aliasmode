@@ -70,7 +70,7 @@ import { hostChromiumRuntime, supportsChromium155Host } from "./mlionix-chromium
 import { deleteInstalledChromiumKernel, installChromiumKernel, listChromiumKernels, refreshKernelManifest, resolveChromiumKernel, setKernelManifestUrl, syncUaChromiumMajor } from "./chromium-kernels.ts";
 import { buildNewProfile, defaultProfileEngine, defaultScreen, expandBatchProfiles, hostScreenFloor, type BatchProfileRequest, type NewProfileInput } from "./create.ts";
 import { createFirefoxProfileConfig, firefoxGraphicsRenderer, normalizeChromiumRuntime } from "./firefox-config.ts";
-import { attachTimezones, lookupExitLocation, type FetchLike } from "./geoip.ts";
+import { attachTimezones, lookupExitLocation, lookupProxyExitLocation, type FetchLike } from "./geoip.ts";
 import {
   detectTunInterface,
   parseNetworkProxySettings,
@@ -3066,64 +3066,123 @@ export async function handleUiRequest(
       let updated = 0;
       const errors: Array<{ id: string; error: string }> = [];
 
-      for (const item of assignments) {
-        const id = String(item.id ?? "");
-        if (!isSafeProfileId(id)) {
-          errors.push({ id, error: PROFILE_ID_ERROR });
-          continue;
-        }
-        const rawProxy = String(item.proxy ?? "").trim();
-        const rawType = String(item.proxyType ?? "http");
-        const set: Record<string, unknown> = { proxy: rawProxy, proxyType: rawType };
-        try {
-          if (options.cloudBrowser) {
-            if (options.cloudBrowser.canEditLive?.(id) === true) {
-              const live = store.getProfile(id);
-              if (!live) { errors.push({ id, error: "no such profile" }); continue; }
-              const changed = applyEdits(live, set) && !live.timezoneManual;
-              if (changed && live.proxy) {
-                const location = await lookupExitLocation(live.proxy, options.timezoneFetch).catch(() => null);
-                if (location) live.timezone = location.timezone;
-                syncFirefoxTimezone(live);
-              } else if (changed) {
-                live.timezone = "";
-                syncFirefoxTimezone(live);
+      const proxyKeyOf = (px: { type?: string; host?: string; port?: string | number; user?: string; pass?: string } | null | undefined) =>
+        px?.host ? JSON.stringify([px.type ?? "http", px.host, String(px.port ?? ""), px.user ?? "", px.pass ?? ""]) : "";
+
+      if (options.cloudBrowser) {
+        let nextIdx = 0;
+        const concurrency = Math.min(6, assignments.length);
+        await Promise.all(Array.from({ length: concurrency }, async () => {
+          while (nextIdx < assignments.length) {
+            const item = assignments[nextIdx++]!;
+            const id = String(item.id ?? "");
+            if (!isSafeProfileId(id)) {
+              errors.push({ id, error: PROFILE_ID_ERROR });
+              continue;
+            }
+            const rawProxy = String(item.proxy ?? "").trim();
+            const rawType = String(item.proxyType ?? "http");
+            const set: Record<string, unknown> = { proxy: rawProxy, proxyType: rawType };
+            try {
+              if (options.cloudBrowser!.canEditLive?.(id) === true) {
+                const live = store.getProfile(id);
+                if (!live) { errors.push({ id, error: "no such profile" }); continue; }
+                const changed = applyEdits(live, set) && !live.timezoneManual;
+                if (changed && live.proxy) {
+                  const location = await lookupProxyExitLocation(live.proxy, { fetchFn: options.timezoneFetch, waitMs: 6_000 }).catch(() => null);
+                  if (location) live.timezone = location.timezone;
+                  syncFirefoxTimezone(live);
+                } else if (changed) {
+                  live.timezone = "";
+                  syncFirefoxTimezone(live);
+                }
+                await options.cloudBrowser!.commitLiveEdit?.(live);
+                if (item.ipChannel !== undefined) setProfileIpChannelOverride(store, id, item.ipChannel);
+                updated++;
+                continue;
               }
-              await options.cloudBrowser.commitLiveEdit?.(live);
+              if (!options.cloudConnection) {
+                errors.push({ id, error: "MlioNix Cloud connection is unavailable" });
+                continue;
+              }
+              const editor = new CloudProfileEditor(options.cloudConnection.client, store, options.timezoneFetch);
+              const expectedVersion = await editor.closedProfileVersion(id);
+              await editor.save(id, expectedVersion, set);
               if (item.ipChannel !== undefined) setProfileIpChannelOverride(store, id, item.ipChannel);
               updated++;
-              continue;
+            } catch (err) {
+              errors.push({ id, error: msg(err) });
             }
-            if (!options.cloudConnection) {
-              errors.push({ id, error: "MlioNix Cloud connection is unavailable" });
-              continue;
-            }
-            const editor = new CloudProfileEditor(options.cloudConnection.client, store, options.timezoneFetch);
-            const expectedVersion = await editor.closedProfileVersion(id);
-            await editor.save(id, expectedVersion, set);
-            if (item.ipChannel !== undefined) setProfileIpChannelOverride(store, id, item.ipChannel);
-            updated++;
+          }
+        }));
+      } else {
+        // Local mode: persist every proxy assignment immediately (< 50ms even for 100+ profiles),
+        // then backfill exit-IP timezones asynchronously in a deduplicated parallel pool.
+        const pendingTzByProxy = new Map<string, { proxy: NonNullable<Profile["proxy"]>; ids: string[] }>();
+
+        for (const item of assignments) {
+          const id = String(item.id ?? "");
+          if (!isSafeProfileId(id)) {
+            errors.push({ id, error: PROFILE_ID_ERROR });
             continue;
           }
-
-          let p = store.getProfile(id);
-          if (!p) { errors.push({ id, error: "no such profile" }); continue; }
-          const changed = applyEdits(p, set);
-          if (changed && p.proxy && !p.timezoneManual) {
-            const location = await lookupExitLocation(p.proxy, options.timezoneFetch).catch(() => null);
-            p = store.getProfile(id);
+          const rawProxy = String(item.proxy ?? "").trim();
+          const rawType = String(item.proxyType ?? "http");
+          const set: Record<string, unknown> = { proxy: rawProxy, proxyType: rawType };
+          try {
+            const p = store.getProfile(id);
             if (!p) { errors.push({ id, error: "no such profile" }); continue; }
-            applyEdits(p, set);
-            if (location) {
-              p.timezone = location.timezone;
-              syncFirefoxTimezone(p);
+            const changed = applyEdits(p, set);
+            if (changed && !p.timezoneManual) {
+              if (p.proxy) {
+                const key = proxyKeyOf(p.proxy);
+                if (key) {
+                  const bucket = pendingTzByProxy.get(key);
+                  if (bucket) bucket.ids.push(id);
+                  else pendingTzByProxy.set(key, { proxy: { ...p.proxy }, ids: [id] });
+                }
+              } else {
+                p.timezone = "";
+                syncFirefoxTimezone(p);
+              }
             }
+            store.upsertProfile(p);
+            if (item.ipChannel !== undefined) setProfileIpChannelOverride(store, id, item.ipChannel);
+            updated++;
+          } catch (err) {
+            errors.push({ id, error: msg(err) });
           }
-          store.upsertProfile(p);
-          if (item.ipChannel !== undefined) setProfileIpChannelOverride(store, id, item.ipChannel);
-          updated++;
-        } catch (err) {
-          errors.push({ id, error: msg(err) });
+        }
+
+        if (pendingTzByProxy.size > 0) {
+          const jobs = [...pendingTzByProxy.entries()];
+          void (async () => {
+            let idx = 0;
+            const workers = Math.min(12, jobs.length);
+            await Promise.all(Array.from({ length: workers }, async () => {
+              while (idx < jobs.length) {
+                const [key, job] = jobs[idx++]!;
+                const location = await lookupProxyExitLocation(job.proxy, {
+                  fetchFn: options.timezoneFetch,
+                  waitMs: 6_000,
+                }).catch(() => null);
+                if (!location?.timezone) continue;
+                for (const id of job.ids) {
+                  try {
+                    const latest = store.getProfile(id);
+                    if (!latest || latest.timezoneManual) continue;
+                    if (proxyKeyOf(latest.proxy) !== key) continue;
+                    if (latest.timezone === location.timezone) continue;
+                    latest.timezone = location.timezone;
+                    syncFirefoxTimezone(latest);
+                    store.upsertProfile(latest);
+                  } catch {
+                    // Store may already be closed during shutdown/tests; ignore safely.
+                  }
+                }
+              }
+            }));
+          })().catch(() => {});
         }
       }
       return noStoreJson({ ok: errors.length === 0, updated, errors });
