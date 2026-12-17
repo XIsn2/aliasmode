@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  buildDevAuditExportUrl,
   fetchDevAudit,
   fetchDevOverview,
   probeDevStatus,
@@ -17,6 +18,7 @@ import {
   type UiDevProbeResult,
 } from "./api.ts";
 import { McpRegistryCard } from "./mcp-registry-card.tsx";
+import { WebhookCard } from "./webhook-card.tsx";
 import { useTranslation } from "./i18n.tsx";
 
 function formatAuditTime(ts: number): string {
@@ -445,6 +447,7 @@ export function DeveloperConsolePanel() {
   const [docTab, setDocTab] = useState<"curl" | "node" | "python" | "llms" | "openapi">("curl");
   const [auditSource, setAuditSource] = useState<"all" | "local_api" | "mcp" | "cli">("all");
   const [auditEvents, setAuditEvents] = useState<UiDevAuditEvent[]>([]);
+  const [auditRangeHours, setAuditRangeHours] = useState<number>(0);
   const [probe, setProbe] = useState<UiDevProbeResult | null>(null);
   const [probing, setProbing] = useState(false);
   const [tokenRotatedWarn, setTokenRotatedWarn] = useState(false);
@@ -645,6 +648,13 @@ export function DeveloperConsolePanel() {
                   {probe.authMode === "token_required" ? "Bearer 严格认证" : probe.authMode === "revoked" ? "Token 已吊销" : "兼容免鉴权"}
                 </span>
                 <span className="devhub-pill">外部 MCP：{probe.runningMcpCount}/{probe.externalMcpCount} 运行中</span>
+                {probe.docsSync && (
+                  <span className={`devhub-pill ${probe.docsSync.synced ? "ok" : "warn"}`}>
+                    {probe.docsSync.synced
+                      ? `文档与当前版本一致 (${probe.docsSync.openapiPathCount} API / ${probe.docsSync.mcpToolCount} MCP)`
+                      : "文档待同步"}
+                  </span>
+                )}
                 <span className="devhub-muted">响应 {probe.latencyMs}ms</span>
               </>
             )}
@@ -786,6 +796,9 @@ mlionix-cli group list / tag list / proxy list  # 只读列表（密码打码）
 mlionix-cli agent-init --target cursor --dry-run# 预览并配置 AI 客户端`}</pre>
         </section>
 
+        {/* 3.5 受限 Webhook 回调 */}
+        <WebhookCard onMutated={() => void refreshAudit()} />
+
         {/* 4. 全量审计日志 */}
         <section className="devhub-card">
           <div className="devhub-card-head">
@@ -809,7 +822,32 @@ mlionix-cli agent-init --target cursor --dry-run# 预览并配置 AI 客户端`}
               ))}
             </div>
           </div>
-          <AuditTable events={auditEvents} />
+          <div className="devhub-actions-row" style={{ marginBottom: 8 }}>
+            <span className="devhub-muted">时间范围：</span>
+            {([
+              [0, "全部"],
+              [1, "近 1 小时"],
+              [24, "近 24 小时"],
+              [168, "近 7 天"],
+            ] as const).map(([hrs, label]) => (
+              <button
+                key={hrs}
+                type="button"
+                className={`btn xs${auditRangeHours === hrs ? " primary" : ""}`}
+                onClick={() => setAuditRangeHours(hrs)}
+              >
+                {label}
+              </button>
+            ))}
+            <a
+              className="btn xs"
+              href={buildDevAuditExportUrl(auditSource, auditRangeHours > 0 ? Date.now() - auditRangeHours * 3600_000 : 0)}
+              download="mlionix-audit-redacted.csv"
+            >
+              导出脱敏 CSV
+            </a>
+          </div>
+          <AuditTable events={auditRangeHours > 0 ? auditEvents.filter((ev) => ev.createdAt >= Date.now() - auditRangeHours * 3600_000) : auditEvents} />
         </section>
       </div>
     </div>

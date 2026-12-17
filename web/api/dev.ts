@@ -178,6 +178,7 @@ export interface UiDevProbeResult {
   cliInstalled: boolean;
   externalMcpCount: number;
   runningMcpCount: number;
+  docsSync?: { synced: boolean; manifestVersion?: string; openapiPathCount: number; mcpToolCount: number };
   latencyMs: number;
   checkedAt: number;
 }
@@ -309,4 +310,73 @@ export async function importExternalMcpServers(
 export async function exportExternalMcpServers(): Promise<{ ok: boolean; mcpServers: Record<string, unknown> }> {
   const path = "/ui/api/dev/mcp-servers/export";
   return apiJson(await fetch(path), path);
+}
+
+export type UiWebhookEventType = "plan.completed" | "plan.failed" | "sync.error" | "test";
+
+export interface UiWebhookView {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  events: UiWebhookEventType[];
+  hasSecret: boolean;
+  createdAt: number;
+  updatedAt: number;
+  lastStatus?: "ok" | "error";
+  lastCode?: number;
+  lastAt?: number;
+  lastError?: string;
+}
+
+export async function fetchDevWebhooks(): Promise<{ ok: boolean; webhooks: UiWebhookView[]; allowlist: string[] }> {
+  const path = "/ui/api/dev/webhooks";
+  return apiJson(await fetch(path), path);
+}
+
+export async function createDevWebhook(input: {
+  name: string;
+  url: string;
+  events?: UiWebhookEventType[];
+  secret?: string;
+}): Promise<{ ok: boolean; webhook: UiWebhookView }> {
+  const path = "/ui/api/dev/webhooks";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+    path,
+  );
+}
+
+export async function deleteDevWebhook(id: string): Promise<{ ok: boolean; deleted: boolean }> {
+  const path = `/ui/api/dev/webhooks/${encodeURIComponent(id)}`;
+  return apiJson(await fetch(path, { method: "DELETE" }), path);
+}
+
+export async function testDevWebhook(
+  id: string,
+): Promise<{ ok: boolean; result: { ok: boolean; statusCode?: number; latencyMs: number; error?: string } }> {
+  const path = `/ui/api/dev/webhooks/${encodeURIComponent(id)}/test`;
+  return apiJson(await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }), path);
+}
+
+export async function updateDevWebhookAllowlist(domains: string[]): Promise<{ ok: boolean; allowlist: string[] }> {
+  const path = "/ui/api/dev/webhooks/allowlist";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ domains }),
+    }),
+    path,
+  );
+}
+
+export function buildDevAuditExportUrl(source = "all", sinceMs = 0, limit = 200): string {
+  const sp = new URLSearchParams({ source, limit: String(limit) });
+  if (sinceMs > 0) sp.set("sinceMs", String(sinceMs));
+  return `/ui/api/dev/audit/export?${sp.toString()}`;
 }

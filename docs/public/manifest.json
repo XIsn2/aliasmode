@@ -162,5 +162,17 @@
     "0.1.0-beta.73",
     "0.1.0-beta.74",
     "0.1.0-beta.75"
-  ]
+  ],
+  "docsSync": {
+    "openapiPathCount": 13,
+    "mcpToolCount": 41,
+    "llmsTxt": {
+      "path": "llms.txt",
+      "sha256": "f7fe8f506456a23ab334ecb740c26505c95e3df489e00795015dd1d31eb7ff39"
+    },
+    "apiIndex": {
+      "path": "API-INDEX.md",
+      "sha256": "f5bf1f54e9240ed4e32f54ced2eda237dc2bd329404f39df1144e9ad48f880d6"
+    }
+  }
 }

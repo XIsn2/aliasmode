@@ -1310,3 +1310,52 @@
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
+
+
+/* ---- Phase 4A: Provider Presets, Test Connection & Session Stats ---- */
+.agent-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.agent-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  background: var(--surface-2, rgba(128, 128, 128, 0.05));
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+}
+.agent-preset-btn.on {
+  border-color: var(--accent, #2563eb);
+  background: rgba(37, 99, 235, 0.1);
+}
+.agent-preset-caps { display: flex; gap: 4px; }
+.agent-preset-caps em {
+  font-style: normal;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.16);
+}
+.agent-url-row { display: flex; align-items: flex-end; gap: 8px; }
+.agent-test-res { font-size: 12px; padding: 6px 10px; border-radius: 8px; }
+.agent-test-res.ok { background: rgba(16, 185, 129, 0.12); color: #10b981; }
+.agent-test-res.err { background: rgba(239, 68, 68, 0.12); color: #ef4444; }
+.agent-session-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 6px 10px;
+  margin-top: 6px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  opacity: 0.78;
+  background: var(--surface-2, rgba(128, 128, 128, 0.06));
+}

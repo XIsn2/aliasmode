@@ -31,6 +31,7 @@ import {
   type DevGovernance,
 } from "./dev-governance.ts";
 import { getOrCreateMcpRegistry, type McpServerInput } from "./mcp-registry.ts";
+import { buildRedactedAuditCsv, getOrCreateWebhookDispatcher, type WebhookEventType } from "./webhook-dispatcher.ts";
 import { ALL_SETUP_CLIENTS, configureClients, type SetupClient } from "./agent/setup.ts";
 import { MLIONIX_VERSION } from "./version.ts";
 import type {
@@ -1222,7 +1223,51 @@ export async function handleUiRequest(
         }
         return noStoreJson({ ok: false, error: "Unknown channel operation" }, 404);
       }
-      if (pathname === "/ui/api/agent/tool-respond" && req.method === "POST") {
+      if (pathname === "/ui/api/agent/test-connection" && req.method === "POST") {
+      const rejected = rejectUntrustedJsonMutation(req);
+      if (rejected) return rejected;
+      const body = (await req.json()) as { baseUrl?: string; model?: string; apiKey?: string };
+      const rawUrl = String(body.baseUrl ?? "").trim().replace(/\/+$/, "");
+      if (!rawUrl) return noStoreJson({ ok: false, error: "请先填写 Server URL" }, 400);
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        return noStoreJson({ ok: false, error: "Server URL 格式无效" }, 400);
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return noStoreJson({ ok: false, error: "仅支持 http:// 或 https:// 协议" }, 400);
+      }
+      const headers: Record<string, string> = { Accept: "application/json" };
+      const apiKey = String(body.apiKey ?? "").trim();
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      const t0 = Date.now();
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 6000);
+      try {
+        const modelsUrl = rawUrl.endsWith("/models") ? rawUrl : `${rawUrl}/models`;
+        const resp = await fetch(modelsUrl, { method: "GET", headers, signal: ctrl.signal });
+        const latencyMs = Math.max(0, Date.now() - t0);
+        let modelCount: number | undefined;
+        if (resp.ok) {
+          try {
+            const json = (await resp.json()) as { data?: unknown[] };
+            if (Array.isArray(json?.data)) modelCount = json.data.length;
+          } catch {}
+          return noStoreJson({ ok: true, reachable: true, statusCode: resp.status, latencyMs, modelCount });
+        }
+        if (resp.status === 401 || resp.status === 403) {
+          return noStoreJson({ ok: false, reachable: true, statusCode: resp.status, latencyMs, error: `认证失败（HTTP ${resp.status}），请检查 API Key` }, 200);
+        }
+        return noStoreJson({ ok: false, reachable: false, statusCode: resp.status, latencyMs, error: `服务返回 HTTP ${resp.status}` }, 200);
+      } catch (err) {
+        const latencyMs = Math.max(0, Date.now() - t0);
+        return noStoreJson({ ok: false, reachable: false, latencyMs, error: redactErrorMessage(err, "连接超时或无法访问该服务地址") }, 200);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    if (pathname === "/ui/api/agent/tool-respond" && req.method === "POST") {
         const body = (await req.json()) as {
           conversationId?: string;
           approvalId?: string;
@@ -3262,6 +3307,58 @@ export async function handleUiRequest(
         const limit = Number(urlObj.searchParams.get("limit") ?? 50) || 50;
         return noStoreJson({ ok: true, events: gov.listAudit({ source, limit }) });
       }
+      if (pathname === "/ui/api/dev/audit/export" && req.method === "GET") {
+        const urlObj = new URL(req.url);
+        const source = urlObj.searchParams.get("source") ?? "all";
+        const sinceMs = Number(urlObj.searchParams.get("sinceMs") ?? 0) || 0;
+        const limit = Math.min(500, Math.max(1, Number(urlObj.searchParams.get("limit") ?? 200) || 200));
+        let events = gov.listAudit({ source, limit });
+        if (sinceMs > 0) events = events.filter((ev) => ev.createdAt >= sinceMs);
+        const csv = buildRedactedAuditCsv(events);
+        return new Response(csv, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="mlionix-audit-redacted.csv"',
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+      if (pathname === "/ui/api/dev/webhooks" && req.method === "GET") {
+        const wh = getOrCreateWebhookDispatcher(store, gov);
+        return noStoreJson({ ok: true, webhooks: wh.list(), allowlist: wh.getAllowlist() });
+      }
+      if (pathname === "/ui/api/dev/webhooks" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json()) as { name: string; url: string; enabled?: boolean; events?: WebhookEventType[]; secret?: string };
+        const wh = getOrCreateWebhookDispatcher(store, gov);
+        return noStoreJson({ ok: true, webhook: wh.create(body) }, 201);
+      }
+      if (pathname === "/ui/api/dev/webhooks/allowlist" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json()) as { domains?: string[] };
+        const wh = getOrCreateWebhookDispatcher(store, gov);
+        return noStoreJson({ ok: true, allowlist: wh.setAllowlist(Array.isArray(body.domains) ? body.domains : []) });
+      }
+      const whMatch = pathname.match(/^\/ui\/api\/dev\/webhooks\/([^/]+?)(?:\/(test))?$/);
+      if (whMatch) {
+        const whId = decodeURIComponent(whMatch[1]!);
+        const whAction = whMatch[2];
+        const wh = getOrCreateWebhookDispatcher(store, gov);
+        if (!whAction && req.method === "DELETE") {
+          const rejected = rejectUntrustedJsonMutation(req);
+          if (rejected) return rejected;
+          return noStoreJson({ ok: true, ...wh.remove(whId) });
+        }
+        if (whAction === "test" && req.method === "POST") {
+          const rejected = rejectUntrustedJsonMutation(req);
+          if (rejected) return rejected;
+          const result = await wh.sendTest(whId);
+          return noStoreJson({ ok: result.ok, result });
+        }
+      }
       if (pathname === "/ui/api/dev/probe" && req.method === "GET") {
         const t0 = Date.now();
         const auth = gov.getAuthStatus();
@@ -3280,6 +3377,24 @@ export async function handleUiRequest(
           cliInstalled: Boolean(cliShimPath && existsSync(cliShimPath)),
           externalMcpCount: servers.length,
           runningMcpCount: servers.filter((s) => s.status === "running").length,
+          docsSync: (() => {
+            try {
+              const mp = join(process.cwd(), "docs", "public", "manifest.json");
+              if (!existsSync(mp)) return { synced: false, openapiPathCount: 0, mcpToolCount: 0 };
+              const mf = JSON.parse(readFileSync(mp, "utf8")) as {
+                productVersion?: string;
+                docsSync?: { openapiPathCount?: number; mcpToolCount?: number };
+              };
+              return {
+                synced: Boolean(mf.docsSync?.openapiPathCount),
+                manifestVersion: mf.productVersion ?? MLIONIX_VERSION,
+                openapiPathCount: mf.docsSync?.openapiPathCount ?? 0,
+                mcpToolCount: mf.docsSync?.mcpToolCount ?? 0,
+              };
+            } catch {
+              return { synced: false, openapiPathCount: 0, mcpToolCount: 0 };
+            }
+          })(),
           latencyMs: Math.max(0, Date.now() - t0),
           checkedAt: Date.now(),
         });

@@ -19,6 +19,7 @@ import {
   respondAgentToolApproval,
   resumeAgentConversation,
   saveAgentSettings,
+  testAgentConnection,
   sendAgentMessage,
   startAgentConversation,
   stopAgentConversation,
@@ -1228,6 +1229,18 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
                 {turn.text && <span>{turn.text}</span>}
               </div></div>
             : <AgentReply key={index} turn={turn} live={running && index === turns.length - 1} />)}
+          {conversation && ((conversation.promptTokens ?? 0) + (conversation.completionTokens ?? 0) > 0 || conversation.billedMicro > 0 || Object.keys(conversation.toolDurations ?? {}).length > 0) && (() => {
+            const totalTokens = (conversation.promptTokens ?? 0) + (conversation.completionTokens ?? 0);
+            const totalToolMs = Object.values(conversation.toolDurations ?? {}).reduce((a, b) => a + b, 0);
+            const costUsd = conversation.billedMicro / 1_000_000;
+            return (
+              <div className="agent-session-stats">
+                {totalTokens > 0 && <span>Tokens：{totalTokens.toLocaleString()}（输入 {(conversation.promptTokens ?? 0).toLocaleString()} / 输出 {(conversation.completionTokens ?? 0).toLocaleString()}）</span>}
+                {totalToolMs > 0 && <span>工具耗时：{totalToolMs < 1000 ? `${totalToolMs}ms` : `${(totalToolMs / 1000).toFixed(1)}s`}</span>}
+                {conversation.billedMicro > 0 && <span>估算费用：${costUsd < 0.01 ? costUsd.toFixed(4) : costUsd.toFixed(2)}</span>}
+              </div>
+            );
+          })()}
           {conversation?.pendingApproval && <div className="agent-approval-card" role="alertdialog" aria-label="高风险工具确认">
             <div className="agent-approval-head">
               <span className="agent-approval-badge">高风险操作确认</span>
@@ -1500,6 +1513,35 @@ function AgentSettingsPanel({ settings, onSaved, onClose }: {
   const [executorModel, setExecutorModel] = useState(settings.modelRoles?.executor ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const PROVIDER_PRESETS = [
+    { id: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini", vision: true, tools: true },
+    { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", vision: false, tools: true },
+    { id: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "anthropic/claude-3.5-sonnet", vision: true, tools: true },
+    { id: "anthropic", name: "Anthropic", baseUrl: "https://api.anthropic.com/v1", model: "claude-3-5-sonnet-latest", vision: true, tools: true },
+    { id: "ollama", name: "Ollama 本地", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5:14b", vision: false, tools: true },
+    { id: "lmstudio", name: "LM Studio 本地", baseUrl: "http://127.0.0.1:1234/v1", model: "local-model", vision: false, tools: true },
+  ] as const;
+  const runTestConnection = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await testAgentConnection({ baseUrl: baseUrl.trim(), model: model.trim(), apiKey: apiKey.trim() || undefined });
+      if (res.ok) {
+        setTestResult({
+          ok: true,
+          text: `连接成功（${res.latencyMs ?? 0}ms${typeof res.modelCount === "number" ? ` · 发现 ${res.modelCount} 个模型` : ""}）`,
+        });
+      } else {
+        setTestResult({ ok: false, text: res.error || "连接失败" });
+      }
+    } catch (err) {
+      setTestResult({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setTesting(false);
+    }
+  };
   const save = async (key: string | undefined) => {
     setBusy(true); setError(null);
     const commanderPatch = {
@@ -1531,7 +1573,33 @@ function AgentSettingsPanel({ settings, onSaved, onClose }: {
       {option("own", t("Your own model (advanced)"), t("Any OpenAI-compatible server such as Ollama, LM Studio or OpenRouter."))}
     </div>
     {source === "own" && <div className="agent-own">
-      <label className="fld"><span>{t("Server URL")}</span><input className="input" value={baseUrl} placeholder="http://localhost:11434/v1" onChange={(event) => setBaseUrl(event.target.value)} /></label>
+      <div className="agent-preset-grid">
+        {PROVIDER_PRESETS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            className={`agent-preset-btn${baseUrl.trim() === p.baseUrl ? " on" : ""}`}
+            onClick={() => {
+              setBaseUrl(p.baseUrl);
+              setModel(p.model);
+              setTestResult(null);
+            }}
+          >
+            <strong>{p.name}</strong>
+            <span className="agent-preset-caps">
+              {p.tools && <em>Tools</em>}
+              {p.vision && <em>Vision</em>}
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="agent-url-row">
+        <label className="fld" style={{ flex: 1 }}><span>{t("Server URL")}</span><input className="input" value={baseUrl} placeholder="http://localhost:11434/v1" onChange={(event) => setBaseUrl(event.target.value)} /></label>
+        <button type="button" className="btn sm" disabled={testing || !baseUrl.trim()} onClick={() => void runTestConnection()}>
+          {testing ? "测试中…" : "测试连接"}
+        </button>
+      </div>
+      {testResult && <div className={`agent-test-res ${testResult.ok ? "ok" : "err"}`}>{testResult.text}</div>}
       <label className="fld"><span>{t("Model")}</span><input className="input" value={model} placeholder="llama3.1" onChange={(event) => setModel(event.target.value)} /></label>
       <div className="fld">
         <span>{t("Reasoning effort")}</span>

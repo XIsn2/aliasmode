@@ -53,6 +53,8 @@ export interface AgentConversation {
   error?: string;
   /** Spent MlioNix credits in micro-USD (1,000,000 = $1). Own models cost nothing here. */
   billedMicro: number;
+  promptTokens?: number;
+  completionTokens?: number;
   pendingApproval?: AgentPendingApproval;
   stepCount?: number;
   failureCount?: number;
@@ -139,6 +141,8 @@ export interface AgentChatRequest {
 export interface AgentChatResult {
   message: AgentMessage;
   billedMicro?: number;
+  promptTokens?: number;
+  completionTokens?: number;
 }
 
 export type AgentChat = (request: AgentChatRequest, signal: AbortSignal) => Promise<AgentChatResult>;
@@ -781,6 +785,12 @@ export class AgentRunner {
         })),
       }, signal);
       conversation.billedMicro += result.billedMicro ?? 0;
+      if (typeof result.promptTokens === "number" && result.promptTokens > 0) {
+        conversation.promptTokens = (conversation.promptTokens ?? 0) + result.promptTokens;
+      }
+      if (typeof result.completionTokens === "number" && result.completionTokens > 0) {
+        conversation.completionTokens = (conversation.completionTokens ?? 0) + result.completionTokens;
+      }
       const calls = result.message.tool_calls?.filter((call) => call?.function?.name) ?? [];
       conversation.messages.push({
         role: "assistant",
@@ -1259,7 +1269,11 @@ export function ownModelChat(
     }
     const message = result.body?.choices?.[0]?.message;
     if (!message) throw new AgentError("Your model server sent no answer", 502);
-    return { message };
+    return {
+      message,
+      promptTokens: Number(result.body?.usage?.prompt_tokens) || 0,
+      completionTokens: Number(result.body?.usage?.completion_tokens) || 0,
+    };
   };
 }
 
@@ -1275,6 +1289,11 @@ export function cloudChat(call: (body: unknown, signal: AbortSignal) => Promise<
     }
     const message = body?.choices?.[0]?.message;
     if (!message) throw new AgentError("The MlioNix agent model sent no answer", 502);
-    return { message, billedMicro: Number(body?.mlionix?.billedMicro) || 0 };
+    return {
+      message,
+      billedMicro: Number(body?.mlionix?.billedMicro) || 0,
+      promptTokens: Number(body?.usage?.prompt_tokens) || 0,
+      completionTokens: Number(body?.usage?.completion_tokens) || 0,
+    };
   };
 }

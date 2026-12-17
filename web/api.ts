@@ -1562,6 +1562,23 @@ export async function agentRequest(path: string, init: RequestInit = {}): Promis
   return body;
 }
 
+
+export async function testAgentConnection(input: {
+  baseUrl: string;
+  model?: string;
+  apiKey?: string;
+}): Promise<{ ok: boolean; reachable?: boolean; statusCode?: number; latencyMs?: number; modelCount?: number; error?: string }> {
+  const path = "/ui/api/agent/test-connection";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+    path,
+  );
+}
+
 export async function fetchAgent(): Promise<{ settings: AgentSettingsView; conversations: AgentConversationSummary[] }> {
   const body = await agentRequest("/ui/api/agent");
   return { settings: body.settings, conversations: body.conversations };
