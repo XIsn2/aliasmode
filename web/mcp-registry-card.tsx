@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "./i18n.tsx";
 import {
   createExternalMcpServer,
   deleteExternalMcpServer,
@@ -71,6 +72,7 @@ const EMPTY_FORM: FormState = {
 };
 
 export function McpRegistryCard({ onMutated }: { onMutated?: () => void }) {
+  const { t } = useTranslation();
   const [servers, setServers] = useState<UiExternalMcpServer[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -232,7 +234,7 @@ export function McpRegistryCard({ onMutated }: { onMutated?: () => void }) {
     <section className="devhub-card">
       <div className="devhub-card-head">
         <div>
-          <h3>外部 MCP Server 注册表（stdio / SSE）</h3>
+          <h3>{t("External MCP Server Registry (stdio / SSE)")}</h3>
           <p>统一管理你接入的第三方 MCP 工具服务，支持启停、配置体检、工具发现与标准 mcpServers JSON 导入导出；敏感密钥自动打码并纳入审计。</p>
         </div>
         <div className="devhub-actions-row">
@@ -240,13 +242,13 @@ export function McpRegistryCard({ onMutated }: { onMutated?: () => void }) {
             {runningCount} / {servers.length} 运行中
           </span>
           <button type="button" className="btn xs" onClick={() => { setIoText('{\n  "mcpServers": {\n    "example": {\n      "command": "npx",\n      "args": ["-y", "@modelcontextprotocol/server-memory"]\n    }\n  }\n}'); setIoMode("import"); setFormOpen(false); }}>
-            导入 JSON
+            {t("Import JSON")}
           </button>
           <button type="button" className="btn xs" onClick={() => void handleOpenExport()}>
-            导出 JSON
+            {t("Export JSON")}
           </button>
           <button type="button" className="btn xs primary" onClick={openCreate}>
-            + 新增 MCP
+            {t("+ Add MCP")}
           </button>
         </div>
       </div>
@@ -421,13 +423,13 @@ export function McpRegistryCard({ onMutated }: { onMutated?: () => void }) {
                   <div className="devhub-actions-row">
                     {srv.status === "running" ? (
                       <>
-                        <button type="button" className="btn xs" disabled={isBusy} onClick={() => void runAction(srv.id, "restart", srv.name)}>重启</button>
-                        <button type="button" className="btn xs" disabled={isBusy} onClick={() => void runAction(srv.id, "stop", srv.name)}>停止</button>
+                        <button type="button" className="btn xs" disabled={isBusy} onClick={() => void runAction(srv.id, "restart", srv.name)}>{t("Restart")}</button>
+                        <button type="button" className="btn xs" disabled={isBusy} onClick={() => void runAction(srv.id, "stop", srv.name)}>{t("Stop")}</button>
                       </>
                     ) : (
                       <button type="button" className="btn xs primary" disabled={isBusy || !srv.enabled} onClick={() => void runAction(srv.id, "start", srv.name)}>启动</button>
                     )}
-                    <button type="button" className="btn xs" disabled={isBusy} onClick={() => void runAction(srv.id, "validate", srv.name)}>体检</button>
+                    <button type="button" className="btn xs" disabled={isBusy} onClick={() => void runAction(srv.id, "validate", srv.name)}>{t("Validate")}</button>
                     <button
                       type="button"
                       className="btn xs"

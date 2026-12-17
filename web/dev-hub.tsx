@@ -17,6 +17,7 @@ import {
   type UiDevProbeResult,
 } from "./api.ts";
 import { McpRegistryCard } from "./mcp-registry-card.tsx";
+import { useTranslation } from "./i18n.tsx";
 
 function formatAuditTime(ts: number): string {
   if (!ts) return "—";
@@ -34,6 +35,7 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 export function AiConnectPanel() {
+  const { t } = useTranslation();
   const [data, setData] = useState<UiDevOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -123,7 +125,7 @@ export function AiConnectPanel() {
         <section className="devhub-hero">
           <div className="devhub-hero-copy">
             <div className="devhub-hero-eyebrow">面向 AI 智能体 · 1 分钟快速接入</div>
-            <h2>让外部 AI 直接操控 MlioNix 浏览器与工作流</h2>
+            <h2>{t("Connect External AI to MlioNix")}</h2>
             <p>先复制下方连接提示词发给 Claude / Cursor / Codex / OpenClaw，或一键写入本地 MCP 配置；需要扩展外部工具时，可在下方注册表接入任意第三方 stdio / SSE MCP Server。</p>
           </div>
           <div className="devhub-hero-actions">
@@ -134,7 +136,7 @@ export function AiConnectPanel() {
                 if (await copyText(data.installPrompt)) flashNotice("已复制通用 AI 接入提示词");
               }}
             >
-              一键复制 AI 接入提示词
+              {t("Copy AI Install Prompt")}
             </button>
             <button
               type="button"
@@ -143,7 +145,7 @@ export function AiConnectPanel() {
                 if (await copyText(`${data.helperPath} serve`)) flashNotice("已复制本地 Stdio MCP 启动命令");
               }}
             >
-              复制 MCP 入口命令
+              {t("Copy MCP Command")}
             </button>
           </div>
         </section>
@@ -264,7 +266,7 @@ export function AiConnectPanel() {
         <details className="devhub-collapse">
           <summary className="devhub-collapse-summary">
             <div>
-              <strong>安全治理与调用审计</strong>
+              <strong>{t("Security Governance & Audit")}</strong>
               <span>四档 MCP 权限策略（生命周期 / 页面交互 / 高危操作）与脱敏调用日志</span>
             </div>
             <div className="devhub-actions-row">
@@ -433,6 +435,7 @@ export function AiConnectPanel() {
 }
 
 export function DeveloperConsolePanel() {
+  const { t } = useTranslation();
   const [data, setData] = useState<UiDevOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -633,7 +636,7 @@ export function DeveloperConsolePanel() {
         <section className="devhub-probe-bar">
           <div className="devhub-probe-left">
             <span className={`devhub-probe-dot ${probe?.ok ? "ok" : "warn"}`} />
-            <strong>Local API 实时探测</strong>
+            <strong>{t("Local API Live Probe")}</strong>
             <code className="devhub-code-inline">{probe?.baseUrl ?? data.baseUrl}</code>
             <span className="devhub-pill">{probe ? `v${probe.version}` : `v${data.version}`}</span>
             {probe && (
@@ -647,7 +650,7 @@ export function DeveloperConsolePanel() {
             )}
           </div>
           <button type="button" className="btn xs" disabled={probing} onClick={() => void runProbe()}>
-            {probing ? "探测中…" : "重新探测"}
+            {probing ? "…" : t("Re-probe")}
           </button>
         </section>
 

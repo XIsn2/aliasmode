@@ -54,7 +54,15 @@ if (check) {
     console.error("web/locales/registry.ts is out of sync. Run: bun run i18n:locales");
     process.exit(1);
   }
-  console.log(`registry.ts is in sync (${discover().length} locales).`);
+  // Phase 3D: verify valid JSON and en-US <-> zh-CN key coverage
+  const enMap = JSON.parse(readFileSync(join(LOCALES_DIR, "en-US.json"), "utf8"));
+  const zhMap = JSON.parse(readFileSync(join(LOCALES_DIR, "zh-CN.json"), "utf8"));
+  const missingInEn = Object.keys(zhMap).filter((k) => !Object.prototype.hasOwnProperty.call(enMap, k));
+  if (missingInEn.length > 0) {
+    console.error(`en-US.json is missing ${missingInEn.length} key(s) present in zh-CN.json (e.g. ${missingInEn.slice(0, 5).join(", ")})`);
+    process.exit(1);
+  }
+  console.log(`registry.ts is in sync (${discover().length} locales; en-US covers all ${Object.keys(zhMap).length} zh-CN keys).`);
 } else {
   writeFileSync(REGISTRY_PATH, next);
   console.log(`Wrote ${REGISTRY_PATH} (${discover().length} locales).`);

@@ -5356,7 +5356,7 @@ function App() {
             className={`navitem${view === "sync" ? " active" : ""}`}
             onClick={() => guardedSettingsNavigate(() => setView("sync"))}
           >
-            <Icon name="synchronizerAlt" /><span className="navlabel">同步器</span>
+            <Icon name="synchronizerAlt" /><span className="navlabel">{t("Synchronizer")}</span>
           </button>
           <button type="button" className={`navitem${view === "agent" ? " active" : ""}`} onClick={() => guardedSettingsNavigate(() => setView("agent"))}>
             <Icon name="agent" /><span className="navlabel">{t("Agent")}</span>

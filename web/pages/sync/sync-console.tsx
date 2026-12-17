@@ -24,6 +24,7 @@ import {
   type SyncWindowHealth,
 } from "../../api.ts";
 import { getHashParam, setHashParams } from "../../hooks/use-hash-route.ts";
+import { useTranslation } from "../../i18n.tsx";
 
 export type SyncConsoleTab = "control" | "settings" | "batch-input" | "events";
 
@@ -67,6 +68,7 @@ function formatTime(ts: number): string {
 }
 
 export function SyncConsolePage() {
+  const { t } = useTranslation();
   const [tab, setTab] = useState<SyncConsoleTab>(() => {
     const t = getHashParam("tab");
     return t === "settings" || t === "batch-input" || t === "events" ? t : "control";
@@ -321,7 +323,7 @@ export function SyncConsolePage() {
   };
 
   const statusText =
-    sync?.status === "running" ? "同步运行中" : sync?.status === "paused" ? "已暂停" : "未启动";
+    sync?.status === "running" ? t("Sync Running") : sync?.status === "paused" ? t("Sync Paused") : t("Sync Stopped");
   const statusCls = sync?.status === "running" ? "ok" : sync?.status === "paused" ? "warn" : "";
 
   return (
@@ -329,7 +331,7 @@ export function SyncConsolePage() {
       <div className="sync-wrap">
         <header className="sync-header">
           <div>
-            <h2>多窗口同步器控制台</h2>
+            <h2>{t("Multi-Window Synchronizer Console")}</h2>
             <p>统一读写 TS 单一事实源配置，实时订阅逐窗口回执事件流；C# 侧保留悬浮条兜底开关。</p>
           </div>
           <div className="sync-header-actions">
@@ -339,21 +341,21 @@ export function SyncConsolePage() {
             </span>
             {sync?.status === "stopped" ? (
               <button type="button" className="btn primary" disabled={busy || !sync?.supported} onClick={handleStart}>
-                开始同步
+                {t("Start Sync")}
               </button>
             ) : (
               <>
                 {sync?.status === "running" ? (
                   <button type="button" className="btn" disabled={busy} onClick={() => void runSyncAction(pauseSync, "已暂停同步")}>
-                    暂停
+                    {t("Pause")}
                   </button>
                 ) : (
                   <button type="button" className="btn primary" disabled={busy} onClick={() => void runSyncAction(resumeSync, "已恢复同步")}>
-                    恢复
+                    {t("Resume")}
                   </button>
                 )}
                 <button type="button" className="btn danger" disabled={busy} onClick={() => void runSyncAction(stopSync, "已停止同步")}>
-                  停止
+                  {t("Stop")}
                 </button>
               </>
             )}
@@ -368,10 +370,10 @@ export function SyncConsolePage() {
                 )
               }
             >
-              {sync?.floatingBarVisible ? "隐藏悬浮条" : "显示悬浮条"}
+              {sync?.floatingBarVisible ? t("Hide Floating Bar") : t("Show Floating Bar")}
             </button>
             <button type="button" className="btn" disabled={busy} onClick={() => void refresh()}>
-              刷新
+              {t("Refresh")}
             </button>
           </div>
         </header>
@@ -386,10 +388,10 @@ export function SyncConsolePage() {
         <nav className="sync-tabs" role="tablist">
           {(
             [
-              ["control", "窗口编排与主控"],
-              ["settings", "统一参数设置"],
-              ["batch-input", "批量文本分发"],
-              ["events", `实时回执流 (${events.length})`],
+              ["control", t("Window Orchestration")],
+              ["settings", t("Unified Settings")],
+              ["batch-input", t("Batch Text Input")],
+              ["events", `${t("Live Event Receipts")} (${events.length})`],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -555,7 +557,7 @@ export function SyncConsolePage() {
                 <p>保存后立即持久化到 SQLite 并下发给 C# 同步引擎，避免双端配置漂移。</p>
               </div>
               <button type="button" className="btn primary" disabled={busy || hotkeyConflicts.length > 0} onClick={handleSaveConfig}>
-                保存配置
+                {t("Save Config")}
               </button>
             </div>
 
@@ -735,7 +737,7 @@ export function SyncConsolePage() {
                 <p>将不同账号、评论或随机数字一次性分发到各个选中窗口的当前焦点输入框。</p>
               </div>
               <button type="button" className="btn primary" disabled={busy} onClick={handleBatchSend}>
-                立即分发
+                {t("Send Now")}
               </button>
             </div>
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "../i18n.tsx";
 
 export interface ConfirmDialogOptions {
   title?: string;
@@ -63,9 +64,9 @@ export function confirmDialog(message: string, opts: ConfirmDialogOptions = {}):
       id: nextId++,
       kind: "confirm",
       message,
-      title: opts.title ?? "请确认操作",
-      confirmText: opts.confirmText ?? "确认",
-      cancelText: opts.cancelText ?? "取消",
+      title: opts.title ?? "Confirm Action",
+      confirmText: opts.confirmText ?? "Confirm",
+      cancelText: opts.cancelText ?? "Cancel",
       danger: opts.danger ?? /删除|移除|吊销|解除|不可撤销|delete|remove|permanently|disable/i.test(message),
       resolve,
     });
@@ -89,8 +90,8 @@ export function alertDialog(message: string, opts: AlertDialogOptions = {}): Pro
       id: nextId++,
       kind: "alert",
       message,
-      title: opts.title ?? "提示",
-      confirmText: opts.confirmText ?? "知道了",
+      title: opts.title ?? "Notice",
+      confirmText: opts.confirmText ?? "Got it",
       cancelText: "",
       danger: false,
       resolve: () => resolve(),
@@ -100,6 +101,7 @@ export function alertDialog(message: string, opts: AlertDialogOptions = {}): Pro
 }
 
 export function ConfirmDialogHost() {
+  const { t } = useTranslation();
   const [, setTick] = useState(0);
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -148,7 +150,7 @@ export function ConfirmDialogHost() {
         aria-labelledby="mlnx-dialog-title"
       >
         <div className="mlnx-dialog-head">
-          <h3 id="mlnx-dialog-title">{active.title}</h3>
+          <h3 id="mlnx-dialog-title">{t(active.title)}</h3>
         </div>
         <div className="mlnx-dialog-body">{active.message}</div>
         <div className="mlnx-dialog-foot">
@@ -158,7 +160,7 @@ export function ConfirmDialogHost() {
               className="btn"
               onClick={() => resolveActiveDialog(false)}
             >
-              {active.cancelText}
+              {t(active.cancelText)}
             </button>
           )}
           <button
@@ -167,7 +169,7 @@ export function ConfirmDialogHost() {
             className={`btn ${active.danger ? "danger" : "primary"}`}
             onClick={() => resolveActiveDialog(true)}
           >
-            {active.confirmText}
+            {t(active.confirmText)}
           </button>
         </div>
       </div>
