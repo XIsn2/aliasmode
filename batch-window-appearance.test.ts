@@ -14,7 +14,7 @@ import type { Profile } from "./types.ts";
 // already typechecks the parser and every call site.
 const root = import.meta.dir;
 const read = (p: string) => readFileSync(join(root, p), "utf8").replaceAll("\r\n", "\n");
-const app = read("web/app.tsx");
+const app = ["web/app.tsx", "web/components/app-icons.tsx", "web/components/roster-editors.tsx", "web/components/fingerprint-settings.tsx"].map(read).join("\n");
 const modals = read("web/batch-edit-modals.tsx");
 const api = read("web/api.ts");
 const ui = read("ui.ts");

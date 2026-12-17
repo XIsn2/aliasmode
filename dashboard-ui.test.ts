@@ -2,7 +2,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { localeTimezoneMismatch } from "./profile-locale.ts";
-const app = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8").replaceAll("\r\n", "\n");
+const app = [
+  "app.tsx",
+  "components/app-icons.tsx",
+  "components/roster-editors.tsx",
+  "components/fingerprint-settings.tsx",
+  "components/country-flag.tsx",
+].map((f) => readFileSync(join(import.meta.dir, "web", f), "utf8")).join("\n").replaceAll("\r\n", "\n");
 const proxyOffer = readFileSync(join(import.meta.dir, "web", "proxy-offer.tsx"), "utf8");
 const styles = readFileSync(join(import.meta.dir, "web", "styles.css"), "utf8").replaceAll("\r\n", "\n");
 const logo = readFileSync(join(import.meta.dir, "web", "alias-loop.svg"), "utf8").replaceAll("\r\n", "\n");

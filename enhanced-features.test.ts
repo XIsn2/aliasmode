@@ -733,7 +733,7 @@ describe("UI Polish: Bulk Toolbar, Move-Group Inline Create/Rename, Sidebar Orde
   });
 
   test("Batch Launch & Synchronizer Foreground UX: launching-only progress bar & forceful Z-order wake", () => {
-    const appSrc = readFileSync(join(__dirname, "web", "app.tsx"), "utf8");
+    const appSrc = ["app.tsx", "components/app-icons.tsx", "components/roster-editors.tsx"].map((f) => readFileSync(join(__dirname, "web", f), "utf8")).join("\n");
     const rustSrc = readFileSync(join(__dirname, "src-tauri", "src", "lib.rs"), "utf8");
     const syncCs = readFileSync(join(__dirname, "sync-engine", "MainWindow.xaml.cs"), "utf8");
 
