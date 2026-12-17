@@ -10,6 +10,7 @@ export const APP_VIEWS = [
   "trash",
   "services",
   "agent",
+  "sync",
 ] as const;
 
 export type AppView = (typeof APP_VIEWS)[number];

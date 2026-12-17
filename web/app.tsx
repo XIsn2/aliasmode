@@ -13,6 +13,8 @@ import mlioLogoIcon from "./mlio-logo.png";
 import { AgentHost } from "./agent.tsx";
 import { useHashRoute } from "./hooks/use-hash-route.ts";
 import { ConfirmDialogHost, alertDialog, confirmDialog } from "./components/confirm-dialog.tsx";
+import { SyncConsolePage } from "./pages/sync/sync-console.tsx";
+import "./pages/sync/sync-console.css";
 import { ExtensionsPage } from "./extensions.tsx";
 import { ProxiesPage } from "./proxies.tsx";
 import { ServicesPage } from "./services.tsx";
@@ -275,7 +277,7 @@ const PAGE_SIZES = [25, 50, 100, 200, 500];
 const MIN_PAGE_SIZE = 1;
 const MAX_PAGE_SIZE = 5000;
 
-const PAGE_TITLES: Record<"profiles" | "scripts" | "rpa" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent", string> = {
+const PAGE_TITLES: Record<"profiles" | "scripts" | "rpa" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent" | "sync", string> = {
   profiles: "Profile Management",
   scripts: "Scripts",
   rpa: "RPA Automation",
@@ -284,7 +286,7 @@ const PAGE_TITLES: Record<"profiles" | "scripts" | "rpa" | "settings" | "extensi
   proxies: "Proxies",
   trash: "Trash",
   services: "Services",
-  agent: "Agent",
+  agent: "Agent", sync: "Synchronizer",
 };
 
 const SETTINGS_SECTIONS = [
@@ -6243,6 +6245,13 @@ function App() {
             onClick={() => guardedSettingsNavigate(() => setView("rpa"))}
           >
             <Icon name="rpa" /><span className="navlabel">{t("RPA Automation")}</span>
+          </button>
+          <button
+            type="button"
+            className={`navitem${view === "sync" ? " active" : ""}`}
+            onClick={() => guardedSettingsNavigate(() => setView("sync"))}
+          >
+            <Icon name="synchronizerAlt" /><span className="navlabel">同步器</span>
           </button>
           <button type="button" className={`navitem${view === "agent" ? " active" : ""}`} onClick={() => guardedSettingsNavigate(() => setView("agent"))}>
             <Icon name="agent" /><span className="navlabel">{t("Agent")}</span>
