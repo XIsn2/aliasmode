@@ -6,6 +6,8 @@ import { WalletPanel, formatUsd } from "./store.tsx";
 import { AiConnectPanel, DeveloperConsolePanel } from "./dev-hub.tsx";
 import { AgentChannelsPanel } from "./agent-channels.tsx";
 import { ScheduledPlansPanel } from "./scheduled-plans-panel.tsx";
+import { confirmDialog } from "./components/confirm-dialog.tsx";
+import { getHashParam, setHashParams } from "./hooks/use-hash-route.ts";
 import "./dev-hub.css";
 import {
   deleteAgentConversation,
@@ -488,8 +490,8 @@ function useAgentController(visible: boolean) {
   return {
     settings, setSettings, conversations, selectedId, conversation, usage, loadUsage, composer, setComposer, images, setImages, busy, error,
     focusKey, focus, running, anyRunning, open, newChat,
-    remove: (id: string, question: string) => {
-      if (!confirm(question)) return;
+    remove: async (id: string, question: string) => {
+      if (!(await confirmDialog(question))) return;
       void act(async () => {
         await deleteAgentConversation(id);
         setConversations((list) => list.filter((item) => item.id !== id));
@@ -551,8 +553,18 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
   const [hasOpenedPanel, setHasOpenedPanel] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
-  const [agentTab, setAgentTab] = useState<"chat" | "ai-connect" | "developer" | "channels">("chat");
-  const [chatSubView, setChatSubView] = useState<"chat" | "plans">("chat");
+  const [agentTab, setAgentTab] = useState<"chat" | "ai-connect" | "developer" | "channels">(() => {
+    const tParam = getHashParam("tab");
+    return tParam === "ai-connect" || tParam === "developer" || tParam === "channels" ? tParam : "chat";
+  });
+  const [chatSubView, setChatSubView] = useState<"chat" | "plans">(() =>
+    getHashParam("tab") === "plans" ? "plans" : "chat",
+  );
+  useEffect(() => {
+    if (!active) return;
+    const tabParam = agentTab === "chat" && chatSubView === "plans" ? "plans" : agentTab;
+    setHashParams("agent", { tab: tabParam }, true);
+  }, [active, agentTab, chatSubView]);
   const walletExit = useExitTransition(walletOpen ? true : null);
   const agent = useAgentController(active || panelOpen);
   const launcherRef = useRef<HTMLButtonElement>(null);

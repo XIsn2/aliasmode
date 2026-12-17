@@ -1,3 +1,4 @@
+import { confirmDialog } from "./components/confirm-dialog.tsx";
 import { useEffect, useRef, useState } from "react";
 import type {
   PublishedScript,
@@ -197,7 +198,7 @@ export function ScriptsPage({ onViewRun }: { onViewRun: () => void }) {
   const remove = async () => {
     if (!script) return;
     const alsoUnpublishes = script.publishedRevision !== null && script.publishedRevision !== undefined;
-    if (!window.confirm(t("Delete {name}?", { name: script.name }) + (alsoUnpublishes ? t(" This also removes its public listing.") : ""))) return;
+    if (!(await confirmDialog(t("Delete {name}?", { name: script.name }) + (alsoUnpublishes ? t(" This also removes its public listing.") : "")))) return;
     setBusy(true);
     setError(null);
     try {

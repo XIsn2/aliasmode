@@ -1,3 +1,4 @@
+import { confirmDialog } from "./components/confirm-dialog.tsx";
 import { useCallback, useEffect, useState } from "react";
 import {
   createDingTalkPairingCode,
@@ -385,7 +386,7 @@ export function AgentChannelsPanel() {
   };
 
   const handleRevoke = async (kind: PlatformTab, chat: AuthorizedChat) => {
-    if (!confirm(`确定要解除「${chat.title}」的授权吗？解除后该聊天将无法再遥控 MlioNix 智能体。`)) return;
+    if (!(await confirmDialog(`确定要解除「${chat.title}」的授权吗？解除后该聊天将无法再遥控 MlioNix 智能体。`))) return;
     setBusyChatId(chat.chatId);
     setError(null);
     setNotice(null);

@@ -11,6 +11,8 @@ import "./rpa.css";
 import mlioMEmblem from "./mlio-m-emblem.png";
 import mlioLogoIcon from "./mlio-logo.png";
 import { AgentHost } from "./agent.tsx";
+import { useHashRoute } from "./hooks/use-hash-route.ts";
+import { ConfirmDialogHost, alertDialog, confirmDialog } from "./components/confirm-dialog.tsx";
 import { ExtensionsPage } from "./extensions.tsx";
 import { ProxiesPage } from "./proxies.tsx";
 import { ServicesPage } from "./services.tsx";
@@ -2012,7 +2014,7 @@ function App() {
   // "profiles" is the roster; "settings" replaces it in the same content area
   // rather than opening a dialog — Settings outgrew a modal. New profile and
   // Edit stay dialogs: short forms, and a page felt like too much ceremony.
-  const [view, setView] = useState<"profiles" | "scripts" | "rpa" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent">("profiles");
+  const { view, params: routeParams, setView } = useHashRoute("profiles");
   const [clearCacheOpen, setClearCacheOpen] = useState(false);
   const [clearCacheProfiles, setClearCacheProfiles] = useState<ClearCacheProfile[]>([]);
   const [cookieBotOpen, setCookieBotOpen] = useState(false);
@@ -2059,7 +2061,9 @@ function App() {
   const [batchStart, setBatchStart] = useState("1");
   const [batchProxies, setBatchProxies] = useState("");
   const [createProxyOpen, setCreateProxyOpen] = useState(false);
-  const [activeSettingsSection, setActiveSettingsSection] = useState<SettingsSectionId>("settings-account");
+  const [activeSettingsSection, setActiveSettingsSection] = useState<SettingsSectionId>(
+    () => (routeParams.section as SettingsSectionId) || "settings-account",
+  );
   const settingsScrollRef = useRef<HTMLDivElement | null>(null);
   const settingsSectionRefs = useRef<Record<string, HTMLElement | null>>({});
   const settingsAnchorItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -2793,7 +2797,7 @@ function App() {
 
   const disableRemoteMcp = async () => {
     if (remoteMcp.state !== "active" || !remoteMcp.connectorId) return;
-    if (!window.confirm(t("Disable this Remote MCP connection? Connected clients will stop working."))) return;
+    if (!(await confirmDialog(t("Disable this Remote MCP connection? Connected clients will stop working.")))) return;
     await runRemoteMcpTask(async () => {
       setRemoteMcp({ state: "loading" });
       setRemoteMcpTokenVisible(false);
@@ -2809,7 +2813,7 @@ function App() {
 
   const regenerateRemoteMcp = async () => {
     if (remoteMcp.state !== "active" || !remoteMcp.connectorId) return;
-    if (!window.confirm(t("Generate a new Remote MCP access key? Existing clients will disconnect."))) return;
+    if (!(await confirmDialog(t("Generate a new Remote MCP access key? Existing clients will disconnect.")))) return;
     await runRemoteMcpTask(async () => {
       setRemoteMcp({ state: "loading" });
       setRemoteMcpTokenVisible(false);
@@ -4358,9 +4362,9 @@ function App() {
   const deleteSelected = async () => {
     const ids = [...selected];
     if (ids.length === 0 || deleteInFlight.current) return;
-    if (!confirm(appMode?.legacyRemote
+    if (!(await confirmDialog(appMode?.legacyRemote
       ? t("Delete {count} profile(s)? This removes them from the roster (and any saved session). This can't be undone.", { count: String(ids.length) })
-      : t("Move all {count} selected profiles to Trash? This includes every selected page. You can restore them with their saved data.", { count: ids.length.toLocaleString() }))) return;
+      : t("Move all {count} selected profiles to Trash? This includes every selected page. You can restore them with their saved data.", { count: ids.length.toLocaleString() })))) return;
     deleteInFlight.current = true;
     setDeleting(true);
     setActionErr(null);
@@ -4442,14 +4446,14 @@ function App() {
    * A session Cloud refused is kept encrypted here. Restoring writes it back as
    * the profile's current session, replacing the logins Cloud holds now.
    */
-  const restoreSession = (profile: UiProfile) => {
+  const restoreSession = async (profile: UiProfile) => {
     const savedAt = profile.parkedSession
       ? new Date(profile.parkedSession.savedAt).toLocaleString()
       : "";
-    if (!confirm(t(
+    if (!(await confirmDialog(t(
       "Restore the session saved on this device for {name} ({savedAt})?\n\nIts cookies and logins replace the ones Cloud has for this profile. Everything else keeps its current Cloud values.",
       { name: profile.name, savedAt },
-    ))) return;
+    )))) return;
     void act(profile.id, restoreParkedSession, "other");
   };
 
@@ -4523,7 +4527,7 @@ function App() {
       await load();
       if (r.ok) {
         const issues = r.errors?.length ? t(" Reported {count} invalid record(s); invalid proxies were quarantined for repair.", { count: String(r.errors.length) }) : "";
-        alert(t("Imported {profiles} profile(s) from {files} file(s).{issues}", { profiles: String(r.profiles), files: String(r.files), issues }));
+        await alertDialog(t("Imported {profiles} profile(s) from {files} file(s).{issues}", { profiles: String(r.profiles), files: String(r.files), issues }));
       }
       else setActionErr(r.error || t("Import failed"));
     } catch (e) {
@@ -4558,7 +4562,7 @@ function App() {
         await load();
         setShowImportOffer(true);
         const issues = r.errors?.length ? t(" Reported {count} invalid record(s); invalid proxies were quarantined for repair.", { count: String(r.errors.length) }) : "";
-        alert(t("Imported {profiles} profile(s) from {files} file(s).{issues}", { profiles: String(r.profiles), files: String(r.files), issues }));
+        await alertDialog(t("Imported {profiles} profile(s) from {files} file(s).{issues}", { profiles: String(r.profiles), files: String(r.files), issues }));
       }
       else setBulkErr(r.error || t("Import failed"));
     } catch (e) {
@@ -4913,7 +4917,8 @@ function App() {
     }
   };
   const refreshEditedTimezone = async () => {
-    if (!editId || editProxyChanged || timezoneBusy || editSaving || editForm.proxyError || editLive || !confirm(t(FINGERPRINT_EDIT_WARNING))) return;
+    if (!editId || editProxyChanged || timezoneBusy || editSaving || editForm.proxyError || editLive) return;
+    if (!(await confirmDialog(t(FINGERPRINT_EDIT_WARNING)))) return;
     const id = editId;
     const generation = editProxyCheckGeneration.current;
     setTimezoneBusy(true);
@@ -4935,7 +4940,7 @@ function App() {
     const fingerprintEdits = Object.fromEntries(Object.entries(editInitialFingerprint)
       .filter(([key, value]) => editForm[key] !== value)
       .map(([key]) => [key, editForm[key] ?? ""]));
-    if (Object.keys(fingerprintEdits).length && !confirm(t(FINGERPRINT_EDIT_WARNING))) return;
+    if (Object.keys(fingerprintEdits).length && !(await confirmDialog(t(FINGERPRINT_EDIT_WARNING)))) return;
     setEditSaving(true);
     setEditErr(null);
     try {
@@ -4973,10 +4978,10 @@ function App() {
     const screenNote = editMobile.screenChanged
       ? t(" Its mobile-sized screen will become {resolution}.", { resolution: editMobile.resolution })
       : t(" Its existing desktop-sized screen will be kept.");
-    if (!confirm(t(
+    if (!(await confirmDialog(t(
       "Convert this imported mobile persona to a stable {platform} desktop persona?\n\nCookies, login/session, credentials, proxy, timezone, fingerprint seed, tags and extensions are preserved.{screenNote}\n\nThe website may treat the first launch as a new desktop device and request verification. Other unsaved edits in this dialog are not included.",
       { platform, screenNote },
-    ))) return;
+    )))) return;
     setEditSaving(true);
     setEditErr(null);
     try {
@@ -5733,10 +5738,10 @@ function App() {
   const convertSelectedMobile = async () => {
     const ids = [...selected].filter((id) => profiles.find((p) => p.id === id)?.mobilePersona);
     if (!ids.length) return;
-    if (!confirm(t(
+    if (!(await confirmDialog(t(
       "Convert {count} selected mobile persona(s) to stable desktop personas?\n\nAccount data, sessions, proxies, timezones and fingerprint seeds are preserved. Android keeps the Windows desktop family used by older MlioNix; iPhone/iPad keeps macOS. A website may request device verification on first launch.",
       { count: String(ids.length) },
-    ))) return;
+    )))) return;
     setActionErr(null);
     setBusy((b) => { const n = { ...b }; ids.forEach((id) => (n[id] = "other")); return n; });
     const failed: string[] = [];
@@ -5872,7 +5877,7 @@ function App() {
       : n
         ? t("Delete group \"{name}\"? Its {count} profile(s) move to Ungrouped (not deleted).", { name: g, count: String(n) })
         : t("Delete group \"{name}\"?", { name: g });
-    if (!confirm(prompt)) return;
+    if (!(await confirmDialog(prompt))) return;
     setActionErr(null);
     try {
       const r = isCloudMode
@@ -10669,6 +10674,7 @@ function App() {
         events={activeAuditModal?.events ?? []}
         onClose={() => setActiveAuditModal(null)}
       />
+      <ConfirmDialogHost />
     </div>
     </ProxyStoreContext.Provider>
   );

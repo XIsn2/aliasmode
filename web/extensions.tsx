@@ -1,3 +1,4 @@
+import { confirmDialog } from "./components/confirm-dialog.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   checkExtensionUpdate,
@@ -503,7 +504,7 @@ export function ExtensionsPage({
         ? t("Remove extension \"{name}\" from this device? Cloud assignments remain and will show as not installed here.", { name: targets[0]!.name })
         : t("Remove extension \"{name}\"? It will be unassigned from all profiles.", { name: targets[0]!.name }))
       : t("Remove {count} selected extension(s)? They will be unassigned from all profiles.", { count: String(targets.length) });
-    if (!confirm(message)) return;
+    if (!(await confirmDialog(message))) return;
     setBulkBusy(true);
     setPageErr(null);
     try {
