@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   fetchDevAudit,
   fetchDevOverview,
+  probeDevStatus,
   installDevCliShim,
   revealDevToken,
   revokeDevToken,
@@ -13,7 +14,9 @@ import {
   type UiClientInitResult,
   type UiDevAuditEvent,
   type UiDevOverview,
+  type UiDevProbeResult,
 } from "./api.ts";
+import { McpRegistryCard } from "./mcp-registry-card.tsx";
 
 function formatAuditTime(ts: number): string {
   if (!ts) return "—";
@@ -115,6 +118,35 @@ export function AiConnectPanel() {
       <div className="devhub-wrap">
         {error && <div className="devhub-banner error">{error}</div>}
         {notice && <div className="devhub-banner ok">{notice}</div>}
+
+        {/* 0. 一键连接 Hero 卡 */}
+        <section className="devhub-hero">
+          <div className="devhub-hero-copy">
+            <div className="devhub-hero-eyebrow">面向 AI 智能体 · 1 分钟快速接入</div>
+            <h2>让外部 AI 直接操控 MlioNix 浏览器与工作流</h2>
+            <p>先复制下方连接提示词发给 Claude / Cursor / Codex / OpenClaw，或一键写入本地 MCP 配置；需要扩展外部工具时，可在下方注册表接入任意第三方 stdio / SSE MCP Server。</p>
+          </div>
+          <div className="devhub-hero-actions">
+            <button
+              type="button"
+              className="btn primary"
+              onClick={async () => {
+                if (await copyText(data.installPrompt)) flashNotice("已复制通用 AI 接入提示词");
+              }}
+            >
+              一键复制 AI 接入提示词
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={async () => {
+                if (await copyText(`${data.helperPath} serve`)) flashNotice("已复制本地 Stdio MCP 启动命令");
+              }}
+            >
+              复制 MCP 入口命令
+            </button>
+          </div>
+        </section>
 
         {/* 1. 本地 MCP 接入卡 */}
         <section className="devhub-card">
@@ -225,6 +257,23 @@ export function AiConnectPanel() {
           )}
         </section>
 
+        {/* 2. 外部 MCP Server 注册表 */}
+        <McpRegistryCard onMutated={() => void load()} />
+
+        {/* 3. 安全治理与审计（折叠收纳，降低首屏压迫感） */}
+        <details className="devhub-collapse">
+          <summary className="devhub-collapse-summary">
+            <div>
+              <strong>安全治理与调用审计</strong>
+              <span>四档 MCP 权限策略（生命周期 / 页面交互 / 高危操作）与脱敏调用日志</span>
+            </div>
+            <div className="devhub-actions-row">
+              <span className="devhub-pill ok">只读常开</span>
+              <span className={`devhub-pill ${policy.lifecycle ? "ok" : ""}`}>生命周期{policy.lifecycle ? "已开" : "已关"}</span>
+              <span className={`devhub-pill ${policy.highRisk ? "bad" : ""}`}>高危{policy.highRisk ? "已开" : "已关"}</span>
+            </div>
+          </summary>
+          <div className="devhub-collapse-body">
         {/* 2. 四档权限分层与权限总览 */}
         <section className="devhub-card">
           <div className="devhub-card-head">
@@ -376,6 +425,8 @@ export function AiConnectPanel() {
           </div>
           <AuditTable events={data.audit} />
         </section>
+          </div>
+        </details>
       </div>
     </div>
   );
@@ -391,6 +442,21 @@ export function DeveloperConsolePanel() {
   const [docTab, setDocTab] = useState<"curl" | "node" | "python" | "llms" | "openapi">("curl");
   const [auditSource, setAuditSource] = useState<"all" | "local_api" | "mcp" | "cli">("all");
   const [auditEvents, setAuditEvents] = useState<UiDevAuditEvent[]>([]);
+  const [probe, setProbe] = useState<UiDevProbeResult | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [tokenRotatedWarn, setTokenRotatedWarn] = useState(false);
+
+  const runProbe = useCallback(async () => {
+    setProbing(true);
+    try {
+      const res = await probeDevStatus();
+      setProbe(res);
+    } catch {
+      setProbe(null);
+    } finally {
+      setProbing(false);
+    }
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -406,7 +472,7 @@ export function DeveloperConsolePanel() {
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); void runProbe(); }, [load, runProbe]);
 
   const flashNotice = (text: string) => {
     setNotice(text);
@@ -460,6 +526,7 @@ export function DeveloperConsolePanel() {
       const res = await rotateDevToken();
       setRevealedToken(res.token);
       setData((prev) => (prev ? { ...prev, auth: res.auth } : prev));
+      setTokenRotatedWarn(true);
       flashNotice("已生成新 Token，旧 Token 已立即失效");
       await refreshAudit();
     } catch (err) {
@@ -554,6 +621,35 @@ export function DeveloperConsolePanel() {
       <div className="devhub-wrap">
         {error && <div className="devhub-banner error">{error}</div>}
         {notice && <div className="devhub-banner ok">{notice}</div>}
+
+        {tokenRotatedWarn && (
+          <div className="devhub-banner warn">
+            <span>Token 已轮换，旧 Token 已立即失效。如已接入 Cursor / Claude Desktop / Codex / CLI 等外部客户端，请前往「面向 AI 智能体」重新同步配置。</span>
+            <button type="button" className="btn xs" onClick={() => setTokenRotatedWarn(false)}>知道了</button>
+          </div>
+        )}
+
+        {/* 0. Local API 实时状态探测条 */}
+        <section className="devhub-probe-bar">
+          <div className="devhub-probe-left">
+            <span className={`devhub-probe-dot ${probe?.ok ? "ok" : "warn"}`} />
+            <strong>Local API 实时探测</strong>
+            <code className="devhub-code-inline">{probe?.baseUrl ?? data.baseUrl}</code>
+            <span className="devhub-pill">{probe ? `v${probe.version}` : `v${data.version}`}</span>
+            {probe && (
+              <>
+                <span className={`devhub-pill ${probe.authMode === "token_required" ? "ok" : "warn"}`}>
+                  {probe.authMode === "token_required" ? "Bearer 严格认证" : probe.authMode === "revoked" ? "Token 已吊销" : "兼容免鉴权"}
+                </span>
+                <span className="devhub-pill">外部 MCP：{probe.runningMcpCount}/{probe.externalMcpCount} 运行中</span>
+                <span className="devhub-muted">响应 {probe.latencyMs}ms</span>
+              </>
+            )}
+          </div>
+          <button type="button" className="btn xs" disabled={probing} onClick={() => void runProbe()}>
+            {probing ? "探测中…" : "重新探测"}
+          </button>
+        </section>
 
         {/* 1. Local API 安全认证与分桶限流 */}
         <section className="devhub-card">

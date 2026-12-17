@@ -3229,6 +3229,151 @@ export async function fetchDevAudit(source = "all", limit = 40): Promise<{ ok: b
   return apiJson(await fetch(path), path);
 }
 
+export interface UiDevProbeResult {
+  ok: boolean;
+  version: string;
+  port: number;
+  baseUrl: string;
+  authMode: string;
+  tokenConfigured: boolean;
+  helperPath: string;
+  helperReady: boolean;
+  cliInstalled: boolean;
+  externalMcpCount: number;
+  runningMcpCount: number;
+  latencyMs: number;
+  checkedAt: number;
+}
+
+export type UiMcpTransport = "stdio" | "sse";
+export type UiMcpStatus = "stopped" | "running" | "error";
+
+export interface UiMcpDiscoveredTool {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface UiExternalMcpServer {
+  id: string;
+  name: string;
+  transport: UiMcpTransport;
+  enabled: boolean;
+  command?: string;
+  args?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  notes?: string;
+  createdAt: number;
+  updatedAt: number;
+  status: UiMcpStatus;
+  pid?: number;
+  startedAt?: number;
+  lastCheckedAt?: number;
+  lastError?: string;
+  tools: UiMcpDiscoveredTool[];
+}
+
+export interface UiExternalMcpInput {
+  name: string;
+  transport: UiMcpTransport;
+  enabled?: boolean;
+  command?: string;
+  args?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  notes?: string;
+}
+
+export interface UiMcpValidationResult {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+export async function probeDevStatus(): Promise<UiDevProbeResult> {
+  const path = "/ui/api/dev/probe";
+  return apiJson(await fetch(path), path);
+}
+
+export async function fetchExternalMcpServers(): Promise<{ ok: boolean; servers: UiExternalMcpServer[] }> {
+  const path = "/ui/api/dev/mcp-servers";
+  return apiJson(await fetch(path), path);
+}
+
+export async function createExternalMcpServer(input: UiExternalMcpInput): Promise<{ ok: boolean; server: UiExternalMcpServer }> {
+  const path = "/ui/api/dev/mcp-servers";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+    path,
+  );
+}
+
+export async function updateExternalMcpServer(
+  id: string,
+  patch: Partial<UiExternalMcpInput>,
+): Promise<{ ok: boolean; server: UiExternalMcpServer }> {
+  const path = `/ui/api/dev/mcp-servers/${encodeURIComponent(id)}`;
+  return apiJson(
+    await fetch(path, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }),
+    path,
+  );
+}
+
+export async function deleteExternalMcpServer(id: string): Promise<{ ok: boolean; deleted: boolean }> {
+  const path = `/ui/api/dev/mcp-servers/${encodeURIComponent(id)}`;
+  return apiJson(await fetch(path, { method: "DELETE" }), path);
+}
+
+export async function startExternalMcpServer(id: string): Promise<{ ok: boolean; server: UiExternalMcpServer }> {
+  const path = `/ui/api/dev/mcp-servers/${encodeURIComponent(id)}/start`;
+  return apiJson(await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }), path);
+}
+
+export async function stopExternalMcpServer(id: string): Promise<{ ok: boolean; server: UiExternalMcpServer }> {
+  const path = `/ui/api/dev/mcp-servers/${encodeURIComponent(id)}/stop`;
+  return apiJson(await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }), path);
+}
+
+export async function restartExternalMcpServer(id: string): Promise<{ ok: boolean; server: UiExternalMcpServer }> {
+  const path = `/ui/api/dev/mcp-servers/${encodeURIComponent(id)}/restart`;
+  return apiJson(await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }), path);
+}
+
+export async function validateExternalMcpServer(id: string): Promise<{ ok: boolean; validation: UiMcpValidationResult }> {
+  const path = `/ui/api/dev/mcp-servers/${encodeURIComponent(id)}/validate`;
+  return apiJson(await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }), path);
+}
+
+export async function importExternalMcpServers(
+  payload: unknown,
+): Promise<{ ok: boolean; imported: number; updated: number; errors: string[]; servers: UiExternalMcpServer[] }> {
+  const path = "/ui/api/dev/mcp-servers/import";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+    path,
+  );
+}
+
+export async function exportExternalMcpServers(): Promise<{ ok: boolean; mcpServers: Record<string, unknown> }> {
+  const path = "/ui/api/dev/mcp-servers/export";
+  return apiJson(await fetch(path), path);
+}
+
 // ---- Scheduled Plans ------------------------------------------------------------
 export type ScheduledPlanFrequency = "hourly" | "daily" | "weekly" | "monthly" | "yearly" | "once";
 export type ScheduledPlanStatus = "active" | "paused" | "completed" | "expired";

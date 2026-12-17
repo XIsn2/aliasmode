@@ -30,6 +30,7 @@ import {
   redactErrorMessage,
   type DevGovernance,
 } from "./dev-governance.ts";
+import { getOrCreateMcpRegistry, type McpServerInput } from "./mcp-registry.ts";
 import { ALL_SETUP_CLIENTS, configureClients, type SetupClient } from "./agent/setup.ts";
 import { MLIONIX_VERSION } from "./version.ts";
 import type {
@@ -3260,6 +3261,97 @@ export async function handleUiRequest(
         const source = urlObj.searchParams.get("source") ?? "all";
         const limit = Number(urlObj.searchParams.get("limit") ?? 50) || 50;
         return noStoreJson({ ok: true, events: gov.listAudit({ source, limit }) });
+      }
+      if (pathname === "/ui/api/dev/probe" && req.method === "GET") {
+        const t0 = Date.now();
+        const auth = gov.getAuthStatus();
+        const reg = getOrCreateMcpRegistry(store, gov);
+        const servers = reg.list();
+        const helperPath = gov.getHelperPath();
+        return noStoreJson({
+          ok: true,
+          version: MLIONIX_VERSION,
+          port: livePort,
+          baseUrl: gov.getBaseUrl(),
+          authMode: auth.legacyCompatNoAuth ? "legacy_no_auth" : auth.revoked ? "revoked" : "token_required",
+          tokenConfigured: auth.hasToken,
+          helperPath,
+          helperReady: Boolean(helperPath && existsSync(helperPath)),
+          cliInstalled: Boolean(cliShimPath && existsSync(cliShimPath)),
+          externalMcpCount: servers.length,
+          runningMcpCount: servers.filter((s) => s.status === "running").length,
+          latencyMs: Math.max(0, Date.now() - t0),
+          checkedAt: Date.now(),
+        });
+      }
+      if (pathname === "/ui/api/dev/mcp-servers" && req.method === "GET") {
+        const reg = getOrCreateMcpRegistry(store, gov);
+        return noStoreJson({ ok: true, servers: reg.list() });
+      }
+      if (pathname === "/ui/api/dev/mcp-servers" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json()) as McpServerInput;
+        const reg = getOrCreateMcpRegistry(store, gov);
+        const server = reg.create(body);
+        return noStoreJson({ ok: true, server }, 201);
+      }
+      if (pathname === "/ui/api/dev/mcp-servers/export" && req.method === "GET") {
+        const reg = getOrCreateMcpRegistry(store, gov);
+        return noStoreJson({ ok: true, ...reg.exportJson() });
+      }
+      if (pathname === "/ui/api/dev/mcp-servers/import" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = await req.json();
+        const reg = getOrCreateMcpRegistry(store, gov);
+        const result = reg.importJson(body);
+        return noStoreJson({ ok: true, ...result });
+      }
+      const mcpMatch = pathname.match(/^\/ui\/api\/dev\/mcp-servers\/([^/]+?)(?:\/(start|stop|restart|validate|tools))?$/);
+      if (mcpMatch) {
+        const serverId = decodeURIComponent(mcpMatch[1]!);
+        const action = mcpMatch[2];
+        const reg = getOrCreateMcpRegistry(store, gov);
+        if (!action && req.method === "GET") {
+          return noStoreJson({ ok: true, server: reg.get(serverId) });
+        }
+        if (!action && req.method === "PATCH") {
+          const rejected = rejectUntrustedJsonMutation(req);
+          if (rejected) return rejected;
+          const body = (await req.json()) as Partial<McpServerInput>;
+          return noStoreJson({ ok: true, server: reg.update(serverId, body) });
+        }
+        if (!action && req.method === "DELETE") {
+          const rejected = rejectUntrustedJsonMutation(req);
+          if (rejected) return rejected;
+          return noStoreJson({ ok: true, ...reg.remove(serverId) });
+        }
+        if (action === "tools" && req.method === "GET") {
+          return noStoreJson({ ok: true, tools: reg.listTools(serverId) });
+        }
+        if (action === "validate" && req.method === "POST") {
+          const rejected = rejectUntrustedJsonMutation(req);
+          if (rejected) return rejected;
+          return noStoreJson({ ok: true, validation: reg.validate(serverId) });
+        }
+        if (action === "start" && req.method === "POST") {
+          const rejected = rejectUntrustedJsonMutation(req);
+          if (rejected) return rejected;
+          const server = await reg.start(serverId);
+          return noStoreJson({ ok: true, server });
+        }
+        if (action === "stop" && req.method === "POST") {
+          const rejected = rejectUntrustedJsonMutation(req);
+          if (rejected) return rejected;
+          return noStoreJson({ ok: true, server: reg.stop(serverId) });
+        }
+        if (action === "restart" && req.method === "POST") {
+          const rejected = rejectUntrustedJsonMutation(req);
+          if (rejected) return rejected;
+          const server = await reg.restart(serverId);
+          return noStoreJson({ ok: true, server });
+        }
       }
       return noStoreJson({ ok: false, error: `unknown dev route: ${pathname}` }, 404);
     } catch (error) {
