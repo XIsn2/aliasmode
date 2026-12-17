@@ -1221,6 +1221,63 @@ export async function handleUiRequest(
         }
         return noStoreJson({ ok: false, error: "Unknown channel operation" }, 404);
       }
+      if (pathname === "/ui/api/agent/tool-respond" && req.method === "POST") {
+        const body = (await req.json()) as {
+          conversationId?: string;
+          approvalId?: string;
+          decision?: "allow_once" | "always_allow" | "deny";
+        };
+        const result = agent.respondToToolApproval(
+          String(body?.conversationId ?? ""),
+          String(body?.approvalId ?? ""),
+          body?.decision as "allow_once" | "always_allow" | "deny",
+        );
+        return noStoreJson(result);
+      }
+      if (pathname === "/ui/api/agent/streams/attach" && req.method === "GET") {
+        const params = new URL(req.url).searchParams;
+        const convId = (params.get("conversationId") ?? "").trim();
+        if (!convId) return noStoreJson({ ok: false, error: "conversationId is required" }, 400);
+        const initial = agent.get(convId);
+        const wantsSse = (req.headers.get("accept") ?? "").includes("text/event-stream") || params.get("format") === "sse";
+        if (!wantsSse) {
+          return noStoreJson({ ok: true, conversation: initial });
+        }
+        const encoder = new TextEncoder();
+        let cleanup: (() => void) | null = null;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const send = (eventName: string, payload: unknown) => {
+              try {
+                controller.enqueue(encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`));
+              } catch {}
+            };
+            send("snapshot", { ok: true, conversation: initial });
+            const unsub = agent.subscribeConversation(convId, (next) => {
+              send("update", { ok: true, conversation: next });
+            });
+            const ping = setInterval(() => {
+              try { controller.enqueue(encoder.encode(": keepalive\n\n")); } catch {}
+            }, 15_000);
+            ping.unref?.();
+            cleanup = () => {
+              clearInterval(ping);
+              unsub();
+            };
+          },
+          cancel() {
+            cleanup?.();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-store, no-cache",
+            "Connection": "keep-alive",
+          },
+        });
+      }
       if (pathname === "/ui/api/agent/conversations" && req.method === "POST") {
         const body = await req.json(); return noStoreJson({ ok: true, conversation: agent.start(body?.prompt, body?.images) });
       }
@@ -1229,6 +1286,10 @@ export async function handleUiRequest(
         const id = decodeURIComponent(match[1]!);
         const action = match[2];
         if (!action && req.method === "GET") return noStoreJson({ ok: true, conversation: agent.get(id) });
+        if (!action && req.method === "PATCH") {
+          const body = await req.json();
+          return noStoreJson({ ok: true, conversation: agent.rename(id, body?.title) });
+        }
         if (!action && req.method === "DELETE") {
           await agent.remove(id);
           return noStoreJson({ ok: true });

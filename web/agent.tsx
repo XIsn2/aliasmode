@@ -12,6 +12,9 @@ import {
   fetchAgent,
   fetchAgentConversation,
   fetchAgentUsage,
+  attachAgentConversation,
+  renameAgentConversation,
+  respondAgentToolApproval,
   resumeAgentConversation,
   saveAgentSettings,
   sendAgentMessage,
@@ -23,6 +26,7 @@ import {
   type AgentReasoningEffort,
   type AgentReasoningFormat,
   type AgentSettingsView,
+  type AgentToolApprovalDecision,
 } from "./api.ts";
 import type { AiUsageResponse, GetWalletResponse } from "../contracts/cloud-v1.ts";
 
@@ -335,18 +339,18 @@ export function describeStep(step: { name: string; args: string }, t: Translate)
   }
 }
 
-export interface AgentStep { id: string; name: string; args: string; result?: string }
+export interface AgentStep { id: string; name: string; args: string; result?: string; durationMs?: number }
 export type AgentTurn = { role: "user"; text: string; images?: string[] } | { role: "agent"; steps: AgentStep[]; texts: string[] };
 
 /** Groups the transcript: each user message, then one agent turn with its tool steps and its text. */
-export function agentTurns(messages: AgentMessage[]): AgentTurn[] {
+export function agentTurns(messages: AgentMessage[], toolDurations?: Record<string, number>): AgentTurn[] {
   const turns: AgentTurn[] = [];
   const steps = new Map<string, AgentStep>();
   for (const message of messages) {
     if (message.role === "user") { turns.push({ role: "user", text: message.content ?? "", ...(message.images?.length ? { images: message.images } : {}) }); continue; }
     if (message.role === "tool") {
       const step = steps.get(message.tool_call_id ?? "");
-      if (step) step.result = message.content ?? "";
+      if (step) { step.result = message.content ?? ""; const dur = message.tool_call_id ? toolDurations?.[message.tool_call_id] : undefined; if (typeof dur === "number") step.durationMs = dur; }
       continue;
     }
     let turn = turns.at(-1);
@@ -455,16 +459,31 @@ function useAgentController(visible: boolean) {
   }, [conversation?.status, loadUsage]);
 
   const focus = () => setFocusKey((key) => key + 1);
-  const open = (id: string) => {
+  const LAST_CONV_KEY = "mlionix.agent.lastConvId";
+  const open = useCallback((id: string) => {
     selectedRef.current = id;
     setSelectedId(id); setConversation(null); setError(null);
-    void fetchAgentConversation(id).then((next) => { if (selectedRef.current === id) setConversation(next); }, fail);
-  };
+    try { window.localStorage.setItem(LAST_CONV_KEY, id); } catch {}
+    void attachAgentConversation(id).then((next) => { if (selectedRef.current === id) setConversation(next); }, () => {
+      void fetchAgentConversation(id).then((next) => { if (selectedRef.current === id) setConversation(next); }, fail);
+    });
+  }, []);
   const newChat = (text = "") => {
     selectedRef.current = null;
     setSelectedId(null); setConversation(null); setError(null); setComposer(text);
+    try { window.localStorage.removeItem(LAST_CONV_KEY); } catch {}
     focus();
   };
+  const autoAttachedRef = useRef(false);
+  useEffect(() => {
+    if (!visible || autoAttachedRef.current || selectedRef.current !== null || conversations.length === 0) return;
+    autoAttachedRef.current = true;
+    let savedId = "";
+    try { savedId = window.localStorage.getItem(LAST_CONV_KEY) ?? ""; } catch {}
+    const runningItem = conversations.find((c) => c.status === "running");
+    const targetId = runningItem?.id || (savedId && conversations.some((c) => c.id === savedId) ? savedId : "");
+    if (targetId) open(targetId);
+  }, [visible, conversations, open]);
   const running = conversation?.status === "running";
   return {
     settings, setSettings, conversations, selectedId, conversation, usage, loadUsage, composer, setComposer, images, setImages, busy, error,
@@ -489,6 +508,22 @@ function useAgentController(visible: boolean) {
     },
     resume: () => conversation && void act(async () => show(await resumeAgentConversation(conversation.id))),
     stop: () => conversation && void act(async () => setConversation(await stopAgentConversation(conversation.id))),
+    rename: (id: string, title: string) => {
+      const clean = title.trim();
+      if (!clean) return;
+      void act(async () => {
+        const updated = await renameAgentConversation(id, clean);
+        setConversations((list) => list.map((item) => (item.id === id ? { ...item, title: updated.title, updatedAt: updated.updatedAt } : item)));
+        if (selectedRef.current === id) setConversation(updated);
+      });
+    },
+    respondApproval: (approvalId: string, decision: AgentToolApprovalDecision) => {
+      if (!conversation) return;
+      void act(async () => {
+        await respondAgentToolApproval(conversation.id, approvalId, decision);
+        refresh();
+      });
+    },
   };
 }
 
@@ -1008,6 +1043,11 @@ function ChatList({ agent, onPicked }: { agent: Agent; onPicked?: () => void }) 
                 ? <span className="agent-spinner" role="img" aria-label={t("Working…")} />
                 : item.status !== "idle" && <span className="agent-dot" data-status={item.status} aria-hidden="true" />}
             </button>
+            <button type="button" className="agent-chat-rename" title="重命名" aria-label="重命名会话"
+              onClick={() => {
+                const nextTitle = window.prompt("重命名会话", item.title || "");
+                if (nextTitle && nextTitle.trim()) agent.rename(item.id, nextTitle);
+              }}>✎</button>
             <button type="button" className="agent-chat-del" title={t("Delete")} aria-label={t("Delete chat {title}", { title: item.title })}
               onClick={() => agent.remove(item.id, t("Delete this chat?"))}><Glyph name="trash" className="sm" /></button>
           </li>;
@@ -1126,7 +1166,7 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   const ownModel = settings?.source === "own";
   const needsCloud = !!settings && !ownModel && !cloudMode;
   const empty = !conversation && !agent.selectedId;
-  const turns = agentTurns(conversation?.messages ?? []);
+  const turns = agentTurns(conversation?.messages ?? [], conversation?.toolDurations);
   if (running && turns.at(-1)?.role !== "agent") turns.push({ role: "agent", steps: [], texts: [] });
 
   const model = <ModelMenu settings={settings} open={modelOpen} up={compact} onToggle={setModelOpen}
@@ -1176,6 +1216,22 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
                 {turn.text && <span>{turn.text}</span>}
               </div></div>
             : <AgentReply key={index} turn={turn} live={running && index === turns.length - 1} />)}
+          {conversation?.pendingApproval && <div className="agent-approval-card" role="alertdialog" aria-label="高风险工具确认">
+            <div className="agent-approval-head">
+              <span className="agent-approval-badge">高风险操作确认</span>
+              <code className="agent-approval-tool">{conversation.pendingApproval.toolName}</code>
+            </div>
+            <p className="agent-approval-reason">{conversation.pendingApproval.riskReason}</p>
+            <pre className="agent-approval-args">{conversation.pendingApproval.argsSummary}</pre>
+            <div className="agent-approval-actions">
+              <button type="button" className="btn primary sm" disabled={busy}
+                onClick={() => agent.respondApproval(conversation.pendingApproval!.approvalId, "allow_once")}>允许本次</button>
+              <button type="button" className="btn sm" disabled={busy}
+                onClick={() => agent.respondApproval(conversation.pendingApproval!.approvalId, "always_allow")}>本次会话总是允许</button>
+              <button type="button" className="btn ghost sm agent-approval-deny" disabled={busy}
+                onClick={() => agent.respondApproval(conversation.pendingApproval!.approvalId, "deny")}>拒绝</button>
+            </div>
+          </div>}
           {conversation?.status === "error" && <div className="agent-notice danger" role="alert">
             <span className="agent-notice-icon"><Glyph name="alert" /></span>
             <div className="agent-notice-body">
@@ -1288,7 +1344,7 @@ function ToolStep({ step, label, icon, pending }: { step: AgentStep; label: stri
     <span className="agent-step-icon" aria-hidden="true">{pending ? <span className="agent-spinner" /> : <Glyph name={icon} />}</span>
     <div className="agent-step-body">
       <button type="button" className="agent-step-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-        <span>{label}</span><Glyph name="chevronRight" className="sm agent-chev" />
+        <span>{label}</span>{typeof step.durationMs === "number" && <span className="agent-step-dur">{step.durationMs < 1000 ? `${step.durationMs}ms` : `${(step.durationMs / 1000).toFixed(1)}s`}</span>}<Glyph name="chevronRight" className="sm agent-chev" />
       </button>
       {open && <div className="agent-step-detail">
         <span className="agent-step-label">{t("Input")}</span>
@@ -1424,12 +1480,29 @@ function AgentSettingsPanel({ settings, onSaved, onClose }: {
   const [reasoningEffort, setReasoningEffort] = useState<AgentReasoningEffort | "">(settings.reasoningEffort ?? "");
   const [reasoningFormat, setReasoningFormat] = useState<AgentReasoningFormat>(settings.reasoningFormat ?? "auto");
   const [apiKey, setApiKey] = useState("");
+  const [requireToolApproval, setRequireToolApproval] = useState(settings.requireToolApproval ?? true);
+  const [maxSteps, setMaxSteps] = useState(settings.browserUseConfig?.maxSteps ?? 40);
+  const [maxFailures, setMaxFailures] = useState(settings.browserUseConfig?.maxFailures ?? 5);
+  const [useThinking, setUseThinking] = useState(settings.browserUseConfig?.useThinking ?? true);
+  const [plannerModel, setPlannerModel] = useState(settings.modelRoles?.planner ?? "");
+  const [executorModel, setExecutorModel] = useState(settings.modelRoles?.executor ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const save = async (key: string | undefined) => {
     setBusy(true); setError(null);
+    const commanderPatch = {
+      requireToolApproval,
+      browserUseConfig: { maxSteps, maxFailures, useThinking },
+      modelRoles: {
+        ...(model.trim() ? { main: model.trim() } : {}),
+        ...(plannerModel.trim() ? { planner: plannerModel.trim() } : {}),
+        ...(executorModel.trim() ? { executor: executorModel.trim() } : {}),
+      },
+    };
     try {
-      onSaved(await saveAgentSettings(source === "own" ? { source, baseUrl: baseUrl.trim(), model: model.trim(), reasoningEffort, reasoningFormat, apiKey: key } : { source }));
+      onSaved(await saveAgentSettings(source === "own"
+        ? { source, baseUrl: baseUrl.trim(), model: model.trim(), reasoningEffort, reasoningFormat, apiKey: key, ...commanderPatch }
+        : { source, ...commanderPatch }));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally { setBusy(false); }
@@ -1481,6 +1554,25 @@ function AgentSettingsPanel({ settings, onSaved, onClose }: {
       <label className="fld"><span>{t("API key")}</span><input className="input" type="password" autoComplete="off" value={apiKey} placeholder={settings.hasKey ? t("Saved. Leave blank to keep it.") : t("Optional")} onChange={(event) => setApiKey(event.target.value)} /></label>
       {settings.hasKey && <button type="button" className="agent-link agent-remove-key" disabled={busy} onClick={() => void save("")}>{t("Remove saved key")}</button>}
     </div>}
+    <details className="agent-commander-cfg">
+      <summary>执行安全与高级参数（Commander）</summary>
+      <div className="agent-commander-grid">
+        <label className="agent-commander-check">
+          <input type="checkbox" checked={requireToolApproval} onChange={(e) => setRequireToolApproval(e.target.checked)} />
+          <span>高危工具执行前弹窗确认（删环境 / JS / Cookie）</span>
+        </label>
+        <label className="agent-commander-check">
+          <input type="checkbox" checked={useThinking} onChange={(e) => setUseThinking(e.target.checked)} />
+          <span>启用深度思考规划（useThinking）</span>
+        </label>
+        <div className="agent-commander-row">
+          <label className="fld"><span>单轮最大步数</span><input className="input" type="number" min={5} max={100} value={maxSteps} onChange={(e) => setMaxSteps(Number(e.target.value) || 40)} /></label>
+          <label className="fld"><span>连续失败熔断</span><input className="input" type="number" min={1} max={20} value={maxFailures} onChange={(e) => setMaxFailures(Number(e.target.value) || 5)} /></label>
+        </div>
+        <label className="fld"><span>规划模型角色（可选）</span><input className="input" value={plannerModel} placeholder="留空默认复用主模型" onChange={(e) => setPlannerModel(e.target.value)} /></label>
+        <label className="fld"><span>执行模型角色（可选）</span><input className="input" value={executorModel} placeholder="留空默认复用主模型" onChange={(e) => setExecutorModel(e.target.value)} /></label>
+      </div>
+    </details>
     <p className="agent-settings-hint">{t("Page content the agent reads is sent to the model you choose.")}</p>
     {error && <div className="agent-error" role="alert">{error}</div>}
     <div className="agent-settings-actions">

@@ -51,7 +51,7 @@ import type {
   ScriptSummary,
 } from "../contracts/cloud-v1.ts";
 import type { ScriptRun } from "../scripts.ts";
-import type { AgentConversation, AgentConversationSummary, AgentMessage, AgentReasoningEffort, AgentReasoningFormat, AgentSettingsView } from "../agent-runner.ts";
+import type { AgentBrowserUseConfig, AgentConversation, AgentConversationSummary, AgentMessage, AgentModelRoles, AgentPendingApproval, AgentReasoningEffort, AgentReasoningFormat, AgentSettingsView, AgentToolApprovalDecision } from "../agent-runner.ts";
 import type { AuthorizedChat, ChannelsSnapshot, DingTalkChannelInput, DingTalkChannelView, FeishuChannelInput, FeishuChannelView, FeishuDomain, PairingCodeView, TelegramChannelInput, TelegramChannelView, WeComChannelInput, WeComChannelView } from "../channels/types.ts";
 import type { PythonRuntimeStatus } from "../python-runtime.ts";
 import type { ServicesResult } from "../services-directory.ts";
@@ -1564,7 +1564,7 @@ export async function fetchScriptLog(runId: string, offset: number): Promise<{ t
 }
 
 // ---- AI agent -------------------------------------------------------------------
-export type { AgentConversation, AgentConversationSummary, AgentMessage, AgentReasoningEffort, AgentReasoningFormat, AgentSettingsView };
+export type { AgentBrowserUseConfig, AgentConversation, AgentConversationSummary, AgentMessage, AgentModelRoles, AgentPendingApproval, AgentReasoningEffort, AgentReasoningFormat, AgentSettingsView, AgentToolApprovalDecision };
 
 /** The desktop window sends its script capability; the dashboard in a browser (source checkout) needs none. */
 async function agentRequest(path: string, init: RequestInit = {}): Promise<any> {
@@ -1594,6 +1594,9 @@ export async function saveAgentSettings(input: {
   reasoningEffort?: AgentReasoningEffort | "";
   reasoningFormat?: AgentReasoningFormat;
   apiKey?: string;
+  modelRoles?: AgentModelRoles;
+  browserUseConfig?: AgentBrowserUseConfig;
+  requireToolApproval?: boolean;
 }): Promise<AgentSettingsView> {
   return (await agentRequest("/ui/api/agent/settings", { method: "POST", body: JSON.stringify(input) })).settings;
 }
@@ -1612,6 +1615,28 @@ export async function sendAgentMessage(id: string, prompt: string, images?: stri
 
 export async function resumeAgentConversation(id: string): Promise<AgentConversation> {
   return (await agentRequest(`/ui/api/agent/conversations/${encodeURIComponent(id)}/resume`, { method: "POST", body: "{}" })).conversation;
+}
+
+export async function renameAgentConversation(id: string, title: string): Promise<AgentConversation> {
+  return (await agentRequest(`/ui/api/agent/conversations/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ title }),
+  })).conversation;
+}
+
+export async function respondAgentToolApproval(
+  conversationId: string,
+  approvalId: string,
+  decision: AgentToolApprovalDecision,
+): Promise<{ ok: boolean; decision: AgentToolApprovalDecision }> {
+  return await agentRequest("/ui/api/agent/tool-respond", {
+    method: "POST",
+    body: JSON.stringify({ conversationId, approvalId, decision }),
+  });
+}
+
+export async function attachAgentConversation(conversationId: string): Promise<AgentConversation> {
+  return (await agentRequest(`/ui/api/agent/streams/attach?conversationId=${encodeURIComponent(conversationId)}`)).conversation;
 }
 
 export async function stopAgentConversation(id: string): Promise<AgentConversation> {

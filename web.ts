@@ -387,6 +387,24 @@ export function serveDashboard(opts: DashboardServerOptions) {
       return result;
     },
     log,
+    defaultRequireToolApproval: true,
+    onAudit: (ev) => {
+      try {
+        store.appendDevAuditEvent({
+          eventId: `evt_${randomBytes(8).toString("hex")}`,
+          source: "local_api",
+          actor: "agent-commander",
+          action: ev.action,
+          resource: ev.resource,
+          status: ev.status,
+          errorCode: ev.status === "denied" ? "USER_DENIED" : "",
+          requestId: "",
+          idempotencyKey: "",
+          detailJson: JSON.stringify(ev.detail),
+          createdAt: Date.now(),
+        });
+      } catch {}
+    },
   }) : undefined;
   const channels = agent && opts.paths ? new ChannelGateway({ root: opts.paths.root, agent, log }) : undefined;
   if (channels) {

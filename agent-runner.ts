@@ -18,6 +18,30 @@ export interface AgentMessage {
 
 export type AgentStatus = "idle" | "running" | "paused" | "error";
 
+export type AgentToolApprovalDecision = "allow_once" | "always_allow" | "deny";
+
+export interface AgentPendingApproval {
+  approvalId: string;
+  conversationId: string;
+  toolName: string;
+  riskReason: string;
+  argsSummary: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface AgentModelRoles {
+  main?: string;
+  planner?: string;
+  executor?: string;
+}
+
+export interface AgentBrowserUseConfig {
+  maxSteps?: number;
+  maxFailures?: number;
+  useThinking?: boolean;
+}
+
 export interface AgentConversation {
   id: string;
   title: string;
@@ -29,6 +53,11 @@ export interface AgentConversation {
   error?: string;
   /** Spent MlioNix credits in micro-USD (1,000,000 = $1). Own models cost nothing here. */
   billedMicro: number;
+  pendingApproval?: AgentPendingApproval;
+  stepCount?: number;
+  failureCount?: number;
+  /** Per-tool-call execution latency in milliseconds, keyed by tool_call_id. */
+  toolDurations?: Record<string, number>;
   messages: AgentMessage[];
 }
 
@@ -71,6 +100,9 @@ export interface AgentSettings {
   reasoningEffort?: AgentReasoningEffort;
   reasoningFormat?: AgentReasoningFormat;
   apiKey?: string;
+  modelRoles?: AgentModelRoles;
+  browserUseConfig?: AgentBrowserUseConfig;
+  requireToolApproval?: boolean;
 }
 
 export interface AgentSettingsView {
@@ -80,6 +112,9 @@ export interface AgentSettingsView {
   reasoningEffort?: AgentReasoningEffort;
   reasoningFormat?: AgentReasoningFormat;
   hasKey: boolean;
+  modelRoles?: AgentModelRoles;
+  browserUseConfig?: Required<AgentBrowserUseConfig>;
+  requireToolApproval?: boolean;
 }
 
 export interface AgentTool {
@@ -175,6 +210,90 @@ export interface AgentRunnerOptions {
   ownChat?: (settings: Required<Pick<AgentSettings, "baseUrl" | "model">> & { reasoningEffort?: AgentReasoningEffort; reasoningFormat?: AgentReasoningFormat; apiKey?: string }) => AgentChat;
   trash: (operation: "list" | "restore", profileIds?: string[]) => Promise<unknown>;
   log?: (message: string) => void;
+  /** Default high-risk tool confirmation policy when not explicitly set in settings.json. */
+  defaultRequireToolApproval?: boolean;
+  /** Timeout (ms) before a pending high-risk tool approval defaults to deny. Default 120000ms. */
+  approvalTimeoutMs?: number;
+  /** Optional audit callback for high-risk tool approval decisions. */
+  onAudit?: (event: { action: string; resource: string; status: "ok" | "denied" | "error"; detail: Record<string, unknown> }) => void;
+}
+
+const DEFAULT_BROWSER_USE_CONFIG: Required<AgentBrowserUseConfig> = {
+  maxSteps: 40,
+  maxFailures: 5,
+  useThinking: true,
+};
+
+const DEFAULT_APPROVAL_TIMEOUT_MS = 120_000;
+
+export function classifyHighRiskTool(name: string): string | null {
+  const n = name.trim().toLowerCase();
+  if (n === "delete_profile" || n === "delete_profiles" || n.includes("delete_profile") || n.includes("remove_profile")) {
+    return "删除浏览器环境属于高风险操作，请确认后继续";
+  }
+  if (n === "browser_evaluate" || n.endsWith("_evaluate")) {
+    return "在目标网页上下文执行自定义 JavaScript 代码";
+  }
+  if (n === "browser_run_code" || n.endsWith("_run_code")) {
+    return "执行自定义 Playwright 自动化脚本代码";
+  }
+  if (n.includes("export_cookie") || n.includes("cookie_export") || n === "export_cookies") {
+    return "导出浏览器 Cookie 敏感凭证";
+  }
+  if (n === "browser_file_upload" || n.endsWith("_file_upload")) {
+    return "向网页上传本地文件";
+  }
+  return null;
+}
+
+function redactApprovalValue(value: unknown, depth = 0): unknown {
+  if (depth > 4) return "[...]";
+  if (Array.isArray(value)) return value.slice(0, 20).map((item) => redactApprovalValue(item, depth + 1));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (/pass|secret|token|cookie|auth|apikey|api_key|credential/i.test(k)) {
+        out[k] = "[REDACTED]";
+      } else {
+        out[k] = redactApprovalValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  if (typeof value === "string" && value.length > 200) return value.slice(0, 200) + "…";
+  return value;
+}
+
+function summarizeApprovalArgs(rawArgs: string | undefined): string {
+  if (!rawArgs || !rawArgs.trim()) return "{}";
+  try {
+    const parsed = JSON.parse(rawArgs);
+    const redacted = JSON.stringify(redactApprovalValue(parsed));
+    return redacted.length > 400 ? redacted.slice(0, 400) + "…" : redacted;
+  } catch {
+    return rawArgs.slice(0, 200);
+  }
+}
+
+function parseModelRoles(raw: unknown): AgentModelRoles | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const main = typeof obj.main === "string" && obj.main.trim() ? obj.main.trim() : undefined;
+  const planner = typeof obj.planner === "string" && obj.planner.trim() ? obj.planner.trim() : undefined;
+  const executor = typeof obj.executor === "string" && obj.executor.trim() ? obj.executor.trim() : undefined;
+  if (!main && !planner && !executor) return undefined;
+  return { ...(main ? { main } : {}), ...(planner ? { planner } : {}), ...(executor ? { executor } : {}) };
+}
+
+function parseBrowserUseConfig(raw: unknown): Required<AgentBrowserUseConfig> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...DEFAULT_BROWSER_USE_CONFIG };
+  const obj = raw as Record<string, unknown>;
+  const rawSteps = Number(obj.maxSteps);
+  const maxSteps = Number.isFinite(rawSteps) ? Math.min(100, Math.max(5, Math.floor(rawSteps))) : DEFAULT_BROWSER_USE_CONFIG.maxSteps;
+  const rawFailures = Number(obj.maxFailures);
+  const maxFailures = Number.isFinite(rawFailures) ? Math.min(20, Math.max(1, Math.floor(rawFailures))) : DEFAULT_BROWSER_USE_CONFIG.maxFailures;
+  const useThinking = typeof obj.useThinking === "boolean" ? obj.useThinking : DEFAULT_BROWSER_USE_CONFIG.useThinking;
+  return { maxSteps, maxFailures, useThinking };
 }
 
 interface Active {
@@ -187,6 +306,13 @@ export class AgentRunner {
   private readonly helpers = new Map<string, { session: AgentToolSession; timer?: ReturnType<typeof setTimeout> }>();
   private pauses = 0;
   private closing = false;
+  private readonly pendingApprovals = new Map<string, {
+    approval: AgentPendingApproval;
+    resolve: (decision: AgentToolApprovalDecision, timedOut?: boolean) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
+  private readonly sessionAllowedTools = new Map<string, Set<string>>();
+  private readonly streamListeners = new Map<string, Set<(conversation: AgentConversation) => void>>();
 
   constructor(private readonly options: AgentRunnerOptions) {}
 
@@ -215,6 +341,8 @@ export class AgentRunner {
       const raw = JSON.parse(readFileSync(this.settingsPath(), "utf8"));
       const reasoningEffort = parseReasoningEffort(raw.reasoningEffort);
       const reasoningFormat = parseReasoningFormat(raw.reasoningFormat);
+      const modelRoles = parseModelRoles(raw.modelRoles);
+      const browserUseConfig = raw.browserUseConfig ? parseBrowserUseConfig(raw.browserUseConfig) : undefined;
       return {
         source: raw.source === "own" ? "own" : "mlionix",
         ...(typeof raw.baseUrl === "string" ? { baseUrl: raw.baseUrl } : {}),
@@ -222,6 +350,9 @@ export class AgentRunner {
         ...(reasoningEffort ? { reasoningEffort } : {}),
         ...(reasoningFormat ? { reasoningFormat } : {}),
         ...(typeof raw.apiKey === "string" && raw.apiKey ? { apiKey: raw.apiKey } : {}),
+        ...(modelRoles ? { modelRoles } : {}),
+        ...(browserUseConfig ? { browserUseConfig } : {}),
+        ...(typeof raw.requireToolApproval === "boolean" ? { requireToolApproval: raw.requireToolApproval } : {}),
       };
     } catch {
       return { source: "mlionix" };
@@ -237,6 +368,11 @@ export class AgentRunner {
       ...(settings.reasoningEffort ? { reasoningEffort: settings.reasoningEffort } : {}),
       reasoningFormat: settings.reasoningFormat ?? "auto",
       hasKey: !!settings.apiKey,
+      ...(settings.modelRoles ? { modelRoles: settings.modelRoles } : {}),
+      ...(settings.browserUseConfig ? { browserUseConfig: parseBrowserUseConfig(settings.browserUseConfig) } : {}),
+      ...(settings.requireToolApproval !== undefined || this.options.defaultRequireToolApproval !== undefined
+        ? { requireToolApproval: settings.requireToolApproval ?? this.options.defaultRequireToolApproval ?? false }
+        : {}),
     };
   }
 
@@ -272,6 +408,13 @@ export class AgentRunner {
       }
     }
     const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : current.apiKey;
+    const modelRoles = body.modelRoles !== undefined ? parseModelRoles(body.modelRoles) : current.modelRoles;
+    const browserUseConfig = body.browserUseConfig !== undefined
+      ? parseBrowserUseConfig(body.browserUseConfig)
+      : current.browserUseConfig;
+    const requireToolApproval = typeof body.requireToolApproval === "boolean"
+      ? body.requireToolApproval
+      : current.requireToolApproval;
     const next: AgentSettings = {
       source: body.source,
       ...(baseUrl ? { baseUrl } : {}),
@@ -279,6 +422,9 @@ export class AgentRunner {
       ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(reasoningFormat ? { reasoningFormat } : {}),
       ...(apiKey ? { apiKey } : {}),
+      ...(modelRoles ? { modelRoles } : {}),
+      ...(browserUseConfig ? { browserUseConfig } : {}),
+      ...(typeof requireToolApproval === "boolean" ? { requireToolApproval } : {}),
     };
     writeJson(this.settingsPath(), next, true);
     return this.settingsView();
@@ -317,6 +463,121 @@ export class AgentRunner {
   private save(conversation: AgentConversation): void {
     conversation.updatedAt = new Date().toISOString();
     writeJson(this.conversationPath(conversation.id), conversation, false);
+    const listeners = this.streamListeners.get(conversation.id);
+    if (listeners && listeners.size > 0) {
+      const snap = structuredClone(conversation);
+      for (const fn of listeners) {
+        try { fn(snap); } catch {}
+      }
+    }
+  }
+
+  subscribeConversation(id: string, listener: (conversation: AgentConversation) => void): () => void {
+    let set = this.streamListeners.get(id);
+    if (!set) {
+      set = new Set();
+      this.streamListeners.set(id, set);
+    }
+    set.add(listener);
+    return () => {
+      const cur = this.streamListeners.get(id);
+      if (!cur) return;
+      cur.delete(listener);
+      if (cur.size === 0) this.streamListeners.delete(id);
+    };
+  }
+
+  rename(id: string, title: unknown): AgentConversation {
+    const clean = typeof title === "string" ? title.replace(/\s+/g, " ").trim().slice(0, 80) : "";
+    if (!clean) throw new AgentError("Enter a conversation title", 400);
+    const conversation = this.read(id);
+    conversation.title = clean;
+    this.save(conversation);
+    return structuredClone(conversation);
+  }
+
+  respondToToolApproval(
+    conversationId: string,
+    approvalId: string,
+    decision: AgentToolApprovalDecision,
+  ): { ok: boolean; decision: AgentToolApprovalDecision } {
+    if (decision !== "allow_once" && decision !== "always_allow" && decision !== "deny") {
+      throw new AgentError("Invalid approval decision", 400);
+    }
+    const entry = this.pendingApprovals.get(approvalId);
+    if (!entry || entry.approval.conversationId !== conversationId) {
+      throw new AgentError("No matching pending tool approval", 404);
+    }
+    clearTimeout(entry.timer);
+    this.pendingApprovals.delete(approvalId);
+    entry.resolve(decision, false);
+    return { ok: true, decision };
+  }
+
+  private cancelPendingApprovalsFor(conversationId: string): void {
+    for (const [approvalId, entry] of [...this.pendingApprovals.entries()]) {
+      if (entry.approval.conversationId !== conversationId) continue;
+      clearTimeout(entry.timer);
+      this.pendingApprovals.delete(approvalId);
+      entry.resolve("deny", false);
+    }
+  }
+
+  private async awaitToolApproval(
+    conversation: AgentConversation,
+    toolName: string,
+    rawArgs: string | undefined,
+    riskReason: string,
+    signal: AbortSignal,
+  ): Promise<{ decision: AgentToolApprovalDecision; timedOut: boolean }> {
+    const now = Date.now();
+    const timeoutMs = Math.max(500, this.options.approvalTimeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS);
+    const approval: AgentPendingApproval = {
+      approvalId: randomUUID(),
+      conversationId: conversation.id,
+      toolName,
+      riskReason,
+      argsSummary: summarizeApprovalArgs(rawArgs),
+      createdAt: now,
+      expiresAt: now + timeoutMs,
+    };
+    conversation.pendingApproval = approval;
+    this.save(conversation);
+
+    return await new Promise<{ decision: AgentToolApprovalDecision; timedOut: boolean }>((resolvePromise) => {
+      let settled = false;
+      const finish = (decision: AgentToolApprovalDecision, timedOut = false) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        clearTimeout(timer);
+        this.pendingApprovals.delete(approval.approvalId);
+        if (conversation.pendingApproval?.approvalId === approval.approvalId) {
+          delete conversation.pendingApproval;
+          this.save(conversation);
+        }
+        try {
+          this.options.onAudit?.({
+            action: `agent.tool_approval.${decision}`,
+            resource: `${conversation.id}:${toolName}`,
+            status: decision === "deny" ? "denied" : "ok",
+            detail: {
+              approvalId: approval.approvalId,
+              toolName,
+              decision,
+              timedOut,
+              argsSummary: approval.argsSummary,
+            },
+          });
+        } catch {}
+        resolvePromise({ decision, timedOut });
+      };
+      const onAbort = () => finish("deny", false);
+      signal.addEventListener("abort", onAbort, { once: true });
+      const timer = setTimeout(() => finish("deny", true), timeoutMs);
+      timer.unref?.();
+      this.pendingApprovals.set(approval.approvalId, { approval, resolve: finish, timer });
+    });
   }
 
   pause(): () => void {
@@ -378,6 +639,7 @@ export class AgentRunner {
   }
 
   async stop(id: string): Promise<AgentConversation> {
+    this.cancelPendingApprovalsFor(id);
     const active = this.active.get(id);
     if (active) {
       active.controller.abort();
@@ -388,6 +650,7 @@ export class AgentRunner {
 
   async remove(id: string): Promise<void> {
     await this.stop(id);
+    this.sessionAllowedTools.delete(id);
     this.closeHelper(id);
     rmSync(this.conversationPath(id), { force: true });
   }
@@ -485,7 +748,25 @@ export class AgentRunner {
 
   private async loop(conversation: AgentConversation, chat: AgentChat, signal: AbortSignal): Promise<void> {
     const tools = this.helper(conversation.id);
+    const settings = this.settings();
+    const browserCfg = parseBrowserUseConfig(settings.browserUseConfig);
+    const requireApproval = settings.requireToolApproval ?? this.options.defaultRequireToolApproval ?? false;
+    let steps = 0;
+    let consecutiveFailures = 0;
+    conversation.stepCount = conversation.stepCount ?? 0;
+    conversation.failureCount = conversation.failureCount ?? 0;
+
     while (!signal.aborted) {
+      if (steps >= browserCfg.maxSteps) {
+        conversation.messages.push({
+          role: "assistant",
+          content: `已达到单轮最大执行步数上限（${browserCfg.maxSteps} 步），任务已安全暂停。如需继续，请回复「继续」或在智能体设置中调高最大步数。`,
+        });
+        this.save(conversation);
+        return;
+      }
+      steps++;
+      conversation.stepCount = (conversation.stepCount ?? 0) + 1;
       const available = [...(await tools.listTools()).filter((tool) => !HIDDEN_TOOLS.has(tool.name)), ...LOCAL_TOOLS];
       compact(conversation.messages);
       const result = await chat({
@@ -509,9 +790,58 @@ export class AgentRunner {
       this.save(conversation);
       if (!calls.length) return;
       for (const call of calls) {
-        const content = signal.aborted ? "Stopped by the user." : await this.callTool(tools, call.function.name, call.function.arguments, conversation.messages);
+        const startedAt = Date.now();
+        let content: string;
+        if (signal.aborted) {
+          content = "Stopped by the user.";
+        } else {
+          const riskReason = requireApproval ? classifyHighRiskTool(call.function.name) : null;
+          const allowedSet = this.sessionAllowedTools.get(conversation.id);
+          let approved = true;
+          let timedOut = false;
+          if (riskReason && !allowedSet?.has(call.function.name)) {
+            const res = await this.awaitToolApproval(conversation, call.function.name, call.function.arguments, riskReason, signal);
+            timedOut = res.timedOut;
+            if (res.decision === "always_allow") {
+              if (!this.sessionAllowedTools.has(conversation.id)) {
+                this.sessionAllowedTools.set(conversation.id, new Set());
+              }
+              this.sessionAllowedTools.get(conversation.id)!.add(call.function.name);
+            } else if (res.decision === "deny") {
+              approved = false;
+            }
+          }
+          if (!approved) {
+            content = JSON.stringify({
+              ok: false,
+              denied: true,
+              timedOut,
+              error: timedOut
+                ? "High-risk tool execution timed out waiting for user confirmation (default denied)."
+                : "User denied high-risk tool execution.",
+            });
+          } else {
+            content = await this.callTool(tools, call.function.name, call.function.arguments, conversation.messages);
+          }
+        }
+        const durationMs = Math.max(0, Date.now() - startedAt);
+        if (content.startsWith("Tool error:") || content.includes('"denied":true')) {
+          consecutiveFailures++;
+          conversation.failureCount = (conversation.failureCount ?? 0) + 1;
+        } else {
+          consecutiveFailures = 0;
+        }
+        conversation.toolDurations = { ...(conversation.toolDurations ?? {}), [call.id]: durationMs };
         conversation.messages.push({ role: "tool", tool_call_id: call.id, content });
         this.save(conversation);
+        if (consecutiveFailures >= browserCfg.maxFailures) {
+          conversation.messages.push({
+            role: "assistant",
+            content: `连续失败或被拒绝已达上限（${browserCfg.maxFailures} 次），已自动中止本轮执行以保护环境安全。`,
+          });
+          this.save(conversation);
+          return;
+        }
       }
     }
   }
