@@ -1961,6 +1961,7 @@ export class Launcher {
     this.windowFits.get(profileId)?.stop();
     const fit = this.watchWindowFitFn!(ws, claimedScreenArea(this.pageScreen(profile), sample), {
       scale: this.deviceScale(profile),
+      allowUserResize: true,
       shouldSkip: () => this.windowFitPaused,
       log: (msg) => this.log(`${profileId}: ${msg}`),
       onClose: () => { if (this.windowFits.get(profileId) === fit) this.windowFits.delete(profileId); },

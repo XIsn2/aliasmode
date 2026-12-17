@@ -1239,27 +1239,56 @@ export async function handleUiRequest(
         return noStoreJson({ ok: false, error: "仅支持 http:// 或 https:// 协议" }, 400);
       }
       const headers: Record<string, string> = { Accept: "application/json" };
-      const apiKey = String(body.apiKey ?? "").trim();
+      const apiKey = String(body.apiKey ?? "").trim() || (agent.settings().apiKey ?? "");
       if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
       const t0 = Date.now();
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 6000);
+      const timer = setTimeout(() => ctrl.abort(), 8000);
       try {
-        const modelsUrl = rawUrl.endsWith("/models") ? rawUrl : `${rawUrl}/models`;
-        const resp = await fetch(modelsUrl, { method: "GET", headers, signal: ctrl.signal });
+        const stripped = rawUrl.replace(/\/chat\/completions$/i, "").replace(/\/models$/i, "");
+        const hasPath = new URL(stripped).pathname.replace(/\/+$/, "").length > 0;
+        const modelCandidates = rawUrl.endsWith("/models")
+          ? [rawUrl]
+          : hasPath
+            ? [`${stripped}/models`]
+            : [`${stripped}/v1/models`, `${stripped}/models`];
+        let resp: Response | null = null;
+        for (const candidate of modelCandidates) {
+          resp = await fetch(candidate, { method: "GET", headers, signal: ctrl.signal });
+          if (resp.ok || resp.status === 401 || resp.status === 403) break;
+        }
         const latencyMs = Math.max(0, Date.now() - t0);
-        let modelCount: number | undefined;
-        if (resp.ok) {
+        if (resp && resp.ok) {
+          let modelCount: number | undefined;
           try {
             const json = (await resp.json()) as { data?: unknown[] };
             if (Array.isArray(json?.data)) modelCount = json.data.length;
           } catch {}
           return noStoreJson({ ok: true, reachable: true, statusCode: resp.status, latencyMs, modelCount });
         }
-        if (resp.status === 401 || resp.status === 403) {
+        if (resp && (resp.status === 401 || resp.status === 403)) {
           return noStoreJson({ ok: false, reachable: true, statusCode: resp.status, latencyMs, error: `认证失败（HTTP ${resp.status}），请检查 API Key` }, 200);
         }
-        return noStoreJson({ ok: false, reachable: false, statusCode: resp.status, latencyMs, error: `服务返回 HTTP ${resp.status}` }, 200);
+        const probeModel = String(body.model ?? "").trim() || agent.settings().model || "gpt-4o-mini";
+        const chatUrl = /\/chat\/completions$/i.test(rawUrl)
+          ? rawUrl
+          : hasPath
+            ? `${stripped}/chat/completions`
+            : `${stripped}/v1/chat/completions`;
+        const chatResp = await fetch(chatUrl, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ model: probeModel, messages: [{ role: "user", content: "ping" }], max_tokens: 1, stream: false }),
+          signal: ctrl.signal,
+        });
+        const chatLatencyMs = Math.max(0, Date.now() - t0);
+        if (chatResp.ok) {
+          return noStoreJson({ ok: true, reachable: true, statusCode: chatResp.status, latencyMs: chatLatencyMs });
+        }
+        if (chatResp.status === 401 || chatResp.status === 403) {
+          return noStoreJson({ ok: false, reachable: true, statusCode: chatResp.status, latencyMs: chatLatencyMs, error: `认证失败（HTTP ${chatResp.status}），请检查 API Key` }, 200);
+        }
+        return noStoreJson({ ok: false, reachable: false, statusCode: chatResp.status, latencyMs: chatLatencyMs, error: `服务返回 HTTP ${chatResp.status}` }, 200);
       } catch (err) {
         const latencyMs = Math.max(0, Date.now() - t0);
         return noStoreJson({ ok: false, reachable: false, latencyMs, error: redactErrorMessage(err, "连接超时或无法访问该服务地址") }, 200);
@@ -1291,28 +1320,51 @@ export async function handleUiRequest(
         }
         const encoder = new TextEncoder();
         let cleanup: (() => void) | null = null;
+        let closed = false;
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
+            const doCleanup = () => {
+              if (closed) return;
+              closed = true;
+              cleanup?.();
+              cleanup = null;
+            };
             const send = (eventName: string, payload: unknown) => {
+              if (closed) return;
               try {
                 controller.enqueue(encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`));
-              } catch {}
+              } catch {
+                doCleanup();
+              }
             };
             send("snapshot", { ok: true, conversation: initial });
             const unsub = agent.subscribeConversation(convId, (next) => {
               send("update", { ok: true, conversation: next });
             });
             const ping = setInterval(() => {
-              try { controller.enqueue(encoder.encode(": keepalive\n\n")); } catch {}
+              if (closed) return;
+              try {
+                controller.enqueue(encoder.encode(": keepalive\n\n"));
+              } catch {
+                doCleanup();
+              }
             }, 15_000);
             ping.unref?.();
             cleanup = () => {
               clearInterval(ping);
               unsub();
             };
+            req.signal.addEventListener("abort", () => {
+              doCleanup();
+              try { controller.close(); } catch {}
+            }, { once: true });
           },
           cancel() {
-            cleanup?.();
+            if (!closed) {
+              closed = true;
+              cleanup?.();
+              cleanup = null;
+            }
           },
         });
         return new Response(stream, {

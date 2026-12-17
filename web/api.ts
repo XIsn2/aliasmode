@@ -1569,14 +1569,20 @@ export async function testAgentConnection(input: {
   apiKey?: string;
 }): Promise<{ ok: boolean; reachable?: boolean; statusCode?: number; latencyMs?: number; modelCount?: number; error?: string }> {
   const path = "/ui/api/agent/test-connection";
-  return apiJson(
-    await fetch(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    }),
-    path,
-  );
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (scriptsDesktopAvailable()) {
+    const invoke = (window as any).__TAURI_INTERNALS__?.invoke as ScriptInvoke | undefined;
+    const capability = invoke ? await invoke("script_capability") : undefined;
+    if (typeof capability === "string" && capability) {
+      headers.set("Authorization", `Bearer ${capability}`);
+    }
+  }
+  const response = await fetch(path, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(input),
+  });
+  return apiJson(response, path);
 }
 
 export async function fetchAgent(): Promise<{ settings: AgentSettingsView; conversations: AgentConversationSummary[] }> {

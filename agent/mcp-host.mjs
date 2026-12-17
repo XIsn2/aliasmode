@@ -798,7 +798,13 @@ async function main() {
   await host.server.connect(new StdioServerTransport());
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const isDirectEntry = Boolean(
+  process.argv[1] &&
+  (import.meta.url === pathToFileURL(process.argv[1]).href ||
+    (process.platform === "win32" &&
+      fileURLToPath(import.meta.url).toLowerCase() === fileURLToPath(pathToFileURL(process.argv[1]).href).toLowerCase()))
+);
+if (isDirectEntry) {
   main().catch((error) => {
     console.error(`MlioNix MCP could not start: ${safeError(error)}`);
     console.error("Run MlioNix setup again or open the app once.");

@@ -7,6 +7,8 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { MLIONIX_VERSION } from "./version.ts";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import index from "./web/index.html";
@@ -357,17 +359,35 @@ export function serveDashboard(opts: DashboardServerOptions) {
   } : undefined;
   // The desktop app drives browsers through its packaged `mlionix-mcp` helper; a source checkout
   // runs the same MCP host inside this server.
-  const packaged = resolvePlaywrightRuntime().kind === "packaged";
+  const playwrightRuntime = resolvePlaywrightRuntime();
+  const packaged = playwrightRuntime.kind === "packaged";
   const agentControl = agentHub ?? new AgentControlHub(agentControlDeps);
   const agent = opts.paths && (!packaged || scripts) ? new AgentRunner({
     root: opts.paths.root,
     scope: () => runtimeMode === "cloud" ? opts.cloudConnection?.accountId() : "local",
     openTools: packaged
-      ? (filesDir) => new McpHelperSession(() => spawnMcpHelper(
-        join(dirname(process.execPath), process.platform === "win32" ? "mlionix-mcp.exe" : "mlionix-mcp"),
-        { ...helperEnvironment(), MLIONIX_INTERNAL_CAPABILITY: internalAgentCapability },
-        filesDir,
-      ), filesDir)
+      ? (filesDir) => {
+        const inProcessHost = join(playwrightRuntime.root, "agent", "in-process-host.mjs");
+        if (existsSync(inProcessHost)) {
+          return new InProcessToolSession(
+            async () => (await import(pathToFileURL(inProcessHost).href)).connectInProcess(agentControl.connect()),
+            filesDir,
+          );
+        }
+        return new McpHelperSession(() => {
+          const env = { ...helperEnvironment(), MLIONIX_APP_VERSION: process.env.MLIONIX_APP_VERSION || MLIONIX_VERSION, MLIONIX_INTERNAL_CAPABILITY: internalAgentCapability };
+          const mcpBin = join(dirname(process.execPath), process.platform === "win32" ? "mlionix-mcp.exe" : "mlionix-mcp");
+          if (existsSync(mcpBin)) {
+            return spawnMcpHelper(mcpBin, env, filesDir, ["serve"]);
+          }
+          const bundledNode = join(playwrightRuntime.root, "node", process.platform === "win32" ? "node.exe" : "node");
+          const mcpHostScript = join(playwrightRuntime.root, "agent", "mcp-host.mjs");
+          if (existsSync(bundledNode) && existsSync(mcpHostScript)) {
+            return spawnMcpHelper(bundledNode, env, filesDir, [mcpHostScript]);
+          }
+          return spawnMcpHelper(mcpBin, env, filesDir, ["serve"]);
+        }, filesDir);
+      }
       // A computed path keeps the compiled sidecar from bundling the MCP host and Playwright.
       : (filesDir) => new InProcessToolSession(async () => (await import(pathToFileURL(join(import.meta.dir, "agent", "in-process-host.mjs")).href))
         .connectInProcess(agentControl.connect()), filesDir),

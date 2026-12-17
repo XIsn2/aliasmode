@@ -1047,7 +1047,7 @@ export function toolResultText(result: any, saveImageDir?: string): string {
   return result?.isError ? `Error: ${text}` : text;
 }
 
-type HelperChild = ChildProcessByStdio<Writable, Readable, null>;
+type HelperChild = ChildProcessByStdio<Writable, Readable, Readable | null>;
 
 /** One `mlionix-mcp serve` process: the same tool host that Claude and the Cloud tunnel use. */
 export class McpHelperSession implements AgentToolSession {
@@ -1055,6 +1055,7 @@ export class McpHelperSession implements AgentToolSession {
   private readonly pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   private nextId = 1;
   exited = false;
+  private exitReason = "The MlioNix tool host stopped";
   private readonly ready: Promise<void>;
 
   constructor(spawnChild: () => HelperChild, private readonly saveImageDir?: string) {
@@ -1068,9 +1069,16 @@ export class McpHelperSession implements AgentToolSession {
       if (message.error) waiter.reject(new Error(String(message.error.message ?? "MCP error")));
       else waiter.resolve(message.result);
     });
-    const fail = () => {
+    let stderrTail = "";
+    this.child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderrTail = (stderrTail + String(chunk)).slice(-500);
+    });
+    const fail = (codeOrErr?: unknown, signal?: unknown) => {
       this.exited = true;
-      for (const waiter of this.pending.values()) waiter.reject(new Error("The MlioNix tool host stopped"));
+      const codeInfo = typeof codeOrErr === "number" ? `exit code ${codeOrErr}` : (signal ? `signal ${String(signal)}` : "");
+      const detail = stderrTail.trim() || (codeOrErr instanceof Error ? codeOrErr.message : codeInfo);
+      this.exitReason = detail ? `The MlioNix tool host stopped (${detail.slice(0, 260)})` : "The MlioNix tool host stopped";
+      for (const waiter of this.pending.values()) waiter.reject(new Error(this.exitReason));
       this.pending.clear();
     };
     this.child.once("error", fail);
@@ -1089,7 +1097,7 @@ export class McpHelperSession implements AgentToolSession {
   }
 
   private request(method: string, params: unknown): Promise<any> {
-    if (this.exited) return Promise.reject(new Error("The MlioNix tool host stopped"));
+    if (this.exited) return Promise.reject(new Error(this.exitReason));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -1140,11 +1148,16 @@ export class InProcessToolSession implements AgentToolSession {
   }
 }
 
-export function spawnMcpHelper(helperPath: string, env: NodeJS.ProcessEnv, cwd: string): HelperChild {
+export function spawnMcpHelper(
+  helperPath: string,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  args: string[] = ["serve"],
+): HelperChild {
   // Playwright saves browser downloads under the working folder, so it is the agent's files folder.
   // Built-in chat agent privilege is granted exclusively via the caller's ephemeral internal capability token.
-  return spawn(helperPath, ["serve"], {
-    stdio: ["pipe", "pipe", "ignore"],
+  return spawn(helperPath, args, {
+    stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
     env,
     cwd,
@@ -1191,7 +1204,72 @@ function buildReasoningFields(
   }
 }
 
-/** OpenAI-compatible chat completions on the user's own server (Ollama, LM Studio, OpenRouter, OpenAI...). */
+/** Resolve candidate OpenAI chat/completions URLs from a user-supplied base URL. */
+export function resolveOpenAiChatUrls(baseUrl: string): string[] {
+  const clean = baseUrl.trim().replace(/\/+$/, "");
+  if (!clean) return [];
+  if (/\/chat\/completions$/i.test(clean)) return [clean];
+  try {
+    const parsed = new URL(clean);
+    const hasPath = parsed.pathname.replace(/\/+$/, "").length > 0;
+    return hasPath ? [`${clean}/chat/completions`] : [`${clean}/v1/chat/completions`, `${clean}/chat/completions`];
+  } catch {
+    return [`${clean}/chat/completions`];
+  }
+}
+
+/** Parse an OpenAI-compatible SSE (`data: {...}`) body into a standard chat completion payload. */
+export function parseSseChatCompletion(rawText: string): any | undefined {
+  if (!rawText || !rawText.includes("data:")) return undefined;
+  let content = "";
+  let role = "assistant";
+  let usage: any = undefined;
+  const toolCallsByIndex = new Map<number, { id: string; type: "function"; function: { name: string; arguments: string } }>();
+  let sawChunk = false;
+  for (const rawLine of rawText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    let chunk: any;
+    try { chunk = JSON.parse(payload); } catch { continue; }
+    sawChunk = true;
+    if (chunk?.usage) usage = chunk.usage;
+    const choice = chunk?.choices?.[0];
+    if (!choice) continue;
+    if (choice.message) {
+      return { choices: [{ message: choice.message }], ...(usage ? { usage } : {}) };
+    }
+    const delta = choice.delta;
+    if (!delta) continue;
+    if (typeof delta.role === "string") role = delta.role;
+    if (typeof delta.content === "string") content += delta.content;
+    if (Array.isArray(delta.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        const idx = typeof tc?.index === "number" ? tc.index : toolCallsByIndex.size;
+        const cur = toolCallsByIndex.get(idx) ?? { id: tc?.id || `call_${idx}`, type: "function" as const, function: { name: "", arguments: "" } };
+        if (tc?.id) cur.id = String(tc.id);
+        if (tc?.function?.name) cur.function.name += String(tc.function.name);
+        if (tc?.function?.arguments) cur.function.arguments += String(tc.function.arguments);
+        toolCallsByIndex.set(idx, cur);
+      }
+    }
+  }
+  if (!sawChunk) return undefined;
+  const toolCalls = [...toolCallsByIndex.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+  return {
+    choices: [{
+      message: {
+        role,
+        content: content || null,
+        ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+      },
+    }],
+    ...(usage ? { usage } : {}),
+  };
+}
+
+/** OpenAI-compatible chat completions on the user's own server (Ollama, LM Studio, OpenRouter, OpenAI, local gateways...). */
 export function ownModelChat(
   settings: {
     baseUrl: string;
@@ -1208,7 +1286,8 @@ export function ownModelChat(
     const basePayload: Record<string, unknown> = {
       model: settings.model,
       messages: wireMessages,
-      tools: request.tools,
+      stream: false,
+      ...(request.tools?.length ? { tools: request.tools } : {}),
     };
     const reasoningFields = buildReasoningFields(
       settings.baseUrl,
@@ -1220,11 +1299,13 @@ export function ownModelChat(
       "content-type": "application/json",
       ...(settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {}),
     };
+    const candidateUrls = resolveOpenAiChatUrls(settings.baseUrl);
+    let activeUrl = candidateUrls[0] ?? `${settings.baseUrl}/chat/completions`;
 
-    const sendPayload = async (payload: Record<string, unknown>) => {
+    const sendToUrl = async (url: string, payload: Record<string, unknown>) => {
       let response: Response;
       try {
-        response = await fetchFn(`${settings.baseUrl}/chat/completions`, {
+        response = await fetchFn(url, {
           method: "POST",
           headers,
           body: JSON.stringify(payload),
@@ -1232,20 +1313,32 @@ export function ownModelChat(
         });
       } catch (error) {
         if (signal.aborted) throw error;
-        throw new AgentError(`Your model server at ${settings.baseUrl} did not answer`, 502);
+        const reason = error instanceof Error && error.message ? ` (${error.message})` : "";
+        throw new AgentError(`Your model server at ${settings.baseUrl} did not answer${reason}`, 502);
       }
       const rawText = await response.text().catch(() => "");
       let body: any = undefined;
       if (rawText) {
         try {
           body = JSON.parse(rawText);
-        } catch {}
+        } catch {
+          body = parseSseChatCompletion(rawText);
+        }
       }
       return { response, rawText, body };
     };
 
+    const sendPayload = async (payload: Record<string, unknown>) => {
+      let res = await sendToUrl(activeUrl, payload);
+      if (res.response.status === 404 && candidateUrls.length > 1 && activeUrl === candidateUrls[0]) {
+        activeUrl = candidateUrls[1]!;
+        res = await sendToUrl(activeUrl, payload);
+      }
+      return res;
+    };
+
     let result = await sendPayload(hasReasoningParams ? { ...basePayload, ...reasoningFields } : basePayload);
-    if (result.response.status === 400 && (hasReasoningParams || hasImages)) {
+    if (!result.response.ok && (result.response.status === 400 || result.response.status === 422 || result.response.status === 500)) {
       const errDetail = typeof result.body?.error === "string"
         ? result.body.error
         : (result.body?.error?.message ?? result.body?.message ?? result.rawText ?? "");
@@ -1255,6 +1348,10 @@ export function ownModelChat(
       }
       if (result.response.status === 400 && hasImages && /image_url|vision|multimodal|expected.*string|content.*array/i.test(combinedErr)) {
         result = await sendPayload({ ...basePayload, messages: stripWireImages(request.messages) });
+      }
+      if (!result.response.ok && request.tools?.length && /tool|function|unsupported|not supported|schema|additionalProperties/i.test(combinedErr)) {
+        const { tools: _omitTools, ...withoutTools } = basePayload;
+        result = await sendPayload(withoutTools);
       }
     }
 

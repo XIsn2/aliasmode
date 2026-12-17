@@ -2541,25 +2541,30 @@ async function main() {
   // ("ws.WebSocket 'upgrade' event is not implemented in bun"). Left unhandled,
   // Bun exits the process — which would crash the long-running manager or cut a
   // diagnose run short. Log and continue instead.
+  const isUnrecoverableRuntimeError = (err: unknown): boolean => {
+    const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err ?? "");
+    return /ERR_OUT_OF_MEMORY|SQLITE_CORRUPT|FATAL_BOOTSTRAP/i.test(msg);
+  };
+
   process.on("uncaughtException", (err) => {
     recordSystemError("sidecar.uncaughtException", err);
-    console.error("[mlionix] FATAL uncaught exception:", err instanceof Error ? (err.stack || err.message) : String(err));
-    process.exit(1);
+    console.error("[mlionix] uncaught exception:", err instanceof Error ? (err.stack || err.message) : String(err));
+    if (isUnrecoverableRuntimeError(err)) {
+      process.exit(1);
+    }
   });
 
   process.on("unhandledRejection", (reason) => {
     const msg = reason instanceof Error ? reason.message : String(reason);
-    // ONLY the known Bun+Playwright ws-upgrade noise is non-fatal. Anything
-    // else (a DB failure, an unhandled launcher path) is a real bug — surface it
-    // loudly and exit rather than masking it as "(non-fatal)" and continuing in
-    // a possibly-corrupt state. The desktop enters a static degraded state.
     if (msg.includes("not implemented in bun") || msg.includes("WebSocket 'upgrade'")) {
       console.error("[mlionix] (non-fatal) Bun ws-upgrade noise");
       return;
     }
     recordSystemError("sidecar.unhandledRejection", reason);
-    console.error("[mlionix] FATAL unhandled rejection");
-    process.exit(1);
+    console.error("[mlionix] unhandled rejection (kept alive):", reason instanceof Error ? (reason.stack || reason.message) : String(reason));
+    if (isUnrecoverableRuntimeError(reason)) {
+      process.exit(1);
+    }
   });
 
   const compiled = typeof MLIONIX_COMPILED !== "undefined" && MLIONIX_COMPILED === true;

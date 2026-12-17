@@ -91,6 +91,8 @@ export interface WindowFitOptions {
   scale?: number;
   /** When true, temporarily skips clamping (e.g., while synchronizer full-screen/avoid layout is active). */
   shouldSkip?: () => boolean;
+  /** When true, never shrink normal windows that the user manually dragged to a custom size. */
+  allowUserResize?: boolean;
   log?: (msg: string) => void;
   onClose?: () => void;
   WebSocket?: typeof WebSocket;
@@ -136,9 +138,15 @@ export function watchWindowFit(ws: string, area: ScreenArea, opts: WindowFitOpti
 
   const send = (method: string, params: Record<string, unknown> = {}) =>
     new Promise<any>((resolve) => {
+      if (closed || (typeof socket.readyState === "number" && socket.readyState !== 1)) return resolve(undefined);
       const id = nextId++;
       pending.set(id, resolve);
-      socket.send(JSON.stringify({ id, method, params }));
+      try {
+        socket.send(JSON.stringify({ id, method, params }));
+      } catch {
+        pending.delete(id);
+        resolve(undefined);
+      }
     });
   const stop = () => {
     if (closed) return;
@@ -192,6 +200,7 @@ export function watchWindowFit(ws: string, area: ScreenArea, opts: WindowFitOpti
       if (!fit) { track.fixed = false; continue; }
       if (track.fixed) { track.fixed = false; track.giveUp = seen; continue; }
       if (seen === track.giveUp) continue;
+      if (opts.allowUserResize && bounds.windowState !== "maximized") { track.fixed = false; continue; }
       if (bounds.windowState === "normal" && track.stable < SETTLE_READS) continue;
       track.fixed = true;
       const done = bounds.windowState === "maximized"
