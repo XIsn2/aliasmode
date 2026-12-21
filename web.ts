@@ -7,14 +7,14 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { MLIONIX_VERSION } from "./version.ts";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import index from "./web/index.html";
-import { profileDisplayNo, type Launcher } from "./launcher.ts";
+import { Launcher, profileDisplayNo } from "./launcher.ts";
 import { parseProfileLabelMode, resolveProfileDisplayLabel } from "./profile-card-extension.ts";
-import type { ProfileStore } from "./store.ts";
+import { ProfileStore } from "./store.ts";
 import type { RemoteCoordinator } from "./remote.ts";
 import type { AppConfigStore } from "./app-config.ts";
 import type { CloudAuthRuntime } from "./cloud-auth.ts";
@@ -69,6 +69,9 @@ import { getOrCreateDevGovernance, isAllowedLoopbackOrigin, isStrictLoopbackHost
 export interface DashboardServerOptions {
   launcher: Launcher;
   store: ProfileStore;
+  /** Fully isolated Temp Workspace store & launcher (separate DB, browser profiles dir, proxy pool, trash, folders). */
+  tempStore?: ProfileStore;
+  tempLauncher?: Launcher;
   /** When set, the dashboard routes profiles/open/close/import/move via the hub. */
   remote?: RemoteCoordinator | null;
   appConfig?: AppConfigStore;
@@ -307,12 +310,60 @@ export function serveDesktopAutomationApi(opts: Omit<DashboardServerOptions, "ho
   }
 }
 
+const TEMP_SCOPED_API_PREFIXES = [
+  "/ui/api/profiles",
+  "/ui/api/groups",
+  "/ui/api/saved-proxies",
+  "/ui/api/proxies",
+  "/ui/api/proxy/check",
+  "/ui/api/trash",
+  "/ui/api/import",
+  "/ui/api/export",
+  "/ui/api/extensions",
+  "/ui/api/sync",
+  "/ui/api/cookie-bot",
+  "/ui/api/rpa",
+  "/ui/api/cache",
+] as const;
+
+function isTempWorkspaceScopedRoute(pathname: string): boolean {
+  for (const prefix of TEMP_SCOPED_API_PREFIXES) {
+    if (pathname === prefix || pathname.startsWith(prefix + "/")) return true;
+  }
+  return false;
+}
+
 export function serveDashboard(opts: DashboardServerOptions) {
   const { launcher, store, port = 50400, hostname = "127.0.0.1" } = opts;
   store.clearAllProxyCheckStatuses();
   const runtimeMode = opts.appConfig?.read().mode;
   const log = opts.log ?? ((m) => console.log(`[mlionix] ${m}`));
   const sync = opts.sync ?? new WindowSyncController({ store, log, apiBaseUrl: `http://127.0.0.1:${port}` });
+  let tempStore = opts.tempStore;
+  let tempLauncher = opts.tempLauncher;
+  if (!tempStore && !tempLauncher && opts.paths) {
+    mkdirSync(opts.paths.tempProfiles, { recursive: true });
+    mkdirSync(opts.paths.tempExtensions, { recursive: true });
+    tempStore = new ProfileStore(opts.paths.tempDatabase);
+    tempLauncher = new Launcher({
+      store: tempStore,
+      dataRoot: opts.paths.tempProfiles,
+      chromiumRuntimeRoot: join(opts.paths.root, "runtimes"),
+      portRange: { start: 10333, end: 10999 },
+    });
+  }
+  tempStore?.clearAllProxyCheckStatuses();
+  const tempSync = tempStore
+    ? new WindowSyncController({ store: tempStore, log, apiBaseUrl: `http://127.0.0.1:${port}` })
+    : undefined;
+  const tempPaths: StatePaths | undefined = opts.paths
+    ? {
+        ...opts.paths,
+        database: opts.paths.tempDatabase,
+        profiles: opts.paths.tempProfiles,
+        extensions: opts.paths.tempExtensions,
+      }
+    : undefined;
   const secretBroker = getOrCreateSecretBroker(store, log, opts.secrets);
   const ephemeralManager = getOrCreateEphemeralManager(store, launcher, secretBroker, log, opts.ephemeral);
   const governance = opts.governance ?? getOrCreateDevGovernance(store, {
@@ -320,6 +371,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
     port,
   });
   sync.setApiTokenProvider(() => governance.getRawToken());
+  tempSync?.setApiTokenProvider(() => governance.getRawToken());
   secretBroker.reconcileOnStartup();
   ephemeralManager.startJanitor();
   void ephemeralManager.runStartupSweep();
@@ -511,34 +563,79 @@ export function serveDashboard(opts: DashboardServerOptions) {
         server.timeout(req, 0);
       }
 
+      if (reqUrl.pathname === "/ui/api/workspace-counts" && req.method === "GET") {
+        const mainProfiles = store.listProfiles();
+        const mainLaunches = store.listLaunches();
+        const tempProfiles = tempStore ? tempStore.listProfiles() : [];
+        const tempLaunches = tempStore ? tempStore.listLaunches() : [];
+        return Response.json(
+          {
+            ok: true,
+            main: { total: mainProfiles.length, running: mainLaunches.length },
+            temp: { total: tempProfiles.length, running: tempLaunches.length },
+          },
+          { headers: { "cache-control": "no-store" } },
+        );
+      }
+
       return dispatchWithLifecycleAdmission(req, admission, async () => {
-        const ui = await handleUiRequest(req, launcher, store, opts.remote, {
-          appConfig: opts.appConfig,
-          paths: opts.paths,
-          defaultCloudUrl: opts.defaultCloudUrl,
-          cloudAuth: opts.cloudAuth,
-          cloudConnection: opts.cloudConnection,
-          pendingSync: opts.pendingSync,
-          cloudBrowser: opts.cloudBrowser,
-          mcpTunnel: opts.mcpTunnel,
-          health: opts.health,
-          scripts,
-          agent,
-          channels,
-          scheduledPlans,
-          runtimeMode,
-          sync,
-          ephemeral: ephemeralManager,
-          secrets: secretBroker,
-          governance,
-          uiNonce,
-        });
+        const requestedTempScope =
+          req.headers.get("x-mlionix-workspace-scope") === "temp" ||
+          reqUrl.searchParams.get("workspaceScope") === "temp";
+        const useTempWorkspace = Boolean(
+          requestedTempScope && tempStore && tempLauncher && isTempWorkspaceScopedRoute(reqUrl.pathname),
+        );
+        const ui = useTempWorkspace
+          ? await handleUiRequest(req, tempLauncher!, tempStore!, null, {
+              appConfig: opts.appConfig,
+              paths: tempPaths,
+              defaultCloudUrl: opts.defaultCloudUrl,
+              cloudAuth: opts.cloudAuth,
+              mcpTunnel: opts.mcpTunnel,
+              health: opts.health,
+              scripts,
+              agent,
+              channels,
+              scheduledPlans,
+              runtimeMode: "local",
+              sync: tempSync,
+              ephemeral: ephemeralManager,
+              secrets: secretBroker,
+              governance,
+              uiNonce,
+            })
+          : await handleUiRequest(req, launcher, store, opts.remote, {
+              appConfig: opts.appConfig,
+              paths: opts.paths,
+              defaultCloudUrl: opts.defaultCloudUrl,
+              cloudAuth: opts.cloudAuth,
+              cloudConnection: opts.cloudConnection,
+              pendingSync: opts.pendingSync,
+              cloudBrowser: opts.cloudBrowser,
+              mcpTunnel: opts.mcpTunnel,
+              health: opts.health,
+              scripts,
+              agent,
+              channels,
+              scheduledPlans,
+              runtimeMode,
+              sync,
+              ephemeral: ephemeralManager,
+              secrets: secretBroker,
+              governance,
+              uiNonce,
+            });
         if (ui) return ui;
         const cloudError = cloudAutomationError(req, opts);
         if (cloudError) return cloudError;
         // Per-profile identity "card" (AdsPower-style landing page). Opened as a tab and
         // pointed to by the bookmark, so an operator can always see which account a window is.
-        if (reqUrl.pathname === "/card") return renderProfileCard(store, reqUrl.searchParams.get("id") ?? "");
+        if (reqUrl.pathname === "/card") {
+          const cardId = reqUrl.searchParams.get("id") ?? "";
+          if (store.getProfile(cardId)) return renderProfileCard(store, cardId);
+          if (tempStore && tempStore.getProfile(cardId)) return renderProfileCard(tempStore, cardId);
+          return renderProfileCard(store, cardId);
+        }
         return handleAutomationRequest(req, opts, lifecycle);
       });
     },
@@ -546,12 +643,14 @@ export function serveDashboard(opts: DashboardServerOptions) {
   if (server.port) {
     process.env.MLIONIX_DASHBOARD_PORT = String(server.port);
     sync.setApiBaseUrl(`http://${hostname}:${server.port}`);
+    tempSync?.setApiBaseUrl(`http://${hostname}:${server.port}`);
     governance.setRuntimeInfo({ port: server.port });
   }
   void agentHub?.cleanupTemporaryProfiles();
   log(`dashboard + API on http://${hostname}:${server.port}  (UI at /, MlioNix Local API under /api; AdsPower-compatible)`);
   const walMaintenanceTimer = setInterval(() => {
     store.checkpointWal("PASSIVE");
+    tempStore?.checkpointWal("PASSIVE");
   }, 10 * 60_000);
   walMaintenanceTimer.unref?.();
   const originalStop = server.stop.bind(server);
@@ -560,8 +659,9 @@ export function serveDashboard(opts: DashboardServerOptions) {
       clearInterval(walMaintenanceTimer);
       scheduledPlans.stop();
       store.checkpointWal("TRUNCATE");
-      return Promise.all([Promise.resolve(originalStop(closeActiveConnections)), channels?.shutdown(), sync.dispose(), ephemeralManager.shutdownAll()]).then(() => {});
+      tempStore?.checkpointWal("TRUNCATE");
+      return Promise.all([Promise.resolve(originalStop(closeActiveConnections)), channels?.shutdown(), sync.dispose(), tempSync?.dispose(), ephemeralManager.shutdownAll()]).then(() => {});
     },
-    stopScripts: () => Promise.all([scripts?.runner.shutdown(), channels?.shutdown(), agent?.shutdown(), sync.dispose(), ephemeralManager.shutdownAll()]).then(() => {}),
+    stopScripts: () => Promise.all([scripts?.runner.shutdown(), channels?.shutdown(), agent?.shutdown(), sync.dispose(), tempSync?.dispose(), ephemeralManager.shutdownAll()]).then(() => {}),
   });
 }

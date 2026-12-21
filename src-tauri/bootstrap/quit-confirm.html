@@ -6,12 +6,47 @@
   <title>退出 MlioNix</title>
   <style>
     * { box-sizing: border-box; }
+    :root {
+      --bg: #ffffff;
+      --ink: #181a1f;
+      --muted: #667085;
+      --line: #e6ebf2;
+      --brand: #3366e6;
+      --brand-hover: #2a58cf;
+      --brand-press: #2349ad;
+      --cancel-bg: #f4f6fa;
+      --cancel-hover: #eaedf4;
+      --cancel-ink: #344054;
+      --cancel-line: #e0e6f0;
+      --dot: #10b981;
+      --dot-ring: rgba(16, 185, 129, 0.16);
+      --focus: #386bff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #151821;
+        --ink: #eef1f7;
+        --muted: #98a2b3;
+        --line: #252b38;
+        --brand: #4b7cf5;
+        --brand-hover: #3b6de8;
+        --brand-press: #2f5ed4;
+        --cancel-bg: #1f2430;
+        --cancel-hover: #293040;
+        --cancel-ink: #d0d5dd;
+        --cancel-line: #2e3545;
+        --dot: #34d399;
+        --dot-ring: rgba(52, 211, 153, 0.2);
+        --focus: #6690ff;
+      }
+    }
     html, body {
       width: 100%;
       height: 100%;
       margin: 0;
       padding: 0;
-      background: #ffffff;
+      background: var(--bg);
+      color: var(--ink);
       overflow: hidden;
       font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
         "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", Roboto, Helvetica, Arial, sans-serif;
@@ -26,93 +61,59 @@
       height: 100%;
       display: flex;
       flex-direction: column;
-      background: #ffffff;
-      overflow: hidden;
-    }
-    .dialog-head {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 18px 20px 12px;
-    }
-    .warn-badge {
-      width: 38px;
-      height: 38px;
-      flex: 0 0 38px;
-      border-radius: 11px;
-      background: #fdf7ec;
-      color: #d98324;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      box-shadow: inset 0 0 0 1px #f2ddb5;
-    }
-    .warn-badge svg {
-      width: 20px;
-      height: 20px;
-      display: block;
-    }
-    .title-wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-    .title {
-      font-size: 15.5px;
-      font-weight: 600;
-      color: #1b1a18;
-      letter-spacing: -0.01em;
-    }
-    .subtitle {
-      font-size: 12px;
-      color: #76736d;
+      justify-content: space-between;
+      padding: 20px 22px 18px;
+      background: var(--bg);
     }
     .dialog-body {
-      flex: 1 1 auto;
-      padding: 4px 22px 16px;
       display: flex;
       flex-direction: column;
-      justify-content: center;
       gap: 6px;
+    }
+    .headline-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      flex: 0 0 8px;
+      border-radius: 50%;
+      background: var(--dot);
+      box-shadow: 0 0 0 3px var(--dot-ring);
+    }
+    .status-dot.is-neutral {
+      background: var(--brand);
+      box-shadow: 0 0 0 3px rgba(51, 102, 230, 0.16);
     }
     .headline {
       margin: 0;
-      font-size: 14px;
-      font-weight: 500;
-      color: #1b1a18;
-      line-height: 1.5;
-    }
-    .count-pill {
-      display: inline-flex;
-      align-items: center;
-      padding: 1px 8px;
-      margin: 0 3px;
-      border-radius: 999px;
-      background: #eef3ff;
-      color: #3366e6;
+      font-size: 15px;
       font-weight: 600;
-      font-size: 13px;
+      color: var(--ink);
+      letter-spacing: -0.01em;
+      line-height: 1.35;
       font-variant-numeric: tabular-nums;
     }
     .subtext {
       margin: 0;
+      padding-left: 17px;
       font-size: 12.5px;
-      color: #76736d;
-      line-height: 1.58;
+      color: var(--muted);
+      line-height: 1.45;
     }
     .dialog-foot {
-      flex: 0 0 auto;
       display: flex;
       align-items: center;
       justify-content: flex-end;
-      gap: 10px;
-      padding: 12px 20px;
-      background: #f4f8ff;
-      border-top: 1px solid #dde6f4;
+      gap: 8px;
+      margin-top: 16px;
     }
     .btn {
-      height: 33px;
-      padding: 0 16px;
+      height: 32px;
+      min-width: 72px;
+      padding: 0 15px;
       border-radius: 8px;
       font-family: inherit;
       font-size: 13px;
@@ -121,56 +122,47 @@
       transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 90ms ease;
     }
     .btn:active:not(:disabled) { transform: scale(0.98); }
-    .btn:disabled { opacity: 0.6; cursor: default; }
+    .btn:disabled { opacity: 0.65; cursor: default; }
     .btn-cancel {
-      background: #ffffff;
-      color: #45423d;
-      border: 1px solid #c8d6eb;
+      background: var(--cancel-bg);
+      color: var(--cancel-ink);
+      border: 1px solid var(--cancel-line);
     }
     .btn-cancel:hover:not(:disabled) {
-      background: #edf4ff;
-      border-color: #b4c7e4;
-      color: #284a9e;
+      background: var(--cancel-hover);
     }
     .btn-confirm {
-      background: linear-gradient(180deg, #e5544b 0%, #dc3b32 100%);
+      background: var(--brand);
       color: #ffffff;
-      border: 1px solid #c9332b;
-      box-shadow: 0 1px 3px rgba(220, 59, 50, 0.25);
+      border: 1px solid transparent;
+      box-shadow: 0 1px 2px rgba(51, 102, 230, 0.22);
     }
     .btn-confirm:hover:not(:disabled) {
-      background: linear-gradient(180deg, #dc3b32 0%, #bd2a22 100%);
-      box-shadow: 0 3px 8px rgba(220, 59, 50, 0.34);
+      background: var(--brand-hover);
+      box-shadow: 0 2px 6px rgba(51, 102, 230, 0.28);
+    }
+    .btn-confirm:active:not(:disabled) {
+      background: var(--brand-press);
     }
     .btn:focus { outline: none; }
     .btn:focus-visible {
-      outline: 2px solid #386bff;
+      outline: 2px solid var(--focus);
       outline-offset: 2px;
     }
   </style>
 </head>
 <body>
-  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="quit-title" aria-describedby="quit-desc">
-    <div class="dialog-head">
-      <div class="warn-badge" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/>
-          <path d="M12 9v4"/>
-          <path d="M12 17h.01"/>
-        </svg>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="headline" aria-describedby="subtext">
+    <div class="dialog-body">
+      <div class="headline-row">
+        <span class="status-dot" id="status-dot" aria-hidden="true"></span>
+        <p class="headline" id="headline"></p>
       </div>
-      <div class="title-wrap">
-        <div class="title" id="quit-title">退出 MlioNix</div>
-        <div class="subtitle">确认关闭运行中的浏览器会话</div>
-      </div>
-    </div>
-    <div class="dialog-body" id="quit-desc">
-      <p class="headline" id="headline"></p>
-      <p class="subtext" id="subtext"></p>
+      <p class="subtext" id="subtext">退出前会自动保存会话状态，可放心关闭</p>
     </div>
     <div class="dialog-foot">
       <button type="button" class="btn btn-cancel" id="btn-cancel">取消</button>
-      <button type="button" class="btn btn-confirm" id="btn-confirm">保存并退出</button>
+      <button type="button" class="btn btn-confirm" id="btn-confirm">退出</button>
     </div>
   </div>
   <script>
@@ -179,13 +171,12 @@
       var rawCount = params.get("count");
       var parsed = rawCount && /^\d+$/.test(rawCount) ? Number(rawCount) : null;
       var headline = document.getElementById("headline");
-      var subtext = document.getElementById("subtext");
+      var statusDot = document.getElementById("status-dot");
       if (parsed && parsed > 0) {
-        headline.innerHTML = '当前有 <span class="count-pill">' + parsed + ' 个环境</span> 正在运行';
-        subtext.textContent = "退出前 MlioNix 将自动保存会话状态，并安全关闭所有浏览器。";
+        headline.textContent = parsed + " 个环境正在运行";
       } else {
-        headline.textContent = "确认立即退出 MlioNix 吗？";
-        subtext.textContent = "退出前将自动保存各环境会话状态，并安全关闭所有运行中的浏览器。";
+        headline.textContent = "确认退出 MlioNix？";
+        statusDot.classList.add("is-neutral");
       }
       var btnCancel = document.getElementById("btn-cancel");
       var btnConfirm = document.getElementById("btn-confirm");

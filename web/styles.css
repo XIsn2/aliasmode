@@ -842,29 +842,43 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 .pagehead .pagesub { color: var(--faint); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
 .pagehead .headactions { display: flex; align-items: center; gap: 6px; }
 
-/* Account chip, top-right. */
+/* Workspace status chip, top-right (minimalist Linear/Raycast style). */
 .account-button {
-  display: inline-flex; align-items: center; gap: 9px; max-width: 230px;
-  height: 38px; padding: 0 10px 0 5px;
-  color: var(--ink-soft); background: var(--surface);
-  border: 1px solid var(--line); border-radius: var(--r-pill);
+  display: inline-flex; align-items: center; gap: 8px; max-width: 256px;
+  height: 34px; padding: 0 10px 0 11px;
+  color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--r-md);
   box-shadow: var(--sh-ctl); text-align: left;
-  transition: background var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease);
+  transition: background var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease), transform var(--motion-fast) var(--ease);
 }
-.account-button { background: var(--surface-sunken); }
 .account-button:hover { background: var(--surface-hover); border-color: var(--line-strong); box-shadow: var(--sh-ctl-hover); }
-.account-button:active { transform: scale(.98); }
-.account-button .avatar {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 28px; height: 28px; flex: 0 0 auto; border-radius: 50%;
-  color: var(--on-accent); background: linear-gradient(150deg, var(--accent), var(--accent-2));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3), 0 1px 2px rgba(51, 102, 230, .28);
+.account-button:active { transform: scale(.985); }
+.account-button .ws-status-dot {
+  width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, .16), 0 0 6px rgba(16, 185, 129, .45);
 }
-.account-button .avatar .icon { width: 15px; height: 15px; }
-.account-button .who { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
-.account-button .who b { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.account-button .who span { color: var(--faint); font-size: 10.5px; }
-.account-button > .icon { color: var(--faint); }
+.account-button.is-cloud .ws-status-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(51, 102, 230, .16), 0 0 6px rgba(51, 102, 230, .45);
+}
+.account-button .ws-label {
+  font-size: 12.5px; font-weight: 600; color: var(--ink);
+  letter-spacing: -0.005em; line-height: 1;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.account-button .ws-mode-tag {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  height: 19px; padding: 0 6px; border-radius: 5px;
+  font-size: 10px; font-weight: 700; letter-spacing: 0.06em; line-height: 1;
+  color: var(--muted); background: var(--surface-sunken);
+  border: 1px solid var(--line);
+}
+.account-button.is-cloud .ws-mode-tag {
+  color: var(--accent-ink); background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+.account-button .ws-chevron { flex: 0 0 auto; color: var(--faint); margin-left: -1px; }
 
 /* Filter row + selection toolbar live on one raised card with the table,
    anchored to the left next to the sidebar so extra space expands rightward. */
@@ -3298,9 +3312,9 @@ td.col-tags .chip + .chip { margin-left: 4px; }
   .workspace { margin: 10px auto; width: calc(100% - 20px); }
 }
 @media (max-width: 860px) {
-  /* The account chip keeps its avatar; the text is what crowds the header. */
-  .account-button .who, .account-button > .icon { display: none; }
-  .account-button { max-width: none; padding: 0 5px; }
+  /* Narrow header: keep status dot + mode badge compact. */
+  .account-button .ws-label, .account-button .ws-chevron { display: none; }
+  .account-button { max-width: none; padding: 0 8px; gap: 6px; }
 }
 @media (max-width: 760px) {
   .mode-options, .fingerprint-grid { grid-template-columns: 1fr; }
@@ -5118,17 +5132,18 @@ button.newgroup:hover:not(:disabled) {
   letter-spacing: 0.01em;
 }
 
-/* Top-right account chip typography & directional chevron. */
-.account-button .who b,
-.account-button .who span,
-.account-button > .icon {
-  transition: color var(--motion-base) var(--ease), transform var(--motion-base) var(--ease);
+/* Top-right workspace status chip hover feedback. */
+.account-button .ws-label,
+.account-button .ws-mode-tag,
+.account-button .ws-chevron {
+  transition: color var(--motion-base) var(--ease), border-color var(--motion-base) var(--ease), transform var(--motion-base) var(--ease);
 }
-.account-button:hover .who b { color: var(--accent-ink); }
-.account-button:hover .who span { color: var(--muted); }
-.account-button:hover > .icon {
+.account-button:hover .ws-label { color: var(--accent-ink); }
+.account-button:hover .ws-mode-tag { border-color: var(--line-strong); color: var(--ink-soft); }
+.account-button.is-cloud:hover .ws-mode-tag { border-color: var(--accent); color: var(--accent-ink); }
+.account-button:hover .ws-chevron {
   color: var(--accent);
-  transform: translateX(2px);
+  transform: translateY(1px);
 }
 
 /* Table column headers: understated accent underline sweep on hover. */
@@ -5228,7 +5243,7 @@ button.newgroup:hover:not(:disabled) {
   .navitem .navlabel, .navitem .icon, .navitem .cnt,
   .folder .fname, .folder .icon,
   .sidehead, button.newgroup,
-  .account-button .who b, .account-button .who span, .account-button > .icon,
+  .account-button .ws-label, .account-button .ws-mode-tag, .account-button .ws-chevron,
   .profile-table thead th.sortable .th-inner,
   .profile-table thead th.sortable .th-inner::after,
   .name-cell .n, .notes-cell, .notes-empty,
@@ -7431,4 +7446,51 @@ html.theme-animating .rpa-card {
   gap: 8px;
   padding: 12px 20px 16px;
   border-top: 1px solid var(--border, rgba(148, 163, 184, 0.18));
+}
+
+/* Isolated Temp Workspace indicator bar (shown across Profiles, Proxies, Trash, Extensions, RPA). */
+.temp-workspace-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 16px -4px;
+  padding: 7px 12px;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  color: var(--accent-ink);
+  font-size: 12px;
+}
+.temp-workspace-banner .temp-ws-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(51, 102, 230, .18);
+}
+.temp-workspace-banner .temp-ws-text {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.temp-workspace-banner .temp-ws-text strong {
+  font-weight: 700;
+  color: var(--accent-ink);
+}
+.temp-workspace-banner .temp-ws-text span {
+  color: var(--ink-soft);
+  font-size: 11.5px;
+}
+.temp-workspace-banner .temp-ws-back {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--accent-ink);
+  border-color: var(--accent-line);
+}
+.temp-workspace-banner .temp-ws-back:hover {
+  background: var(--surface);
+  border-color: var(--accent);
 }

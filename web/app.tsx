@@ -213,6 +213,10 @@ import {
   pickCacheFolderFallback,
   openSyncPopupWindow,
   fetchCookieBotState,
+  fetchWorkspaceCounts,
+  getActiveWorkspaceScope,
+  setActiveWorkspaceScope,
+  type WorkspaceCountsResponse,
   listEphemeralSessions,
   createEphemeralSession,
   startEphemeralSession,
@@ -1234,6 +1238,8 @@ function App() {
   const [searchInput, setSearchInput] = useState("");
   const [searchFields, setSearchFields] = useState<Set<SearchFieldKey>>(() => new Set(ALL_SEARCH_FIELDS));
   const [searchFilterOpen, setSearchFilterOpen] = useState(false);
+  const [workspaceScope, setWorkspaceScope] = useState<"main" | "temp">("main");
+  const [workspaceCounts, setWorkspaceCounts] = useState<WorkspaceCountsResponse | null>(null);
   const [rosterScope, setRosterScope] = useState<"main" | "ephemeral" | "burn">("main");
   const [ephemeralSessions, setEphemeralSessions] = useState<UiEphemeralSession[]>([]);
   const [ephemeralLoading, setEphemeralLoading] = useState(false);
@@ -1251,6 +1257,15 @@ function App() {
   >(null);
   const [activeAuditModal, setActiveAuditModal] = useState<{ secret: UiBurnSecret; events: UiBurnAuditEvent[] } | null>(null);
 
+  const refreshWorkspaceCounts = useCallback(async () => {
+    try {
+      const counts = await fetchWorkspaceCounts();
+      if (counts?.ok) setWorkspaceCounts(counts);
+    } catch {
+      /* ignore background count refresh failure */
+    }
+  }, []);
+
   const refreshEphemeralAndBurn = useCallback(async () => {
     try {
       const [ephRes, secRes] = await Promise.all([
@@ -1266,19 +1281,21 @@ function App() {
 
   useEffect(() => {
     void refreshEphemeralAndBurn();
-  }, [refreshEphemeralAndBurn]);
+    void refreshWorkspaceCounts();
+    const timer = window.setInterval(() => void refreshWorkspaceCounts(), 5000);
+    return () => window.clearInterval(timer);
+  }, [refreshEphemeralAndBurn, refreshWorkspaceCounts]);
 
   useEffect(() => {
-    if (view !== "profiles" || rosterScope === "main") return;
+    if (view !== "profiles" || rosterScope !== "burn") return;
     void refreshEphemeralAndBurn();
     const timer = window.setInterval(() => void refreshEphemeralAndBurn(), 5000);
     return () => window.clearInterval(timer);
   }, [view, rosterScope, refreshEphemeralAndBurn]);
 
-  const ephemeralRunningCount = useMemo(
-    () => ephemeralSessions.filter((s) => s.status === "RUNNING" || s.status === "CREATING").length,
-    [ephemeralSessions],
-  );
+  const isTempWorkspace = workspaceScope === "temp";
+  const mainRunningCount = workspaceCounts?.main.running ?? 0;
+  const ephemeralRunningCount = workspaceCounts?.temp.running ?? 0;
   const burnAvailableCount = useMemo(
     () => burnSecrets.filter((s) => s.status === "AVAILABLE").length,
     [burnSecrets],
@@ -1686,9 +1703,35 @@ function App() {
     }
   };
 
+  const switchWorkspaceScope = (next: "main" | "temp") => {
+    const nextRosterScope = next === "temp" ? "ephemeral" : "main";
+    if (workspaceScope === next) {
+      setRosterScope(nextRosterScope);
+      return;
+    }
+    setActiveWorkspaceScope(next);
+    setWorkspaceScope(next);
+    setRosterScope(nextRosterScope);
+    prevRosterRef.current = null;
+    prevRunningIdsRef.current = null;
+    setSelected(new Set());
+    setGroup("all");
+    setSharedOnly(false);
+    setQ("");
+    setSearchInput("");
+    setProfiles([]);
+    setRegisteredGroups([]);
+    setLocalFolders([]);
+    void load();
+    void reloadExtensions();
+    void refreshWorkspaceCounts();
+  };
+
   const loadRoster = async () => {
+    const reqScope = getActiveWorkspaceScope();
     try {
       const roster = await fetchProfiles();
+      if (getActiveWorkspaceScope() !== reqScope) return;
       const reconciled = reconcileRoster(prevRosterRef.current, {
         profiles: roster.profiles,
         groups: roster.groups,
@@ -5289,11 +5332,9 @@ function App() {
         <div className="newrow">
           <button
             className="btn primary newbtn"
-            disabled={rosterScope === "main" ? !canEditCloud : false}
+            disabled={isTempWorkspace ? false : (rosterScope === "main" ? !canEditCloud : false)}
             onClick={() => {
-              if (view === "profiles" && rosterScope === "ephemeral") {
-                setEphemeralCreateOpen(true);
-              } else if (view === "profiles" && rosterScope === "burn") {
+              if (view === "profiles" && rosterScope === "burn") {
                 setBurnCreateOpen(true);
               } else {
                 openCreate();
@@ -5302,23 +5343,23 @@ function App() {
           >
             <Icon name="plus" />
             <span className="navlabel">
-              {view === "profiles" && rosterScope === "ephemeral"
-                ? "创建临时环境"
-                : view === "profiles" && rosterScope === "burn"
-                  ? "新增即焚对象"
+              {view === "profiles" && rosterScope === "burn"
+                ? "新增即焚对象"
+                : isTempWorkspace
+                  ? "新建临时环境"
                   : t("New Profile")}
             </span>
           </button>
           <button
             className="btn importbtn"
             aria-label={t("Batch create")}
-            disabled={!canEditCloud}
+            disabled={!isTempWorkspace && !canEditCloud}
             onClick={() => openBatchCreate()}
           ><Icon name="copy" /><span className="navlabel">{t("Batch create")}</span></button>
           <button
             className="btn importbtn"
             aria-label={t("Import profiles")}
-            disabled={!canEditCloud}
+            disabled={!isTempWorkspace && !canEditCloud}
             onClick={openBulk}
           ><Icon name="fileImport" /><span className="navlabel">{t("Import profiles")}</span></button>
         </div>
@@ -5600,21 +5641,38 @@ function App() {
             )}
           </div>
           <button
-            className="account-button"
+            className={`account-button${isCloudMode ? " is-cloud" : " is-local"}`}
             type="button"
             aria-label={t("Open Account and Settings")}
             title={t("Account & Settings")}
             onClick={openAccountSettings}
           >
-            <span className="avatar"><Icon name="user" /></span>
-            <span className="who">
-              <b>{isCloudMode ? cloudAuth?.user?.email ?? t("Cloud account") : t("Local workspace")}</b>
-              <span>{isCloudMode ? cloudAuth?.workspace?.role ?? t("member") : t("No account")}</span>
+            <span className="ws-status-dot" aria-hidden="true" />
+            <span className="ws-label">
+              {isCloudMode ? cloudAuth?.user?.email ?? t("Cloud account") : t("Local workspace")}
             </span>
-            <Icon name="chevronRight" className="sm" />
+            <span className="ws-mode-tag">{isCloudMode ? "CLOUD" : "LOCAL"}</span>
+            <Icon name="chevronDown" className="sm ws-chevron" />
           </button>
         </div>
       </header>
+
+      {isTempWorkspace && (
+        <div className="temp-workspace-banner" role="status">
+          <span className="temp-ws-dot" aria-hidden="true" />
+          <span className="temp-ws-text">
+            <strong>临时环境独立空间</strong>
+            <span>环境列表、浏览器目录、分组、备注、代理池与回收站均与主环境完全隔离</span>
+          </span>
+          <button
+            type="button"
+            className="btn xs ghost temp-ws-back"
+            onClick={() => switchWorkspaceScope("main")}
+          >
+            切回主环境
+          </button>
+        </div>
+      )}
 
       {(actionErr ?? connErr) && (
         <div className="error">
@@ -5689,9 +5747,9 @@ function App() {
       )}
 
       {!appMode?.legacyRemote && <>
-        <ProxiesPage key={`proxies:${appMode?.mode}:${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`}
-          active={view === "proxies"} groups={[...(isCloudMode ? [] : [""]), ...groups.slice(1)]} folders={folders} onChanged={load} />
-        <TrashPage key={`trash:${appMode?.mode}:${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`}
+        <ProxiesPage key={`proxies:${workspaceScope}:${appMode?.mode}:${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`}
+          active={view === "proxies"} groups={[...(isCloudMode && !isTempWorkspace ? [] : [""]), ...groups.slice(1)]} folders={folders} onChanged={load} />
+        <TrashPage key={`trash:${workspaceScope}:${appMode?.mode}:${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`}
           active={view === "trash"} onChanged={load} folderTree={folders} />
       </>}
       <ServicesPage active={view === "services"} />
@@ -5717,12 +5775,12 @@ function App() {
       )}
       {view === "profiles" ? (
       <div className="workspace view-in">
-        {(rosterScope === "main" && (breadcrumb || sharedOnly)) && <nav className="folder-breadcrumb" aria-label={t("Folder path")}>
+        {(rosterScope !== "burn" && (breadcrumb || sharedOnly)) && <nav className="folder-breadcrumb" aria-label={t("Folder path")}>
           <button className="btn ghost xs" onClick={() => selectFolder("all")}>{t("All profiles")}</button>
           {sharedOnly ? <span>{t("Shared with me")}</span> : [...(breadcrumb?.ancestors ?? []), group].map((name) => <span key={name}> / <button className="btn ghost xs" onClick={() => selectFolder(name)}>{folderLabel(name)}</button></span>)}
         </nav>}
         <div className="filterbar">
-          {rosterScope === "main" ? (
+          {rosterScope !== "burn" ? (
           <>
           <select
             className="select group-filter"
@@ -5849,36 +5907,6 @@ function App() {
             </button>
           )}
           </>
-          ) : rosterScope === "ephemeral" ? (
-            <div className="eph-subfilter">
-              {(["all", "running", "purged", "error"] as const).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`btn xs${ephemeralFilter === k ? " primary" : " ghost"}`}
-                  onClick={() => setEphemeralFilter(k)}
-                >
-                  {k === "all" ? "全部" : k === "running" ? "运行 / 待销毁" : k === "purged" ? "已销毁" : "重试 / 异常"}
-                </button>
-              ))}
-              <button
-                type="button"
-                className="btn xs"
-                disabled={ephemeralLoading}
-                onClick={() => {
-                  setEphemeralLoading(true);
-                  void sweepEphemeralSessions()
-                    .then((res) => {
-                      setNotice(`已完成巡检：清理 ${res.purged} 个`);
-                      return refreshEphemeralAndBurn();
-                    })
-                    .catch((e) => setActionErr(e instanceof Error ? e.message : String(e)))
-                    .finally(() => setEphemeralLoading(false));
-                }}
-              >
-                立即巡检清理
-              </button>
-            </div>
           ) : (
             <div className="eph-subfilter">
               {(["all", "available", "burned"] as const).map((k) => (
@@ -5899,16 +5927,17 @@ function App() {
               role="tab"
               aria-selected={rosterScope === "main"}
               className={`roster-scope-btn${rosterScope === "main" ? " active" : ""}`}
-              onClick={() => setRosterScope("main")}
+              onClick={() => switchWorkspaceScope("main")}
             >
               主环境
+              {mainRunningCount > 0 && <span className="scope-badge">{mainRunningCount}</span>}
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={rosterScope === "ephemeral"}
               className={`roster-scope-btn${rosterScope === "ephemeral" ? " active" : ""}`}
-              onClick={() => setRosterScope("ephemeral")}
+              onClick={() => switchWorkspaceScope("temp")}
             >
               临时环境
               {ephemeralRunningCount > 0 && <span className="scope-badge">{ephemeralRunningCount}</span>}
@@ -5926,39 +5955,7 @@ function App() {
           </div>
         </div>
 
-        {rosterScope === "ephemeral" ? (
-          <EphemeralRosterView
-            sessions={ephemeralSessions}
-            loading={ephemeralLoading}
-            busyId={ephemeralBusyId}
-            filter={ephemeralFilter}
-            onStart={(sessionId) => {
-              setEphemeralBusyId(sessionId);
-              void startEphemeralSession(sessionId)
-                .then(() => { setNotice("临时环境已启动"); return refreshEphemeralAndBurn(); })
-                .catch((e) => setActionErr(e instanceof Error ? e.message : String(e)))
-                .finally(() => setEphemeralBusyId(null));
-            }}
-            onComplete={(sessionId) => {
-              setEphemeralBusyId(sessionId);
-              void completeEphemeralSession(sessionId)
-                .then((res) => {
-                  setActiveReceiptModal(res.receipt);
-                  setNotice(res.receipt.status === "purged" ? "临时环境已彻底销毁" : "存在文件锁，已转入清理重试");
-                  return refreshEphemeralAndBurn();
-                })
-                .catch((e) => setActionErr(e instanceof Error ? e.message : String(e)))
-                .finally(() => setEphemeralBusyId(null));
-            }}
-            onViewReceipt={(sessionId) => {
-              void getEphemeralReceipt(sessionId)
-                .then((res) => setActiveReceiptModal(res.receipt))
-                .catch((e) => setActionErr(e instanceof Error ? e.message : String(e)));
-            }}
-            onOpenInjectForSession={(session) => setActiveInjectModal({ mode: "bySession", session })}
-            onOpenCreate={() => setEphemeralCreateOpen(true)}
-          />
-        ) : rosterScope === "burn" ? (
+        {rosterScope === "burn" ? (
           <BurnSecretsView
             secrets={burnSecrets}
             loading={burnLoading}
@@ -7222,16 +7219,17 @@ function App() {
         )}
       </div>
       ) : view === "rpa" ? (
-      <RpaPage profiles={profiles} onProfilesChanged={() => void load()} />
+      <RpaPage key={`rpa:${workspaceScope}`} profiles={profiles} onProfilesChanged={() => void load()} />
       ) : view === "scripts" ? (
       <ScriptsPage onViewRun={() => setScriptRunOpen(true)} />
       ) : view === "extensions" ? (
       <ExtensionsPage
+        key={`extensions:${workspaceScope}`}
         extensions={extensions}
         profiles={profiles}
         groups={existingGroups}
         platforms={KNOWN_PLATFORMS}
-        isCloudMode={isCloudMode}
+        isCloudMode={isCloudMode && !isTempWorkspace}
         onRefresh={async () => { await Promise.all([reloadExtensions(), load()]); }}
         onNotify={flash}
       />

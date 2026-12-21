@@ -979,7 +979,7 @@ pub fn run() {
             let webview_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("MlioNix")
                 .visible(!background)
-                .inner_size(1664.0, 880.0)
+                .inner_size(1664.0, 968.0)
                 .min_inner_size(960.0, 640.0)
                 .center()
                 .initialization_script(&ui_nonce_init_script)

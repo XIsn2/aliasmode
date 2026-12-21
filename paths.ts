@@ -7,6 +7,9 @@ export interface StatePaths {
   profiles: string;
   cloudDatabase: string;
   cloudProfiles: string;
+  tempDatabase: string;
+  tempProfiles: string;
+  tempExtensions: string;
   extensions: string;
   inbox: string;
   reports: string;
@@ -39,6 +42,9 @@ export function statePaths(root: string): StatePaths {
     profiles: resolve(absolute, "profiles"),
     cloudDatabase: resolve(absolute, "cloud-cache", "profiles.sqlite"),
     cloudProfiles: resolve(absolute, "cloud-cache", "profiles"),
+    tempDatabase: resolve(absolute, "temp-workspace", "profiles.sqlite"),
+    tempProfiles: resolve(absolute, "temp-workspace", "profiles"),
+    tempExtensions: resolve(absolute, "temp-workspace", "extensions"),
     extensions: resolve(absolute, "extensions"),
     inbox: resolve(absolute, "inbox"),
     reports: resolve(absolute, "reports"),
@@ -70,7 +76,7 @@ export function profileDataPaths(
 }
 
 export function ensureStateDirectories(paths: StatePaths): void {
-  for (const path of [paths.root, paths.profiles, paths.cloudProfiles, paths.extensions, paths.inbox, paths.reports, paths.browser]) {
+  for (const path of [paths.root, paths.profiles, paths.cloudProfiles, paths.tempProfiles, paths.tempExtensions, paths.extensions, paths.inbox, paths.reports, paths.browser]) {
     mkdirSync(path, { recursive: true });
   }
 }

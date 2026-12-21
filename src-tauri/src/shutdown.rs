@@ -156,6 +156,18 @@ fn show_minimize_to_tray_dialog(_window: &WebviewWindow) -> TrayPromptOutcome {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct WorkspaceCounts {
+    ok: bool,
+    main: WorkspaceCountBucket,
+    temp: WorkspaceCountBucket,
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkspaceCountBucket {
+    running: usize,
+}
+
 async fn active_browser_count(origin: &str) -> Result<usize, String> {
     let client = Client::builder()
         .no_proxy()
@@ -163,6 +175,23 @@ async fn active_browser_count(origin: &str) -> Result<usize, String> {
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|error| error.to_string())?;
+    if let Ok(resp) = client
+        .get(format!("{origin}/ui/api/workspace-counts"))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(bytes) = resp.bytes().await {
+                if bytes.len() <= 64 * 1024 {
+                    if let Ok(counts) = serde_json::from_slice::<WorkspaceCounts>(&bytes) {
+                        if counts.ok {
+                            return Ok(counts.main.running + counts.temp.running);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let response = client
         .get(format!("{origin}/ui/api/profiles"))
         .send()
@@ -343,7 +372,7 @@ fn ask_to_close(
                 WebviewUrl::App(format!("quit-confirm.html?{query}").into()),
             )
             .title("退出 MlioNix")
-            .inner_size(420.0, 196.0)
+            .inner_size(380.0, 134.0)
             .resizable(false)
             .minimizable(false)
             .maximizable(false)

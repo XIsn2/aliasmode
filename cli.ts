@@ -390,6 +390,7 @@ function makeLauncher(
   ensureSearchProvider = ensureBaiduDefault,
   // Local and Cloud profiles share one downloaded Chromium 155 runtime.
   chromiumRuntimeRoot?: string,
+  portRange?: { start: number; end: number },
 ): Launcher {
   const unsafeCanary = has(rest, "unsafe-disable-identity-gates");
   // Chrome will not start as root with its sandbox on, and Docker runs as root by default.
@@ -401,6 +402,7 @@ function makeLauncher(
     autofill,
     dataRoot: defaultDataRoot,
     ...(chromiumRuntimeRoot ? { chromiumRuntimeRoot } : {}),
+    ...(portRange ? { portRange } : {}),
     headless: has(rest, "headless"),
     // Explicit canary-only escape hatch for constrained test hosts where a
     // full browser identity probe cannot complete. Never enable in production.
@@ -430,6 +432,25 @@ function makeLauncher(
 function prefetchBrowserRuntimes(launcher: Launcher, store: ProfileStore): void {
   store.onProfileSaved = (profile) => launcher.prefetchBrowserRuntimes([profile]);
   launcher.prefetchBrowserRuntimes(store.listProfiles());
+}
+
+/** Initialize the fully isolated Temp Workspace (separate SQLite DB, profile dir, proxy pool, trash, folders, and CDP port range). */
+async function initTempWorkspace(paths: StatePaths, rest: string[]): Promise<{ tempStore: ProfileStore; tempLauncher: Launcher }> {
+  mkdirSync(paths.tempProfiles, { recursive: true });
+  mkdirSync(paths.tempExtensions, { recursive: true });
+  const tempStore = new ProfileStore(paths.tempDatabase);
+  const tempLauncher = makeLauncher(
+    tempStore,
+    rest,
+    false,
+    paths.tempProfiles,
+    undefined,
+    join(paths.root, "runtimes"),
+    { start: 10333, end: 10999 },
+  );
+  await tempLauncher.reconcileOrphans();
+  prefetchBrowserRuntimes(tempLauncher, tempStore);
+  return { tempStore, tempLauncher };
 }
 
 function makeCloudBrowser(
@@ -2784,9 +2805,12 @@ async function main() {
               appConfig,
             })
           : undefined;
+        const { tempStore, tempLauncher } = await initTempWorkspace(paths, rest);
         const server = serveDashboard({
           launcher,
           store,
+          tempStore,
+          tempLauncher,
           remote: coord,
           port,
           lifecycleAdmission,
@@ -2879,9 +2903,12 @@ async function main() {
               appConfig,
             })
           : undefined;
+        const { tempStore, tempLauncher } = await initTempWorkspace(paths, rest);
         const server = serveDashboard({
           launcher,
           store,
+          tempStore,
+          tempLauncher,
           port,
           lifecycleAdmission,
           appConfig,
@@ -2937,9 +2964,12 @@ async function main() {
             appConfig,
           })
         : undefined;
+      const { tempStore, tempLauncher } = await initTempWorkspace(paths, rest);
       const server = serveDashboard({
         launcher,
         store,
+        tempStore,
+        tempLauncher,
         port,
         lifecycleAdmission,
         appConfig,
@@ -2974,9 +3004,12 @@ async function main() {
       startMemoryAttributionLog();
       prefetchBrowserRuntimes(launcher, store);
       if (cloudBrowser) installCloudShutdown(cloudBrowser);
+      const { tempStore, tempLauncher } = await initTempWorkspace(paths, rest);
       serveDashboard({
         launcher,
         store,
+        tempStore,
+        tempLauncher,
         port: Number(flag(rest, "port") ?? 50400),
         lifecycleAdmission,
         appConfig,

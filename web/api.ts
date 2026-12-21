@@ -9,11 +9,22 @@ function getDesktopUiNonce(): string {
   }
 }
 
+let activeWorkspaceScope: "main" | "temp" = "main";
+
+export function getActiveWorkspaceScope(): "main" | "temp" {
+  return activeWorkspaceScope;
+}
+
+export function setActiveWorkspaceScope(scope: "main" | "temp"): void {
+  activeWorkspaceScope = scope;
+}
+
 if (typeof globalThis.fetch === "function" && !(globalThis.fetch as { __mlionixUiNonceWrapped?: boolean }).__mlionixUiNonceWrapped) {
   const nativeFetch = globalThis.fetch.bind(globalThis);
   const wrappedFetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const nonce = getDesktopUiNonce();
-    if (!nonce) return nativeFetch(input, init);
+    const scope = activeWorkspaceScope;
+    if (!nonce && scope === "main") return nativeFetch(input, init);
     const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     let pathname = "";
     try {
@@ -27,13 +38,28 @@ if (typeof globalThis.fetch === "function" && !(globalThis.fetch as { __mlionixU
     if (init?.headers) {
       new Headers(init.headers).forEach((value, key) => headers.set(key, value));
     }
-    if (!headers.has("X-MlioNix-UI-Nonce")) {
+    if (nonce && !headers.has("X-MlioNix-UI-Nonce")) {
       headers.set("X-MlioNix-UI-Nonce", nonce);
+    }
+    if (scope === "temp" && !headers.has("X-MlioNix-Workspace-Scope")) {
+      headers.set("X-MlioNix-Workspace-Scope", "temp");
     }
     return nativeFetch(input, { ...init, headers });
   }) as typeof globalThis.fetch & { __mlionixUiNonceWrapped?: boolean };
   wrappedFetch.__mlionixUiNonceWrapped = true;
   globalThis.fetch = wrappedFetch;
+}
+
+export interface WorkspaceCountsResponse {
+  ok: boolean;
+  main: { total: number; running: number };
+  temp: { total: number; running: number };
+}
+
+export async function fetchWorkspaceCounts(): Promise<WorkspaceCountsResponse> {
+  const res = await fetch("/ui/api/workspace-counts", { cache: "no-store" });
+  if (!res.ok) throw new Error(`workspace-counts failed (${res.status})`);
+  return (await res.json()) as WorkspaceCountsResponse;
 }
 
 import type {
