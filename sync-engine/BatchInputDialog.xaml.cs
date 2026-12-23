@@ -8,6 +8,8 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Shapes;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
@@ -244,6 +246,8 @@ public partial class BatchInputDialog : Window
         _delayHelpHover = false;
         _delayPopupHover = false;
         PopupInputDelayPreview.IsOpen = false;
+        PopupAddColTip.IsOpen = false;
+        PopupLinkHoverTip.IsOpen = false;
         SetDelayHelpBadgeActive(false);
     }
 
@@ -403,9 +407,9 @@ public partial class BatchInputDialog : Window
             TxtColCountBadge.Text = $"{_colCount} 列";
             BadgeColCount.Visibility = _activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
             BtnAddColumn.Opacity = _colCount >= MaxInputColumns ? 0.45 : 1.0;
-            BtnAddColumn.ToolTip = _colCount >= MaxInputColumns
+            TxtAddColTip.Text = _colCount >= MaxInputColumns
                 ? $"已达最大列数上限（{MaxInputColumns} 列）"
-                : $"连续输入：新增一列（当前 {_colCount}/{MaxInputColumns} 列）";
+                : "增加连续输入项可在网页中一次输入多个文本框，如助记词或注册表单";
 
             double colW = ComputeColumnWidth();
 
@@ -479,28 +483,57 @@ public partial class BatchInputDialog : Window
                         Background = System.Windows.Media.Brushes.Transparent,
                     };
 
+                    var iconBgIdle = isEnter ? BrushFrom("#D97706") : BrushFrom("#4B5563");
+                    var iconBgHover = isEnter ? BrushFrom("#B45309") : BrushFrom("#386BFF");
                     var pill = new Border
                     {
-                        Background = isEnter ? EnterPillBg : TabPillBg,
+                        Background = iconBgIdle,
                         CornerRadius = new CornerRadius(5),
-                        Padding = new Thickness(5, 2.5, 5, 2.5),
+                        Padding = isEnter ? new Thickness(5, 3, 5, 3) : new Thickness(4, 3, 4, 3),
+                        MinWidth = 22,
+                        Height = 22,
                         HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center,
                         Cursor = System.Windows.Input.Cursors.Hand,
-                        ToolTip = isEnter
-                            ? $"回车分隔（等待 {link.EnterDelay:0.##}s 后继续输入下一组），点击修改"
-                            : "Tab 键切换下一列，点击切换为 Enter 回车",
                     };
-                    var pillTxt = new TextBlock
+
+                    var pillContent = new StackPanel
                     {
-                        Text = isEnter ? $"↵{link.EnterDelay:0.#}s" : "Tab",
-                        FontSize = 10.5,
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = isEnter ? EnterPillFg : TabPillFg,
+                        Orientation = System.Windows.Controls.Orientation.Horizontal,
+                        HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center,
                     };
-                    pill.Child = pillTxt;
-                    pill.MouseLeftButtonUp += (_, _) => OpenLinkConfigPopup(linkIdx, pill);
+                    pillContent.Children.Add(CreateKeyArrowIcon(isEnter, size: 13, strokeColor: System.Windows.Media.Brushes.White));
+                    if (isEnter)
+                    {
+                        pillContent.Children.Add(new TextBlock
+                        {
+                            Text = $"{link.EnterDelay:0.#}s",
+                            FontSize = 10,
+                            FontWeight = FontWeights.SemiBold,
+                            Foreground = System.Windows.Media.Brushes.White,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Margin = new Thickness(3, 0, 0, 0),
+                        });
+                    }
+                    pill.Child = pillContent;
+
+                    pill.MouseEnter += (_, _) =>
+                    {
+                        pill.Background = iconBgHover;
+                        if (!PopupLinkConfig.IsOpen)
+                            ShowLinkHoverTooltip(pill, isEnter, link.EnterDelay);
+                    };
+                    pill.MouseLeave += (_, _) =>
+                    {
+                        pill.Background = iconBgIdle;
+                        PopupLinkHoverTip.IsOpen = false;
+                    };
+                    pill.MouseLeftButtonUp += (_, _) =>
+                    {
+                        PopupLinkHoverTip.IsOpen = false;
+                        OpenLinkConfigPopup(linkIdx, pill);
+                    };
 
                     linkSlot.Child = pill;
                     ColHeadersPanel.Children.Add(linkSlot);
@@ -642,14 +675,9 @@ public partial class BatchInputDialog : Window
                             BorderBrush = BorderSoftBrush,
                             BorderThickness = new Thickness(1, 0, 0, 1),
                         };
-                        var arrow = new TextBlock
-                        {
-                            Text = isEnter ? "↵" : "→",
-                            FontSize = 11.5,
-                            Foreground = isEnter ? EnterPillFg : BrushFrom("#CBD5E1"),
-                            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                            VerticalAlignment = VerticalAlignment.Center,
-                        };
+                        var arrow = CreateKeyArrowIcon(isEnter, size: 12, strokeColor: isEnter ? EnterPillFg : BrushFrom("#CBD5E1"));
+                        arrow.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
+                        arrow.VerticalAlignment = VerticalAlignment.Center;
                         sepSlot.Child = arrow;
                         rowPanel.Children.Add(sepSlot);
                     }
@@ -749,15 +777,82 @@ public partial class BatchInputDialog : Window
 
     private void BtnAddColumn_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
     {
-        if (_colCount >= MaxInputColumns) return;
-        BtnAddColumn.Background = AddColHoverBg;
-        BtnAddColumn.BorderBrush = AddColHoverBorder;
+        if (_colCount < MaxInputColumns)
+        {
+            BtnAddColumn.Background = AddColHoverBg;
+            BtnAddColumn.BorderBrush = AddColHoverBorder;
+        }
+        PopupAddColTip.IsOpen = true;
+        UiMotion.PlayPopupEntrance(PopupAddColTipRoot, 140);
     }
 
     private void BtnAddColumn_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
     {
         BtnAddColumn.Background = AddColIdleBg;
         BtnAddColumn.BorderBrush = AddColIdleBorder;
+        PopupAddColTip.IsOpen = false;
+    }
+
+    private static Viewbox CreateKeyArrowIcon(bool isEnter, double size, System.Windows.Media.Brush strokeColor)
+    {
+        var path = new System.Windows.Shapes.Path
+        {
+            Stroke = strokeColor,
+            StrokeThickness = 2.2,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round,
+            Fill = System.Windows.Media.Brushes.Transparent,
+            // Tab: 横向右箭头 + 竖挡线 (→|); Enter: 标准键盘回车键折线箭头 (↵)
+            Data = Geometry.Parse(isEnter
+                ? "M19,6.5 V13.5 H5.5 M10,9 L5.5,13.5 L10,18"
+                : "M3,12 H15 M11,8 L15,12 L11,16 M19,6.5 V17.5"),
+        };
+        var canvas = new Canvas { Width = 24, Height = 24 };
+        canvas.Children.Add(path);
+        return new Viewbox
+        {
+            Width = size,
+            Height = size,
+            Child = canvas,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+    }
+
+    private static InlineUIContainer CreateInlineKeyBadge(bool isEnter)
+    {
+        var badge = new Border
+        {
+            Background = isEnter ? BrushFrom("#D97706") : BrushFrom("#525866"),
+            CornerRadius = new CornerRadius(4),
+            Width = 18,
+            Height = 18,
+            Margin = new Thickness(3, 0, 3, -3),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = CreateKeyArrowIcon(isEnter, size: 12, strokeColor: System.Windows.Media.Brushes.White),
+        };
+        return new InlineUIContainer(badge) { BaselineAlignment = BaselineAlignment.Center };
+    }
+
+    private void ShowLinkHoverTooltip(UIElement anchor, bool isEnter, double enterDelay)
+    {
+        TxtLinkHoverTip.Inlines.Clear();
+        TxtLinkHoverTip.Inlines.Add(new Run("文本间默认“换行键 "));
+        TxtLinkHoverTip.Inlines.Add(CreateInlineKeyBadge(isEnter: false));
+        TxtLinkHoverTip.Inlines.Add(new Run(" 或 "));
+        TxtLinkHoverTip.Inlines.Add(CreateInlineKeyBadge(isEnter: true));
+        TxtLinkHoverTip.Inlines.Add(new Run("”连接，点击可修改"));
+        if (isEnter)
+        {
+            TxtLinkHoverTip.Inlines.Add(new Run($"（当前：Enter，等待 {enterDelay:0.##}s）")
+            {
+                Foreground = BrushFrom("#FCD34D"),
+            });
+        }
+
+        PopupLinkHoverTip.PlacementTarget = anchor;
+        PopupLinkHoverTip.IsOpen = true;
+        UiMotion.PlayPopupEntrance(PopupLinkHoverTipRoot, 140);
     }
 
     private void PopupColMenu_Opened(object? sender, EventArgs e)
