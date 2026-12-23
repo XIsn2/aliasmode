@@ -50,11 +50,11 @@
 
                         <StackPanel Orientation="Horizontal" Margin="8,0,0,10" VerticalAlignment="Center">
                             <TextBlock Text="输入后端模式" FontSize="13" Foreground="#181C24" VerticalAlignment="Center" Margin="0,0,14,0"
-                                       ToolTip="Cdp：原版 MlioNix（全部 CDP Input.*）；Hybrid：A+少量B 混合版（主页面走 Win32 窗口消息，扩展弹窗/侧边栏/Omnibox 保留 CDP）；Win32：完整 MoreLogin 对齐版（全部表面走 Win32 窗口消息）"/>
+                                       ToolTip="Cdp：纯 CDP 引擎；Hybrid（推荐）：点击/粘贴/滚轮/快捷键/批量输入走精准 CDP（防剪贴板抢锁与点偏），高频悬停与普通打字走低延迟 Win32，并保护共享剪贴板；Win32：完整窗口消息模式"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="8,0,0,14" VerticalAlignment="Center">
                             <RadioButton x:Name="RbInputCdp" Style="{StaticResource MlRadio}" GroupName="InputMode" Content="Cdp（原版）" Margin="0,0,20,0"/>
-                            <RadioButton x:Name="RbInputHybrid" Style="{StaticResource MlRadio}" GroupName="InputMode" Content="Hybrid（A+少量B）" Margin="0,0,20,0"/>
+                            <RadioButton x:Name="RbInputHybrid" Style="{StaticResource MlRadio}" GroupName="InputMode" Content="Hybrid（推荐·融合版）" Margin="0,0,20,0"/>
                             <RadioButton x:Name="RbInputWin32" Style="{StaticResource MlRadio}" GroupName="InputMode" Content="Win32（完整 MoreLogin）" Margin="0,0,0,0"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="8,0,0,14" VerticalAlignment="Center">

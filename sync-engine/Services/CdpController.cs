@@ -3666,9 +3666,11 @@ public class CdpController : IDisposable
         // wheel notches that each Chromium converts with its own scroll settings/viewport, and
         // the 20ms per-slave merge changes animation cadence. Keeping wheel on CDP restores the
         // original uniform, no-drop scrolling for both full-Win32 and Hybrid modes.
-        if (type != "mouseWheel" && Win32Backend != null && TryGetInputSurface(conn) is { } w32Surface)
+        bool useWin32Mouse = Win32Backend != null &&
+            (Win32Backend.IsFullWin32Mode ? type != "mouseWheel" : type == "mouseMoved");
+        if (useWin32Mouse && TryGetInputSurface(conn) is { } w32Surface)
         {
-            if (Win32Backend.DispatchMouse(w32Surface, type, normX, normY, button, buttonsMask, clickCount, modifiers, deltaX, deltaY))
+            if (Win32Backend!.DispatchMouse(w32Surface, type, normX, normY, button, buttonsMask, clickCount, modifiers, deltaX, deltaY))
             {
                 conn.HasSyncedInitialAutoFocus = true;
                 return;
@@ -4035,11 +4037,15 @@ public class CdpController : IDisposable
 
     private async Task DispatchPasteOnConnectionAsync(PageConnection conn, string? clipboardText)
     {
-        // MoreLogin clipboard model: shared system clipboard + Ctrl+V forwarded to every slave.
-        // Ctrl+C / Ctrl+X are not forwarded (see Win32InputBackend.SendSpecialKey).
-        if (Win32Backend != null && TryGetInputSurface(conn) is { } w32PasteSurface)
+        // In Hybrid mode, ALWAYS use the CDP single-clipboard-read path so multi-process
+        // OpenClipboard() contention and background AttachThreadInput failures never drop pastes.
+        // Full Win32 mode keeps Win32 Ctrl+V except when OOPIF / extension / multiline fallback applies.
+        bool useWin32Paste = Win32Backend != null &&
+            Win32Backend.IsFullWin32Mode &&
+            !ShouldUseCdpText(conn, clipboardText ?? string.Empty, clearFirst: false);
+        if (useWin32Paste && TryGetInputSurface(conn) is { } w32PasteSurface)
         {
-            if (Win32Backend.SendPaste(w32PasteSurface)) return;
+            if (Win32Backend!.SendPaste(w32PasteSurface)) return;
         }
 
         // Primary rock-solid path (same CDP Input.insertText engine as BatchInput!):
@@ -4399,11 +4405,22 @@ public class CdpController : IDisposable
 
     private async Task DispatchSpecialKeyOnConnectionAsync(PageConnection conn, int vkCode, string key, string code, int modifiers, string[]? commands, bool preferCdp = false)
     {
-        // Batch input (Tab/Enter) must use the same path as its text: CDP Input.dispatchKeyEvent
-        // reaches OOPIF child sessions and extension pages that WM_KEYDOWN cannot target.
+        // Honor MoreLogin's SuppressCtrlCX protection across ALL modes so slaves never clobber the shared clipboard.
+        bool isCtrlOnly = (modifiers & 2) != 0 && (modifiers & 1) == 0;
+        if (Win32Backend?.SuppressCtrlCX == true &&
+            ((isCtrlOnly && (vkCode == 0x43 || vkCode == 0x58)) ||
+             (commands != null && commands.Any(c => string.Equals(c, "cut", StringComparison.OrdinalIgnoreCase) || string.Equals(c, "copy", StringComparison.OrdinalIgnoreCase)))))
+        {
+            return;
+        }
+
+        // Batch input (Tab/Enter), OOPIF/extension pages, and Hybrid Ctrl/Alt/command shortcuts use CDP
+        // Input.dispatchKeyEvent so background AttachThreadInput failures never swallow or corrupt chords.
+        bool hasCtrlOrAlt = (modifiers & 3) != 0;
         bool forceCdpKey = preferCdp
             || !string.IsNullOrEmpty(conn.ActiveChildSessionId)
-            || conn.TargetUrl.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase);
+            || conn.TargetUrl.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)
+            || (Win32Backend != null && !Win32Backend.IsFullWin32Mode && (hasCtrlOrAlt || (commands is { Length: > 0 })));
         if (!forceCdpKey && Win32Backend != null && TryGetInputSurface(conn) is { } w32KeySurface)
         {
             if (Win32Backend.SendSpecialKey(w32KeySurface, vkCode, modifiers, commands)) return;
@@ -4484,7 +4501,7 @@ public class CdpController : IDisposable
 
     private async Task DispatchKeySyncAsync(PageConnection conn, int vkCode, string key, string code, string? sessionId = null)
     {
-        if (Win32Backend != null && TryGetInputSurface(conn) is { } w32SyncKeySurface)
+        if (Win32Backend != null && Win32Backend.IsFullWin32Mode && string.IsNullOrEmpty(sessionId) && TryGetInputSurface(conn) is { } w32SyncKeySurface)
         {
             if (Win32Backend.SendSpecialKey(w32SyncKeySurface, vkCode, 0, null)) return;
         }

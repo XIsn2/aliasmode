@@ -42,3 +42,11 @@
 - `dotnet build -c Release` 0 警告 0 错误；`--selftest` 退出 0（bin 与 publish 均通过）
 - `bun test morelogin-win32-config.test.ts window-sync.test.ts phase3b-sync-ui.test.ts`：17 pass / 0 fail
 - 上一轮真实 Chromium harness 验证了 Win32 主路径（WM_CHAR 中文、滚轮合并、横滚、点击、Ctrl+C 抑制、Ctrl+V 共享剪贴板、Ctrl+A）。
+
+## 修复（2026-12-23 11:25）
+
+- 滚轮：主页面/弹窗/侧栏的 mouseWheel 一律走 CDP Input.dispatchMouseEvent（绝对 CSS 像素），不再走 Win32 WM_MOUSEWHEEL；解决 Win32/Hybrid 下从控滚动速度不统一、部分标签页不滚动的问题（根因：WM 档位由各从控按自身窗口/缩放/滚动策略换算，且 20ms 合并+每从控异步导致动画节奏不同；HitTestChild 还可能命中同进程其它 HWND）。
+- 批量输入：SendBatchTextToProfileAsync / SendBatchSpecialKeyToProfileAsync 增加 preferCdp:true，文本与 Tab/Enter 一律走 CDP Input.insertText/Input.dispatchKeyEvent（原版路径），恢复 OOPIF 子 session 路由、chrome-extension:// 多词助记词 paste 特例、整串 insertText 与 CDP clearFirst。
+- 普通主页面输入仍走 Win32 WM_CHAR；但 chrome-extension:// 页面、含 iframe/OOPIF 的页面、clearFirst、含代理对/换行/Tab 的文本自动回退 CDP（ShouldUseCdpText）。
+- 重建 v1-win32-full 与 v2-hybrid 两个版本（同一份修复后二进制，由 settings.json InputMode 决定模式），哈希 7FC59EA601040145；v0-original-cdp 保持原样。
+

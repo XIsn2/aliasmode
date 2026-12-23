@@ -72,6 +72,9 @@ public sealed class Win32InputBackend : IDisposable
         _log = log;
     }
 
+    public bool IsFullWin32Mode => string.Equals(_config.InputMode, SyncInputModes.Win32, StringComparison.OrdinalIgnoreCase);
+    public bool SuppressCtrlCX => _config.SuppressCtrlCX;
+
     // ==================== SURFACE RESOLUTION ====================
 
     /// <summary>
