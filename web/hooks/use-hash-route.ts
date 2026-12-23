@@ -10,6 +10,7 @@ export const APP_VIEWS = [
   "trash",
   "services",
   "agent",
+  "ai-workbench",
   "sync",
 ] as const;
 

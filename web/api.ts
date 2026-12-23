@@ -859,6 +859,7 @@ export const importInbox = () => post("/ui/api/import");
 // ---- Extensions registry ----------------------------------------------------
 export type ExtensionSourceType = "chrome_store" | "amo" | "upload";
 export type ExtensionScopeMode = "all" | "groups" | "platforms" | "profiles";
+export type ExtensionTempScopeMode = "none" | "all" | "profiles";
 export type ExtensionPinPolicy = "none" | "pin" | "unpin";
 export type ExtensionEnablePolicy = "none" | "auto_enable" | "auto_disable";
 
@@ -875,6 +876,8 @@ export interface Extension {
   enabled?: boolean;
   scopeMode?: ExtensionScopeMode;
   scopeValues?: string[];
+  tempScopeMode?: ExtensionTempScopeMode;
+  tempScopeValues?: string[];
   pinPolicy?: ExtensionPinPolicy;
   enablePolicy?: ExtensionEnablePolicy;
   hasIcon?: boolean;
@@ -934,12 +937,21 @@ export async function uploadExtensionUpgrade(upgradeId: string, file: File): Pro
   const r = await fetch(path, { method: "POST", body: form });
   return apiJson(r, path);
 }
+export async function fetchTempProfiles(): Promise<UiProfile[]> {
+  const path = "/ui/api/profiles?workspaceScope=temp";
+  const r = await fetch(path, { headers: { "X-MlioNix-Workspace-Scope": "temp" } });
+  const b = await apiJson(r, path);
+  return Array.isArray(b?.profiles) ? b.profiles : [];
+}
+
 export async function updateExtensionsConfig(
   ids: string[],
   patch: {
     enabled?: boolean;
     scopeMode?: ExtensionScopeMode;
     scopeValues?: string[];
+    tempScopeMode?: ExtensionTempScopeMode;
+    tempScopeValues?: string[];
     pinPolicy?: ExtensionPinPolicy;
     enablePolicy?: ExtensionEnablePolicy;
   },

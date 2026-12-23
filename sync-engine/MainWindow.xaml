@@ -1,9 +1,9 @@
 <Window x:Class="MlioNixSync.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="MlioNix 同步器" Width="486" Height="664"
+        Title="MlioNix 同步器" Width="396" Height="532"
         Icon="pack://application:,,,/Assets/app.ico"
-        MinWidth="426" MinHeight="500"
+        MinWidth="368" MinHeight="440"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         UseLayoutRounding="True" SnapsToDevicePixels="True"
@@ -22,9 +22,9 @@
         <Border Background="#FFFFFF" CornerRadius="14" BorderBrush="#D8DCE5" BorderThickness="1">
             <Grid>
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="52"/>
+                    <RowDefinition Height="48"/>
                     <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="42"/>
+                    <RowDefinition Height="38"/>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
@@ -32,7 +32,7 @@
                 <!-- Row 0: Draggable Title Bar (Background="Transparent" makes entire bar hit-testable!) -->
                 <Border Grid.Row="0" Background="Transparent" BorderBrush="#ECEFF4" BorderThickness="0,0,0,1"
                         MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
-                    <Grid Margin="18,0,12,0" Background="Transparent">
+                    <Grid Margin="14,0,10,0" Background="Transparent">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Background="Transparent">
                             <Image Source="pack://application:,,,/Assets/preview.png" Width="22" Height="22" Margin="0,0,8,0"
                                    RenderOptions.BitmapScalingMode="HighQuality"/>
@@ -74,28 +74,28 @@
                 </Border>
 
                 <!-- Row 1: Quick Range & Batch Start/Stop Bar -->
-                <Border Grid.Row="1" Background="#F7F8FA" BorderBrush="#ECEFF4" BorderThickness="0,0,0,1" Padding="16,9">
+                <Border Grid.Row="1" Background="#F7F8FA" BorderBrush="#ECEFF4" BorderThickness="0,0,0,1" Padding="14,8">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBox x:Name="TxtRangeSelect" Style="{StaticResource MlTextBox}" Width="118" Height="30" Padding="8,3"
+                            <TextBox x:Name="TxtRangeSelect" Style="{StaticResource MlTextBox}" Width="84" Height="28" Padding="7,2"
                                      FontSize="12" ToolTip="输入序号区间快速勾选，如 1-6 或 1,3,5" KeyDown="TxtRangeSelect_KeyDown"/>
-                            <Button Style="{StaticResource MlSecondaryBtn}" Content="区间勾选" Padding="10,4" FontSize="12" Margin="6,0,0,0" Click="BtnRangeSelect_Click"/>
+                            <Button Style="{StaticResource MlSecondaryBtn}" Content="区间勾选" Padding="8,3.5" FontSize="12" Margin="6,0,0,0" Click="BtnRangeSelect_Click"/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="BtnBatchStart" Style="{StaticResource MlLiquidGlassBtn}" Content="批量启动" Padding="10,4" FontSize="13"
+                            <Button x:Name="BtnBatchStart" Style="{StaticResource MlSoftBlueBtn}" Content="批量启动" Padding="9,3.5" FontSize="12"
                                     Margin="0,0,6,0" Click="BtnBatchStart_Click"/>
-                            <Button x:Name="BtnBatchStop" Style="{StaticResource MlLiquidGlassBtn}" Content="批量关闭" Padding="10,4" FontSize="13"
+                            <Button x:Name="BtnBatchStop" Style="{StaticResource MlSoftBlueBtn}" Content="批量关闭" Padding="9,3.5" FontSize="12"
                                     Click="BtnBatchStop_Click"/>
                         </StackPanel>
                     </Grid>
                 </Border>
 
                 <!-- Row 2: Selection Summary & Running/All Filter Tabs -->
-                <Border Grid.Row="2" BorderBrush="#ECEFF4" BorderThickness="0,0,0,1" Padding="18,0">
+                <Border Grid.Row="2" BorderBrush="#ECEFF4" BorderThickness="0,0,0,1" Padding="14,0">
                     <Grid>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <CheckBox x:Name="ChkSelectAllVisible" Style="{StaticResource MlCheckBox}" Click="ChkSelectAllVisible_Click"/>
@@ -104,9 +104,9 @@
 
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                             <RadioButton x:Name="RbFilterRunning" Style="{StaticResource MlRadio}" GroupName="EnvFilter"
-                                         Content="运行中 (0)" FontSize="13.5" Margin="0,0,14,0" Checked="FilterTab_Changed"/>
+                                         Content="运行中 (0)" FontSize="13.5" Margin="0,0,14,0" IsChecked="True" Checked="FilterTab_Changed"/>
                             <RadioButton x:Name="RbFilterAll" Style="{StaticResource MlRadio}" GroupName="EnvFilter"
-                                         Content="全部 (0)" FontSize="13.5" IsChecked="True" Checked="FilterTab_Changed"/>
+                                         Content="全部 (0)" FontSize="13.5" Checked="FilterTab_Changed"/>
                         </StackPanel>
                     </Grid>
                 </Border>
@@ -114,18 +114,20 @@
                 <!-- Row 3: Environment List -->
                 <Grid Grid.Row="3">
                     <ListBox x:Name="ListProfiles" BorderThickness="0" Background="#FFFFFF"
+                             FocusVisualStyle="{x:Null}"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                              VirtualizingPanel.IsVirtualizing="True"
                              VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemContainerStyle>
                             <Style TargetType="ListBoxItem">
+                                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
                                 <Setter Property="Padding" Value="0"/>
                                 <Setter Property="Margin" Value="0"/>
                                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                                 <Setter Property="Template">
                                     <Setter.Value>
                                         <ControlTemplate TargetType="ListBoxItem">
-                                            <Border x:Name="rowBd" Background="#FFFFFF" BorderBrush="#F1F3F6" BorderThickness="0,0,0,1" Padding="18,9">
+                                            <Border x:Name="rowBd" Background="#FFFFFF" BorderBrush="#F1F3F6" BorderThickness="0,0,0,1" Padding="14,8">
                                                 <ContentPresenter/>
                                             </Border>
                                             <ControlTemplate.Triggers>
@@ -197,15 +199,13 @@
                                             </TextBlock>
                                         </Border>
 
-                                        <TextBlock Text="{Binding WindowTitle}" FontSize="11.5" Foreground="#8F959E"
-                                                   Margin="8,0,0,0" MaxWidth="125" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                     </StackPanel>
 
                                     <!-- Row Actions: 设为主控 + 启动/关闭 -->
                                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button Content="设为主控" Padding="8,3" FontSize="12.5" Margin="0,0,6,0" Click="BtnSetMaster_Click">
+                                        <Button Content="设为主控" Padding="8,3" FontSize="12" Margin="0,0,6,0" Click="BtnSetMaster_Click">
                                             <Button.Style>
-                                                <Style TargetType="Button" BasedOn="{StaticResource MlLiquidGlassBtn}">
+                                                <Style TargetType="Button" BasedOn="{StaticResource MlSoftBlueBtn}">
                                                     <Setter Property="Visibility" Value="Collapsed"/>
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding CanSetMaster}" Value="True">
@@ -216,9 +216,9 @@
                                             </Button.Style>
                                         </Button>
 
-                                        <Button Padding="9,3" FontSize="12.5" Click="BtnStartStopSingle_Click">
+                                        <Button Padding="9,3" FontSize="12" Click="BtnStartStopSingle_Click">
                                             <Button.Style>
-                                                <Style TargetType="Button" BasedOn="{StaticResource MlLiquidGlassBtn}">
+                                                <Style TargetType="Button" BasedOn="{StaticResource MlSoftBlueBtn}">
                                                     <Setter Property="Content" Value="启动"/>
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding IsRunning}" Value="True">
@@ -242,26 +242,39 @@
                 </Grid>
 
                 <!-- Row 4: Footer Options & Primary 开始同步 Button -->
-                <Border Grid.Row="4" BorderBrush="#ECEFF4" BorderThickness="0,1,0,0" Padding="18,12,18,16"
+                <Border Grid.Row="4" BorderBrush="#ECEFF4" BorderThickness="0,1,0,0" Padding="14,10,14,14"
                         Background="#FAFBFD" CornerRadius="0,0,14,14">
                     <StackPanel>
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <CheckBox Grid.Column="0" x:Name="ChkAutoTileOnStart" Style="{StaticResource MlCheckBox}"
+                        <Grid Margin="0,0,0,9">
+                            <CheckBox x:Name="ChkAutoTileOnStart" Style="{StaticResource MlCheckBox}"
                                       Content="开始同步时自动平铺窗口" IsChecked="True" FontSize="12.5" Foreground="#5B6370"/>
-                            <TextBlock Grid.Column="1" x:Name="TxtFooterNotice" Text="Ctrl+Alt+S 启停 ｜ Ctrl+Alt+E 停止"
-                                       Margin="12,0,0,0" FontSize="11.5" Foreground="#8F959E"
-                                       HorizontalAlignment="Right" VerticalAlignment="Center"
-                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                            <TextBlock x:Name="TxtFooterNotice" Visibility="Collapsed"/>
                         </Grid>
                         <Button x:Name="BtnStartSync" Style="{StaticResource MlPrimaryBtn}"
-                                Content="开始同步" Height="42" FontSize="14.5" Click="BtnStartSync_Click"/>
+                                Content="开始同步" Height="38" FontSize="14" Click="BtnStartSync_Click"/>
                     </StackPanel>
                 </Border>
+
+                <!-- Floating Top Warning Toast (3s auto-dismiss) -->
+                <Grid x:Name="TopToastOverlay" Grid.RowSpan="5" VerticalAlignment="Top" HorizontalAlignment="Center"
+                      Margin="0,12,0,0" Visibility="Collapsed" IsHitTestVisible="False" Panel.ZIndex="99">
+                    <Border Background="#FFFFFF" CornerRadius="8" IsHitTestVisible="False">
+                        <Border.Effect>
+                            <DropShadowEffect BlurRadius="14" ShadowDepth="3" Direction="270" Opacity="0.16" Color="#0F172A"/>
+                        </Border.Effect>
+                    </Border>
+                    <Border Background="#FFFFFF" BorderBrush="#ECEFF4" BorderThickness="1" CornerRadius="8" Padding="14,8">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Grid Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center">
+                                <Ellipse Fill="#FAAD14"/>
+                                <TextBlock Text="!" Foreground="#FFFFFF" FontSize="11.5" FontWeight="Bold"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-0.5,0,0"/>
+                            </Grid>
+                            <TextBlock x:Name="TxtTopToast" Text="请勾选至少 2 个环境窗口" FontSize="13"
+                                       Foreground="#1F2329" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
             </Grid>
         </Border>
     </Grid>

@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import { useExitTransition } from "./use-exit-transition.ts";
 import { useTranslation } from "./i18n.tsx";
 import { Markdown } from "./markdown.tsx";
 import { WalletPanel, formatUsd } from "./store.tsx";
-import { AiConnectPanel, DeveloperConsolePanel } from "./dev-hub.tsx";
-import { AgentChannelsPanel } from "./agent-channels.tsx";
 import { ScheduledPlansPanel } from "./scheduled-plans-panel.tsx";
 import { confirmDialog } from "./components/confirm-dialog.tsx";
 import { getHashParam, setHashParams } from "./hooks/use-hash-route.ts";
@@ -181,12 +180,13 @@ const GLYPHS = {
   mail: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 7l9 6 9-6" /></>,
   shield: <><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></>,
   trend: <><path d="M3 17l6-6 4 4 8-8" /><path d="M15 7h6v6" /></>,
+  sidebar: <><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M9 4v16" /></>,
 } as const;
 
 type GlyphName = keyof typeof GLYPHS;
 
 
-function RobotAvatarSvg({ working = false, idleAnim = false }: { working?: boolean; idleAnim?: boolean }) {
+export function RobotAvatarSvg({ working = false, idleAnim = false }: { working?: boolean; idleAnim?: boolean }) {
   const rawId = useId();
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, "");
   return (
@@ -244,14 +244,16 @@ function RobotAvatarSvg({ working = false, idleAnim = false }: { working?: boole
         ) : (
           <>
             <g className="robot-avatar-eyes-idle">
-              <rect x="21.5" y="27" width="6.2" height="8.6" rx="3.1" fill={`url(#${uid}-eye)`} />
-              <circle cx="23.4" cy="29.4" r="1.15" fill="#ffffff" fillOpacity="0.92" />
-              <rect x="36.3" y="27" width="6.2" height="8.6" rx="3.1" fill={`url(#${uid}-eye)`} />
-              <circle cx="38.2" cy="29.4" r="1.15" fill="#ffffff" fillOpacity="0.92" />
+              <rect x="21.5" y="26.5" width="6.2" height="9.2" rx="3.1" fill={`url(#${uid}-eye)`} />
+              <circle cx="23.6" cy="29.1" r="1.15" fill="#ffffff" fillOpacity="0.92" />
+              <rect x="36.3" y="26.5" width="6.2" height="9.2" rx="3.1" fill={`url(#${uid}-eye)`} />
+              <circle cx="38.4" cy="29.1" r="1.15" fill="#ffffff" fillOpacity="0.92" />
+              <path d="M29.4 38.2 Q32 40.1 34.6 38.2" stroke="#6ee7ff" strokeOpacity="0.65" strokeWidth="1.6" strokeLinecap="round" />
             </g>
             <g className="robot-avatar-eyes-happy">
-              <path d="M20.6 32.6 Q24.6 26.8 28.6 32.6" stroke="#7df4ff" strokeWidth="3" strokeLinecap="round" fill="none" />
-              <path d="M35.4 32.6 Q39.4 26.8 43.4 32.6" stroke="#7df4ff" strokeWidth="3" strokeLinecap="round" fill="none" />
+              <path d="M20.6 32.8 Q24.6 26.8 28.6 32.8" stroke={`url(#${uid}-eye)`} strokeWidth="2.9" strokeLinecap="round" fill="none" />
+              <path d="M35.4 32.8 Q39.4 26.8 43.4 32.8" stroke={`url(#${uid}-eye)`} strokeWidth="2.9" strokeLinecap="round" fill="none" />
+              <path d="M28.5 37.6 Q32 40.8 35.5 37.6" stroke="#7df4ff" strokeWidth="1.8" strokeLinecap="round" fill="none" />
             </g>
           </>
         )}
@@ -550,22 +552,27 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
   onUseCloud: () => void;
   onOpenPage: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [hasOpenedPanel, setHasOpenedPanel] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
-  const [agentTab, setAgentTab] = useState<"chat" | "ai-connect" | "developer" | "channels">(() => {
-    const tParam = getHashParam("tab");
-    return tParam === "ai-connect" || tParam === "developer" || tParam === "channels" ? tParam : "chat";
+  const [historyCollapsed, setHistoryCollapsed] = useState<boolean>(() => {
+    try { return window.localStorage.getItem("mlionix.agent.historyCollapsed") === "1"; } catch { return false; }
   });
+  const toggleHistoryCollapsed = () => {
+    setHistoryCollapsed((prev) => {
+      const next = !prev;
+      try { window.localStorage.setItem("mlionix.agent.historyCollapsed", next ? "1" : "0"); } catch {}
+      return next;
+    });
+  };
   const [chatSubView, setChatSubView] = useState<"chat" | "plans">(() =>
     getHashParam("tab") === "plans" ? "plans" : "chat",
   );
   useEffect(() => {
     if (!active) return;
-    const tabParam = agentTab === "chat" && chatSubView === "plans" ? "plans" : agentTab;
-    setHashParams("agent", { tab: tabParam }, true);
-  }, [active, agentTab, chatSubView]);
+    setHashParams("agent", chatSubView === "plans" ? { tab: "plans" } : {}, true);
+  }, [active, chatSubView]);
   const walletExit = useExitTransition(walletOpen ? true : null);
   const agent = useAgentController(active || panelOpen);
   const launcherRef = useRef<HTMLButtonElement>(null);
@@ -820,73 +827,82 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
   const chat = (compact: boolean) => <AgentChat agent={agent} compact={compact} cloudMode={cloudMode} canTopUp={owner && !!wallet}
     onAddFunds={openWallet} onUseCloud={onUseCloud} />;
 
+  const activeTitle = chatSubView === "plans"
+    ? t("Scheduled plans")
+    : (agent.conversation?.title?.trim() || agent.conversations.find((c) => c.id === agent.selectedId)?.title?.trim() || t("New chat"));
+  const activeCost = chatSubView === "chat" && !!agent.conversation?.billedMicro
+    ? <span className="agent-cost">{t("This chat: {amount}", { amount: formatMicroUsd(agent.conversation.billedMicro, language) })}</span>
+    : null;
+
   return <>
-    {active && <div className="workspace agent-page view-in">
-      <div className="agent-page-shell">
-        <header className="agent-top-tabs">
-          <div className="agent-top-seg" role="tablist" aria-label="智能体工作区模式">
+    {active && <div className="workspace agent-page agent-fullscreen view-in">
+      <aside className={`agent-history${historyCollapsed ? " is-collapsed" : ""}`} aria-label={t("Chats")}>
+        <div className="agent-history-inner">
+          <div className="agent-history-head">
+            <span className="agent-history-title">{t("AI Assistant")}</span>
             <button
               type="button"
-              role="tab"
-              aria-selected={agentTab === "chat"}
-              className={`agent-top-tab${agentTab === "chat" ? " active" : ""}`}
-              onClick={() => setAgentTab("chat")}
+              className="agent-icon-btn"
+              title="收起侧边栏"
+              aria-label="收起侧边栏"
+              onClick={toggleHistoryCollapsed}
             >
-              对话助手
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={agentTab === "ai-connect"}
-              className={`agent-top-tab${agentTab === "ai-connect" ? " active" : ""}`}
-              onClick={() => setAgentTab("ai-connect")}
-            >
-              面向 AI 智能体接入
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={agentTab === "developer"}
-              className={`agent-top-tab${agentTab === "developer" ? " active" : ""}`}
-              onClick={() => setAgentTab("developer")}
-            >
-              开发者 API / CLI
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={agentTab === "channels"}
-              className={`agent-top-tab${agentTab === "channels" ? " active" : ""}`}
-              onClick={() => setAgentTab("channels")}
-            >
-              远程Bot
+              <Glyph name="sidebar" />
             </button>
           </div>
-        </header>
-        <div className="agent-page-body">
-          {agentTab === "chat" ? <>
-            <aside className="agent-history" aria-label={t("Chats")}>
-              <button type="button" className="agent-newchat" onClick={() => { setChatSubView("chat"); agent.newChat(); }}>
-                <Glyph name="compose" />{t("New chat")}
-              </button>
-              <button
-                type="button"
-                className={`agent-plans-nav${chatSubView === "plans" ? " active" : ""}`}
-                onClick={() => setChatSubView("plans")}
-              >
-                <span className="agent-plans-nav-dot" aria-hidden="true" />
-                {t("Scheduled plans")}
-              </button>
-              <ChatList agent={agent} onPicked={() => setChatSubView("chat")} />
-            </aside>
-            <section className="agent-main">
-              {chatSubView === "plans"
-                ? <ScheduledPlansPanel onOpenConversation={(convId) => { setChatSubView("chat"); agent.open(convId); }} />
-                : chat(false)}
-            </section>
-          </> : agentTab === "ai-connect" ? <AiConnectPanel /> : agentTab === "developer" ? <DeveloperConsolePanel /> : <AgentChannelsPanel />}
+          <div className="agent-history-body">
+            <button type="button" className="agent-newchat" onClick={() => { setChatSubView("chat"); agent.newChat(); }}>
+              <Glyph name="compose" />{t("New chat")}
+            </button>
+            <button
+              type="button"
+              className={`agent-plans-nav${chatSubView === "plans" ? " active" : ""}`}
+              onClick={() => setChatSubView("plans")}
+            >
+              <Glyph name="clock" />
+              {t("Scheduled plans")}
+            </button>
+            <ChatList agent={agent} onPicked={() => setChatSubView("chat")} />
+          </div>
         </div>
-      </div>
+      </aside>
+      <section className="agent-main">
+        <header className="agent-main-bar">
+          <div className="agent-main-bar-left">
+            {historyCollapsed && (
+              <>
+                <button
+                  type="button"
+                  className="agent-icon-btn"
+                  title="展开侧边栏"
+                  aria-label="展开侧边栏"
+                  onClick={toggleHistoryCollapsed}
+                >
+                  <Glyph name="sidebar" />
+                </button>
+                <button
+                  type="button"
+                  className="agent-icon-btn"
+                  title={t("New chat")}
+                  aria-label={t("New chat")}
+                  onClick={() => { setChatSubView("chat"); agent.newChat(); }}
+                >
+                  <Glyph name="compose" />
+                </button>
+                <span className="agent-main-brand">{t("AI Assistant")}</span>
+                <span className="agent-main-sep" aria-hidden="true">/</span>
+              </>
+            )}
+            <span className="agent-main-title">{activeTitle}</span>
+          </div>
+          <div className="agent-main-bar-right">{activeCost}</div>
+        </header>
+        <div className="agent-main-body">
+          {chatSubView === "plans"
+            ? <ScheduledPlansPanel onOpenConversation={(convId) => { setChatSubView("chat"); agent.open(convId); }} />
+            : chat(false)}
+        </div>
+      </section>
     </div>}
 
     {!active && <button ref={launcherRef} type="button"
@@ -1040,7 +1056,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
 }
 
 function ChatList({ agent, onPicked }: { agent: Agent; onPicked?: () => void }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   if (!agent.conversations.length) return <p className="agent-chats-empty">{t("Your chats appear here.")}</p>;
   return <div className="agent-chats">
     {groupConversations(agent.conversations).map((group) => <section key={group.label}>
@@ -1056,13 +1072,15 @@ function ChatList({ agent, onPicked }: { agent: Agent; onPicked?: () => void }) 
                 ? <span className="agent-spinner" role="img" aria-label={t("Working…")} />
                 : item.status !== "idle" && <span className="agent-dot" data-status={item.status} aria-hidden="true" />}
             </button>
-            <button type="button" className="agent-chat-rename" title="重命名" aria-label="重命名会话"
-              onClick={() => {
-                const nextTitle = window.prompt("重命名会话", item.title || "");
-                if (nextTitle && nextTitle.trim()) agent.rename(item.id, nextTitle);
-              }}>✎</button>
-            <button type="button" className="agent-chat-del" title={t("Delete")} aria-label={t("Delete chat {title}", { title: item.title })}
-              onClick={() => agent.remove(item.id, t("Delete this chat?"))}><Glyph name="trash" className="sm" /></button>
+            <div className="agent-chat-actions">
+              <button type="button" className="agent-chat-rename" title="重命名" aria-label="重命名会话"
+                onClick={() => {
+                  const nextTitle = window.prompt("重命名会话", item.title || "");
+                  if (nextTitle && nextTitle.trim()) agent.rename(item.id, nextTitle);
+                }}>✎</button>
+              <button type="button" className="agent-chat-del" title={t("Delete")} aria-label={t("Delete chat {title}", { title: item.title })}
+                onClick={() => agent.remove(item.id, t("Delete this chat?"))}><Glyph name="trash" className="sm" /></button>
+            </div>
           </li>;
         })}
       </ul>
@@ -1071,7 +1089,7 @@ function ChatList({ agent, onPicked }: { agent: Agent; onPicked?: () => void }) 
 }
 
 function ChatSwitcher({ agent }: { agent: Agent }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [open, setOpen] = useState(false);
   const ref = useDismiss<HTMLDivElement>(open, () => setOpen(false));
   const switcherExit = useExitTransition(open ? true : null);
@@ -1182,7 +1200,7 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   const turns = agentTurns(conversation?.messages ?? [], conversation?.toolDurations);
   if (running && turns.at(-1)?.role !== "agent") turns.push({ role: "agent", steps: [], texts: [] });
 
-  const model = <ModelMenu settings={settings} open={modelOpen} up={compact} onToggle={setModelOpen}
+  const model = <ModelMenu settings={settings} open={modelOpen} up onToggle={setModelOpen}
     onSaved={(next) => { agent.setSettings(next); void agent.loadUsage(); }} />;
   const fundsLink = canTopUp && <button type="button" className="agent-link" onClick={onAddFunds}>{t("Add funds")}</button>;
   const credits = !ownModel && usage && <>
@@ -1204,7 +1222,6 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   </div>;
 
   return <div className={`agent-chat${compact ? " compact" : ""}`}>
-    {!compact && <header className="agent-bar">{model}<span className="spacer" />{cost}</header>}
 
     <div className="agent-scroll" ref={scrollRef} onScroll={onScroll}>
       <div className={`agent-column${empty ? " empty" : ""}`}>
@@ -1297,37 +1314,41 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
             if (event.target.files?.length) void appendImageFiles(event.target.files);
             event.target.value = "";
           }} />
-        <div className="agent-composer-wrap">
-          {agent.images.length > 0 && <div className="agent-attachments">
-            {agent.images.map((src, idx) => <div key={idx} className="agent-att-thumb">
-              <img src={src} alt="" />
-              <button type="button" className="agent-att-remove" aria-label={t("Remove image")}
-                onClick={() => agent.setImages((prev) => prev.filter((_, i) => i !== idx))}>×</button>
-            </div>)}
-          </div>}
-          <div className="agent-composer-row">
+        {agent.images.length > 0 && <div className="agent-attachments">
+          {agent.images.map((src, idx) => <div key={idx} className="agent-att-thumb">
+            <img src={src} alt="" />
+            <button type="button" className="agent-att-remove" aria-label={t("Remove image")}
+              onClick={() => agent.setImages((prev) => prev.filter((_, i) => i !== idx))}>×</button>
+          </div>)}
+        </div>}
+        <div className="agent-composer-input-row">
+          <textarea ref={composerRef} rows={2} value={agent.composer} aria-label={t("Message to the agent")} placeholder={t("Message the agent…")}
+            onChange={(event) => agent.setComposer(event.target.value)} onKeyDown={onComposerKey} onPaste={onComposerPaste} />
+        </div>
+        <div className="agent-composer-toolbar">
+          <div className="agent-composer-left">
             <button type="button" className="agent-attach-btn" title={t("Attach image")} aria-label={t("Attach image")}
               disabled={busy || agent.images.length >= 4}
               onClick={() => fileInputRef.current?.click()}><Glyph name="image" /></button>
-            <textarea ref={composerRef} rows={1} value={agent.composer} aria-label={t("Message to the agent")} placeholder={t("Message the agent…")}
-              onChange={(event) => agent.setComposer(event.target.value)} onKeyDown={onComposerKey} onPaste={onComposerPaste} />
+            {model}
+          </div>
+          <div className="agent-composer-right">
+            {running
+              ? <button type="button" className="agent-send stop" title={t("Stop")} aria-label={t("Stop")} disabled={busy} onClick={agent.stop}><Glyph name="stop" /></button>
+              : <button type="submit" className="agent-send" title={t("Send")} aria-label={t("Send")} disabled={(!agent.composer.trim() && agent.images.length === 0) || busy}><Glyph name="arrowUp" /></button>}
           </div>
         </div>
-        {running
-          ? <button type="button" className="agent-send stop" title={t("Stop")} aria-label={t("Stop")} disabled={busy} onClick={agent.stop}><Glyph name="stop" /></button>
-          : <button type="submit" className="agent-send" title={t("Send")} aria-label={t("Send")} disabled={(!agent.composer.trim() && agent.images.length === 0) || busy}><Glyph name="arrowUp" /></button>}
       </form>
       {lightbox && <div className="agent-lightbox" onClick={() => setLightbox(null)}><img src={lightbox} alt="" /></div>}
-      {compact ? <div className="agent-footnote">
-        <div className="agent-footnote-row">{model}<span className="spacer" />{cost}</div>
-        {credits && <div className="agent-footnote-row">{credits}</div>}
-      </div> : credits && <div className="agent-footnote"><div className="agent-footnote-row">{credits}</div></div>}
+      {(credits || (compact && cost)) && <div className="agent-footnote">
+        <div className="agent-footnote-row">{credits}{compact && cost}</div>
+      </div>}
     </div>
   </div>;
 }
 
 function AgentReply({ turn, live }: { turn: Extract<AgentTurn, { role: "agent" }>; live: boolean }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const current = live ? turn.steps.at(-1) : undefined;
   return <div className="agent-turn agent">
     <span className={`agent-avatar${live ? " live" : ""}`} aria-hidden="true"><RobotAvatarSvg working={live} /></span>
@@ -1343,7 +1364,7 @@ function AgentReply({ turn, live }: { turn: Extract<AgentTurn, { role: "agent" }
 }
 
 function ToolSteps({ steps, live }: { steps: AgentStep[]; live: boolean }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [open, setOpen] = useState(false);
   const described = steps.map((step) => describeStep(step, t));
   const labels = [...new Set(described.map((step) => step.label))];
@@ -1363,7 +1384,7 @@ function ToolSteps({ steps, live }: { steps: AgentStep[]; live: boolean }) {
 }
 
 function ToolStep({ step, label, icon, pending }: { step: AgentStep; label: string; icon: GlyphName; pending: boolean }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [open, setOpen] = useState(false);
   return <li className={open ? "open" : undefined}>
     <span className="agent-step-icon" aria-hidden="true">{pending ? <span className="agent-spinner" /> : <Glyph name={icon} />}</span>
@@ -1383,29 +1404,216 @@ function ToolStep({ step, label, icon, pending }: { step: AgentStep; label: stri
   </li>;
 }
 
+const EFFORT_PILLS: ReadonlyArray<{ value: AgentReasoningEffort | ""; short: string; label: string }> = [
+  { value: "", short: "默认", label: "默认" },
+  { value: "low", short: "低", label: "low" },
+  { value: "medium", short: "中", label: "medium" },
+  { value: "high", short: "高", label: "high" },
+  { value: "max", short: "极高", label: "max" },
+];
+
 function ModelMenu({ settings, open, up, onToggle, onSaved }: {
   settings: AgentSettingsView | null;
   open: boolean;
-  /** Opens upward from the composer footer in the side panel. */
+  /** Opens upward from the composer toolbar. */
   up: boolean;
   onToggle: (open: boolean) => void;
   onSaved: (settings: AgentSettingsView) => void;
 }) {
   const { t } = useTranslation();
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalInitialSource, setModalInitialSource] = useState<"mlionix" | "own" | undefined>(undefined);
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [quickErr, setQuickErr] = useState<string | null>(null);
   const ref = useDismiss<HTMLDivElement>(open, () => onToggle(false));
   const modelExit = useExitTransition(open ? true : null);
-  const effort = settings?.source === "own" ? settings.reasoningEffort : undefined;
+  const effort = settings?.source === "own" ? (settings.reasoningEffort ?? "") : "";
+  const effortMeta = EFFORT_PILLS.find((p) => p.value === effort);
   const label = settings?.source === "own" ? settings.model || t("Your own model") : "MlioNix AI";
-  const title = effort ? `${label} · ${t("Reasoning effort")}: ${effort}` : t("Model");
+  const title = effort ? `${label} · ${t("Reasoning effort")}: ${effort}` : label;
+
+  const openModal = (initialSource?: "mlionix" | "own") => {
+    setModalInitialSource(initialSource);
+    onToggle(false);
+    setQuickErr(null);
+    setModalOpen(true);
+  };
+
+  const quickSwitchSource = async (target: "mlionix" | "own") => {
+    if (!settings || quickBusy) return;
+    if (settings.source === target) { onToggle(false); return; }
+    if (target === "own" && (!settings.baseUrl?.trim() || !settings.model?.trim())) {
+      openModal("own");
+      return;
+    }
+    setQuickBusy(true);
+    setQuickErr(null);
+    try {
+      const next = await saveAgentSettings(
+        target === "own"
+          ? {
+              source: "own",
+              baseUrl: settings.baseUrl,
+              model: settings.model,
+              reasoningEffort: settings.reasoningEffort ?? "",
+              reasoningFormat: settings.reasoningFormat ?? "auto",
+            }
+          : { source: "mlionix" },
+      );
+      onSaved(next);
+      onToggle(false);
+    } catch (err) {
+      setQuickErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQuickBusy(false);
+    }
+  };
+
+  const quickSetEffort = async (nextEffort: AgentReasoningEffort | "") => {
+    if (!settings || settings.source !== "own" || quickBusy) return;
+    if ((settings.reasoningEffort ?? "") === nextEffort) return;
+    setQuickBusy(true);
+    setQuickErr(null);
+    try {
+      const next = await saveAgentSettings({
+        source: "own",
+        baseUrl: settings.baseUrl,
+        model: settings.model,
+        reasoningEffort: nextEffort,
+        reasoningFormat: settings.reasoningFormat ?? "auto",
+      });
+      onSaved(next);
+    } catch (err) {
+      setQuickErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQuickBusy(false);
+    }
+  };
+
   return <div className="agent-model" ref={ref}>
-    <button type="button" className="agent-model-chip" aria-haspopup="dialog" aria-expanded={open} title={title} disabled={!settings}
-      onClick={() => onToggle(!open)}>
-      <Glyph name="sparkle" className="sm" /><span>{label}</span>{effort && <span style={{ opacity: 0.72, fontSize: "0.88em" }}>· {effort}</span>}<Glyph name="chevronDown" className="sm" />
+    <button type="button" className="agent-model-chip" aria-haspopup="menu" aria-expanded={open} title={title} disabled={!settings}
+      onClick={() => { setQuickErr(null); onToggle(!open); }}>
+      <Glyph name="sparkle" className="sm" />
+      <span className="agent-model-chip-name">{label}</span>
+      {effort && effortMeta && <span className="agent-model-chip-effort">· {effortMeta.short}</span>}
+      <Glyph name="chevronDown" className="sm agent-model-chip-chev" />
     </button>
-    {modelExit.shouldRender && settings && <div className={`popover agent-pop agent-model-pop${up ? " up" : ""}${modelExit.isExiting ? " is-exiting" : ""}`} role="dialog" aria-label={t("Model")}>
-      <AgentSettingsPanel settings={settings} onSaved={(next) => { onSaved(next); onToggle(false); }} onClose={() => onToggle(false)} />
+
+    {modelExit.shouldRender && settings && <div
+      className={`popover agent-pop agent-model-quick${up ? " up" : ""}${modelExit.isExiting ? " is-exiting" : ""}`}
+      role="menu"
+      aria-label={t("Model")}
+    >
+      <div className="agent-quick-list">
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={settings.source === "mlionix"}
+          className={`agent-quick-item${settings.source === "mlionix" ? " on" : ""}`}
+          disabled={quickBusy}
+          onClick={() => void quickSwitchSource("mlionix")}
+        >
+          <span className="agent-quick-item-text">
+            <strong>MlioNix AI</strong>
+            <small>官方托管 · 每月免费额度</small>
+          </span>
+          <Glyph name="check" className="sm agent-quick-check" />
+        </button>
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={settings.source === "own"}
+          className={`agent-quick-item${settings.source === "own" ? " on" : ""}`}
+          disabled={quickBusy}
+          onClick={() => void quickSwitchSource("own")}
+        >
+          <span className="agent-quick-item-text">
+            <strong>自有模型</strong>
+            <small>{settings.model?.trim() || "点击配置 OpenAI 兼容端点"}</small>
+          </span>
+          <Glyph name="check" className="sm agent-quick-check" />
+        </button>
+      </div>
+
+      {settings.source === "own" && (
+        <div className="agent-quick-section">
+          <div className="agent-quick-section-label">推理强度</div>
+          <div className="agent-quick-effort-pills" role="group" aria-label="推理强度">
+            {EFFORT_PILLS.map((pill) => (
+              <button
+                key={pill.value || "default"}
+                type="button"
+                disabled={quickBusy}
+                className={`agent-quick-effort-btn${effort === pill.value ? " active" : ""}`}
+                onClick={() => void quickSetEffort(pill.value)}
+              >
+                {pill.short}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {quickErr && <div className="agent-quick-err">{quickErr}</div>}
+
+      <div className="agent-quick-divider" />
+      <button type="button" className="agent-quick-footer-btn" onClick={() => openModal(undefined)}>
+        <Glyph name="tool" className="sm" />
+        <span>配置模型与高级参数…</span>
+        <Glyph name="chevronRight" className="sm agent-quick-arrow" />
+      </button>
     </div>}
+
+    {modalOpen && settings && createPortal(
+      <AgentSettingsModal
+        settings={settings}
+        initialSource={modalInitialSource}
+        onSaved={(next) => { onSaved(next); setModalOpen(false); }}
+        onClose={() => setModalOpen(false)}
+      />,
+      document.body,
+    )}
   </div>;
+}
+
+function AgentSettingsModal({ settings, initialSource, onSaved, onClose }: {
+  settings: AgentSettingsView;
+  initialSource?: "mlionix" | "own";
+  onSaved: (settings: AgentSettingsView) => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="agent-settings-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="模型与推理配置"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="agent-settings-modal">
+        <div className="agent-settings-head">
+          <div>
+            <h3>模型与推理配置</h3>
+            <p>选择官方托管或接入任意 OpenAI 兼容模型服务端点。</p>
+          </div>
+          <button type="button" className="agent-settings-close" aria-label="关闭" onClick={onClose}>
+            <Glyph name="close" />
+          </button>
+        </div>
+        <AgentSettingsPanel settings={settings} initialSource={initialSource} onSaved={onSaved} onClose={onClose} />
+      </div>
+    </div>
+  );
 }
 
 function AgentSelect<T extends string>({ value, options, ariaLabel, onChange }: {
@@ -1493,13 +1701,14 @@ function AgentSelect<T extends string>({ value, options, ariaLabel, onChange }: 
   </div>;
 }
 
-function AgentSettingsPanel({ settings, onSaved, onClose }: {
+function AgentSettingsPanel({ settings, initialSource, onSaved, onClose }: {
   settings: AgentSettingsView;
+  initialSource?: "mlionix" | "own";
   onSaved: (settings: AgentSettingsView) => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const [source, setSource] = useState(settings.source);
+  const [source, setSource] = useState(initialSource ?? settings.source);
   const [baseUrl, setBaseUrl] = useState(settings.baseUrl);
   const [model, setModel] = useState(settings.model);
   const [reasoningEffort, setReasoningEffort] = useState<AgentReasoningEffort | "">(settings.reasoningEffort ?? "");
@@ -1561,103 +1770,152 @@ function AgentSettingsPanel({ settings, onSaved, onClose }: {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally { setBusy(false); }
   };
-  const option = (value: "mlionix" | "own", title: string, hint: string) =>
-    <label className={`agent-source${source === value ? " on" : ""}`}>
-      <input type="radio" name="agent-source" checked={source === value} onChange={() => setSource(value)} />
-      <span><strong>{title}</strong><small>{hint}</small></span>
-      <Glyph name="check" className="sm agent-source-check" />
-    </label>;
-  return <form className="agent-settings" onSubmit={(event) => { event.preventDefault(); void save(apiKey || undefined); }}>
-    <div role="radiogroup" aria-label={t("Model")} className="agent-sources">
-      {option("mlionix", t("MlioNix AI (recommended)"), t("Uses your free monthly credits, then your workspace balance."))}
-      {option("own", t("Your own model (advanced)"), t("Any OpenAI-compatible server such as Ollama, LM Studio or OpenRouter."))}
-    </div>
-    {source === "own" && <div className="agent-own">
-      <div className="agent-preset-grid">
-        {PROVIDER_PRESETS.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            className={`agent-preset-btn${baseUrl.trim() === p.baseUrl ? " on" : ""}`}
-            onClick={() => {
-              setBaseUrl(p.baseUrl);
-              setModel(p.model);
-              setTestResult(null);
-            }}
-          >
-            <strong>{p.name}</strong>
-            <span className="agent-preset-caps">
-              {p.tools && <em>Tools</em>}
-              {p.vision && <em>Vision</em>}
-            </span>
-          </button>
-        ))}
-      </div>
-      <div className="agent-url-row">
-        <label className="fld" style={{ flex: 1 }}><span>{t("Server URL")}</span><input className="input" value={baseUrl} placeholder="http://localhost:11434/v1" onChange={(event) => setBaseUrl(event.target.value)} /></label>
-        <button type="button" className="btn sm" disabled={testing || !baseUrl.trim()} onClick={() => void runTestConnection()}>
-          {testing ? "测试中…" : "测试连接"}
+  return <form className="agent-settings-form" onSubmit={(event) => { event.preventDefault(); void save(apiKey || undefined); }}>
+    <div className="agent-settings-body">
+      <div className="agent-seg-switch" role="tablist" aria-label={t("Model")}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={source === "mlionix"}
+          className={`agent-seg-btn${source === "mlionix" ? " active" : ""}`}
+          onClick={() => setSource("mlionix")}
+        >
+          MlioNix AI（推荐）
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={source === "own"}
+          className={`agent-seg-btn${source === "own" ? " active" : ""}`}
+          onClick={() => setSource("own")}
+        >
+          自有模型（高级）
         </button>
       </div>
-      {testResult && <div className={`agent-test-res ${testResult.ok ? "ok" : "err"}`}>{testResult.text}</div>}
-      <label className="fld"><span>{t("Model")}</span><input className="input" value={model} placeholder="llama3.1" onChange={(event) => setModel(event.target.value)} /></label>
-      <div className="fld">
-        <span>{t("Reasoning effort")}</span>
-        <AgentSelect<AgentReasoningEffort | "">
-          value={reasoningEffort}
-          ariaLabel={t("Reasoning effort")}
-          onChange={setReasoningEffort}
-          options={[
-            { value: "", label: t("Effort default") },
-            { value: "low", label: t("Effort low") },
-            { value: "medium", label: t("Effort medium") },
-            { value: "high", label: t("Effort high") },
-            { value: "max", label: t("Effort max") },
-          ]}
-        />
-      </div>
-      <div className="fld">
-        <span>{t("Reasoning parameter format")}</span>
-        <AgentSelect<AgentReasoningFormat>
-          value={reasoningFormat}
-          ariaLabel={t("Reasoning parameter format")}
-          onChange={setReasoningFormat}
-          options={[
-            { value: "auto", label: t("Format auto") },
-            { value: "openai", label: "OpenAI" },
-            { value: "openrouter", label: "OpenRouter" },
-            { value: "siliconflow", label: t("Format siliconflow") },
-            { value: "anthropic", label: "Anthropic" },
-          ]}
-        />
-      </div>
-      <label className="fld"><span>{t("API key")}</span><input className="input" type="password" autoComplete="off" value={apiKey} placeholder={settings.hasKey ? t("Saved. Leave blank to keep it.") : t("Optional")} onChange={(event) => setApiKey(event.target.value)} /></label>
-      {settings.hasKey && <button type="button" className="agent-link agent-remove-key" disabled={busy} onClick={() => void save("")}>{t("Remove saved key")}</button>}
-    </div>}
-    <details className="agent-commander-cfg">
-      <summary>执行安全与高级参数（Commander）</summary>
-      <div className="agent-commander-grid">
-        <label className="agent-commander-check">
-          <input type="checkbox" checked={requireToolApproval} onChange={(e) => setRequireToolApproval(e.target.checked)} />
-          <span>高危工具执行前弹窗确认（删环境 / JS / Cookie）</span>
-        </label>
-        <label className="agent-commander-check">
-          <input type="checkbox" checked={useThinking} onChange={(e) => setUseThinking(e.target.checked)} />
-          <span>启用深度思考规划（useThinking）</span>
-        </label>
-        <div className="agent-commander-row">
-          <label className="fld"><span>单轮最大步数</span><input className="input" type="number" min={5} max={100} value={maxSteps} onChange={(e) => setMaxSteps(Number(e.target.value) || 40)} /></label>
-          <label className="fld"><span>连续失败熔断</span><input className="input" type="number" min={1} max={20} value={maxFailures} onChange={(e) => setMaxFailures(Number(e.target.value) || 5)} /></label>
+
+      {source === "mlionix" ? (
+        <div className="agent-managed-card">
+          <span className="agent-managed-icon"><Glyph name="sparkle" /></span>
+          <div>
+            <strong>官方托管 · 开箱即用</strong>
+            <p>先使用每月免费额度，超出后扣除工作区余额；无需手动管理 API 密钥或端点地址。</p>
+          </div>
         </div>
-        <label className="fld"><span>规划模型角色（可选）</span><input className="input" value={plannerModel} placeholder="留空默认复用主模型" onChange={(e) => setPlannerModel(e.target.value)} /></label>
-        <label className="fld"><span>执行模型角色（可选）</span><input className="input" value={executorModel} placeholder="留空默认复用主模型" onChange={(e) => setExecutorModel(e.target.value)} /></label>
+      ) : (
+        <div className="agent-own">
+          <div className="agent-preset-section">
+            <span className="agent-preset-label">快速预设</span>
+            <div className="agent-preset-pills">
+              {PROVIDER_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`agent-preset-pill${baseUrl.trim() === p.baseUrl ? " on" : ""}`}
+                  title={[p.tools ? "Tools" : "", p.vision ? "Vision" : ""].filter(Boolean).join(" · ")}
+                  onClick={() => {
+                    setBaseUrl(p.baseUrl);
+                    setModel(p.model);
+                    setTestResult(null);
+                  }}
+                >
+                  {p.name}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="agent-url-row">
+            <label className="fld" style={{ flex: 1 }}>
+              <span>{t("Server URL")}</span>
+              <input className="input" value={baseUrl} placeholder="http://localhost:11434/v1" onChange={(event) => setBaseUrl(event.target.value)} />
+            </label>
+            <button type="button" className="btn sm agent-test-btn" disabled={testing || !baseUrl.trim()} onClick={() => void runTestConnection()}>
+              {testing ? "测试中…" : "测试连接"}
+            </button>
+          </div>
+          {testResult && <div className={`agent-test-res ${testResult.ok ? "ok" : "err"}`}>{testResult.text}</div>}
+
+          <label className="fld">
+            <span>{t("Model")}</span>
+            <input className="input" value={model} placeholder="llama3.1 / deepseek-chat / gpt-4o-mini" onChange={(event) => setModel(event.target.value)} />
+          </label>
+
+          <div className="agent-form-grid-2">
+            <div className="fld">
+              <span>{t("Reasoning effort")}</span>
+              <AgentSelect<AgentReasoningEffort | "">
+                value={reasoningEffort}
+                ariaLabel={t("Reasoning effort")}
+                onChange={setReasoningEffort}
+                options={[
+                  { value: "", label: t("Effort default") },
+                  { value: "low", label: t("Effort low") },
+                  { value: "medium", label: t("Effort medium") },
+                  { value: "high", label: t("Effort high") },
+                  { value: "max", label: t("Effort max") },
+                ]}
+              />
+            </div>
+            <div className="fld">
+              <span>{t("Reasoning parameter format")}</span>
+              <AgentSelect<AgentReasoningFormat>
+                value={reasoningFormat}
+                ariaLabel={t("Reasoning parameter format")}
+                onChange={setReasoningFormat}
+                options={[
+                  { value: "auto", label: t("Format auto") },
+                  { value: "openai", label: "OpenAI" },
+                  { value: "openrouter", label: "OpenRouter" },
+                  { value: "siliconflow", label: t("Format siliconflow") },
+                  { value: "anthropic", label: "Anthropic" },
+                ]}
+              />
+            </div>
+          </div>
+
+          <label className="fld">
+            <span className="agent-fld-row">
+              <span>{t("API key")}</span>
+              {settings.hasKey && (
+                <button type="button" className="agent-link agent-remove-key" disabled={busy} onClick={() => void save("")}>
+                  {t("Remove saved key")}
+                </button>
+              )}
+            </span>
+            <input className="input" type="password" autoComplete="off" value={apiKey} placeholder={settings.hasKey ? t("Saved. Leave blank to keep it.") : t("Optional")} onChange={(event) => setApiKey(event.target.value)} />
+          </label>
+        </div>
+      )}
+
+      <details className="agent-commander-cfg">
+        <summary>执行安全与高级参数（Commander）</summary>
+        <div className="agent-commander-grid">
+          <label className="agent-commander-check">
+            <input type="checkbox" checked={requireToolApproval} onChange={(e) => setRequireToolApproval(e.target.checked)} />
+            <span>高危工具执行前弹窗确认（删环境 / JS / Cookie）</span>
+          </label>
+          <label className="agent-commander-check">
+            <input type="checkbox" checked={useThinking} onChange={(e) => setUseThinking(e.target.checked)} />
+            <span>启用深度思考规划（useThinking）</span>
+          </label>
+          <div className="agent-commander-row">
+            <label className="fld"><span>单轮最大步数</span><input className="input" type="number" min={5} max={100} value={maxSteps} onChange={(e) => setMaxSteps(Number(e.target.value) || 40)} /></label>
+            <label className="fld"><span>连续失败熔断</span><input className="input" type="number" min={1} max={20} value={maxFailures} onChange={(e) => setMaxFailures(Number(e.target.value) || 5)} /></label>
+          </div>
+          <label className="fld"><span>规划模型角色（可选）</span><input className="input" value={plannerModel} placeholder="留空默认复用主模型" onChange={(e) => setPlannerModel(e.target.value)} /></label>
+          <label className="fld"><span>执行模型角色（可选）</span><input className="input" value={executorModel} placeholder="留空默认复用主模型" onChange={(e) => setExecutorModel(e.target.value)} /></label>
+        </div>
+      </details>
+
+      {error && <div className="agent-error" role="alert">{error}</div>}
+    </div>
+
+    <div className="agent-settings-foot">
+      <p className="agent-settings-hint">{t("Page content the agent reads is sent to the model you choose.")}</p>
+      <div className="agent-settings-actions">
+        <button type="button" className="btn ghost sm" onClick={onClose}>{t("Cancel")}</button>
+        <button type="submit" className="btn primary sm" disabled={busy || (source === "own" && (!baseUrl.trim() || !model.trim()))}>{busy ? t("Saving…") : t("Save")}</button>
       </div>
-    </details>
-    <p className="agent-settings-hint">{t("Page content the agent reads is sent to the model you choose.")}</p>
-    {error && <div className="agent-error" role="alert">{error}</div>}
-    <div className="agent-settings-actions">
-      <button type="button" className="btn ghost sm" onClick={onClose}>{t("Cancel")}</button>
-      <button type="submit" className="btn primary sm" disabled={busy || (source === "own" && (!baseUrl.trim() || !model.trim()))}>{busy ? t("Saving…") : t("Save")}</button>
     </div>
   </form>;
 }

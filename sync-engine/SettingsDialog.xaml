@@ -48,6 +48,23 @@
                             <CheckBox x:Name="SwSyncKeyboard" Style="{StaticResource MoreLoginSwitch}"/>
                         </StackPanel>
 
+                        <StackPanel Orientation="Horizontal" Margin="8,0,0,10" VerticalAlignment="Center">
+                            <TextBlock Text="输入后端模式" FontSize="13" Foreground="#181C24" VerticalAlignment="Center" Margin="0,0,14,0"
+                                       ToolTip="Cdp：原版 MlioNix（全部 CDP Input.*）；Hybrid：A+少量B 混合版（主页面走 Win32 窗口消息，扩展弹窗/侧边栏/Omnibox 保留 CDP）；Win32：完整 MoreLogin 对齐版（全部表面走 Win32 窗口消息）"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="8,0,0,14" VerticalAlignment="Center">
+                            <RadioButton x:Name="RbInputCdp" Style="{StaticResource MlRadio}" GroupName="InputMode" Content="Cdp（原版）" Margin="0,0,20,0"/>
+                            <RadioButton x:Name="RbInputHybrid" Style="{StaticResource MlRadio}" GroupName="InputMode" Content="Hybrid（A+少量B）" Margin="0,0,20,0"/>
+                            <RadioButton x:Name="RbInputWin32" Style="{StaticResource MlRadio}" GroupName="InputMode" Content="Win32（完整 MoreLogin）" Margin="0,0,0,0"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="8,0,0,14" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkWheelCalibration" Style="{StaticResource MlCheckBox}" Content="滚轮后校准从窗口滚动位置" Margin="0,0,16,0"/>
+                            <TextBlock Text="延迟(ms)" FontSize="13" Foreground="#5B6370" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBox x:Name="TxtWheelCalibDelay" Style="{StaticResource MlTextBox}" Width="70" Height="30" Margin="0,0,12,0"/>
+                            <TextBlock Text="容差(px)" FontSize="13" Foreground="#5B6370" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBox x:Name="TxtWheelCalibTol" Style="{StaticResource MlTextBox}" Width="60" Height="30"/>
+                        </StackPanel>
+
                         <TextBlock Text="同步鼠标事件" FontSize="13" Foreground="#181C24" Margin="8,0,0,10"/>
                         <StackPanel Orientation="Horizontal" Margin="8,0,0,22">
                             <CheckBox x:Name="ChkMouseClick" Style="{StaticResource MlCheckBox}" Content="点击" Margin="0,0,24,0"/>

@@ -38,22 +38,30 @@ public partial class FloatingBarWindow : Window
     private const int GWL_EXSTYLE = -20;
     private const long WS_EX_NOACTIVATE = 0x08000000L;
 
-    // Exact MoreLogin 3-state visual targets (matched to 1.png, 2.png, 3.png):
-    // State 1 (ExpandedOpaque):        full 2-row dark pill (#1D2129), Opacity 1.0, CornerRadius 14
-    // State 2 (ExpandedTranslucent):   full 2-row dark pill, Opacity 0.58, CornerRadius 14
-    // State 3 (CompactTranslucent):    compact single-row stadium pill, Opacity 0.58, CornerRadius 21
+    // 4-state floating pill visual machine:
+    // - ExpandedOpaque:      一级简化框（不透明，Opacity 1.0，两行完整控制栏）
+    // - ExpandedTranslucent: 一级简化框（半透明，Opacity 0.58，移出后保持一级待范围外点击收起）
+    // - CompactOpaque:       二级简化框（不透明，Opacity 1.0，悬停后半段按钮区不展开）
+    // - CompactTranslucent:  二级简化框（半透明，Opacity 0.58，范围外点击收起后的静默胶囊）
     private enum BarVisualState
     {
         ExpandedOpaque,
         ExpandedTranslucent,
+        CompactOpaque,
         CompactTranslucent,
     }
+
+    private static bool IsCompactState(BarVisualState state)
+        => state is BarVisualState.CompactOpaque or BarVisualState.CompactTranslucent;
+
+    private static bool IsOpaqueState(BarVisualState state)
+        => state is BarVisualState.ExpandedOpaque or BarVisualState.CompactOpaque;
 
     private const double TranslucentOpacity = 0.58;
     private const double OpaqueOpacity = 1.0;
     private const double ExpandedCornerRadius = 14.0;
     private const double CompactCornerRadius = 21.0;
-    private const double DefaultExpandedWidth = 564.0;
+    private const double DefaultExpandedWidth = 460.0;
     private const double DefaultExpandedHeight = 96.0;
     private const double CompactHeight = 42.0;
 
@@ -92,7 +100,7 @@ public partial class FloatingBarWindow : Window
         BarRoot.Opacity = TranslucentOpacity;
 
         var area = LayoutEngine.GetPrimaryWorkingArea();
-        Left = area.Left + Math.Max(40, (area.Width - 600) / 2);
+        Left = area.Left + Math.Max(40, (area.Width - 520) / 2);
         Top = area.Top + 10;
 
         // Lightweight safety net: if WS_EX_NOACTIVATE or fast pointer movement ever skips MouseLeave,
@@ -166,7 +174,7 @@ public partial class FloatingBarWindow : Window
             : 0.0;
         double compactRow2W = Math.Max(240.0, row2W - settingsBtnW);
 
-        _expandedWidth = Math.Max(DefaultExpandedWidth, Math.Ceiling(Math.Max(row1W, row2W)) + 26.0);
+        _expandedWidth = Math.Max(DefaultExpandedWidth, Math.Ceiling(Math.Max(row1W, row2W)) + 28.0);
         _expandedHeight = Math.Max(DefaultExpandedHeight, Math.Ceiling(Row1Panel.DesiredSize.Height + Row2Panel.DesiredSize.Height + 24.0));
         _compactWidth = Math.Clamp(Math.Ceiling(compactRow2W) + 34.0, 290.0, _expandedWidth - 20.0);
 
@@ -176,7 +184,7 @@ public partial class FloatingBarWindow : Window
 
     private void ApplyInstantDimensionsForCurrentState()
     {
-        bool compact = _visualState == BarVisualState.CompactTranslucent;
+        bool compact = IsCompactState(_visualState);
         double targetW = compact ? _compactWidth : _expandedWidth;
         double targetH = compact ? CompactHeight : _expandedHeight;
         double targetR = compact ? CompactCornerRadius : ExpandedCornerRadius;
@@ -205,7 +213,7 @@ public partial class FloatingBarWindow : Window
         RowDivider.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         BtnOpenSettings.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
 
-        BarRoot.Opacity = _visualState == BarVisualState.ExpandedOpaque ? OpaqueOpacity : TranslucentOpacity;
+        BarRoot.Opacity = IsOpaqueState(_visualState) ? OpaqueOpacity : TranslucentOpacity;
     }
 
     /// <summary>
@@ -247,6 +255,36 @@ public partial class FloatingBarWindow : Window
         }, DispatcherPriority.Send);
     }
 
+    private bool IsPointInCompactFrontHalf(Win32.POINT screenPt)
+    {
+        if (!IsVisible || MainCard.ActualWidth < 10) return false;
+        try
+        {
+            double splitX;
+            if (Row2FirstDivider.IsVisible && Row2FirstDivider.ActualHeight > 0)
+            {
+                splitX = Row2FirstDivider.PointToScreen(new System.Windows.Point(0, 0)).X;
+            }
+            else
+            {
+                var tl = MainCard.PointToScreen(new System.Windows.Point(0, 0));
+                var br = MainCard.PointToScreen(new System.Windows.Point(MainCard.ActualWidth, MainCard.ActualHeight));
+                splitX = (tl.X + br.X) * 0.5;
+            }
+            return screenPt.X < splitX;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private bool IsCursorInCompactFrontHalf()
+    {
+        if (!Win32.GetCursorPos(out var pt)) return false;
+        return IsPointInsideCard(pt) && IsPointInCompactFrontHalf(pt);
+    }
+
     private bool IsPointInsideCard(Win32.POINT screenPt)
     {
         if (!IsVisible || MainCard.ActualWidth < 10 || MainCard.ActualHeight < 10)
@@ -274,9 +312,9 @@ public partial class FloatingBarWindow : Window
     {
         if (_visualState == next)
         {
-            if (next == BarVisualState.ExpandedOpaque && !_hoverGuardTimer.IsEnabled)
+            if (IsOpaqueState(next) && !_hoverGuardTimer.IsEnabled)
                 _hoverGuardTimer.Start();
-            else if (next != BarVisualState.ExpandedOpaque)
+            else if (!IsOpaqueState(next))
                 _hoverGuardTimer.Stop();
             return;
         }
@@ -284,7 +322,7 @@ public partial class FloatingBarWindow : Window
         BarVisualState prev = _visualState;
         _visualState = next;
 
-        if (next == BarVisualState.ExpandedOpaque)
+        if (IsOpaqueState(next))
         {
             if (!_hoverGuardTimer.IsEnabled) _hoverGuardTimer.Start();
         }
@@ -299,10 +337,13 @@ public partial class FloatingBarWindow : Window
             return;
         }
 
-        // Case A: State 1 <-> State 2 (same expanded geometry, crisp immediate opacity transition)
-        if (prev != BarVisualState.CompactTranslucent && next != BarVisualState.CompactTranslucent)
+        bool prevCompact = IsCompactState(prev);
+        bool nextCompact = IsCompactState(next);
+
+        // Case A: Same geometry (ExpandedOpaque <-> ExpandedTranslucent, or CompactOpaque <-> CompactTranslucent)
+        if (prevCompact == nextCompact)
         {
-            double targetAlpha = next == BarVisualState.ExpandedOpaque ? OpaqueOpacity : TranslucentOpacity;
+            double targetAlpha = IsOpaqueState(next) ? OpaqueOpacity : TranslucentOpacity;
             var alphaAnim = new DoubleAnimation(targetAlpha, TimeSpan.FromMilliseconds(85))
             {
                 EasingFunction = EaseOut,
@@ -311,8 +352,8 @@ public partial class FloatingBarWindow : Window
             return;
         }
 
-        // Case B: Shrinking State 2 (or 1) -> State 3 (Compact Translucent Capsule Pill, 220ms smooth shrink!)
-        if (next == BarVisualState.CompactTranslucent)
+        // Case B: Shrinking Expanded -> Compact (220ms smooth shrink into single-row stadium pill)
+        if (nextCompact)
         {
             var durSize = TimeSpan.FromMilliseconds(220);
             var durFade = TimeSpan.FromMilliseconds(120);
@@ -332,7 +373,7 @@ public partial class FloatingBarWindow : Window
             };
             row1Collapse.Completed += (_, _) =>
             {
-                if (_visualState == BarVisualState.CompactTranslucent)
+                if (IsCompactState(_visualState))
                 {
                     Row1Container.Visibility = Visibility.Collapsed;
                     RowDivider.Visibility = Visibility.Collapsed;
@@ -349,11 +390,12 @@ public partial class FloatingBarWindow : Window
             ShadowBorder.BeginAnimation(WidthProperty, animW);
             ShadowBorder.BeginAnimation(HeightProperty, animH);
 
-            BarRoot.BeginAnimation(OpacityProperty, new DoubleAnimation(TranslucentOpacity, TimeSpan.FromMilliseconds(120)) { EasingFunction = EaseOut });
+            double targetAlpha = IsOpaqueState(next) ? OpaqueOpacity : TranslucentOpacity;
+            BarRoot.BeginAnimation(OpacityProperty, new DoubleAnimation(targetAlpha, TimeSpan.FromMilliseconds(120)) { EasingFunction = EaseOut });
             return;
         }
 
-        // Case C: Expanding State 3 -> State 1 (Smooth 200ms expand + fade to solid opaque 1.0!)
+        // Case C: Expanding Compact -> Expanded (Smooth 200ms expand + fade to solid opaque 1.0)
         {
             var durSize = TimeSpan.FromMilliseconds(200);
             double curW = MainCard.ActualWidth > 10 ? MainCard.ActualWidth : _compactWidth;
@@ -377,33 +419,76 @@ public partial class FloatingBarWindow : Window
             Row1Container.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = EaseOut });
             RowDivider.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = EaseOut });
 
-            double targetAlpha = next == BarVisualState.ExpandedOpaque ? OpaqueOpacity : TranslucentOpacity;
+            double targetAlpha = IsOpaqueState(next) ? OpaqueOpacity : TranslucentOpacity;
             BarRoot.BeginAnimation(OpacityProperty, new DoubleAnimation(targetAlpha, TimeSpan.FromMilliseconds(140)) { EasingFunction = EaseOut });
         }
     }
 
     private void ReconcileHoverState()
     {
-        if (HasOpenPopup || IsCursorInsideCard())
+        if (HasOpenPopup)
         {
             TransitionToState(BarVisualState.ExpandedOpaque);
+            return;
+        }
+        if (IsCursorInsideCard())
+        {
+            if (IsCompactState(_visualState))
+            {
+                TransitionToState(IsCursorInCompactFrontHalf()
+                    ? BarVisualState.ExpandedOpaque
+                    : BarVisualState.CompactOpaque);
+            }
+            else
+            {
+                TransitionToState(BarVisualState.ExpandedOpaque);
+            }
         }
         else if (_visualState == BarVisualState.ExpandedOpaque)
         {
             TransitionToState(BarVisualState.ExpandedTranslucent);
         }
+        else if (_visualState == BarVisualState.CompactOpaque)
+        {
+            TransitionToState(BarVisualState.CompactTranslucent);
+        }
     }
 
     private void MainCard_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
     {
-        TransitionToState(BarVisualState.ExpandedOpaque);
+        if (IsCompactState(_visualState))
+        {
+            TransitionToState(IsCursorInCompactFrontHalf()
+                ? BarVisualState.ExpandedOpaque
+                : BarVisualState.CompactOpaque);
+        }
+        else
+        {
+            TransitionToState(BarVisualState.ExpandedOpaque);
+        }
+    }
+
+    private void MainCard_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_isDragging || HasOpenPopup) return;
+        if (IsCompactState(_visualState))
+        {
+            TransitionToState(IsCursorInCompactFrontHalf()
+                ? BarVisualState.ExpandedOpaque
+                : BarVisualState.CompactOpaque);
+        }
     }
 
     private void MainCard_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
     {
-        if (!HasOpenPopup && !_isDragging && _visualState == BarVisualState.ExpandedOpaque)
+        if (HasOpenPopup || _isDragging) return;
+        if (_visualState == BarVisualState.ExpandedOpaque)
         {
             TransitionToState(BarVisualState.ExpandedTranslucent);
+        }
+        else if (_visualState == BarVisualState.CompactOpaque)
+        {
+            TransitionToState(BarVisualState.CompactTranslucent);
         }
     }
 
@@ -418,17 +503,20 @@ public partial class FloatingBarWindow : Window
         Dispatcher.BeginInvoke(ReconcileHoverState, DispatcherPriority.Background);
     }
 
+    private static string CompactHotkeyText(string? raw)
+        => string.IsNullOrWhiteSpace(raw) ? "未设置" : raw.Replace(" ", "");
+
     public void RefreshHotkeyTooltips()
     {
-        string hkStart = string.IsNullOrWhiteSpace(_owner.Config.HotkeyStartPause) ? "未设置" : _owner.Config.HotkeyStartPause;
-        string hkStop = string.IsNullOrWhiteSpace(_owner.Config.HotkeyStopSync) ? "未设置" : _owner.Config.HotkeyStopSync;
-        string hkBar = string.IsNullOrWhiteSpace(_owner.Config.HotkeyToggleBar) ? "未设置" : _owner.Config.HotkeyToggleBar;
-        string hkShow = string.IsNullOrWhiteSpace(_owner.Config.HotkeyShowWindows) ? "未设置" : _owner.Config.HotkeyShowWindows;
+        string hkStart = CompactHotkeyText(_owner.Config.HotkeyStartPause);
+        string hkStop = CompactHotkeyText(_owner.Config.HotkeyStopSync);
+        string hkBar = CompactHotkeyText(_owner.Config.HotkeyToggleBar);
+        string hkShow = CompactHotkeyText(_owner.Config.HotkeyShowWindows);
 
         DragHandle.ToolTip = $"按住拖动控制栏 ｜ 隐藏/显示控制栏 {hkBar}";
-        BtnBringFront.ToolTip = $"显示所有同步窗口（置前不被遮挡） {hkShow}";
-        BtnPauseResume.ToolTip = $"暂停 / 恢复同步 {hkStart}";
-        BtnStopSync.ToolTip = $"停止同步并返回环境选择面板 {hkStop}";
+        TipBringFront.Content = $"显示窗口 {hkShow}";
+        TipPauseResume.Content = _lastPaused ? $"恢复同步 {hkStart}" : $"暂停同步 {hkStart}";
+        TipStopSync.Content = $"停止同步 {hkStop}";
         RefreshAvoidRegionTooltip();
     }
 
@@ -475,13 +563,15 @@ public partial class FloatingBarWindow : Window
         {
             TxtSyncStatus.Text = "同步未启动";
             TxtSyncStatus.Foreground = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#9CA3AF"));
-            TxtPauseIcon.Text = "▶";
+            IconPauseBars.Visibility = Visibility.Collapsed;
+            IconPlayTriangle.Visibility = Visibility.Visible;
         }
         else if (isPaused)
         {
             TxtSyncStatus.Text = $"已暂停同步 ({totalSyncedCount} 个环境)";
             TxtSyncStatus.Foreground = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#FBBF24"));
-            TxtPauseIcon.Text = "▶";
+            IconPauseBars.Visibility = Visibility.Collapsed;
+            IconPlayTriangle.Visibility = Visibility.Visible;
         }
         else
         {
@@ -489,14 +579,16 @@ public partial class FloatingBarWindow : Window
                 ? (_owner.Config.DelayRule == Models.ClickDelayRule.Serial ? " · 串行延迟" : " · 并行延迟")
                 : "";
             TxtSyncStatus.Text = $"{totalSyncedCount} 个环境正在同步中{delayBadge}";
-            TxtSyncStatus.Foreground = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#22E568"));
-            TxtPauseIcon.Text = "⏸";
+            TxtSyncStatus.Foreground = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#35E85A"));
+            IconPauseBars.Visibility = Visibility.Visible;
+            IconPlayTriangle.Visibility = Visibility.Collapsed;
         }
+        RefreshHotkeyTooltips();
 
         if (_sizesInitialized)
         {
             MeasureTargetSizes();
-            double targetW = _visualState == BarVisualState.CompactTranslucent ? _compactWidth : _expandedWidth;
+            double targetW = IsCompactState(_visualState) ? _compactWidth : _expandedWidth;
             MainCard.BeginAnimation(WidthProperty, null);
             ShadowBorder.BeginAnimation(WidthProperty, null);
             MainCard.Width = targetW;
@@ -529,7 +621,7 @@ public partial class FloatingBarWindow : Window
             dep = VisualTreeHelper.GetParent(dep);
         }
         _isDragging = true;
-        TransitionToState(BarVisualState.ExpandedOpaque);
+        TransitionToState(IsCompactState(_visualState) ? BarVisualState.CompactOpaque : BarVisualState.ExpandedOpaque);
         try { DragMove(); } catch { }
         finally { _isDragging = false; }
         ReconcileHoverState();

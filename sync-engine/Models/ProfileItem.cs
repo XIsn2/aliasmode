@@ -150,6 +150,19 @@ public class DistinctTextRow : INotifyPropertyChanged
 /// <summary>
 /// Full MoreLogin-aligned Synchronizer Settings model.
 /// </summary>
+/// <summary>Input backend mode names used by SyncConfig.InputMode.</summary>
+public static class SyncInputModes
+{
+    public const string Cdp = "Cdp";
+    public const string Hybrid = "Hybrid";
+    public const string Win32 = "Win32";
+    public static string Normalize(string? value)
+    {
+        if (string.Equals(value, Win32, StringComparison.OrdinalIgnoreCase)) return Win32;
+        if (string.Equals(value, Cdp, StringComparison.OrdinalIgnoreCase)) return Cdp;
+        return Hybrid;
+    }
+}
 public class SyncConfig : INotifyPropertyChanged
 {
     // 同步开关
@@ -275,6 +288,63 @@ public class SyncConfig : INotifyPropertyChanged
             || (Services.HotkeyChord.TryParse(_hotkeyShowWindows, out var c4) && c4.Matches(ctrl, alt, shift, vk));
     }
 
+    // ==================== MoreLogin-aligned Win32 input backend ====================
+    // When true, user input (mouse/wheel/keyboard/text/paste) is injected with Win32 window
+    // messages (PostMessage/SendMessage: WM_MOUSEWHEEL / WM_MOUSEHWHEEL / WM_CHAR / WM_KEYDOWN...)
+    // exactly like MoreLogin's zx-sync-sdk, instead of CDP Input.*. CDP remains only for
+    // read-only layout metrics / DOM hit testing / tab management.
+    private bool _enableWheelMerge = true;
+    private int _wheelMergeTimeoutMs = 20;
+    private bool _suppressCtrlCX = true;
+    private bool _enableScrollCombination = true;
+    private string _inputMode = SyncInputModes.Hybrid;
+    private bool _enableWheelCalibration = true;
+    private int _wheelCalibrationDelayMs = 180;
+    private double _wheelCalibrationTolerancePx = 2.0;
+
+    /// <summary>Input backend mode: "Cdp" (original MlioNix CDP-only), "Hybrid" (A + small B:
+    /// main page/ordinary input via Win32 window messages; extension popup/side panel/Omnibox keep CDP),
+    /// "Win32" (full MoreLogin-aligned Win32 window-message backend).</summary>
+    public string InputMode { get => _inputMode; set => SetField(ref _inputMode, SyncInputModes.Normalize(value)); }
+
+    /// <summary>Use MoreLogin-style Win32 window-message input injection (default on). Kept for
+    /// backward compatibility with the previous build's settings.json; derived from InputMode.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool UseWin32Input
+    {
+        get => !string.Equals(_inputMode, SyncInputModes.Cdp, StringComparison.OrdinalIgnoreCase);
+        set { if (!value) InputMode = SyncInputModes.Cdp; else if (string.Equals(_inputMode, SyncInputModes.Cdp, StringComparison.OrdinalIgnoreCase)) InputMode = SyncInputModes.Win32; }
+    }
+    /// <summary>True for the Hybrid mode (main page Win32, extension surfaces CDP).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsHybridInput => string.Equals(_inputMode, SyncInputModes.Hybrid, StringComparison.OrdinalIgnoreCase);
+    /// <summary>True for the full Win32 mode (all surfaces Win32).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsFullWin32Input => string.Equals(_inputMode, SyncInputModes.Win32, StringComparison.OrdinalIgnoreCase);
+    /// <summary>Enable post-wheel scroll-position calibration (180ms delay by default).</summary>
+    public bool EnableWheelCalibration { get => _enableWheelCalibration; set => SetField(ref _enableWheelCalibration, value); }
+    /// <summary>Delay before reading the master scroll snapshot and aligning slaves (ms).</summary>
+    public int WheelCalibrationDelayMs { get => _wheelCalibrationDelayMs; set => SetField(ref _wheelCalibrationDelayMs, Math.Clamp(value, 30, 2000)); }
+    /// <summary>Only align when the scroll position differs by more than this many CSS pixels.</summary>
+    public double WheelCalibrationTolerancePx { get => _wheelCalibrationTolerancePx; set => SetField(ref _wheelCalibrationTolerancePx, Math.Clamp(value, 0.0, 200.0)); }
+    /// <summary>Merge same-direction wheel events within the timeout (MoreLogin SCROLL_MERGE_TIMEOUT).</summary>
+    public bool EnableWheelMerge { get => _enableWheelMerge; set => SetField(ref _enableWheelMerge, value); }
+    /// <summary>Milliseconds without further wheel input before the merged event is flushed (MoreLogin: 20 ms).</summary>
+    public int WheelMergeTimeoutMs { get => _wheelMergeTimeoutMs; set => SetField(ref _wheelMergeTimeoutMs, Math.Clamp(value, 1, 500)); }
+    /// <summary>Do not forward Ctrl+C / Ctrl+X to slaves (MoreLogin: "ctrl + c 禁止分发").</summary>
+    public bool SuppressCtrlCX { get => _suppressCtrlCX; set => SetField(ref _suppressCtrlCX, value); }
+    /// <summary>MoreLogin scroll_combination: temporary transparent windows for serial scrolling.</summary>
+    public bool EnableScrollCombination { get => _enableScrollCombination; set => SetField(ref _enableScrollCombination, value); }
+
+    /// <summary>True when the Win32 backend should handle this surface. In Hybrid mode only the
+    /// main web page (and full-tab extension views) use Win32; extension popup and side panel keep CDP.</summary>
+    public bool IsWin32InputFor(Services.CdpSurfaceKind kind)
+    {
+        if (string.Equals(_inputMode, SyncInputModes.Win32, StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.Equals(_inputMode, SyncInputModes.Hybrid, StringComparison.OrdinalIgnoreCase))
+            return kind == Services.CdpSurfaceKind.MainTab;
+        return false;
+    }
     public int SampleClickDelayMs()
     {
         if (!EnableClickDelay) return 0;

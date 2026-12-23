@@ -35,6 +35,14 @@ public enum CdpSurfaceKind
 
 public sealed record ScrollCalibrationSnapshot(double WinX, double WinY, double? InnerLeft, double? InnerTop);
 
+/// <summary>Identifies a slave browser surface for the Win32 window-message input backend.</summary>
+public readonly record struct InputSurfaceTarget(
+    int Port,
+    CdpSurfaceKind Kind,
+    IntPtr OwnerHwnd,
+    double CssViewportWidth,
+    double CssViewportHeight);
+
 /// <summary>
 /// V5 Persistent Chrome DevTools Protocol Multiplexer:
 /// 1. Tri-channel per-browser multiplexing:
@@ -47,6 +55,19 @@ public sealed record ScrollCalibrationSnapshot(double WinX, double WinY, double?
 /// </summary>
 public class CdpController : IDisposable
 {
+    /// <summary>
+    /// When set, user input (mouse, wheel, keyboard, text, paste) is injected through the
+    /// MoreLogin-aligned Win32 window-message backend instead of CDP Input.*. Read-only
+    /// CDP calls (layout metrics, DOM hit testing, tab management) keep working as before.
+    /// </summary>
+    public Win32InputBackend? Win32Backend { get; set; }
+
+    private InputSurfaceTarget? TryGetInputSurface(PageConnection conn)
+    {
+        if (Win32Backend == null || conn.OwnerHwnd == IntPtr.Zero) return null;
+        return new InputSurfaceTarget(conn.DebugPort, conn.SurfaceKind, conn.OwnerHwnd, conn.CssViewportWidth, conn.CssViewportHeight);
+    }
+
     private const string MasterImeBindingName = "__amSyncMasterIme";
 
     private const string MasterImeIsolatedScript = @"(() => {
@@ -342,6 +363,8 @@ public class CdpController : IDisposable
 
     private record SlaveBoxCacheEntry(double Left, double Top, double Width, double Height, long Tick);
 
+    private sealed record PendingJsDialogDecision(bool Accept, string? PromptText, long ExpireTick);
+
     private class ChildTargetSession
     {
         public string SessionId { get; init; } = "";
@@ -351,6 +374,7 @@ public class CdpController : IDisposable
         public int MasterIsolatedCtxId { get; set; }
         public int CachedDomRootNodeId { get; set; }
         public bool MasterImeAttached { get; set; }
+        public volatile bool HasOpenJsDialog;
         public ConcurrentDictionary<string, SlaveBoxCacheEntry> CachedElementBoxes { get; } = new(StringComparer.Ordinal);
     }
 
@@ -358,6 +382,8 @@ public class CdpController : IDisposable
     {
         public int DebugPort { get; init; }
         public CdpSurfaceKind SurfaceKind { get; init; }
+        /// <summary>Top-level slave window that owns this surface (main window for MainTab/SidePanel, popup window for ExtensionPopup).</summary>
+        public IntPtr OwnerHwnd { get; set; }
         public bool IsMasterConnection { get; set; }
         public bool IsPopupConnection => SurfaceKind == CdpSurfaceKind.ExtensionPopup;
         public bool IsSidePanelConnection => SurfaceKind == CdpSurfaceKind.SidePanel;
@@ -396,6 +422,8 @@ public class CdpController : IDisposable
         public HoverHitCacheEntry? LastHoverHitCache { get; set; }
         public (double X, double Y, long Tick) LastEmptyHoverProbe { get; set; }
         public int HoverResolveBusy;
+        public volatile bool HasOpenJsDialog;
+        public PendingJsDialogDecision? PendingJsDialogResolution;
         public ConcurrentDictionary<string, SlaveBoxCacheEntry> CachedElementBoxes { get; } = new(StringComparer.Ordinal);
         public CancellationTokenSource Cts { get; } = new();
 
@@ -436,6 +464,7 @@ public class CdpController : IDisposable
     private static readonly Regex BrowserSuffixRegex = new(@"\s-\s(?:Chromium|Google Chrome|MlioNix|mlio|MlioNix)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex MlioNixPrefixRegex = new(@"^.+?\s·\s#\d+\s—\s?", RegexOptions.Compiled);
     private static readonly Regex ShortLabelPrefixRegex = new(@"^(?:#?\d+|P-\d+)\s—\s?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex PopupNoPrefixRegex = new(@"^\s*[A-Za-z0-9_#-]{1,24}\s*\|\s*", RegexOptions.Compiled);
     private static readonly Regex HtmlScriptStyleRegex = new(@"<(script|style)\b[^>]*>.*?</\1>", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Singleline);
     private static readonly Regex HtmlTagRegex = new(@"<[^>]+>", RegexOptions.Compiled);
 
@@ -444,6 +473,9 @@ public class CdpController : IDisposable
     public event Action<string, CdpTargetInfo?>? MasterSidePanelImeCommitted;
     public event Action<CdpTargetInfo>? MasterExtensionTargetOpened;
     public event Action<CdpTargetInfo>? MasterSidePanelTargetOpened;
+    public event Action<CdpSurfaceKind, string, string?>? MasterJsDialogOpening;
+    public event Action<CdpSurfaceKind, bool, string?, string?>? MasterJsDialogClosed;
+    public event Action<CdpSurfaceKind>? MasterJsDialogReset;
 
     public CdpController()
     {
@@ -464,6 +496,10 @@ public class CdpController : IDisposable
         else if (ShortLabelPrefixRegex.IsMatch(s))
         {
             s = ShortLabelPrefixRegex.Replace(s, "");
+        }
+        else if (PopupNoPrefixRegex.IsMatch(s))
+        {
+            s = PopupNoPrefixRegex.Replace(s, "");
         }
         return s.Trim();
     }
@@ -2085,9 +2121,9 @@ public class CdpController : IDisposable
         {
             picked = pages.FirstOrDefault(t => t.Id != mainActiveId &&
                                                t.Url.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) &&
-                                               string.Equals(t.Title?.Trim(), popTitle, StringComparison.Ordinal))
+                                               string.Equals(ExtractCleanTabTitleFromWindowTitle(t.Title ?? ""), popTitle, StringComparison.Ordinal))
                   ?? pages.FirstOrDefault(t => t.Id != mainActiveId &&
-                                               string.Equals(t.Title?.Trim(), popTitle, StringComparison.Ordinal))
+                                               string.Equals(ExtractCleanTabTitleFromWindowTitle(t.Title ?? ""), popTitle, StringComparison.Ordinal))
                   ?? pages.FirstOrDefault(t => t.Id != mainActiveId &&
                                                !string.IsNullOrWhiteSpace(t.Title) &&
                                                popTitle.Contains(t.Title.Trim(), StringComparison.Ordinal))
@@ -2138,7 +2174,7 @@ public class CdpController : IDisposable
                 t.Id != slaveMainId &&
                 TryParseChromeExtensionUrl(t.Url, out _, out _, out string sCleanPath) &&
                 string.Equals(sCleanPath, mCleanPath, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(t.Title?.Trim(), masterPopupTarget.Title?.Trim(), StringComparison.Ordinal));
+                string.Equals(ExtractCleanTabTitleFromWindowTitle(t.Title ?? ""), ExtractCleanTabTitleFromWindowTitle(masterPopupTarget.Title ?? ""), StringComparison.Ordinal));
             if (samePathAndTitle != null) return samePathAndTitle;
 
             var samePath = pages.FirstOrDefault(t =>
@@ -2152,7 +2188,7 @@ public class CdpController : IDisposable
         {
             var byTitle = pages.FirstOrDefault(t =>
                 t.Id != slaveMainId &&
-                string.Equals(t.Title?.Trim(), masterPopupTarget.Title.Trim(), StringComparison.Ordinal));
+                string.Equals(ExtractCleanTabTitleFromWindowTitle(t.Title ?? ""), ExtractCleanTabTitleFromWindowTitle(masterPopupTarget.Title), StringComparison.Ordinal));
             if (byTitle != null) return byTitle;
         }
 
@@ -2894,6 +2930,7 @@ public class CdpController : IDisposable
 
     private static async Task EnsureFreshViewportMetricsAsync(PageConnection conn, IntPtr hwnd)
     {
+        if (hwnd != IntPtr.Zero) conn.OwnerHwnd = hwnd;
         if (hwnd != IntPtr.Zero && Win32.GetClientRect(hwnd, out var rc) && rc.Width > 30 && rc.Height > 30)
         {
             if (rc.Width != conn.LastClientWidth || rc.Height != conn.LastClientHeight)
@@ -3174,6 +3211,65 @@ public class CdpController : IDisposable
                     continue;
                 }
 
+                if (method == "Page.javascriptDialogOpening")
+                {
+                    bool isMasterConn = conn.IsMasterConnection || conn.DebugPort == _watchedMasterPort;
+                    if (!string.IsNullOrEmpty(eventSessionId) && conn.ChildSessions.TryGetValue(eventSessionId, out var dlgChild))
+                        dlgChild.HasOpenJsDialog = true;
+                    else
+                        conn.HasOpenJsDialog = true;
+
+                    string dialogType = "";
+                    if (root.TryGetProperty("params", out var jdParams) &&
+                        jdParams.TryGetProperty("type", out var dtEl) &&
+                        dtEl.ValueKind == JsonValueKind.String)
+                    {
+                        dialogType = dtEl.GetString() ?? "";
+                    }
+
+                    if (isMasterConn)
+                    {
+                        MasterJsDialogOpening?.Invoke(conn.SurfaceKind, dialogType, eventSessionId);
+                    }
+                    else
+                    {
+                        var pending = Interlocked.Exchange(ref conn.PendingJsDialogResolution, null);
+                        if (pending != null && Environment.TickCount64 <= pending.ExpireTick)
+                        {
+                            object paramObj = pending.PromptText != null
+                                ? new { accept = pending.Accept, promptText = pending.PromptText }
+                                : (object)new { accept = pending.Accept };
+                            string? capturedSid = eventSessionId;
+                            _ = Task.Run(() => SendFireAndForgetAsync(conn, "Page.handleJavaScriptDialog", paramObj, capturedSid));
+                        }
+                    }
+                    continue;
+                }
+
+                if (method == "Page.javascriptDialogClosed")
+                {
+                    bool isMasterConn = conn.IsMasterConnection || conn.DebugPort == _watchedMasterPort;
+                    if (!string.IsNullOrEmpty(eventSessionId) && conn.ChildSessions.TryGetValue(eventSessionId, out var closedChild))
+                        closedChild.HasOpenJsDialog = false;
+                    else
+                        conn.HasOpenJsDialog = false;
+
+                    if (isMasterConn)
+                    {
+                        bool result = false;
+                        string? userInput = null;
+                        if (root.TryGetProperty("params", out var jcParams) && jcParams.ValueKind == JsonValueKind.Object)
+                        {
+                            if (jcParams.TryGetProperty("result", out var resProp) && resProp.ValueKind == JsonValueKind.True)
+                                result = true;
+                            if (jcParams.TryGetProperty("userInput", out var uiProp) && uiProp.ValueKind == JsonValueKind.String)
+                                userInput = uiProp.GetString();
+                        }
+                        MasterJsDialogClosed?.Invoke(conn.SurfaceKind, result, userInput, eventSessionId);
+                    }
+                    continue;
+                }
+
                 if (method == "Page.frameNavigated" &&
                     root.TryGetProperty("params", out var fnParams) &&
                     fnParams.TryGetProperty("frame", out var fnFrame) &&
@@ -3213,6 +3309,11 @@ public class CdpController : IDisposable
                             if (!string.IsNullOrEmpty(navUrl))
                                 conn.TargetUrl = navUrl;
                             conn.HasSyncedInitialAutoFocus = false;
+                            if (isMasterConn)
+                            {
+                                conn.HasOpenJsDialog = false;
+                                MasterJsDialogReset?.Invoke(conn.SurfaceKind);
+                            }
                         }
 
                         if (!isMasterConn && !isChild)
@@ -3260,6 +3361,11 @@ public class CdpController : IDisposable
         catch { }
         finally
         {
+            if (conn.IsMasterConnection || conn.DebugPort == _watchedMasterPort)
+            {
+                conn.HasOpenJsDialog = false;
+                MasterJsDialogReset?.Invoke(conn.SurfaceKind);
+            }
             foreach (var kv in conn.Pending)
                 kv.Value.TrySetCanceled();
         }
@@ -3376,6 +3482,7 @@ public class CdpController : IDisposable
     private static async Task RefreshViewportMetricsAsync(PageConnection conn, IntPtr hwnd = default)
     {
         conn.LastMetricsAt = DateTime.UtcNow;
+        if (hwnd != IntPtr.Zero) conn.OwnerHwnd = hwnd;
         if (hwnd != IntPtr.Zero && Win32.GetClientRect(hwnd, out var rc) && rc.Width > 30 && rc.Height > 30)
         {
             conn.LastClientWidth = rc.Width;
@@ -3396,6 +3503,49 @@ public class CdpController : IDisposable
     public async Task RefreshActiveTabBindingAsync(int debugPort, IntPtr hwnd = default)
     {
         await EnsureActivePageConnectionAsync(debugPort, hwnd, refreshActiveTab: true);
+    }
+
+    /// <summary>
+    /// Self-healing warm-up invoked on StartSync and Pause-&gt;Resume:
+    /// forces fresh active-tab binding, re-attaches Master IME/dialog hooks, wakes Slave web lifecycle +
+    /// focus emulation on main &amp; OOPIF child sessions, and reconciles OOPIF focus from Master
+    /// without stealing focus onto arbitrary page inputs.
+    /// </summary>
+    public async Task HealAndWarmUpTargetAsync(int debugPort, IntPtr hwnd = default, bool isMaster = false)
+    {
+        if (debugPort <= 0) return;
+        try
+        {
+            if (isMaster)
+                _watchedMasterPort = debugPort;
+
+            var conn = await EnsureActivePageConnectionAsync(debugPort, hwnd, refreshActiveTab: true);
+            if (conn == null) return;
+
+            conn.PendingJsDialogResolution = null;
+
+            if (isMaster || conn.IsMasterConnection || debugPort == _watchedMasterPort)
+            {
+                conn.IsMasterConnection = true;
+                await AttachMasterImeToConnectionAsync(conn);
+                return;
+            }
+
+            await SendCommandAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true }, 400);
+            await SendFireAndForgetAsync(conn, "Page.setWebLifecycleState", new { state = "active" });
+
+            foreach (var child in conn.ChildSessions.Values)
+            {
+                if (child.Type == "iframe" && !string.IsNullOrEmpty(child.SessionId))
+                    await SendCommandAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true }, 350, child.SessionId);
+            }
+
+            await ReconcileOopifFocusFromMasterAsync(conn);
+            string? sid = GetActiveInputSessionId(conn);
+            if (!string.IsNullOrEmpty(sid))
+                await SendCommandAsync(conn, "Emulation.setFocusEmulationEnabled", new { enabled = true }, 350, sid);
+        }
+        catch { }
     }
 
     public async Task<string?> GetActiveTabUrlAsync(int debugPort, IntPtr hwnd = default)
@@ -3456,6 +3606,7 @@ public class CdpController : IDisposable
     {
         var conn = await EnsureSlavePopupConnectionAsync(slavePort, slavePid, slaveMainHwnd, masterPopupTarget, preferBubble);
         if (conn == null) return;
+        if (conn.OwnerHwnd == IntPtr.Zero) conn.OwnerHwnd = WindowTracker.FindTopSecondaryPopupWindow(slavePid, slaveMainHwnd);
         await DispatchSmartMouseOnConnectionAsync(conn, type, masterCssX, masterCssY, masterCssW, masterCssH, normX, normY,
             button, buttonsMask, clickCount, modifiers, hitElement, isClickReleaseWithoutDrag, deltaX, deltaY);
     }
@@ -3483,11 +3634,12 @@ public class CdpController : IDisposable
     {
         var conn = await EnsureSlaveSidePanelConnectionAsync(slavePort, slavePid, slaveMainHwnd, masterSidePanelTarget);
         if (conn == null) return;
+        if (slaveMainHwnd != IntPtr.Zero) conn.OwnerHwnd = slaveMainHwnd;
         await DispatchSmartMouseOnConnectionAsync(conn, type, masterCssX, masterCssY, masterCssW, masterCssH, normX, normY,
             button, buttonsMask, clickCount, modifiers, hitElement, isClickReleaseWithoutDrag, deltaX, deltaY);
     }
 
-    private static async Task DispatchSmartMouseOnConnectionAsync(
+    private async Task DispatchSmartMouseOnConnectionAsync(
         PageConnection conn,
         string type,
         double masterCssX,
@@ -3505,6 +3657,24 @@ public class CdpController : IDisposable
         double deltaX,
         double deltaY)
     {
+        // MoreLogin-aligned Win32 window-message backend: when enabled, user input goes
+        // straight to the slave window via PostMessage/SendMessage instead of CDP Input.*.
+        // The backend returns false when the surface cannot be resolved; fall back to CDP.
+        //
+        // Wheel is deliberately kept on the CDP path: CDP Input.dispatchMouseEvent(mouseWheel)
+        // carries an absolute CSS-pixel delta shared by every slave, whereas WM_MOUSEWHEEL sends
+        // wheel notches that each Chromium converts with its own scroll settings/viewport, and
+        // the 20ms per-slave merge changes animation cadence. Keeping wheel on CDP restores the
+        // original uniform, no-drop scrolling for both full-Win32 and Hybrid modes.
+        if (type != "mouseWheel" && Win32Backend != null && TryGetInputSurface(conn) is { } w32Surface)
+        {
+            if (Win32Backend.DispatchMouse(w32Surface, type, normX, normY, button, buttonsMask, clickCount, modifiers, deltaX, deltaY))
+            {
+                conn.HasSyncedInitialAutoFocus = true;
+                return;
+            }
+        }
+
         if (type == "mousePressed")
         {
             conn.HasSyncedInitialAutoFocus = true;
@@ -3763,12 +3933,12 @@ public class CdpController : IDisposable
         catch { }
     }
 
-    public async Task InsertTextAsync(int debugPort, string text, Func<int>? perCharDelaySampler = null, bool clearFirst = false, IntPtr hwnd = default)
+    public async Task InsertTextAsync(int debugPort, string text, Func<int>? perCharDelaySampler = null, bool clearFirst = false, IntPtr hwnd = default, bool preferCdp = false)
     {
         var conn = await EnsureActivePageConnectionAsync(debugPort, hwnd, refreshActiveTab: clearFirst);
         if (conn == null) return;
         await ReconcileOopifFocusFromMasterAsync(conn);
-        await InsertTextOnConnectionAsync(conn, text, perCharDelaySampler, clearFirst, isMaster: debugPort == _watchedMasterPort);
+        await InsertTextOnConnectionAsync(conn, text, perCharDelaySampler, clearFirst, isMaster: debugPort == _watchedMasterPort, preferCdp: preferCdp);
     }
 
     public async Task InsertPopupTextAsync(
@@ -3779,7 +3949,8 @@ public class CdpController : IDisposable
         bool preferBubble,
         string text,
         Func<int>? perCharDelaySampler = null,
-        bool clearFirst = false)
+        bool clearFirst = false,
+        bool preferCdp = false)
     {
         PageConnection? conn = targetPort == _watchedMasterPort
             ? await EnsurePopupConnectionToTargetAsync(targetPort, masterPopupTarget, WindowTracker.FindTopSecondaryPopupWindow(targetPid, targetMainHwnd), isMaster: true)
@@ -3791,7 +3962,7 @@ public class CdpController : IDisposable
             await SyncPopupAutoFocusFromMasterAsync(_watchedMasterPort, IntPtr.Zero, masterPopupTarget, conn);
         }
         await ReconcileOopifFocusFromMasterAsync(conn);
-        await InsertTextOnConnectionAsync(conn, text, perCharDelaySampler, clearFirst, isMaster: targetPort == _watchedMasterPort);
+        await InsertTextOnConnectionAsync(conn, text, perCharDelaySampler, clearFirst, isMaster: targetPort == _watchedMasterPort, preferCdp: preferCdp);
     }
 
     public async Task InsertSidePanelTextAsync(
@@ -3801,7 +3972,8 @@ public class CdpController : IDisposable
         CdpTargetInfo masterSidePanelTarget,
         string text,
         Func<int>? perCharDelaySampler = null,
-        bool clearFirst = false)
+        bool clearFirst = false,
+        bool preferCdp = false)
     {
         PageConnection? conn = targetPort == _watchedMasterPort
             ? await EnsureSidePanelConnectionToTargetAsync(targetPort, masterSidePanelTarget, isMaster: true)
@@ -3813,7 +3985,7 @@ public class CdpController : IDisposable
             await SyncSidePanelAutoFocusFromMasterAsync(_watchedMasterPort, masterSidePanelTarget, conn);
         }
         await ReconcileOopifFocusFromMasterAsync(conn);
-        await InsertTextOnConnectionAsync(conn, text, perCharDelaySampler, clearFirst, isMaster: targetPort == _watchedMasterPort);
+        await InsertTextOnConnectionAsync(conn, text, perCharDelaySampler, clearFirst, isMaster: targetPort == _watchedMasterPort, preferCdp: preferCdp);
     }
 
     /// <summary>
@@ -3838,6 +4010,7 @@ public class CdpController : IDisposable
     {
         var conn = await EnsureSlavePopupConnectionAsync(slavePort, slavePid, slaveMainHwnd, masterPopupTarget, preferBubble);
         if (conn == null) return;
+        if (conn.OwnerHwnd == IntPtr.Zero) conn.OwnerHwnd = WindowTracker.FindTopSecondaryPopupWindow(slavePid, slaveMainHwnd);
         if (!conn.HasSyncedInitialAutoFocus && _watchedMasterPort > 0)
             await SyncPopupAutoFocusFromMasterAsync(_watchedMasterPort, IntPtr.Zero, masterPopupTarget, conn);
         await ReconcileOopifFocusFromMasterAsync(conn);
@@ -3853,14 +4026,22 @@ public class CdpController : IDisposable
     {
         var conn = await EnsureSlaveSidePanelConnectionAsync(slavePort, slavePid, slaveMainHwnd, masterSidePanelTarget);
         if (conn == null) return;
+        if (slaveMainHwnd != IntPtr.Zero) conn.OwnerHwnd = slaveMainHwnd;
         if (!conn.HasSyncedInitialAutoFocus && _watchedMasterPort > 0)
             await SyncSidePanelAutoFocusFromMasterAsync(_watchedMasterPort, masterSidePanelTarget, conn);
         await ReconcileOopifFocusFromMasterAsync(conn);
         await DispatchPasteOnConnectionAsync(conn, clipboardText);
     }
 
-    private static async Task DispatchPasteOnConnectionAsync(PageConnection conn, string? clipboardText)
+    private async Task DispatchPasteOnConnectionAsync(PageConnection conn, string? clipboardText)
     {
+        // MoreLogin clipboard model: shared system clipboard + Ctrl+V forwarded to every slave.
+        // Ctrl+C / Ctrl+X are not forwarded (see Win32InputBackend.SendSpecialKey).
+        if (Win32Backend != null && TryGetInputSurface(conn) is { } w32PasteSurface)
+        {
+            if (Win32Backend.SendPaste(w32PasteSurface)) return;
+        }
+
         // Primary rock-solid path (same CDP Input.insertText engine as BatchInput!):
         // Avoids Windows OpenClipboard() multi-process lock contention when 5-50 Chromium slaves
         // simultaneously execute Ctrl+V, which previously caused random slaves to drop the paste!
@@ -3905,13 +4086,46 @@ public class CdpController : IDisposable
         return parts.Length is 12 or 15 or 18 or 21 or 24 && parts.All(w => w.All(char.IsLetter));
     }
 
-    private static async Task InsertTextOnConnectionAsync(
+    /// <summary>
+    /// Decides whether text input must use the original CDP Input.insertText path instead of the
+    /// Win32 WM_CHAR backend. WM_CHAR only reaches the top-level Chrome_RenderWidgetHostHWND, so it
+    /// cannot target OOPIF child sessions, extension pages (OKX Wallet mnemonic/OTP inputs) or
+    /// inputs that need a single whole-string insertText event. Those cases keep the proven CDP path.
+    /// </summary>
+    private static bool ShouldUseCdpText(PageConnection conn, string text, bool clearFirst)
+    {
+        // Clearing via Ctrl+A/Delete is unreliable on background windows; the CDP clear path is exact.
+        if (clearFirst) return true;
+        // Extension pages: chrome-extension://.../fullscreen.html (OKX Wallet etc.) rely on native
+        // paste/insertText semantics and OOPIF focus routing.
+        if (conn.TargetUrl.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)) return true;
+        // Any cross-origin iframe (OOPIF) or currently active child session needs child-session routing.
+        if (!string.IsNullOrEmpty(conn.ActiveChildSessionId)) return true;
+        if (conn.ChildSessions.Values.Any(c => c.Type == "iframe")) return true;
+        // Surrogate pairs (emoji) and control characters: CDP insertText handles full runes reliably.
+        foreach (char ch in text)
+        {
+            if (char.IsSurrogate(ch) || ch == '\r' || ch == '\n' || ch == '\t') return true;
+        }
+        return false;
+    }
+
+    private async Task InsertTextOnConnectionAsync(
         PageConnection conn,
         string text,
         Func<int>? perCharDelaySampler,
         bool clearFirst,
-        bool isMaster)
+        bool isMaster,
+        bool preferCdp = false)
     {
+        // MoreLogin text input: WM_CHAR per character (Unicode) to the slave window; clearFirst = Ctrl+A + Delete.
+        // Batch input and OOPIF/extension/multiline cases use the original CDP Input.insertText path (see ShouldUseCdpText).
+        bool forceCdpText = preferCdp || ShouldUseCdpText(conn, text, clearFirst);
+        if (!forceCdpText && Win32Backend != null && TryGetInputSurface(conn) is { } w32TextSurface)
+        {
+            if (await Win32Backend.SendTextAsync(w32TextSurface, text, perCharDelaySampler, clearFirst)) return;
+        }
+
         string? sid = GetActiveInputSessionId(conn);
         if (!isMaster || clearFirst)
         {
@@ -3922,7 +4136,7 @@ public class CdpController : IDisposable
 
         if (clearFirst)
         {
-            await ClearFocusedInputAsync(conn, sid);
+            await ClearFocusedInputAsync(conn, sid, forceCdp: forceCdpText);
             await Task.Delay(25);
         }
 
@@ -3976,8 +4190,13 @@ public class CdpController : IDisposable
         if (conn != null) await ClearFocusedInputAsync(conn, GetActiveInputSessionId(conn));
     }
 
-    private static async Task ClearFocusedInputAsync(PageConnection conn, string? sessionId = null)
+    private async Task ClearFocusedInputAsync(PageConnection conn, string? sessionId = null, bool forceCdp = false)
     {
+        // Win32 mode: MoreLogin inputValue clears via Ctrl+A + Delete window messages.
+        if (!forceCdp && Win32Backend != null && TryGetInputSurface(conn) is { } w32ClearSurface)
+        {
+            if (Win32Backend.SendSpecialKey(w32ClearSurface, 0x41, 2, new[] { "selectAll" })) { await Task.Delay(20); Win32Backend.SendSpecialKey(w32ClearSurface, 0x2E, 0, null); return; }
+        }
         // Step 1: Ensure a visible editable element is focused, then select-all & execCommand('delete')
         // with userGesture=true. Never mutate prototype setters inside isolated world (that bypasses
         // React's main-world _valueTracker and tricks Step 2 into skipping native key deletion).
@@ -4127,12 +4346,12 @@ public class CdpController : IDisposable
         }, 400, sessionId);
     }
 
-    public async Task DispatchSpecialKeyAsync(int debugPort, int vkCode, string key, string code, int modifiers, string[]? commands = null, IntPtr hwnd = default)
+    public async Task DispatchSpecialKeyAsync(int debugPort, int vkCode, string key, string code, int modifiers, string[]? commands = null, IntPtr hwnd = default, bool preferCdp = false)
     {
         var conn = await EnsureActivePageConnectionAsync(debugPort, hwnd);
         if (conn == null) return;
         await ReconcileOopifFocusFromMasterAsync(conn);
-        await DispatchSpecialKeyOnConnectionAsync(conn, vkCode, key, code, modifiers, commands);
+        await DispatchSpecialKeyOnConnectionAsync(conn, vkCode, key, code, modifiers, commands, preferCdp: preferCdp);
     }
 
     public async Task DispatchPopupSpecialKeyAsync(
@@ -4145,14 +4364,15 @@ public class CdpController : IDisposable
         string key,
         string code,
         int modifiers,
-        string[]? commands = null)
+        string[]? commands = null,
+        bool preferCdp = false)
     {
         PageConnection? conn = targetPort == _watchedMasterPort
             ? await EnsurePopupConnectionToTargetAsync(targetPort, masterPopupTarget, WindowTracker.FindTopSecondaryPopupWindow(targetPid, targetMainHwnd), isMaster: true)
             : await EnsureSlavePopupConnectionAsync(targetPort, targetPid, targetMainHwnd, masterPopupTarget, preferBubble);
         if (conn == null) return;
         await ReconcileOopifFocusFromMasterAsync(conn);
-        await DispatchSpecialKeyOnConnectionAsync(conn, vkCode, key, code, modifiers, commands);
+        await DispatchSpecialKeyOnConnectionAsync(conn, vkCode, key, code, modifiers, commands, preferCdp: preferCdp);
     }
 
     public async Task DispatchSidePanelSpecialKeyAsync(
@@ -4164,7 +4384,8 @@ public class CdpController : IDisposable
         string key,
         string code,
         int modifiers,
-        string[]? commands = null)
+        string[]? commands = null,
+        bool preferCdp = false)
     {
         PageConnection? conn = targetPort == _watchedMasterPort
             ? await EnsureSidePanelConnectionToTargetAsync(targetPort, masterSidePanelTarget, isMaster: true)
@@ -4173,11 +4394,21 @@ public class CdpController : IDisposable
         if (targetPort != _watchedMasterPort && !conn.HasSyncedInitialAutoFocus && _watchedMasterPort > 0)
             await SyncSidePanelAutoFocusFromMasterAsync(_watchedMasterPort, masterSidePanelTarget, conn);
         await ReconcileOopifFocusFromMasterAsync(conn);
-        await DispatchSpecialKeyOnConnectionAsync(conn, vkCode, key, code, modifiers, commands);
+        await DispatchSpecialKeyOnConnectionAsync(conn, vkCode, key, code, modifiers, commands, preferCdp: preferCdp);
     }
 
-    private static async Task DispatchSpecialKeyOnConnectionAsync(PageConnection conn, int vkCode, string key, string code, int modifiers, string[]? commands)
+    private async Task DispatchSpecialKeyOnConnectionAsync(PageConnection conn, int vkCode, string key, string code, int modifiers, string[]? commands, bool preferCdp = false)
     {
+        // Batch input (Tab/Enter) must use the same path as its text: CDP Input.dispatchKeyEvent
+        // reaches OOPIF child sessions and extension pages that WM_KEYDOWN cannot target.
+        bool forceCdpKey = preferCdp
+            || !string.IsNullOrEmpty(conn.ActiveChildSessionId)
+            || conn.TargetUrl.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase);
+        if (!forceCdpKey && Win32Backend != null && TryGetInputSurface(conn) is { } w32KeySurface)
+        {
+            if (Win32Backend.SendSpecialKey(w32KeySurface, vkCode, modifiers, commands)) return;
+        }
+
         string? sid = GetActiveInputSessionId(conn);
         await SendFireAndForgetAsync(conn, "Input.dispatchKeyEvent", new
         {
@@ -4227,6 +4458,7 @@ public class CdpController : IDisposable
     {
         var conn = await EnsureSlavePopupConnectionAsync(slavePort, slavePid, slaveMainHwnd, masterPopupTarget, preferBubble);
         if (conn == null) return;
+        if (conn.OwnerHwnd == IntPtr.Zero) conn.OwnerHwnd = WindowTracker.FindTopSecondaryPopupWindow(slavePid, slaveMainHwnd);
         await SelectDropdownByRankOnConnectionAsync(conn, enabledRank);
     }
 
@@ -4234,10 +4466,11 @@ public class CdpController : IDisposable
     {
         var conn = await EnsureSlaveSidePanelConnectionAsync(slavePort, slavePid, slaveMainHwnd, masterSidePanelTarget);
         if (conn == null) return;
+        if (slaveMainHwnd != IntPtr.Zero) conn.OwnerHwnd = slaveMainHwnd;
         await SelectDropdownByRankOnConnectionAsync(conn, enabledRank);
     }
 
-    private static async Task SelectDropdownByRankOnConnectionAsync(PageConnection conn, int enabledRank)
+    private async Task SelectDropdownByRankOnConnectionAsync(PageConnection conn, int enabledRank)
     {
         string? sid = GetActiveInputSessionId(conn);
         await DispatchKeySyncAsync(conn, 0x1B, "Escape", "Escape", sid);
@@ -4249,8 +4482,13 @@ public class CdpController : IDisposable
         }
     }
 
-    private static async Task DispatchKeySyncAsync(PageConnection conn, int vkCode, string key, string code, string? sessionId = null)
+    private async Task DispatchKeySyncAsync(PageConnection conn, int vkCode, string key, string code, string? sessionId = null)
     {
+        if (Win32Backend != null && TryGetInputSurface(conn) is { } w32SyncKeySurface)
+        {
+            if (Win32Backend.SendSpecialKey(w32SyncKeySurface, vkCode, 0, null)) return;
+        }
+
         await SendCommandAsync(conn, "Input.dispatchKeyEvent", new
         {
             type = "rawKeyDown",
@@ -4735,7 +4973,8 @@ public class CdpController : IDisposable
         double masterCssW,
         double masterCssH,
         double normX,
-        double normY)
+        double normY,
+        double tolerancePx = 2.0)
     {
         if (debugPort <= 0) return;
         try
@@ -4754,10 +4993,11 @@ public class CdpController : IDisposable
             string wyS = snapshot.WinY.ToString("F1", CultureInfo.InvariantCulture);
             string ilS = snapshot.InnerLeft.HasValue ? snapshot.InnerLeft.Value.ToString("F1", CultureInfo.InvariantCulture) : "null";
             string itS = snapshot.InnerTop.HasValue ? snapshot.InnerTop.Value.ToString("F1", CultureInfo.InvariantCulture) : "null";
+            string tolS = Math.Max(0.0, tolerancePx).ToString("F2", CultureInfo.InvariantCulture);
 
             string expr = $@"(() => {{
                 try {{
-                    const wx = {wxS}, wy = {wyS}, il = {ilS}, it = {itS};
+                    const wx = {wxS}, wy = {wyS}, il = {ilS}, it = {itS}, tol = {tolS};
                     if (il !== null || it !== null) {{
                         const deepHit = (x, y) => {{
                             let el = document.elementFromPoint(x, y);
@@ -4779,8 +5019,8 @@ public class CdpController : IDisposable
                         let cur = deepHit({sxS}, {syS});
                         while (cur) {{
                             if (isScrollable(cur)) {{
-                                const nl = il !== null && Math.abs(cur.scrollLeft - il) > 2 ? il : cur.scrollLeft;
-                                const nt = it !== null && Math.abs(cur.scrollTop - it) > 2 ? it : cur.scrollTop;
+                                const nl = il !== null && Math.abs(cur.scrollLeft - il) > tol ? il : cur.scrollLeft;
+                                const nt = it !== null && Math.abs(cur.scrollTop - it) > tol ? it : cur.scrollTop;
                                 if (nl !== cur.scrollLeft || nt !== cur.scrollTop) {{
                                     try {{ cur.scrollTo({{ left: nl, top: nt, behavior: 'instant' }}); }}
                                     catch (_) {{ cur.scrollLeft = nl; cur.scrollTop = nt; }}
@@ -4792,7 +5032,7 @@ public class CdpController : IDisposable
                     }}
                     const curX = window.scrollX || document.documentElement.scrollLeft || 0;
                     const curY = window.scrollY || document.documentElement.scrollTop || 0;
-                    if (Math.abs(curX - wx) > 2 || Math.abs(curY - wy) > 2) {{
+                    if (Math.abs(curX - wx) > tol || Math.abs(curY - wy) > tol) {{
                         try {{ window.scrollTo({{ left: wx, top: wy, behavior: 'instant' }}); }}
                         catch (_) {{ window.scrollTo(wx, wy); }}
                     }}
@@ -4803,6 +5043,54 @@ public class CdpController : IDisposable
             await EvaluateInIsolatedWorldAsync(conn, null, "__amSyncScroll", expr, 400);
         }
         catch { }
+    }
+
+    public async Task<bool> HandleJavaScriptDialogAsync(
+        int debugPort,
+        IntPtr hwnd,
+        CdpSurfaceKind surfaceKind,
+        bool accept,
+        string? promptText)
+    {
+        if (debugPort <= 0) return false;
+        PageConnection? conn = surfaceKind switch
+        {
+            CdpSurfaceKind.ExtensionPopup => _popupConnections.TryGetValue(debugPort, out var pop) && pop.Socket.State == WebSocketState.Open ? pop : null,
+            CdpSurfaceKind.SidePanel => _sidePanelConnections.TryGetValue(debugPort, out var sp) && sp.Socket.State == WebSocketState.Open ? sp : null,
+            _ => _connections.TryGetValue(debugPort, out var existing) && existing.Socket.State == WebSocketState.Open
+                ? existing
+                : await EnsureActivePageConnectionAsync(debugPort, hwnd),
+        };
+        if (conn == null) return false;
+
+        object paramObj = promptText != null
+            ? new { accept, promptText }
+            : (object)new { accept };
+
+        var res = await SendCommandAsync(conn, "Page.handleJavaScriptDialog", paramObj, 800);
+        if (res is { ValueKind: JsonValueKind.Object })
+        {
+            conn.HasOpenJsDialog = false;
+            conn.PendingJsDialogResolution = null;
+            return true;
+        }
+
+        var children = conn.ChildSessions.Values
+            .OrderByDescending(c => c.HasOpenJsDialog ? 1 : 0)
+            .ToList();
+        foreach (var child in children)
+        {
+            var cRes = await SendCommandAsync(conn, "Page.handleJavaScriptDialog", paramObj, 800, child.SessionId);
+            if (cRes is { ValueKind: JsonValueKind.Object })
+            {
+                child.HasOpenJsDialog = false;
+                conn.PendingJsDialogResolution = null;
+                return true;
+            }
+        }
+
+        conn.PendingJsDialogResolution = new PendingJsDialogDecision(accept, promptText, Environment.TickCount64 + 3000);
+        return false;
     }
 
     public void Dispose()

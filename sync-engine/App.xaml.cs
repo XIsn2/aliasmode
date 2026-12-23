@@ -15,8 +15,42 @@ public partial class App : System.Windows.Application
     private SidecarHost? _sidecarHost;
     private CancellationTokenSource? _pipeCts;
 
+    private void InstallGlobalExceptionHandlers()
+    {
+        DispatcherUnhandledException += (_, args) =>
+        {
+            LogCrash("DispatcherUnhandledException", args.Exception);
+            args.Handled = true;
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            LogCrash("AppDomain.UnhandledException", args.ExceptionObject as Exception);
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            LogCrash("TaskScheduler.UnobservedTaskException", args.Exception);
+            args.SetObserved();
+        };
+    }
+
+    internal static void LogCrash(string source, Exception? ex)
+    {
+        try
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "MlioNix");
+            Directory.CreateDirectory(dir);
+            string path = Path.Combine(dir, "sync-crash.log");
+            string entry = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{source}] {ex?.ToString() ?? "(null)"}{Environment.NewLine}";
+            File.AppendAllText(path, entry, Encoding.UTF8);
+        }
+        catch { }
+    }
+
     protected override async void OnStartup(System.Windows.StartupEventArgs e)
     {
+        InstallGlobalExceptionHandlers();
         if (e.Args.Contains("--sidecar", StringComparer.OrdinalIgnoreCase))
         {
             ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
@@ -71,12 +105,20 @@ public partial class App : System.Windows.Application
         }
 
         _ownsSingleInstanceMutex = true;
-        base.OnStartup(e);
-        StartPipeServer();
-        if (parentPid > 0) WatchParent(parentPid);
-        var main = new MainWindow(apiUrl, selectCsv);
-        MainWindow = main;
-        main.Show();
+        try
+        {
+            base.OnStartup(e);
+            var main = new MainWindow(apiUrl, selectCsv);
+            MainWindow = main;
+            main.Show();
+            StartPipeServer();
+            if (parentPid > 0) WatchParent(parentPid);
+        }
+        catch (Exception ex)
+        {
+            LogCrash("OnStartup", ex);
+            Shutdown(1);
+        }
     }
 
     private async Task<int> RunSelfTestAsync(bool smokeUi)
@@ -563,7 +605,7 @@ public partial class App : System.Windows.Application
             {
                 try
                 {
-                    using var server = new NamedPipeServerStream(StandalonePipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                    using var server = new NamedPipeServerStream(StandalonePipeName, PipeDirection.In, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
                     await server.WaitForConnectionAsync(token);
                     using var reader = new StreamReader(server, Encoding.UTF8);
                     string? line = await reader.ReadLineAsync(token);
@@ -595,15 +637,31 @@ public partial class App : System.Windows.Application
 
     private void WatchParent(int pid)
     {
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             try
             {
                 using var parent = System.Diagnostics.Process.GetProcessById(pid);
                 parent.WaitForExit();
             }
+            catch (ArgumentException)
+            {
+                // Parent process has already exited.
+            }
+            catch
+            {
+                // WaitForExit can fail with transient Win32Exception (access denied); poll safely instead of exiting prematurely.
+                while (Win32.IsProcessAlive((uint)pid))
+                {
+                    try { await Task.Delay(2000); } catch { return; }
+                }
+            }
+            try
+            {
+                if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                    Dispatcher.Invoke(Shutdown);
+            }
             catch { }
-            try { Dispatcher.Invoke(Shutdown); } catch { }
         });
     }
 }

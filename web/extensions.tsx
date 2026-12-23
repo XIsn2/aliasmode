@@ -2,6 +2,7 @@ import { confirmDialog } from "./components/confirm-dialog.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   checkExtensionUpdate,
+  fetchTempProfiles,
   installWebStoreExtension,
   removeExtensions,
   updateExtensionsConfig,
@@ -12,6 +13,7 @@ import {
   type ExtensionEnablePolicy,
   type ExtensionPinPolicy,
   type ExtensionScopeMode,
+  type ExtensionTempScopeMode,
   type ExtensionUpdateCheckResult,
   type UiProfile,
 } from "./api.ts";
@@ -24,8 +26,50 @@ export interface ExtensionsPageProps {
   groups: string[];
   platforms: ReadonlyArray<{ value: string; label: string }>;
   isCloudMode: boolean;
+  isTempWorkspace?: boolean;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
+}
+
+/** Parse numeric profile range expressions like "5-8", "5-8,10-12", "3, 5-8". Returns null if not a pure range query. */
+function parseProfileNumberRanges(raw: string): Set<number> | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split(/[,，;；\s]+/).filter(Boolean);
+  if (!parts.length) return null;
+  const result = new Set<number>();
+  for (const part of parts) {
+    const m = part.match(/^(\d+)(?:\s*[-~～]\s*(\d+))?$/);
+    if (!m) return null;
+    const a = Number(m[1]);
+    const b = m[2] !== undefined ? Number(m[2]) : a;
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return null;
+    const start = Math.min(a, b);
+    const end = Math.max(a, b);
+    if (end - start > 5000) return null;
+    for (let n = start; n <= end; n++) result.add(n);
+  }
+  return result.size > 0 ? result : null;
+}
+
+function getProfileNumericNo(p: UiProfile): number | null {
+  const custom = (p.customNo ?? "").trim();
+  if (/^\d+$/.test(custom)) return Number(custom);
+  if (typeof p.serial === "number" && Number.isFinite(p.serial)) return p.serial;
+  const name = (p.name ?? "").trim();
+  if (/^\d+$/.test(name)) return Number(name);
+  const pm = name.match(/^Profile\s+(\d+)$/i);
+  if (pm) return Number(pm[1]);
+  return null;
+}
+
+function compareProfilesNaturally(a: UiProfile, b: UiProfile): number {
+  const na = getProfileNumericNo(a);
+  const nb = getProfileNumericNo(b);
+  if (na !== null && nb !== null && na !== nb) return na - nb;
+  if (na !== null && nb === null) return -1;
+  if (na === null && nb !== null) return 1;
+  return (a.name || a.id).localeCompare(b.name || b.id, undefined, { numeric: true });
 }
 
 function useClickDismiss<T extends HTMLElement>(open: boolean, onClose: () => void) {
@@ -152,6 +196,7 @@ export function ExtensionsPage({
   groups,
   platforms,
   isCloudMode,
+  isTempWorkspace = false,
   onRefresh,
   onNotify,
 }: ExtensionsPageProps) {
@@ -180,7 +225,15 @@ export function ExtensionsPage({
   const [scopeTargets, setScopeTargets] = useState<Extension[] | null>(null);
   const [scopeMode, setScopeMode] = useState<ExtensionScopeMode>("all");
   const [scopeValues, setScopeValues] = useState<string[]>([]);
+  const [tempScopeMode, setTempScopeMode] = useState<ExtensionTempScopeMode>("none");
+  const [tempScopeValues, setTempScopeValues] = useState<string[]>([]);
+  const [tempProfiles, setTempProfiles] = useState<UiProfile[]>([]);
+  const [tempProfilesLoading, setTempProfilesLoading] = useState(false);
+  const [scopeListTab, setScopeListTab] = useState<"main" | "temp">("main");
+  const [inlineTempPickerOpen, setInlineTempPickerOpen] = useState(false);
   const [scopeFilter, setScopeFilter] = useState("");
+  const [tempScopeFilter, setTempScopeFilter] = useState("");
+  const [rangeHint, setRangeHint] = useState<string | null>(null);
   const [scopeBusy, setScopeBusy] = useState(false);
   const [scopeErr, setScopeErr] = useState<string | null>(null);
 
@@ -384,10 +437,23 @@ export function ExtensionsPage({
     setScopeTargets(targets);
     setScopeMode(targets.length === 1 ? (first.scopeMode ?? "profiles") : "all");
     setScopeValues(targets.length === 1 ? [...(first.scopeValues ?? [])] : []);
+    setTempScopeMode(targets.length === 1 ? (first.tempScopeMode ?? "none") : "none");
+    setTempScopeValues(targets.length === 1 ? [...(first.tempScopeValues ?? [])] : []);
+    setScopeListTab("main");
+    setInlineTempPickerOpen(false);
     setScopeFilter("");
+    setTempScopeFilter("");
+    setRangeHint(null);
     setScopeErr(null);
     setOpenMenuId(null);
     setBulkModifyOpen(false);
+    if (!isTempWorkspace) {
+      setTempProfilesLoading(true);
+      void fetchTempProfiles()
+        .then((list) => setTempProfiles(list))
+        .catch(() => setTempProfiles([]))
+        .finally(() => setTempProfilesLoading(false));
+    }
   };
 
   const saveScopeModal = async () => {
@@ -396,9 +462,25 @@ export function ExtensionsPage({
     setScopeErr(null);
     try {
       const values = scopeMode === "all" ? [] : scopeValues;
+      const patch: Parameters<typeof updateExtensionsConfig>[1] = {
+        scopeMode,
+        scopeValues: values,
+      };
+      if (!isTempWorkspace) {
+        if (tempScopeMode === "all") {
+          patch.tempScopeMode = "all";
+          patch.tempScopeValues = [];
+        } else if (tempScopeValues.length > 0) {
+          patch.tempScopeMode = "profiles";
+          patch.tempScopeValues = tempScopeValues;
+        } else {
+          patch.tempScopeMode = "none";
+          patch.tempScopeValues = [];
+        }
+      }
       const res = await updateExtensionsConfig(
         scopeTargets.map((e) => e.id),
-        { scopeMode, scopeValues: values },
+        patch,
       );
       if (!res?.ok) throw new Error(res?.error || t("Update failed"));
       await onRefresh();
@@ -576,31 +658,108 @@ export function ExtensionsPage({
   const formatScopeSummary = (ext: Extension): string => {
     const mode = ext.scopeMode ?? "profiles";
     const vals = ext.scopeValues ?? [];
+    let base: string;
     switch (mode) {
       case "all":
-        return t("Every profile");
+        base = t("Every profile");
+        break;
       case "groups":
-        return t("{count} group(s)", { count: String(vals.length) });
+        base = t("{count} group(s)", { count: String(vals.length) });
+        break;
       case "platforms":
-        return t("{count} platform(s)", { count: String(vals.length) });
+        base = t("{count} platform(s)", { count: String(vals.length) });
+        break;
       case "profiles":
       default:
-        return String(ext.matchedCount ?? vals.length);
+        base = String(ext.matchedCount ?? vals.length);
+        break;
     }
+    if (!isTempWorkspace) {
+      if (ext.tempScopeMode === "all") return `${base} + 全部临时环境`;
+      if (ext.tempScopeMode === "profiles" && (ext.tempScopeValues?.length ?? 0) > 0) {
+        return `${base} + ${ext.tempScopeValues!.length} 个临时环境`;
+      }
+    }
+    return base;
   };
 
   const scopeTargetEngine = scopeTargets?.length === 1 ? scopeTargets[0]!.engine : null;
+
+  const sortedMainProfiles = useMemo(() => {
+    return profiles
+      .filter((p) => !scopeTargetEngine || (p.engine === "firefox" ? "firefox" : "chromium") === scopeTargetEngine)
+      .sort(compareProfilesNaturally);
+  }, [profiles, scopeTargetEngine]);
+
+  const sortedTempProfiles = useMemo(() => {
+    return tempProfiles
+      .filter((p) => !scopeTargetEngine || (p.engine === "firefox" ? "firefox" : "chromium") === scopeTargetEngine)
+      .sort(compareProfilesNaturally);
+  }, [tempProfiles, scopeTargetEngine]);
+
+  const parsedMainRange = useMemo(() => parseProfileNumberRanges(scopeFilter), [scopeFilter]);
+  const parsedTempRange = useMemo(() => parseProfileNumberRanges(tempScopeFilter), [tempScopeFilter]);
+
   const filteredScopeProfiles = useMemo(() => {
     const q = scopeFilter.trim().toLowerCase();
-    return profiles.filter((p) => {
-      if (scopeTargetEngine && (p.engine === "firefox" ? "firefox" : "chromium") !== scopeTargetEngine) return false;
-      if (!q) return true;
-      return p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q) || p.group.toLowerCase().includes(q);
-    });
-  }, [profiles, scopeTargetEngine, scopeFilter]);
+    if (!q) return sortedMainProfiles;
+    if (parsedMainRange) {
+      return sortedMainProfiles.filter((p) => {
+        const no = getProfileNumericNo(p);
+        return no !== null && parsedMainRange.has(no);
+      });
+    }
+    return sortedMainProfiles.filter((p) => p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q) || p.group.toLowerCase().includes(q));
+  }, [sortedMainProfiles, scopeFilter, parsedMainRange]);
+
+  const filteredTempProfiles = useMemo(() => {
+    const q = tempScopeFilter.trim().toLowerCase();
+    if (!q) return sortedTempProfiles;
+    if (parsedTempRange) {
+      return sortedTempProfiles.filter((p) => {
+        const no = getProfileNumericNo(p);
+        return no !== null && parsedTempRange.has(no);
+      });
+    }
+    return sortedTempProfiles.filter((p) => p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q) || p.group.toLowerCase().includes(q));
+  }, [sortedTempProfiles, tempScopeFilter, parsedTempRange]);
+
+  const applyRangeSelect = (target: "main" | "temp") => {
+    const isMain = target === "main";
+    const parsed = isMain ? parsedMainRange : parsedTempRange;
+    if (!parsed) return;
+    const matches = isMain ? filteredScopeProfiles : filteredTempProfiles;
+    if (matches.length === 0) {
+      setRangeHint("未找到对应编号的环境");
+      return;
+    }
+    const matchedIds = matches.map((p) => p.id);
+    if (isMain) {
+      const next = new Set(scopeValues);
+      for (const id of matchedIds) next.add(id);
+      setScopeValues([...next]);
+      setScopeFilter("");
+      setRangeHint(`已追加选中 ${matchedIds.length} 个主环境，当前共选 ${next.size} 个`);
+    } else {
+      const next = new Set(tempScopeValues);
+      for (const id of matchedIds) next.add(id);
+      setTempScopeValues([...next]);
+      setTempScopeMode("profiles");
+      setTempScopeFilter("");
+      setRangeHint(`已追加选中 ${matchedIds.length} 个临时环境，当前共选 ${next.size} 个`);
+    }
+  };
 
   const toggleScopeValue = (val: string) => {
     setScopeValues((prev) => (prev.includes(val) ? prev.filter((v) => v !== val) : [...prev, val]));
+  };
+
+  const toggleTempScopeValue = (val: string) => {
+    setTempScopeValues((prev) => {
+      const next = prev.includes(val) ? prev.filter((v) => v !== val) : [...prev, val];
+      setTempScopeMode(next.length > 0 ? "profiles" : "none");
+      return next;
+    });
   };
 
   return (
@@ -1040,6 +1199,8 @@ export function ExtensionsPage({
                           setScopeMode(mode);
                           setScopeValues([]);
                           setScopeFilter("");
+                          setRangeHint(null);
+                          if (mode === "profiles") setInlineTempPickerOpen(false);
                         }}
                       />
                       <span>{label}</span>
@@ -1048,45 +1209,206 @@ export function ExtensionsPage({
                 </div>
               </div>
 
+              {!isTempWorkspace && (
+                <div className="ext-temp-row">
+                  <label className="ext-temp-check">
+                    <input
+                      type="checkbox"
+                      checked={tempScopeMode === "all"}
+                      onChange={(e) => {
+                        setTempScopeMode(e.target.checked ? "all" : (tempScopeValues.length > 0 ? "profiles" : "none"));
+                        setRangeHint(null);
+                      }}
+                    />
+                    <span>同时应用到全部临时环境</span>
+                  </label>
+                  {tempScopeMode !== "all" && scopeMode !== "profiles" && (
+                    <button
+                      type="button"
+                      className="ext-temp-pick-btn"
+                      onClick={() => {
+                        setInlineTempPickerOpen((prev) => !prev);
+                        setRangeHint(null);
+                      }}
+                    >
+                      {inlineTempPickerOpen ? "收起临时环境" : `指定临时环境 (${tempScopeValues.length})`}
+                    </button>
+                  )}
+                </div>
+              )}
+
               {scopeMode !== "all" && (
+                <div className="ext-scope-picker">
+                  {scopeMode === "profiles" && !isTempWorkspace && (
+                    <div className="ext-scope-tabs" role="tablist" aria-label="环境空间">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={scopeListTab === "main"}
+                        className={`ext-scope-tab${scopeListTab === "main" ? " active" : ""}`}
+                        onClick={() => { setScopeListTab("main"); setRangeHint(null); }}
+                      >
+                        主环境 ({scopeValues.length})
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={scopeListTab === "temp"}
+                        className={`ext-scope-tab${scopeListTab === "temp" ? " active" : ""}`}
+                        onClick={() => { setScopeListTab("temp"); setRangeHint(null); }}
+                      >
+                        临时环境 ({tempScopeMode === "all" ? "全部" : tempScopeValues.length})
+                      </button>
+                    </div>
+                  )}
+
+                  {scopeMode === "profiles" && scopeListTab === "temp" && !isTempWorkspace ? (
+                    <>
+                      <div className="ext-scope-search">
+                        <input
+                          type="text"
+                          placeholder="搜索名称，或输入编号范围如 5-8、5-8,10-12 按回车批量选中"
+                          value={tempScopeFilter}
+                          onChange={(e) => { setTempScopeFilter(e.target.value); setRangeHint(null); }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && parsedTempRange) {
+                              e.preventDefault();
+                              applyRangeSelect("temp");
+                            }
+                          }}
+                        />
+                        {parsedTempRange && (
+                          <span className="ext-scope-search-hint">回车选中 {filteredTempProfiles.length} 个</span>
+                        )}
+                      </div>
+                      {rangeHint && <div className="ext-scope-range-feedback">{rangeHint}</div>}
+                      <div className="ext-scope-list">
+                        {tempScopeMode === "all" ? (
+                          <div className="ext-scope-empty-tip">已勾选「同时应用到全部临时环境」，取消勾选后可单独挑选临时环境。</div>
+                        ) : tempProfilesLoading ? (
+                          <div className="ext-scope-empty-tip">正在加载临时环境列表…</div>
+                        ) : filteredTempProfiles.length === 0 ? (
+                          <div className="ext-scope-empty-tip">暂无匹配的临时环境</div>
+                        ) : (
+                          filteredTempProfiles.map((p) => {
+                            const no = getProfileNumericNo(p);
+                            return (
+                              <label key={p.id} className="ext-scope-item">
+                                <input type="checkbox" checked={tempScopeValues.includes(p.id)} onChange={() => toggleTempScopeValue(p.id)} />
+                                {no !== null && <span className="ext-scope-no-tag">#{no}</span>}
+                                <span>{p.name || p.id}</span>
+                                <small>{p.group || "临时"}</small>
+                              </label>
+                            );
+                          })
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="ext-scope-search">
+                        <input
+                          type="text"
+                          placeholder={
+                            scopeMode === "profiles"
+                              ? "搜索名称，或输入编号范围如 5-8、5-8,10-12 按回车批量选中"
+                              : t("Search…")
+                          }
+                          value={scopeFilter}
+                          onChange={(e) => { setScopeFilter(e.target.value); setRangeHint(null); }}
+                          onKeyDown={(e) => {
+                            if (scopeMode === "profiles" && e.key === "Enter" && parsedMainRange) {
+                              e.preventDefault();
+                              applyRangeSelect("main");
+                            }
+                          }}
+                        />
+                        {scopeMode === "profiles" && parsedMainRange && (
+                          <span className="ext-scope-search-hint">回车选中 {filteredScopeProfiles.length} 个</span>
+                        )}
+                      </div>
+                      {scopeMode === "profiles" && rangeHint && <div className="ext-scope-range-feedback">{rangeHint}</div>}
+                      <div className="ext-scope-list">
+                        {scopeMode === "groups" && (
+                          groups.filter((g) => !scopeFilter.trim() || g.toLowerCase().includes(scopeFilter.trim().toLowerCase())).map((g) => (
+                            <label key={g} className="ext-scope-item">
+                              <input type="checkbox" checked={scopeValues.includes(g)} onChange={() => toggleScopeValue(g)} />
+                              <span>{g}</span>
+                              <small>{groupCounts.get(g) ?? 0}</small>
+                            </label>
+                          ))
+                        )}
+                        {scopeMode === "platforms" && (
+                          platformChoices
+                            .filter((p) => !scopeFilter.trim() || p.label.toLowerCase().includes(scopeFilter.trim().toLowerCase()) || p.value.toLowerCase().includes(scopeFilter.trim().toLowerCase()))
+                            .map((p) => (
+                              <label key={p.value} className="ext-scope-item">
+                                <input type="checkbox" checked={scopeValues.includes(p.value)} onChange={() => toggleScopeValue(p.value)} />
+                                <span>{p.label}</span>
+                                <small>{p.count}</small>
+                              </label>
+                            ))
+                        )}
+                        {scopeMode === "profiles" && (
+                          filteredScopeProfiles.length === 0 ? (
+                            <div className="ext-scope-empty-tip">暂无匹配的环境</div>
+                          ) : (
+                            filteredScopeProfiles.map((p) => {
+                              const no = getProfileNumericNo(p);
+                              return (
+                                <label key={p.id} className="ext-scope-item">
+                                  <input type="checkbox" checked={scopeValues.includes(p.id)} onChange={() => toggleScopeValue(p.id)} />
+                                  {no !== null && <span className="ext-scope-no-tag">#{no}</span>}
+                                  <span>{p.name || p.id}</span>
+                                  <small>{p.group}</small>
+                                </label>
+                              );
+                            })
+                          )
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {!isTempWorkspace && tempScopeMode !== "all" && scopeMode !== "profiles" && inlineTempPickerOpen && (
                 <div className="ext-scope-picker">
                   <div className="ext-scope-search">
                     <input
                       type="text"
-                      placeholder={t("Search…")}
-                      value={scopeFilter}
-                      onChange={(e) => setScopeFilter(e.target.value)}
+                      placeholder="临时环境：搜索名称或输入编号范围 5-8,10-12 按回车选中"
+                      value={tempScopeFilter}
+                      onChange={(e) => { setTempScopeFilter(e.target.value); setRangeHint(null); }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && parsedTempRange) {
+                          e.preventDefault();
+                          applyRangeSelect("temp");
+                        }
+                      }}
                     />
+                    {parsedTempRange && (
+                      <span className="ext-scope-search-hint">回车选中 {filteredTempProfiles.length} 个</span>
+                    )}
                   </div>
+                  {rangeHint && <div className="ext-scope-range-feedback">{rangeHint}</div>}
                   <div className="ext-scope-list">
-                    {scopeMode === "groups" && (
-                      groups.filter((g) => !scopeFilter.trim() || g.toLowerCase().includes(scopeFilter.trim().toLowerCase())).map((g) => (
-                        <label key={g} className="ext-scope-item">
-                          <input type="checkbox" checked={scopeValues.includes(g)} onChange={() => toggleScopeValue(g)} />
-                          <span>{g}</span>
-                          <small>{groupCounts.get(g) ?? 0}</small>
-                        </label>
-                      ))
-                    )}
-                    {scopeMode === "platforms" && (
-                      platformChoices
-                        .filter((p) => !scopeFilter.trim() || p.label.toLowerCase().includes(scopeFilter.trim().toLowerCase()) || p.value.toLowerCase().includes(scopeFilter.trim().toLowerCase()))
-                        .map((p) => (
-                          <label key={p.value} className="ext-scope-item">
-                            <input type="checkbox" checked={scopeValues.includes(p.value)} onChange={() => toggleScopeValue(p.value)} />
-                            <span>{p.label}</span>
-                            <small>{p.count}</small>
+                    {tempProfilesLoading ? (
+                      <div className="ext-scope-empty-tip">正在加载临时环境列表…</div>
+                    ) : filteredTempProfiles.length === 0 ? (
+                      <div className="ext-scope-empty-tip">暂无匹配的临时环境</div>
+                    ) : (
+                      filteredTempProfiles.map((p) => {
+                        const no = getProfileNumericNo(p);
+                        return (
+                          <label key={p.id} className="ext-scope-item">
+                            <input type="checkbox" checked={tempScopeValues.includes(p.id)} onChange={() => toggleTempScopeValue(p.id)} />
+                            {no !== null && <span className="ext-scope-no-tag">#{no}</span>}
+                            <span>{p.name || p.id}</span>
+                            <small>{p.group || "临时"}</small>
                           </label>
-                        ))
-                    )}
-                    {scopeMode === "profiles" && (
-                      filteredScopeProfiles.map((p) => (
-                        <label key={p.id} className="ext-scope-item">
-                          <input type="checkbox" checked={scopeValues.includes(p.id)} onChange={() => toggleScopeValue(p.id)} />
-                          <span>{p.name || p.id}</span>
-                          <small>{p.group}</small>
-                        </label>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 </div>

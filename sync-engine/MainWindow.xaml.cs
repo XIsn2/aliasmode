@@ -21,6 +21,7 @@ public partial class MainWindow : Window, ISyncBarHost
     private readonly ObservableCollection<ProfileItem> _profiles = new();
     private readonly ICollectionView _profilesView;
     private readonly DispatcherTimer _scanTimer;
+    private readonly DispatcherTimer _toastTimer;
     private readonly MasterResizeFollowWatcher _masterResizeWatcher;
 
     private readonly MasterWindowIndicatorService _masterIndicator = new();
@@ -32,11 +33,11 @@ public partial class MainWindow : Window, ISyncBarHost
     private bool _shiftTargetSelected = true;
     private HashSet<string>? _shiftBaseSelected;
     private int _scanBusy;
-    private bool _initialFilterEvaluated;
     private bool _hasAuthoritativeApiRoster;
     private bool _isPinnedTop;
     private bool _initialBringToFrontDone;
     private int _bringToFrontSeq;
+    private volatile bool _isClosing;
     private HashSet<string>? _pendingSelect;
     private HashSet<string>? _lockedSyncProfileIds;
 
@@ -66,7 +67,19 @@ public partial class MainWindow : Window, ISyncBarHost
         _syncService.GlobalLeftClickObserved += pt => _floatingBar?.NotifyGlobalLeftClick(pt);
 
         _scanTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
-        _scanTimer.Tick += async (_, _) => await RefreshLiveWindowsAsync();
+        _scanTimer.Tick += async (_, _) =>
+        {
+            if (_isClosing) return;
+            try { await RefreshLiveWindowsAsync(); }
+            catch (Exception ex) { App.LogCrash("ScanTimer.Tick", ex); }
+        };
+
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer.Stop();
+            TopToastOverlay.Visibility = Visibility.Collapsed;
+        };
 
         _masterResizeWatcher = new MasterResizeFollowWatcher(
             Dispatcher,
@@ -157,25 +170,34 @@ public partial class MainWindow : Window, ISyncBarHost
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        RegisterGlobalHotkeys();
-        UpdateHotkeyHints();
-        BringToFrontForcefully();
-        await ReloadProfilesFromMlioNixAsync();
-        _scanTimer.Start();
+        try
+        {
+            RegisterGlobalHotkeys();
+            UpdateHotkeyHints();
+            BringToFrontForcefully();
+            await ReloadProfilesFromMlioNixAsync();
+            if (!_isClosing) _scanTimer.Start();
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash("MainWindow_Loaded", ex);
+        }
     }
 
     private void MainWindow_ContentRendered(object? sender, EventArgs e)
     {
-        if (_initialBringToFrontDone) return;
+        if (_initialBringToFrontDone || _isClosing) return;
         _initialBringToFrontDone = true;
         BringToFrontForcefully();
     }
 
     private void MainWindow_Closing(object? sender, CancelEventArgs e)
     {
+        _isClosing = true;
         Config.SaveToDisk();
         _ = _api.SetWindowFitPausedAsync(false);
         _scanTimer.Stop();
+        _toastTimer.Stop();
         _masterResizeWatcher.Dispose();
         UnregisterGlobalHotkeys();
         _masterIndicator.Dispose();
@@ -344,76 +366,101 @@ public partial class MainWindow : Window, ISyncBarHost
 
     private void BringToFrontForcefully()
     {
-        if (!IsVisible) Show();
-        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-
-        IntPtr hwnd = new WindowInteropHelper(this).EnsureHandle();
-        if (hwnd == IntPtr.Zero)
-        {
-            Activate();
-            return;
-        }
-
-        Win32.ShowWindow(hwnd, Win32.IsIconic(hwnd) ? Win32.SW_RESTORE : Win32.SW_SHOW);
-
-        IntPtr fgHwnd = Win32.GetForegroundWindow();
-        uint fgTid = fgHwnd != IntPtr.Zero ? Win32.GetWindowThreadProcessId(fgHwnd, out _) : 0;
-        uint curTid = Win32.GetCurrentThreadId();
-        bool attached = false;
-        if (fgTid != 0 && fgTid != curTid)
-        {
-            attached = Win32.AttachThreadInput(curTid, fgTid, true);
-        }
-
+        if (_isClosing || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
         try
         {
-            int seq = ++_bringToFrontSeq;
-            Win32.SetWindowPos(
-                hwnd,
-                Win32.HWND_TOPMOST,
-                0, 0, 0, 0,
-                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_SHOWWINDOW);
-            Win32.BringWindowToTop(hwnd);
-            Win32.SetForegroundWindow(hwnd);
-            Activate();
-            if (!_isPinnedTop)
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+
+            IntPtr hwnd = new WindowInteropHelper(this).EnsureHandle();
+            if (hwnd == IntPtr.Zero)
             {
-                _ = Dispatcher.InvokeAsync(async () =>
+                Activate();
+                return;
+            }
+
+            Win32.ShowWindow(hwnd, Win32.IsIconic(hwnd) ? Win32.SW_RESTORE : Win32.SW_SHOW);
+
+            IntPtr fgHwnd = Win32.GetForegroundWindow();
+            uint fgTid = fgHwnd != IntPtr.Zero ? Win32.GetWindowThreadProcessId(fgHwnd, out _) : 0;
+            uint curTid = Win32.GetCurrentThreadId();
+            bool attached = false;
+            if (fgTid != 0 && fgTid != curTid)
+            {
+                attached = Win32.AttachThreadInput(curTid, fgTid, true);
+            }
+
+            try
+            {
+                int seq = ++_bringToFrontSeq;
+                Win32.SetWindowPos(
+                    hwnd,
+                    Win32.HWND_TOPMOST,
+                    0, 0, 0, 0,
+                    Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_SHOWWINDOW);
+                Win32.BringWindowToTop(hwnd);
+                Win32.SetForegroundWindow(hwnd);
+                Activate();
+                if (!_isPinnedTop)
                 {
-                    await Task.Delay(120);
-                    if (_bringToFrontSeq != seq || _isPinnedTop) return;
-                    IntPtr currentHwnd = new WindowInteropHelper(this).Handle;
-                    if (currentHwnd == IntPtr.Zero) return;
-                    Win32.BringWindowToTop(currentHwnd);
-                    Win32.SetForegroundWindow(currentHwnd);
-                    Win32.SetWindowPos(
-                        currentHwnd,
-                        Win32.HWND_NOTOPMOST,
-                        0, 0, 0, 0,
-                        Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
-                }, DispatcherPriority.ApplicationIdle);
+                    _ = Dispatcher.InvokeAsync(async () =>
+                    {
+                        try
+                        {
+                            await Task.Delay(120);
+                            if (_isClosing || _bringToFrontSeq != seq || _isPinnedTop) return;
+                            IntPtr currentHwnd = new WindowInteropHelper(this).Handle;
+                            if (currentHwnd == IntPtr.Zero) return;
+                            Win32.BringWindowToTop(currentHwnd);
+                            Win32.SetForegroundWindow(currentHwnd);
+                            Win32.SetWindowPos(
+                                currentHwnd,
+                                Win32.HWND_NOTOPMOST,
+                                0, 0, 0, 0,
+                                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+                        }
+                        catch { }
+                    }, DispatcherPriority.ApplicationIdle);
+                }
+            }
+            finally
+            {
+                if (attached)
+                {
+                    Win32.AttachThreadInput(curTid, fgTid, false);
+                }
             }
         }
-        finally
+        catch (Exception ex)
         {
-            if (attached)
-            {
-                Win32.AttachThreadInput(curTid, fgTid, false);
-            }
+            App.LogCrash("BringToFrontForcefully", ex);
         }
     }
 
     public void ActivateFromExternal(string? selectCsv)
     {
-        Dispatcher.Invoke(() =>
+        if (_isClosing || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+        try
         {
-            BringToFrontForcefully();
-            if (!string.IsNullOrWhiteSpace(selectCsv))
+            Dispatcher.BeginInvoke(() =>
             {
-                _pendingSelect = ParseSelect(selectCsv);
-                ApplyPendingSelection();
-            }
-        });
+                if (_isClosing) return;
+                try
+                {
+                    BringToFrontForcefully();
+                    if (!string.IsNullOrWhiteSpace(selectCsv))
+                    {
+                        _pendingSelect = ParseSelect(selectCsv);
+                        ApplyPendingSelection();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    App.LogCrash("ActivateFromExternal", ex);
+                }
+            });
+        }
+        catch { }
     }
 
     private async Task RefreshLiveWindowsAsync()
@@ -529,14 +576,6 @@ public partial class MainWindow : Window, ISyncBarHost
                 }
             }
 
-            // On initial startup, if environments are already running, auto-select the "运行中" view like MoreLogin!
-            if (!_initialFilterEvaluated && _profiles.Count > 0)
-            {
-                _initialFilterEvaluated = true;
-                if (runningCount > 0)
-                    RbFilterRunning.IsChecked = true;
-            }
-
             if (RbFilterRunning.IsChecked == true)
                 _profilesView.Refresh();
 
@@ -548,6 +587,10 @@ public partial class MainWindow : Window, ISyncBarHost
                 StopSyncAndReturnToSelector();
                 SetNotice("正在同步的环境已关闭，已自动退出同步状态");
             }
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash("RefreshLiveWindowsAsync", ex);
         }
         finally
         {
@@ -617,13 +660,21 @@ public partial class MainWindow : Window, ISyncBarHost
 
     private void BtnStartSync_Click(object sender, RoutedEventArgs e) => StartSyncAndEnterFloatingMode();
 
+    private void ShowTopToast(string message)
+    {
+        if (_isClosing) return;
+        TxtTopToast.Text = message;
+        TopToastOverlay.Visibility = Visibility.Visible;
+        _toastTimer.Stop();
+        _toastTimer.Start();
+    }
+
     public void StartSyncAndEnterFloatingMode()
     {
         var selectedRunning = _profiles.Where(p => p.IsRunning && p.IsSelected).ToList();
-        if (selectedRunning.Count == 0)
+        if (selectedRunning.Count <= 1)
         {
-            System.Windows.MessageBox.Show("尚未勾选运行中的浏览器环境！\n请先勾选要同步的运行中环境后再点击「开始同步」。",
-                "MlioNix 同步器", MessageBoxButton.OK, MessageBoxImage.Information);
+            ShowTopToast("请勾选至少 2 个环境窗口");
             return;
         }
 
@@ -682,6 +733,11 @@ public partial class MainWindow : Window, ISyncBarHost
         RefreshMasterIndicator();
 
         Hide();
+        if (master.Hwnd != IntPtr.Zero && Win32.IsWindow(master.Hwnd))
+        {
+            IntPtr pop = WindowTracker.FindTopSecondaryPopupWindow(master.Pid, master.Hwnd);
+            LayoutEngine.ForceForegroundWindow(pop != IntPtr.Zero ? pop : master.Hwnd);
+        }
     }
 
     private void ApplyPersistedLayoutMode(IReadOnlyList<ProfileItem> synced, IntPtr barHwnd)
@@ -1113,7 +1169,11 @@ public partial class MainWindow : Window, ISyncBarHost
         BtnPinTop.ToolTip = pinned ? "已置顶（点击取消置顶）" : "置顶窗口（点击开启置顶）";
     }
 
-    private async void BtnRefresh_Click(object sender, RoutedEventArgs e) => await ReloadProfilesFromMlioNixAsync();
+    private async void BtnRefresh_Click(object sender, RoutedEventArgs e)
+    {
+        try { await ReloadProfilesFromMlioNixAsync(); }
+        catch (Exception ex) { App.LogCrash("BtnRefresh_Click", ex); }
+    }
     private void BtnSettings_Click(object sender, RoutedEventArgs e) => OpenSettingsDialog();
     private void BtnMinimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void BtnClose_Click(object sender, RoutedEventArgs e) => Close();

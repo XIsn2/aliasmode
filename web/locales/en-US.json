@@ -979,6 +979,8 @@
   "Check which of my profiles have a failing proxy": "Check which of my profiles have a failing proxy",
   "Open profile A, go to the Gmail inbox and summarize the unread emails": "Open profile A, go to the Gmail inbox and summarize the unread emails",
   "Agent": "Agent",
+  "AI Assistant": "AI Assistant",
+  "AI Workbench": "AI Workbench",
   "Ask agent": "Ask agent",
   "What should the agent do?": "What should the agent do?",
   "Message the agent…": "Message the agent…",

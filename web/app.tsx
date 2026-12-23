@@ -11,6 +11,7 @@ import "./rpa.css";
 import mlioMEmblem from "./mlio-m-emblem.png";
 import mlioLogoIcon from "./mlio-logo.png";
 import { AgentHost } from "./agent.tsx";
+import { AiWorkbenchPage } from "./dev-hub.tsx";
 import { useHashRoute } from "./hooks/use-hash-route.ts";
 import { ConfirmDialogHost, alertDialog, confirmDialog } from "./components/confirm-dialog.tsx";
 import { SyncConsolePage } from "./pages/sync/sync-console.tsx";
@@ -310,7 +311,7 @@ const PAGE_SIZES = [25, 50, 100, 200, 500];
 const MIN_PAGE_SIZE = 1;
 const MAX_PAGE_SIZE = 5000;
 
-const PAGE_TITLES: Record<"profiles" | "scripts" | "rpa" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent" | "sync", string> = {
+const PAGE_TITLES: Record<"profiles" | "scripts" | "rpa" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent" | "ai-workbench" | "sync", string> = {
   profiles: "Profile Management",
   scripts: "Scripts",
   rpa: "RPA Automation",
@@ -319,7 +320,9 @@ const PAGE_TITLES: Record<"profiles" | "scripts" | "rpa" | "settings" | "extensi
   proxies: "Proxies",
   trash: "Trash",
   services: "Services",
-  agent: "Agent", sync: "Synchronizer",
+  agent: "AI Assistant",
+  "ai-workbench": "AI Workbench",
+  sync: "Synchronizer",
 };
 
 const SETTINGS_SECTIONS = [
@@ -1154,7 +1157,10 @@ function App() {
     }, 1500);
     return () => window.clearInterval(timer);
   }, [cookieBotOpen, activeCookieBotRun]);
+  const openingWindowSyncRef = useRef(false);
   const openWindowSync = async (ids: string[]) => {
+    if (openingWindowSyncRef.current) return;
+    openingWindowSyncRef.current = true;
     try {
       await desktopInvoke()?.("allow_foreground_handoff").catch(() => {});
       await openSyncPopupWindow(ids);
@@ -1162,6 +1168,8 @@ function App() {
     } catch (error) {
       const message = error instanceof Error && error.message ? error.message : "Could not open the window synchronizer";
       setNotice(message);
+    } finally {
+      openingWindowSyncRef.current = false;
     }
   };
   const [scriptRunOpen, setScriptRunOpen] = useState(false);
@@ -1390,6 +1398,7 @@ function App() {
   // created on the first render captures the first loadRoster closure, so
   // state read here would be stale).
   const prevRosterRef = useRef<RosterSnapshot | null>(null);
+  const rosterCacheRef = useRef<Partial<Record<"main" | "temp", RosterSnapshot>>>({});
   const [batchProxyModifyOpen, setBatchProxyModifyOpen] = useState(false);
   const [batchEditMenuOpen, setBatchEditMenuOpen] = useState(false);
   const [batchEditModal, setBatchEditModal] = useState<BatchEditModalKind>(null);
@@ -1712,16 +1721,28 @@ function App() {
     setActiveWorkspaceScope(next);
     setWorkspaceScope(next);
     setRosterScope(nextRosterScope);
-    prevRosterRef.current = null;
-    prevRunningIdsRef.current = null;
     setSelected(new Set());
     setGroup("all");
     setSharedOnly(false);
     setQ("");
     setSearchInput("");
-    setProfiles([]);
-    setRegisteredGroups([]);
-    setLocalFolders([]);
+    const cached = rosterCacheRef.current[next];
+    if (cached) {
+      prevRosterRef.current = cached;
+      prevRunningIdsRef.current = new Set(cached.profiles.filter((p) => p.running).map((p) => p.id));
+      setProfiles(cached.profiles);
+      setRegisteredGroups(cached.groups);
+      setLocalFolders(cached.folders);
+      setHealthSources(cached.healthSources);
+      setLoaded(true);
+    } else {
+      prevRosterRef.current = null;
+      prevRunningIdsRef.current = null;
+      setLoaded(false);
+      setProfiles([]);
+      setRegisteredGroups([]);
+      setLocalFolders([]);
+    }
     void load();
     void reloadExtensions();
     void refreshWorkspaceCounts();
@@ -1739,6 +1760,7 @@ function App() {
         healthSources: roster.healthSources,
       });
       prevRosterRef.current = reconciled;
+      rosterCacheRef.current[reqScope] = reconciled;
       if (reconciled.changed) {
         // On the unchanged path the running set is identical (profiles are
         // element-wise equal), so no archiving marks are needed; the setStates
@@ -1759,9 +1781,9 @@ function App() {
       }
       setConnErr(null); // manages connectivity only; never clears an action error
     } catch (e) {
-      setConnErr(String(e));
+      if (getActiveWorkspaceScope() === reqScope) setConnErr(String(e));
     } finally {
-      setLoaded(true);
+      if (getActiveWorkspaceScope() === reqScope) setLoaded(true);
     }
   };
 
@@ -5392,15 +5414,11 @@ function App() {
           >
             <Icon name="rpa" /><span className="navlabel">{t("RPA Automation")}</span>
           </button>
-          <button
-            type="button"
-            className={`navitem${view === "sync" ? " active" : ""}`}
-            onClick={() => guardedSettingsNavigate(() => setView("sync"))}
-          >
-            <Icon name="synchronizerAlt" /><span className="navlabel">{t("Synchronizer")}</span>
-          </button>
           <button type="button" className={`navitem${view === "agent" ? " active" : ""}`} onClick={() => guardedSettingsNavigate(() => setView("agent"))}>
-            <Icon name="agent" /><span className="navlabel">{t("Agent")}</span>
+            <Icon name="agent" /><span className="navlabel">{t("AI Assistant")}</span>
+          </button>
+          <button type="button" className={`navitem${view === "ai-workbench" ? " active" : ""}`} onClick={() => guardedSettingsNavigate(() => setView("ai-workbench"))}>
+            <Icon name="workbench" /><span className="navlabel">{t("AI Workbench")}</span>
           </button>
           {isCloudMode && sharedProfiles.length > 0 && <button type="button" className={`navitem${view === "profiles" && sharedOnly ? " active" : ""}`} onClick={() => guardedSettingsNavigate(() => { setGroup("all"); setSharedOnly(true); setView("profiles"); })}>
             <Icon name="user" /><span className="navlabel">{t("Shared with me")}</span><span className="cnt">{sharedProfiles.length}</span>
@@ -5519,7 +5537,7 @@ function App() {
       </aside>
 
       <div className="main">
-      <header className="pagehead">
+      {view !== "agent" && <header className="pagehead">
         <h1>{t(PAGE_TITLES[view])}</h1>
         {view === "profiles" && (
           <span className="pagesub">
@@ -5655,7 +5673,7 @@ function App() {
             <Icon name="chevronDown" className="sm ws-chevron" />
           </button>
         </div>
-      </header>
+      </header>}
 
       {isTempWorkspace && (
         <div className="temp-workspace-banner" role="status">
@@ -5753,6 +5771,7 @@ function App() {
           active={view === "trash"} onChanged={load} folderTree={folders} />
       </>}
       <ServicesPage active={view === "services"} />
+      <AiWorkbenchPage active={view === "ai-workbench"} />
       <AgentHost key={`agent:${appMode?.mode}:${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`} active={view === "agent"}
         cloudMode={isCloudMode} owner={cloudAuth?.workspace?.role === "owner"} wallet={storeSnapshot?.wallet ?? null} draft={agentDraft}
         onReloadWallet={cloudStore.reload} onUseCloud={() => requestModeSwitch("cloud")} onOpenPage={() => setView("agent")} />
@@ -7159,8 +7178,8 @@ function App() {
                           <b>{t("No profiles yet")}</b>
                           <p>{t("Create a profile or import a readable export from another browser.")}</p>
                           <div className="empty-actions">
-                            <button className="btn primary" disabled={!canEditCloud} onClick={openCreate}><Icon name="plus" className="sm" />{t("New Profile")}</button>
-                            <button className="btn" disabled={!canEditCloud} onClick={openBulk}><Icon name="fileImport" className="sm" />{t("Import profiles")}</button>
+                            <button className="btn primary" disabled={!isTempWorkspace && !canEditCloud} onClick={openCreate}><Icon name="plus" className="sm" />{t("New Profile")}</button>
+                            <button className="btn" disabled={!isTempWorkspace && !canEditCloud} onClick={openBulk}><Icon name="fileImport" className="sm" />{t("Import profiles")}</button>
                           </div>
                         </>
                       ) : (
@@ -7230,6 +7249,7 @@ function App() {
         groups={existingGroups}
         platforms={KNOWN_PLATFORMS}
         isCloudMode={isCloudMode && !isTempWorkspace}
+        isTempWorkspace={isTempWorkspace}
         onRefresh={async () => { await Promise.all([reloadExtensions(), load()]); }}
         onNotify={flash}
       />

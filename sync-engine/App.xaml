@@ -5,6 +5,8 @@
         <!-- MoreLogin Crisp Light Palette (Dialogs & Selector) -->
         <SolidColorBrush x:Key="MlBlue" Color="#386BFF"/>
         <SolidColorBrush x:Key="MlBlueHover" Color="#2955E5"/>
+        <SolidColorBrush x:Key="MlBlueAction" Color="#5682FF"/>
+        <SolidColorBrush x:Key="MlBlueActionHover" Color="#3F6FF5"/>
         <SolidColorBrush x:Key="MlBlueSoft" Color="#EBF1FF"/>
         <SolidColorBrush x:Key="MlGreen" Color="#00D67F"/>
         <SolidColorBrush x:Key="MlRed" Color="#FF5252"/>
@@ -31,6 +33,7 @@
 
         <!-- Primary Blue Rounded Button -->
         <Style x:Key="MlPrimaryBtn" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Background" Value="{StaticResource MlBlue}"/>
             <Setter Property="Foreground" Value="#FFFFFF"/>
             <Setter Property="BorderThickness" Value="0"/>
@@ -60,8 +63,60 @@
             </Setter>
         </Style>
 
+        <!-- Refined macOS-style White-Base Subtle-Shadow Brand-Blue Action Button -->
+        <Style x:Key="MlSoftBlueBtn" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Background" Value="#FFFFFF"/>
+            <Setter Property="Foreground" Value="#2955E5"/>
+            <Setter Property="BorderBrush" Value="#D4DFEE"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="9,3.5"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <!-- Separate subtle shadow plate so button text stays razor-sharp ClearType -->
+                            <Border x:Name="shadowBd" Background="#FFFFFF" CornerRadius="6" IsHitTestVisible="False">
+                                <Border.Effect>
+                                    <DropShadowEffect BlurRadius="4" ShadowDepth="1" Direction="270" Opacity="0.065" Color="#0F172A"/>
+                                </Border.Effect>
+                            </Border>
+                            <Border x:Name="bd"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="6"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#F2F6FF"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#9BB8FF"/>
+                                <Setter Property="Foreground" Value="#1E46CC"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#E6EEFF"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#7DA3FF"/>
+                                <Setter TargetName="shadowBd" Property="Opacity" Value="0.25"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.45"/>
+                                <Setter TargetName="shadowBd" Property="Opacity" Value="0"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Secondary Light Outline Button -->
         <Style x:Key="MlSecondaryBtn" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Background" Value="#FFFFFF"/>
             <Setter Property="Foreground" Value="{StaticResource MlTextPrimary}"/>
             <Setter Property="BorderBrush" Value="{StaticResource MlBorder}"/>
@@ -229,6 +284,7 @@
 
         <!-- Subtle Icon Button (Titlebars) -->
         <Style x:Key="MlIconBtn" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{StaticResource MlTextSecondary}"/>
             <Setter Property="BorderThickness" Value="0"/>
@@ -254,6 +310,7 @@
 
         <!-- Dark Floating Bar Button -->
         <Style x:Key="DarkBarBtn" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{StaticResource BarText}"/>
             <Setter Property="BorderThickness" Value="0"/>
@@ -281,6 +338,7 @@
 
         <!-- Popup Menu Item Button (White Dropdowns from Floating Bar) -->
         <Style x:Key="PopupMenuItemBtn" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{StaticResource MlTextPrimary}"/>
             <Setter Property="BorderThickness" Value="0"/>
@@ -384,6 +442,7 @@
 
         <!-- Crisp MoreLogin CheckBox -->
         <Style x:Key="MlCheckBox" TargetType="CheckBox">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Foreground" Value="{StaticResource MlTextPrimary}"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -423,6 +482,7 @@
 
         <!-- Crisp MoreLogin RadioButton -->
         <Style x:Key="MlRadio" TargetType="RadioButton">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Foreground" Value="{StaticResource MlTextPrimary}"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="Cursor" Value="Hand"/>

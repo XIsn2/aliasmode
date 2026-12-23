@@ -32,6 +32,12 @@ public partial class SettingsDialog : Window
     private void LoadFromConfig()
     {
         SwSyncKeyboard.IsChecked = _config.SyncKeyboard;
+        RbInputCdp.IsChecked = _config.InputMode == SyncInputModes.Cdp;
+        RbInputHybrid.IsChecked = _config.InputMode == SyncInputModes.Hybrid;
+        RbInputWin32.IsChecked = _config.InputMode == SyncInputModes.Win32;
+        ChkWheelCalibration.IsChecked = _config.EnableWheelCalibration;
+        TxtWheelCalibDelay.Text = _config.WheelCalibrationDelayMs.ToString(CultureInfo.InvariantCulture);
+        TxtWheelCalibTol.Text = _config.WheelCalibrationTolerancePx.ToString("0.##", CultureInfo.InvariantCulture);
         ChkMouseClick.IsChecked = _config.SyncMouseClick;
         ChkMouseWheel.IsChecked = _config.SyncMouseWheel;
         ChkMouseMove.IsChecked = _config.SyncMouseMove;
@@ -239,6 +245,10 @@ public partial class SettingsDialog : Window
     private void BtnSave_Click(object sender, RoutedEventArgs e)
     {
         _config.SyncKeyboard = SwSyncKeyboard.IsChecked == true;
+        _config.InputMode = RbInputCdp.IsChecked == true ? SyncInputModes.Cdp : (RbInputWin32.IsChecked == true ? SyncInputModes.Win32 : SyncInputModes.Hybrid);
+        _config.EnableWheelCalibration = ChkWheelCalibration.IsChecked == true;
+        if (int.TryParse(TxtWheelCalibDelay.Text, out int wcDelay)) _config.WheelCalibrationDelayMs = wcDelay;
+        if (double.TryParse(TxtWheelCalibTol.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double wcTol)) _config.WheelCalibrationTolerancePx = wcTol;
         _config.SyncMouseClick = ChkMouseClick.IsChecked == true;
         _config.SyncMouseWheel = ChkMouseWheel.IsChecked == true;
         _config.SyncMouseMove = ChkMouseMove.IsChecked == true;

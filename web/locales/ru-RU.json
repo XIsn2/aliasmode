@@ -683,6 +683,8 @@
   "Check which of my profiles have a failing proxy": "Проверь, у каких моих профилей не работает прокси",
   "Open profile A, go to the Gmail inbox and summarize the unread emails": "Открой профиль A, зайди во входящие Gmail и кратко перескажи непрочитанные письма",
   "Agent": "Агент",
+  "AI Assistant": "ИИ-помощник",
+  "AI Workbench": "ИИ-рабочая зона",
   "Ask agent": "Спросить агента",
   "What should the agent do?": "Что должен сделать агент?",
   "Message the agent…": "Сообщение агенту…",

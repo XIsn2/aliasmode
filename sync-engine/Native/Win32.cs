@@ -47,6 +47,7 @@ public static class Win32
     public const int WM_MBUTTONDOWN = 0x0207;
     public const int WM_MBUTTONUP = 0x0208;
     public const int WM_MOUSEWHEEL = 0x020A;
+    public const int WM_MOUSEHWHEEL = 0x020E;
     public const int WM_HOTKEY = 0x0312;
 
     public const int MK_LBUTTON = 0x0001;
@@ -284,6 +285,12 @@ public static class Win32
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool PostMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+
+    // Unicode PostMessage entry point. Required for WM_CHAR with non-ANSI Unicode code units:
+    // the ANSI-imported PostMessage truncates wParam to the low byte (0x4E2D becomes 0x2D '-').
+    [DllImport("user32.dll", EntryPoint = "PostMessageW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool PostMessageW(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
     public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
@@ -647,19 +654,36 @@ public static class Win32
         IntPtr buffer = IntPtr.Zero;
         try
         {
+            const int MaxBufBytes = 1024 * 1024;
+            const int StatusInfoLengthMismatch = unchecked((int)0xC0000004);
+            const int StatusBufferTooSmall = unchecked((int)0xC0000023);
+            const int StatusBufferOverflow = unchecked((int)0x80000005);
+
             int status = NtQueryInformationProcess(hProcess, ProcessCommandLineInformation, IntPtr.Zero, 0, out int needed);
-            if (needed <= 0 || needed > 1024 * 1024) needed = 8192;
-            buffer = Marshal.AllocHGlobal(needed);
-            status = NtQueryInformationProcess(hProcess, ProcessCommandLineInformation, buffer, needed, out needed);
+            int allocSize = (needed > 0 && needed <= MaxBufBytes) ? needed : 8192;
+            buffer = Marshal.AllocHGlobal(allocSize);
+            status = NtQueryInformationProcess(hProcess, ProcessCommandLineInformation, buffer, allocSize, out needed);
             if (status != 0)
             {
+                bool isSizeError = status == StatusInfoLengthMismatch || status == StatusBufferTooSmall || status == StatusBufferOverflow;
+                if (!isSizeError || needed <= 0 || needed > MaxBufBytes)
+                    return null;
+
                 Marshal.FreeHGlobal(buffer);
-                buffer = Marshal.AllocHGlobal(needed);
-                status = NtQueryInformationProcess(hProcess, ProcessCommandLineInformation, buffer, needed, out _);
+                buffer = IntPtr.Zero;
+                allocSize = needed;
+                buffer = Marshal.AllocHGlobal(allocSize);
+                status = NtQueryInformationProcess(hProcess, ProcessCommandLineInformation, buffer, allocSize, out _);
                 if (status != 0) return null;
             }
+            if (allocSize < Marshal.SizeOf<UNICODE_STRING>()) return null;
             var us = Marshal.PtrToStructure<UNICODE_STRING>(buffer);
             if (us.Buffer == IntPtr.Zero || us.Length == 0) return string.Empty;
+            long bufStart = buffer.ToInt64();
+            long bufEnd = bufStart + allocSize;
+            long strStart = us.Buffer.ToInt64();
+            long strEnd = strStart + us.Length;
+            if (strStart < bufStart || strEnd > bufEnd || strEnd < strStart) return null;
             return Marshal.PtrToStringUni(us.Buffer, us.Length / 2);
         }
         catch
@@ -668,7 +692,11 @@ public static class Win32
         }
         finally
         {
-            if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+            if (buffer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(buffer);
+                buffer = IntPtr.Zero;
+            }
             CloseHandle(hProcess);
         }
     }

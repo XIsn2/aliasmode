@@ -40,6 +40,7 @@ import type {
   ExtensionEnablePolicy,
   ExtensionPinPolicy,
   ExtensionScopeMode,
+  ExtensionTempScopeMode,
   ProfileStore,
 } from "./store.ts";
 import type { AutomationHealthStatus } from "./remote-types.ts";
@@ -4731,6 +4732,8 @@ export async function handleUiRequest(
           enabled: e.enabled,
           scopeMode: e.scopeMode,
           scopeValues: e.scopeValues,
+          tempScopeMode: e.tempScopeMode,
+          tempScopeValues: e.tempScopeValues,
           pinPolicy: e.pinPolicy,
           enablePolicy: e.enablePolicy,
           hasIcon: !!icon,
@@ -4902,6 +4905,8 @@ export async function handleUiRequest(
         enabled?: unknown;
         scopeMode?: unknown;
         scopeValues?: unknown;
+        tempScopeMode?: unknown;
+        tempScopeValues?: unknown;
         pinPolicy?: unknown;
         enablePolicy?: unknown;
       };
@@ -4915,6 +4920,8 @@ export async function handleUiRequest(
         enabled?: boolean;
         scopeMode?: ExtensionScopeMode;
         scopeValues?: string[];
+        tempScopeMode?: ExtensionTempScopeMode;
+        tempScopeValues?: string[];
         pinPolicy?: ExtensionPinPolicy;
         enablePolicy?: ExtensionEnablePolicy;
       } = {};
@@ -4928,6 +4935,16 @@ export async function handleUiRequest(
       if (body.scopeValues !== undefined) {
         if (!Array.isArray(body.scopeValues)) return Response.json({ ok: false, error: "scopeValues must be an array" }, { status: 400 });
         patch.scopeValues = body.scopeValues.map(String);
+      }
+      if (body.tempScopeMode !== undefined) {
+        if (body.tempScopeMode !== "none" && body.tempScopeMode !== "all" && body.tempScopeMode !== "profiles") {
+          return Response.json({ ok: false, error: "invalid tempScopeMode" }, { status: 400 });
+        }
+        patch.tempScopeMode = body.tempScopeMode;
+      }
+      if (body.tempScopeValues !== undefined) {
+        if (!Array.isArray(body.tempScopeValues)) return Response.json({ ok: false, error: "tempScopeValues must be an array" }, { status: 400 });
+        patch.tempScopeValues = body.tempScopeValues.map(String);
       }
       if (body.pinPolicy !== undefined) {
         if (body.pinPolicy !== "none" && body.pinPolicy !== "pin" && body.pinPolicy !== "unpin") {

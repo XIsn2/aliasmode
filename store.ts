@@ -37,6 +37,7 @@ import { isFirefoxAddonId } from "./extensions.ts";
 
 export type ExtensionSourceType = "chrome_store" | "amo" | "upload";
 export type ExtensionScopeMode = "all" | "groups" | "platforms" | "profiles";
+export type ExtensionTempScopeMode = "none" | "all" | "profiles";
 export type ExtensionPinPolicy = "none" | "pin" | "unpin";
 export type ExtensionEnablePolicy = "none" | "auto_enable" | "auto_disable";
 
@@ -53,6 +54,8 @@ export interface ExtensionRecord {
   enabled: boolean;
   scopeMode: ExtensionScopeMode;
   scopeValues: string[];
+  tempScopeMode: ExtensionTempScopeMode;
+  tempScopeValues: string[];
   pinPolicy: ExtensionPinPolicy;
   enablePolicy: ExtensionEnablePolicy;
   createdAt: number;
@@ -469,6 +472,8 @@ export class ProfileStore {
       "enabled INTEGER NOT NULL DEFAULT 1",
       "scope_mode TEXT NOT NULL DEFAULT 'profiles'",
       "scope_values_json TEXT NOT NULL DEFAULT '[]'",
+      "temp_scope_mode TEXT NOT NULL DEFAULT 'none'",
+      "temp_scope_values_json TEXT NOT NULL DEFAULT '[]'",
       "pin_policy TEXT NOT NULL DEFAULT 'none'",
       "enable_policy TEXT NOT NULL DEFAULT 'none'",
     ]) {
@@ -1409,6 +1414,10 @@ export class ProfileStore {
     const scopeMode = r.scope_mode === "all" || r.scope_mode === "groups" || r.scope_mode === "platforms" || r.scope_mode === "profiles"
       ? r.scope_mode
       : "profiles";
+    const tempScopeMode: ExtensionTempScopeMode =
+      r.temp_scope_mode === "all" || r.temp_scope_mode === "profiles" || r.temp_scope_mode === "none"
+        ? r.temp_scope_mode
+        : "none";
     const sourceType = r.source_type === "chrome_store" || r.source_type === "amo" || r.source_type === "upload"
       ? r.source_type
       : "upload";
@@ -1431,6 +1440,8 @@ export class ProfileStore {
       enabled: Number(r.enabled ?? 1) !== 0,
       scopeMode,
       scopeValues: normalizeExtensionIds(safeParse<string[]>(r.scope_values_json, [])),
+      tempScopeMode,
+      tempScopeValues: normalizeExtensionIds(safeParse<string[]>(r.temp_scope_values_json, [])),
       pinPolicy,
       enablePolicy,
       createdAt: Number(r.created_at ?? 0),
@@ -1451,6 +1462,8 @@ export class ProfileStore {
     enabled?: boolean;
     scopeMode?: ExtensionScopeMode;
     scopeValues?: string[];
+    tempScopeMode?: ExtensionTempScopeMode;
+    tempScopeValues?: string[];
     pinPolicy?: ExtensionPinPolicy;
     enablePolicy?: ExtensionEnablePolicy;
   }): void {
@@ -1458,8 +1471,9 @@ export class ProfileStore {
       .query(
         `INSERT INTO extensions (
            id, name, load_dir, version, description, provider, source_type, source_url,
-           chromium_id, enabled, scope_mode, scope_values_json, pin_policy, enable_policy, created_at
-         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           chromium_id, enabled, scope_mode, scope_values_json, temp_scope_mode, temp_scope_values_json,
+           pin_policy, enable_policy, created_at
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET
            name=excluded.name,
            load_dir=excluded.load_dir,
@@ -1483,6 +1497,8 @@ export class ProfileStore {
         ext.enabled === false ? 0 : 1,
         ext.scopeMode ?? "profiles",
         JSON.stringify(normalizeExtensionIds(ext.scopeValues ?? [])),
+        ext.tempScopeMode ?? "none",
+        JSON.stringify(normalizeExtensionIds(ext.tempScopeValues ?? [])),
         ext.pinPolicy ?? "none",
         ext.enablePolicy ?? "none",
         Date.now(),
@@ -1493,7 +1509,8 @@ export class ProfileStore {
     return this.db
       .query<any, []>(
         `SELECT id, name, load_dir, version, description, provider, source_type, source_url,
-                chromium_id, enabled, scope_mode, scope_values_json, pin_policy, enable_policy, created_at
+                chromium_id, enabled, scope_mode, scope_values_json, temp_scope_mode, temp_scope_values_json,
+                pin_policy, enable_policy, created_at
          FROM extensions ORDER BY name COLLATE NOCASE`,
       )
       .all()
@@ -1504,7 +1521,8 @@ export class ProfileStore {
     const row = this.db
       .query<any, [string]>(
         `SELECT id, name, load_dir, version, description, provider, source_type, source_url,
-                chromium_id, enabled, scope_mode, scope_values_json, pin_policy, enable_policy, created_at
+                chromium_id, enabled, scope_mode, scope_values_json, temp_scope_mode, temp_scope_values_json,
+                pin_policy, enable_policy, created_at
          FROM extensions WHERE id = ?`,
       )
       .get(id);
@@ -1537,7 +1555,7 @@ export class ProfileStore {
 
   updateExtensionConfig(
     ids: string[],
-    patch: Partial<Pick<ExtensionRecord, "enabled" | "scopeMode" | "scopeValues" | "pinPolicy" | "enablePolicy">>,
+    patch: Partial<Pick<ExtensionRecord, "enabled" | "scopeMode" | "scopeValues" | "tempScopeMode" | "tempScopeValues" | "pinPolicy" | "enablePolicy">>,
   ): number {
     const uniqueIds = normalizeExtensionIds(ids);
     if (!uniqueIds.length) return 0;
@@ -1551,15 +1569,30 @@ export class ProfileStore {
         const nextScopeValues = patch.scopeValues !== undefined
           ? normalizeExtensionIds(patch.scopeValues)
           : cur.scopeValues;
+        const nextTempScopeMode = patch.tempScopeMode ?? cur.tempScopeMode;
+        const nextTempScopeValues = patch.tempScopeValues !== undefined
+          ? normalizeExtensionIds(patch.tempScopeValues)
+          : cur.tempScopeValues;
         const nextPin = patch.pinPolicy ?? cur.pinPolicy;
         const nextEnable = patch.enablePolicy ?? cur.enablePolicy;
         this.db
           .query(
             `UPDATE extensions
-                SET enabled = ?, scope_mode = ?, scope_values_json = ?, pin_policy = ?, enable_policy = ?
+                SET enabled = ?, scope_mode = ?, scope_values_json = ?,
+                    temp_scope_mode = ?, temp_scope_values_json = ?,
+                    pin_policy = ?, enable_policy = ?
               WHERE id = ?`,
           )
-          .run(nextEnabled, nextScopeMode, JSON.stringify(nextScopeValues), nextPin, nextEnable, id);
+          .run(
+            nextEnabled,
+            nextScopeMode,
+            JSON.stringify(nextScopeValues),
+            nextTempScopeMode,
+            JSON.stringify(nextTempScopeValues),
+            nextPin,
+            nextEnable,
+            id,
+          );
         if (patch.scopeMode === "profiles" && patch.scopeValues !== undefined) {
           const targetSet = new Set(nextScopeValues);
           const extEngine = isFirefoxAddonId(id) ? "firefox" : "chromium";
@@ -1605,6 +1638,47 @@ export class ProfileStore {
       if (this.extensionMatchesScope(ext, profile)) count++;
     }
     return count;
+  }
+
+  extensionMatchesTempScope(ext: ExtensionRecord, profile: Profile): boolean {
+    const profileEngine = profile.engine === "firefox" ? "firefox" : "chromium";
+    const extEngine = isFirefoxAddonId(ext.id) ? "firefox" : "chromium";
+    if (profileEngine !== extEngine) return false;
+    if (ext.tempScopeMode === "all") return true;
+    if (ext.tempScopeMode === "profiles") return ext.tempScopeValues.includes(profile.id);
+    return false;
+  }
+
+  resolveTempProfileExtensions(profile: Profile): ResolvedProfileExtensions {
+    const installed = this.listExtensions();
+    const loadable: ExtensionRecord[] = [];
+    const pinIds: string[] = [];
+    const unpinIds: string[] = [];
+    const autoEnableIds: string[] = [];
+    const autoDisableIds: string[] = [];
+    for (const ext of installed) {
+      if (!this.extensionMatchesTempScope(ext, profile)) continue;
+      if (!ext.enabled || ext.enablePolicy === "auto_disable") {
+        if (ext.chromiumId) autoDisableIds.push(ext.chromiumId);
+        continue;
+      }
+      loadable.push(ext);
+      if (ext.chromiumId) {
+        if (ext.pinPolicy === "pin") pinIds.push(ext.chromiumId);
+        else if (ext.pinPolicy === "unpin") unpinIds.push(ext.chromiumId);
+        if (ext.enablePolicy === "auto_enable") autoEnableIds.push(ext.chromiumId);
+      }
+    }
+    return {
+      loadable,
+      missingIds: [],
+      policies: {
+        pinIds: normalizeExtensionIds(pinIds),
+        unpinIds: normalizeExtensionIds(unpinIds),
+        autoEnableIds: normalizeExtensionIds(autoEnableIds),
+        autoDisableIds: normalizeExtensionIds(autoDisableIds),
+      },
+    };
   }
 
   resolveProfileExtensions(profile: Profile): ResolvedProfileExtensions {

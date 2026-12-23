@@ -81,6 +81,8 @@ import { dpapiKeysReadable, localStateDpapiKey } from "./dpapi.ts";
 import { captureFingerprint, needsLaunchFingerprintCapture, recordCapture } from "./fingerprint-capture.ts";
 import type { FingerprintSample } from "./diagnose.ts";
 import { claimedScreenArea, watchWindowFit } from "./window-fit.ts";
+import { buildSeededPopupPlacement, hasInitializedWalletExtensionStorage, watchExtensionPopups } from "./extension-popup-watcher.ts";
+import { cleanupManagedPersistentExtensions } from "./persistent-extensions.ts";
 import { applyWindowsTaskbarIcon, removeWindowsTaskbarIcon, type TaskbarIconApplier } from "./taskbar-icon.ts";
 import {
   captureCdpWindowBounds,
@@ -656,6 +658,8 @@ export function platformHomeUrl(platform: string | undefined, telegramClient: "a
 
 export interface LauncherOptions {
   store: ProfileStore;
+  /** Optional main-workspace store whose extensions configured for temp environments also load on this launcher. */
+  extensionSourceStore?: ProfileStore;
   autofill?: AutofillBridge;
   /** Path to the CloakBrowser binary. Defaults to $CLOAKBROWSER_BINARY_PATH. */
   binaryPath?: string;
@@ -1113,6 +1117,8 @@ export class Launcher {
   private applyTaskbarIconFn?: TaskbarIconApplier;
   private watchWindowBoundsFn?: typeof watchBrowserWindowBounds;
   private windowBoundsWatchers = new Map<string, { stop(): void }>();
+  private watchExtensionPopupsFn?: typeof watchExtensionPopups;
+  private extensionPopupWatchers = new Map<string, { stop(): void }>();
   private imageFetchMonitors = new Map<string, ImageFetchMonitor>();
   private killPidFn: (pid: number) => Promise<void>;
   private killProcessGroupFn: (processGroupId: number) => Promise<void>;
@@ -1125,6 +1131,7 @@ export class Launcher {
   private skipDefaultOwnedBrowserScan: boolean;
   private findProfileDirHolderPidsFn: (userDataDir: string) => Promise<number[] | null>;
   private skipDefaultProfileDirHolderScan: boolean;
+  private extensionSourceStore?: ProfileStore;
   private browserCloseFn: (ws: string, timeoutMs: number) => Promise<boolean>;
   private checkProxyFn?: (proxy: ProxySpec) => Promise<ProxyCheckResult>;
   private openProfileCardTabFn?: (ws: string, url: string, opts?: { active?: boolean }) => Promise<void>;
@@ -1176,6 +1183,7 @@ export class Launcher {
 
   constructor(opts: LauncherOptions) {
     this.store = opts.store;
+    this.extensionSourceStore = opts.extensionSourceStore;
     this.dpapiKeysReadable = opts.dpapiKeysReadable ?? ((keys) => dpapiKeysReadable(keys, 15_000));
     this.autofill = opts.autofill;
     this.binaryPath = opts.binaryPath ?? defaultBinaryPath();
@@ -1247,6 +1255,7 @@ export class Launcher {
     this.labelWindowFn = opts.labelWindow ?? defaultLabelWindow;
     this.skipDefaultWindowLabel = this.unsafeDisableIdentityGates && opts.labelWindow === undefined;
     this.watchWindowFitFn = opts.watchWindowFit ?? (this.unsafeDisableIdentityGates ? undefined : watchWindowFit);
+    this.watchExtensionPopupsFn = this.unsafeDisableIdentityGates ? undefined : watchExtensionPopups;
     this.applyTaskbarIconFn = opts.applyTaskbarIcon ?? (this.unsafeDisableIdentityGates ? undefined : applyWindowsTaskbarIcon);
     this.watchWindowBoundsFn = opts.watchWindowBounds ?? (this.unsafeDisableIdentityGates ? undefined : watchBrowserWindowBounds);
     this.killPidFn = opts.killPid ?? killByPid;
@@ -1628,12 +1637,37 @@ export class Launcher {
    * (the engine sets autoDisableScopes 0). A list file records which files MlioNix placed,
    * so unassigning removes only those and never an add-on the user installed in the browser.
    */
+  private resolveExtensionsForLaunch(profile: Profile) {
+    const base = this.store.resolveProfileExtensions(profile);
+    if (!this.extensionSourceStore) return base;
+    const shared = this.extensionSourceStore.resolveTempProfileExtensions(profile);
+    const seen = new Set(base.loadable.map((e) => e.id));
+    const loadable = [...base.loadable];
+    for (const ext of shared.loadable) {
+      if (!seen.has(ext.id)) {
+        seen.add(ext.id);
+        loadable.push(ext);
+      }
+    }
+    const mergeIds = (a: string[], b: string[]) => [...new Set([...a, ...b])];
+    return {
+      loadable,
+      missingIds: base.missingIds,
+      policies: {
+        pinIds: mergeIds(base.policies.pinIds, shared.policies.pinIds),
+        unpinIds: mergeIds(base.policies.unpinIds, shared.policies.unpinIds),
+        autoEnableIds: mergeIds(base.policies.autoEnableIds, shared.policies.autoEnableIds),
+        autoDisableIds: mergeIds(base.policies.autoDisableIds, shared.policies.autoDisableIds),
+      },
+    };
+  }
+
   private syncFirefoxAddons(profile: Profile, userDataDir: string): void {
     const dir = join(userDataDir, "extensions");
     const listPath = join(userDataDir, "mlionix-addons.json");
     let placed: string[] = [];
     try { placed = JSON.parse(readFileSync(listPath, "utf8")); } catch {}
-    const resolved = this.store.resolveProfileExtensions(profile);
+    const resolved = this.resolveExtensionsForLaunch(profile);
     const assigned: string[] = [];
     for (const addon of resolved.loadable) {
       if (!isFirefoxAddonId(addon.id)) continue;
@@ -1828,10 +1862,12 @@ export class Launcher {
         args.push(`--proxy-bypass-list=${accessPreset.localAccessUrls.join(";")}`);
       }
     }
+    // Clean up any junctions from earlier persistent-extension experiments before loading via --load-extension.
+    cleanupManagedPersistentExtensions(userDataDir);
     // Load any assigned (unpacked) extensions. Resolve ids → install dirs and
     // skip any that are not installed on this device. --disable-extensions-except
     // keeps the set to the built-in helper and assigned extensions. (Proxy auth uses the relay.)
-    const resolved = this.store.resolveProfileExtensions(profile);
+    const resolved = this.resolveExtensionsForLaunch(profile);
     const extDirs: string[] = [];
     const missingExtensionIds = [...resolved.missingIds];
     for (const extension of resolved.loadable) {
@@ -1956,6 +1992,25 @@ export class Launcher {
     return !!profile.chromiumRuntime && MLIONIX_CHROMIUM_WINDOW_LABEL;
   }
 
+  private startExtensionPopupWatcher(profile: Profile, ws: string): void {
+    if (!this.watchExtensionPopupsFn) return;
+    const profileId = profile.id;
+    this.extensionPopupWatchers.get(profileId)?.stop();
+    const displayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profileId));
+    const suppressStartupWelcomeTabs = hasInitializedWalletExtensionStorage(this.userDataDir(profileId));
+    const watcher = this.watchExtensionPopupsFn(ws, {
+      displayNo,
+      suppressStartupWelcomeTabs,
+      log: (msg) => this.log(`${profileId}: ${msg}`),
+      onClose: () => {
+        if (this.extensionPopupWatchers.get(profileId) === watcher) {
+          this.extensionPopupWatchers.delete(profileId);
+        }
+      },
+    });
+    this.extensionPopupWatchers.set(profileId, watcher);
+  }
+
   private startWindowFit(profile: Profile, ws: string, sample: FingerprintSample | null): void {
     const profileId = profile.id;
     this.windowFits.get(profileId)?.stop();
@@ -1992,6 +2047,9 @@ export class Launcher {
     if (!ws) return;
     if (needsFitProbe && !this.windowFits.has(profileId)) {
       this.startWindowFit(launchedProfile(profile, launch), ws, null);
+    }
+    if (this.watchExtensionPopupsFn && !this.extensionPopupWatchers.has(profileId)) {
+      this.startExtensionPopupWatcher(launchedProfile(profile, launch), ws);
     }
     if (this.watchWindowBoundsFn && !this.windowBoundsWatchers.has(profileId)) {
       const watcher = this.watchWindowBoundsFn(
@@ -2543,7 +2601,7 @@ export class Launcher {
     const hasStartupPref = this.store.getUiPreference("startupPreset") !== null || profile.startupMode !== undefined;
     const hasTranslatePref = this.store.getUiPreference("translateSettings") !== null;
     const hasDownloadPref = this.store.getUiPreference("downloadSettings") !== null;
-    const extensionPolicies = this.store.resolveProfileExtensions(profile).policies;
+    const extensionPolicies = this.resolveExtensionsForLaunch(profile).policies;
     const hasExtensionPolicies =
       extensionPolicies.pinIds.length > 0 ||
       extensionPolicies.unpinIds.length > 0 ||
@@ -2707,6 +2765,9 @@ export class Launcher {
             width: pScreenEarly.screenWidth,
             height: pScreenEarly.screenHeight,
           }).catch(() => {});
+        }
+        if (this.watchExtensionPopupsFn) {
+          this.startExtensionPopupWatcher(profile, ws);
         }
         if (this.watchWindowBoundsFn) {
           this.windowBoundsWatchers.get(profileId)?.stop();
@@ -2986,6 +3047,9 @@ export class Launcher {
       // larger display would be bigger than that screen. Keep the window no larger than it.
       if (profile.chromiumRuntime && !headless && this.watchWindowFitFn) {
         this.startWindowFit(profile, ws, sample);
+      }
+      if (!headless && this.watchExtensionPopupsFn && !this.extensionPopupWatchers.has(profileId)) {
+        this.startExtensionPopupWatcher(profile, ws);
       }
       // F7: Ensure live window bounds watcher is active if not started earlier.
       if (!headless && this.watchWindowBoundsFn && !this.windowBoundsWatchers.has(profileId)) {
@@ -3739,6 +3803,8 @@ export class Launcher {
     this.windowFits.get(profileId)?.stop();
     this.windowBoundsWatchers.get(profileId)?.stop();
     this.windowBoundsWatchers.delete(profileId);
+    this.extensionPopupWatchers.get(profileId)?.stop();
+    this.extensionPopupWatchers.delete(profileId);
     this.imageFetchMonitors.get(profileId)?.stop();
     this.imageFetchMonitors.delete(profileId);
     // F7: Harvest Chromium's freshly flushed Default/Preferences window_placement on exit
@@ -5303,6 +5369,18 @@ export class Launcher {
           dirtyPrefs = true;
           this.log(`cleared leftover sync master user_color2 in Default/Preferences for ${profileId}`);
         }
+        // Pre-seed browser.window_placement_popup to standard vertical wallet popup bounds
+        // anchored at the main window top-right so extension popups don't flash wide on creation.
+        if (parsed && typeof parsed === "object") {
+          if (!parsed.browser || typeof parsed.browser !== "object") parsed.browser = {};
+          const curPop = parsed.browser.window_placement_popup;
+          const curPopW = curPop && typeof curPop.right === "number" && typeof curPop.left === "number"
+            ? curPop.right - curPop.left : 0;
+          if (!curPop || curPop.maximized === true || curPopW < 340 || curPopW > 420) {
+            parsed.browser.window_placement_popup = buildSeededPopupPlacement(parsed.browser.window_placement);
+            dirtyPrefs = true;
+          }
+        }
         if (dirtyPrefs) {
           await writeFileAtomic(file, JSON.stringify(parsed));
         }
@@ -5726,6 +5804,26 @@ export class Launcher {
         false,
       );
       args.push(`--crash-dumps-dir=${spec.crashDumpsDir}`);
+      // Also attach any main-workspace extensions explicitly configured for temporary environments.
+      const tempExtResolved = this.store.resolveTempProfileExtensions(ephemeralProfile);
+      const extraTempExtDirs = tempExtResolved.loadable
+        .filter((ext) => !isFirefoxAddonId(ext.id) && existsSync(ext.loadDir))
+        .map((ext) => ext.loadDir);
+      if (extraTempExtDirs.length > 0) {
+        const existingIdx = args.findIndex((a) => a.startsWith("--load-extension="));
+        if (existingIdx >= 0) {
+          const cur = args[existingIdx]!.slice("--load-extension=".length).split(",").filter(Boolean);
+          const merged = [...new Set([...cur, ...extraTempExtDirs])];
+          args[existingIdx] = `--load-extension=${merged.join(",")}`;
+          const disableIdx = args.findIndex((a) => a.startsWith("--disable-extensions-except="));
+          if (disableIdx >= 0) {
+            const curDis = args[disableIdx]!.slice("--disable-extensions-except=".length).split(",").filter(Boolean);
+            args[disableIdx] = `--disable-extensions-except=${[...new Set([...curDis, ...extraTempExtDirs])].join(",")}`;
+          }
+        } else {
+          args.push(`--load-extension=${extraTempExtDirs.join(",")}`);
+        }
+      }
       const env = ephemeralProfile.chromiumRuntime ? { ...MLIONIX_CHROMIUM_ENV } : undefined;
       const proc = this.spawnFn(binary.path, args, env);
       const ws = await this.waitForCdp(port, proc);

@@ -181,6 +181,7 @@ export function watchWindowFit(ws: string, area: ScreenArea, opts: WindowFitOpti
       const pages = ((await send("Target.getTargets"))?.targetInfos ?? []).filter((target: any) => target.type === "page");
       const ids = new Set<number>();
       for (const page of pages) {
+        if (typeof page.url === "string" && page.url.startsWith("chrome-extension://")) continue;
         const found = await send("Browser.getWindowForTarget", { targetId: page.targetId });
         if (typeof found?.windowId === "number") ids.add(found.windowId);
       }

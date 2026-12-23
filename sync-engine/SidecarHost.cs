@@ -52,6 +52,15 @@ public sealed class SidecarWireConfig
     public bool SyncMouseClick { get; set; } = true;
     public bool SyncMouseWheel { get; set; } = true;
     public bool SyncMouseMove { get; set; } = true;
+    public string InputMode { get; set; } = "Hybrid";
+    public bool UseWin32Input { get; set; } = true;
+    public bool EnableWheelMerge { get; set; } = true;
+    public int WheelMergeTimeoutMs { get; set; } = 20;
+    public bool SuppressCtrlCX { get; set; } = true;
+    public bool EnableScrollCombination { get; set; } = true;
+    public bool EnableWheelCalibration { get; set; } = true;
+    public int WheelCalibrationDelayMs { get; set; } = 180;
+    public double WheelCalibrationTolerancePx { get; set; } = 2.0;
     public bool EnableClickDelay { get; set; }
     public double ClickDelayMinSec { get; set; } = 0.05;
     public double ClickDelayMaxSec { get; set; } = 0.30;
@@ -1925,6 +1934,15 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
             if (GetBoolProp(cfgEl, "syncMouseClick") is { } smc) Config.SyncMouseClick = smc;
             if (GetBoolProp(cfgEl, "syncMouseWheel") is { } smw) Config.SyncMouseWheel = smw;
             if (GetBoolProp(cfgEl, "syncMouseMove") is { } smm) Config.SyncMouseMove = smm;
+            if (GetStringProp(cfgEl, "inputMode") is { } im) Config.InputMode = im;
+            if (GetBoolProp(cfgEl, "useWin32Input") is { } uw32) Config.UseWin32Input = uw32;
+            if (GetBoolProp(cfgEl, "enableWheelCalibration") is { } ewc) Config.EnableWheelCalibration = ewc;
+            if (GetIntProp(cfgEl, "wheelCalibrationDelayMs") is { } wcd) Config.WheelCalibrationDelayMs = wcd;
+            if (GetDoubleProp(cfgEl, "wheelCalibrationTolerancePx") is { } wct) Config.WheelCalibrationTolerancePx = wct;
+            if (GetBoolProp(cfgEl, "enableWheelMerge") is { } ewm) Config.EnableWheelMerge = ewm;
+            if (GetIntProp(cfgEl, "wheelMergeTimeoutMs") is { } wmt) Config.WheelMergeTimeoutMs = wmt;
+            if (GetBoolProp(cfgEl, "suppressCtrlCX") is { } scc) Config.SuppressCtrlCX = scc;
+            if (GetBoolProp(cfgEl, "enableScrollCombination") is { } esc) Config.EnableScrollCombination = esc;
             if (GetBoolProp(cfgEl, "enableClickDelay") is { } ecd) Config.EnableClickDelay = ecd;
             if (GetDoubleProp(cfgEl, "clickDelayMinSec") is { } cdMin) Config.ClickDelayMinSec = cdMin;
             if (GetDoubleProp(cfgEl, "clickDelayMaxSec") is { } cdMax) Config.ClickDelayMaxSec = cdMax;
@@ -2030,6 +2048,15 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
             SyncMouseClick = Config.SyncMouseClick,
             SyncMouseWheel = Config.SyncMouseWheel,
             SyncMouseMove = Config.SyncMouseMove,
+            InputMode = Config.InputMode,
+            UseWin32Input = Config.UseWin32Input,
+            EnableWheelMerge = Config.EnableWheelMerge,
+            WheelMergeTimeoutMs = Config.WheelMergeTimeoutMs,
+            SuppressCtrlCX = Config.SuppressCtrlCX,
+            EnableScrollCombination = Config.EnableScrollCombination,
+            EnableWheelCalibration = Config.EnableWheelCalibration,
+            WheelCalibrationDelayMs = Config.WheelCalibrationDelayMs,
+            WheelCalibrationTolerancePx = Config.WheelCalibrationTolerancePx,
             EnableClickDelay = Config.EnableClickDelay,
             ClickDelayMinSec = Config.ClickDelayMinSec,
             ClickDelayMaxSec = Config.ClickDelayMaxSec,

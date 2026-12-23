@@ -8,7 +8,6 @@
  */
 
 import { existsSync } from "node:fs";
-import { connect as connectPipe } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { profileDisplayNo } from "./launcher.ts";
 import { proxyHostPort } from "./proxy.ts";
@@ -106,6 +105,24 @@ export interface SyncConfig {
   syncMouseClick: boolean;
   syncMouseWheel: boolean;
   syncMouseMove: boolean;
+  /** Input backend mode: "Cdp" (original MlioNix CDP-only) | "Hybrid" (A + small B: main page via Win32, extension popup/side panel/Omnibox keep CDP) | "Win32" (full MoreLogin-aligned Win32). */
+  inputMode: "Cdp" | "Hybrid" | "Win32";
+  /** Legacy compatibility: true unless inputMode is "Cdp". */
+  useWin32Input: boolean;
+  /** Merge same-direction wheel events within the timeout (MoreLogin SCROLL_MERGE_TIMEOUT). */
+  enableWheelMerge: boolean;
+  /** Milliseconds without further wheel input before the merged event is flushed (MoreLogin: 20). */
+  wheelMergeTimeoutMs: number;
+  /** Do not forward Ctrl+C / Ctrl+X to slaves (MoreLogin: shared clipboard protection). */
+  suppressCtrlCX: boolean;
+  /** MoreLogin scroll_combination: temporary transparent windows while serial-scrolling. */
+  enableScrollCombination: boolean;
+  /** A: post-wheel scroll-position calibration switch (was hard-coded on). */
+  enableWheelCalibration: boolean;
+  /** A: delay before reading the master scroll snapshot (was hard-coded 180ms). */
+  wheelCalibrationDelayMs: number;
+  /** A: minimum position difference before aligning slaves (was hard-coded 2px). */
+  wheelCalibrationTolerancePx: number;
   enableClickDelay: boolean;
   clickDelayMinSec: number;
   clickDelayMaxSec: number;
@@ -157,6 +174,15 @@ export const DEFAULT_SYNC_CONFIG: Readonly<SyncConfig> = Object.freeze({
   syncMouseClick: true,
   syncMouseWheel: true,
   syncMouseMove: true,
+  inputMode: "Hybrid",
+  useWin32Input: true,
+  enableWheelMerge: true,
+  wheelMergeTimeoutMs: 20,
+  suppressCtrlCX: true,
+  enableScrollCombination: true,
+  enableWheelCalibration: true,
+  wheelCalibrationDelayMs: 180,
+  wheelCalibrationTolerancePx: 2.0,
   enableClickDelay: false,
   clickDelayMinSec: 0.05,
   clickDelayMaxSec: 0.30,
@@ -453,6 +479,25 @@ export function parseStoredSyncConfig(raw: string | null | undefined): SyncConfi
   if (typeof parsed.syncMouseClick === "boolean") base.syncMouseClick = parsed.syncMouseClick;
   if (typeof parsed.syncMouseWheel === "boolean") base.syncMouseWheel = parsed.syncMouseWheel;
   if (typeof parsed.syncMouseMove === "boolean") base.syncMouseMove = parsed.syncMouseMove;
+  if (parsed.inputMode === "Cdp" || parsed.inputMode === "Hybrid" || parsed.inputMode === "Win32") {
+    base.inputMode = parsed.inputMode;
+  } else if (typeof parsed.useWin32Input === "boolean") {
+    base.inputMode = parsed.useWin32Input ? "Win32" : "Cdp";
+  }
+  if (typeof parsed.useWin32Input === "boolean") base.useWin32Input = parsed.useWin32Input;
+  if (typeof parsed.enableWheelCalibration === "boolean") base.enableWheelCalibration = parsed.enableWheelCalibration;
+  if (typeof parsed.wheelCalibrationDelayMs === "number" && Number.isFinite(parsed.wheelCalibrationDelayMs)) {
+    base.wheelCalibrationDelayMs = Math.round(Math.min(2000, Math.max(30, parsed.wheelCalibrationDelayMs)));
+  }
+  if (typeof parsed.wheelCalibrationTolerancePx === "number" && Number.isFinite(parsed.wheelCalibrationTolerancePx)) {
+    base.wheelCalibrationTolerancePx = Math.min(200, Math.max(0, parsed.wheelCalibrationTolerancePx));
+  }
+  if (typeof parsed.enableWheelMerge === "boolean") base.enableWheelMerge = parsed.enableWheelMerge;
+  if (typeof parsed.wheelMergeTimeoutMs === "number" && Number.isFinite(parsed.wheelMergeTimeoutMs)) {
+    base.wheelMergeTimeoutMs = Math.round(Math.min(500, Math.max(1, parsed.wheelMergeTimeoutMs)));
+  }
+  if (typeof parsed.suppressCtrlCX === "boolean") base.suppressCtrlCX = parsed.suppressCtrlCX;
+  if (typeof parsed.enableScrollCombination === "boolean") base.enableScrollCombination = parsed.enableScrollCombination;
   if (typeof parsed.enableClickDelay === "boolean") base.enableClickDelay = parsed.enableClickDelay;
   if (typeof parsed.clickDelayMinSec === "number" && Number.isFinite(parsed.clickDelayMinSec)) {
     base.clickDelayMinSec = clampDelay(parsed.clickDelayMinSec);
@@ -531,6 +576,11 @@ export function mergeValidatedSyncConfig(current: SyncConfig, patch: unknown): S
     "syncMouseClick",
     "syncMouseWheel",
     "syncMouseMove",
+    "useWin32Input",
+    "enableWheelMerge",
+    "suppressCtrlCX",
+    "enableScrollCombination",
+    "enableWheelCalibration",
     "enableClickDelay",
     "enableTypeDelay",
     "showFloatingBar",
@@ -585,6 +635,36 @@ export function mergeValidatedSyncConfig(current: SyncConfig, patch: unknown): S
       throw new WindowSyncError('delayRule must be "Serial" or "Random"', 400);
     }
     next.delayRule = patch.delayRule as SyncDelayRule;
+  }
+
+  if (patch.inputMode !== undefined) {
+    if (patch.inputMode !== "Cdp" && patch.inputMode !== "Hybrid" && patch.inputMode !== "Win32") {
+      throw new WindowSyncError('inputMode must be "Cdp", "Hybrid", or "Win32"', 400);
+    }
+    next.inputMode = patch.inputMode;
+    next.useWin32Input = patch.inputMode !== "Cdp";
+  }
+  if (patch.useWin32Input !== undefined && patch.inputMode === undefined) {
+    next.inputMode = patch.useWin32Input ? "Win32" : "Cdp";
+  }
+  if (patch.wheelCalibrationDelayMs !== undefined) {
+    if (typeof patch.wheelCalibrationDelayMs !== "number" || !Number.isFinite(patch.wheelCalibrationDelayMs)) {
+      throw new WindowSyncError("wheelCalibrationDelayMs must be a number between 30 and 2000", 400);
+    }
+    next.wheelCalibrationDelayMs = Math.round(Math.min(2000, Math.max(30, patch.wheelCalibrationDelayMs)));
+  }
+  if (patch.wheelCalibrationTolerancePx !== undefined) {
+    if (typeof patch.wheelCalibrationTolerancePx !== "number" || !Number.isFinite(patch.wheelCalibrationTolerancePx)) {
+      throw new WindowSyncError("wheelCalibrationTolerancePx must be a number between 0 and 200", 400);
+    }
+    next.wheelCalibrationTolerancePx = Math.min(200, Math.max(0, patch.wheelCalibrationTolerancePx));
+  }
+
+  if (patch.wheelMergeTimeoutMs !== undefined) {
+    if (typeof patch.wheelMergeTimeoutMs !== "number" || !Number.isFinite(patch.wheelMergeTimeoutMs)) {
+      throw new WindowSyncError("wheelMergeTimeoutMs must be a number between 1 and 500", 400);
+    }
+    next.wheelMergeTimeoutMs = Math.round(Math.min(500, Math.max(1, patch.wheelMergeTimeoutMs)));
   }
 
   if (patch.sortRule !== undefined) {
@@ -666,6 +746,15 @@ function configsEqual(a: SyncConfig, b: SyncConfig): boolean {
     a.syncMouseClick === b.syncMouseClick &&
     a.syncMouseWheel === b.syncMouseWheel &&
     a.syncMouseMove === b.syncMouseMove &&
+    a.inputMode === b.inputMode &&
+    a.useWin32Input === b.useWin32Input &&
+    a.enableWheelMerge === b.enableWheelMerge &&
+    a.wheelMergeTimeoutMs === b.wheelMergeTimeoutMs &&
+    a.suppressCtrlCX === b.suppressCtrlCX &&
+    a.enableScrollCombination === b.enableScrollCombination &&
+    a.enableWheelCalibration === b.enableWheelCalibration &&
+    a.wheelCalibrationDelayMs === b.wheelCalibrationDelayMs &&
+    a.wheelCalibrationTolerancePx === b.wheelCalibrationTolerancePx &&
     a.enableClickDelay === b.enableClickDelay &&
     a.clickDelayMinSec === b.clickDelayMinSec &&
     a.clickDelayMaxSec === b.clickDelayMaxSec &&
@@ -743,6 +832,7 @@ export class WindowSyncController {
   private state: SyncStateSnapshot;
   private session: SidecarSession | null = null;
   private spawnPromise: Promise<SidecarSession> | null = null;
+  private openingStandalonePromise: Promise<void> | null = null;
   private reconcilePromise: Promise<void> | null = null;
   private disposePromise: Promise<void> | null = null;
   private disposed = false;
@@ -1661,64 +1751,56 @@ export class WindowSyncController {
     this.apiTokenProvider = provider;
   }
 
-  /** Opens the synchronizer as its own window, or wakes the one already running. */
+  /** Opens the synchronizer as its own window, or wakes the one already running via mlio-sync-engine's native .NET single-instance pipe. */
   async openStandaloneWindow(selectedIds?: string[]): Promise<void> {
     if (this.hostPlatform !== "win32") {
       throw new WindowSyncError(UNSUPPORTED_SYNC_PLATFORM_REASON, 400);
     }
+    if (this.openingStandalonePromise) {
+      return this.openingStandalonePromise;
+    }
+
     const ids = (selectedIds ?? []).map((id) => id.trim()).filter((id) => id.length > 0);
-    if (await this.tryWakeStandalone(ids)) return;
+    const task = (async () => {
+      const binaryPath = this.resolveBinaryPath();
+      if (!binaryPath) {
+        throw new WindowSyncError("Synchronizer engine binary (mlio-sync-engine.exe) is not installed", 503);
+      }
+      const args = ["--api-url", this.apiBaseUrl];
+      if (ids.length > 0) args.push("--select", ids.join(","));
+      args.push("--parent-pid", String(this.parentPid));
+      const runViaBun = isScriptPath(binaryPath);
+      const includeMockVars = runViaBun || this.binaryArgs.some((a) => isScriptPath(a));
+      const argv = runViaBun
+        ? [process.execPath, ...this.binaryArgs, binaryPath, ...args]
+        : [binaryPath, ...this.binaryArgs, ...args];
+      try {
+        const apiToken = this.apiTokenProvider ? this.apiTokenProvider().trim() : "";
+        const proc = Bun.spawn(argv, {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+          windowsHide: false,
+          env: buildSyncChildEnv(includeMockVars, {
+            ...(apiToken ? { MLIONIX_LOCAL_API_TOKEN: apiToken } : {}),
+            ...(runViaBun ? { BUN_BE_BUN: "1" } : {}),
+          }),
+        }) as { unref?: () => void };
+        proc.unref?.();
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new WindowSyncError(`Failed to open synchronizer window: ${detail}`, 500);
+      }
+    })();
 
-    const binaryPath = this.resolveBinaryPath();
-    if (!binaryPath) {
-      throw new WindowSyncError("Synchronizer engine binary (mlio-sync-engine.exe) is not installed", 503);
-    }
-    const args = ["--api-url", this.apiBaseUrl];
-    if (ids.length > 0) args.push("--select", ids.join(","));
-    args.push("--parent-pid", String(this.parentPid));
-    const runViaBun = isScriptPath(binaryPath);
-    const includeMockVars = runViaBun || this.binaryArgs.some((a) => isScriptPath(a));
-    const argv = runViaBun
-      ? [process.execPath, ...this.binaryArgs, binaryPath, ...args]
-      : [binaryPath, ...this.binaryArgs, ...args];
+    this.openingStandalonePromise = task;
     try {
-      const apiToken = this.apiTokenProvider ? this.apiTokenProvider().trim() : "";
-      const proc = Bun.spawn(argv, {
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-        windowsHide: false,
-        env: buildSyncChildEnv(includeMockVars, {
-          ...(apiToken ? { MLIONIX_LOCAL_API_TOKEN: apiToken } : {}),
-          ...(runViaBun ? { BUN_BE_BUN: "1" } : {}),
-        }),
-      }) as { unref?: () => void };
-      proc.unref?.();
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      throw new WindowSyncError(`Failed to open synchronizer window: ${detail}`, 500);
+      await task;
+    } finally {
+      if (this.openingStandalonePromise === task) {
+        this.openingStandalonePromise = null;
+      }
     }
-  }
-
-  private tryWakeStandalone(ids: string[]): Promise<boolean> {
-    if (this.hostPlatform !== "win32") return Promise.resolve(false);
-    return new Promise((resolve) => {
-      let settled = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const socket = connectPipe("\\\\.\\pipe\\mlio-sync-standalone");
-      const finish = (ok: boolean) => {
-        if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        socket.destroy();
-        resolve(ok);
-      };
-      timer = setTimeout(() => finish(false), 500);
-      socket.on("connect", () => {
-        socket.end(`${JSON.stringify({ select: ids.join(",") })}\n`, () => finish(true));
-      });
-      socket.on("error", () => finish(false));
-    });
   }
 
   private async ensureSidecar(forCmd: string): Promise<SidecarSession> {

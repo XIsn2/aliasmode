@@ -106,6 +106,13 @@ public class GlobalInputSyncService : IDisposable
     private bool _nativeContextMenuActive;
     private bool _nativeContextMenuFromOmnibox;
     private IntPtr _activeMasterMenuHwnd = IntPtr.Zero;
+    private Task<NativeControlHit?>? _pendingNativeDownHitTask;
+    private IntPtr _pendingNativeDownHwnd = IntPtr.Zero;
+    private int _pendingNativeDownIdx;
+    private int _nativeDialogEditSyncGen;
+    private volatile bool _masterJsDialogOpen;
+    private long _masterJsDialogOpenedTick;
+    private CdpSurfaceKind _masterJsDialogSurface = CdpSurfaceKind.MainTab;
     private volatile bool _omniboxNeedsUrlReconcile;
     private bool _omniboxUsedNavKeySincePaste;
     private Task _pendingOmniboxPasteTask = Task.CompletedTask;
@@ -181,6 +188,9 @@ public class GlobalInputSyncService : IDisposable
         _config = config;
         _cdp = cdp;
         _log = log;
+        // MoreLogin-aligned Win32 window-message backend. It reads the same live SyncConfig
+        // instance, so toggling UseWin32Input / wheel options in Settings takes effect at once.
+        _cdp.Win32Backend = new Win32InputBackend(_config, log);
         // O12: Win32.SendWindowModifiedKey cannot call DiagLog (static method in
         // another class); route its per-key diagnostics through DiagLog here so
         // they get the same timestamp format and the same file sink. The
@@ -211,6 +221,9 @@ public class GlobalInputSyncService : IDisposable
         _cdp.MasterSidePanelImeCommitted += OnMasterSidePanelImeCommitted;
         _cdp.MasterExtensionTargetOpened += OnMasterExtensionTargetOpened;
         _cdp.MasterSidePanelTargetOpened += OnMasterSidePanelTargetOpened;
+        _cdp.MasterJsDialogOpening += OnMasterJsDialogOpening;
+        _cdp.MasterJsDialogClosed += OnMasterJsDialogClosed;
+        _cdp.MasterJsDialogReset += OnMasterJsDialogReset;
         _ = Task.Run(async () =>
         {
             await foreach (var ev in _receiptChannel.Reader.ReadAllAsync())
@@ -236,6 +249,7 @@ public class GlobalInputSyncService : IDisposable
             _isPaused = false;
             AttachMasterImeIfPossible();
             WarmUpAllConnections();
+            RestoreMasterForegroundFocus();
             StateChanged?.Invoke();
             return true;
         }
@@ -256,6 +270,7 @@ public class GlobalInputSyncService : IDisposable
         ResetTransientSurfaceStates();
         AttachMasterImeIfPossible();
         WarmUpAllConnections();
+        RestoreMasterForegroundFocus();
         StateChanged?.Invoke();
         return true;
     }
@@ -269,6 +284,11 @@ public class GlobalInputSyncService : IDisposable
         _nativeContextMenuActive = false;
         _nativeContextMenuFromOmnibox = false;
         _activeMasterMenuHwnd = IntPtr.Zero;
+        _pendingNativeDownHitTask = null;
+        _pendingNativeDownHwnd = IntPtr.Zero;
+        _pendingNativeDownIdx = 0;
+        _masterJsDialogOpen = false;
+        _masterJsDialogOpenedTick = 0;
         _omniboxNeedsUrlReconcile = false;
         _omniboxUsedNavKeySincePaste = false;
         _pendingOmniboxPasteTask = Task.CompletedTask;
@@ -342,19 +362,30 @@ public class GlobalInputSyncService : IDisposable
         return false;
     }
 
+    private void RestoreMasterForegroundFocus()
+    {
+        var master = _getMaster();
+        if (master == null || !master.IsRunning || master.Hwnd == IntPtr.Zero || !Win32.IsWindow(master.Hwnd))
+            return;
+        IntPtr pop = WindowTracker.FindTopSecondaryPopupWindow(master.Pid, master.Hwnd);
+        LayoutEngine.ForceForegroundWindow(pop != IntPtr.Zero ? pop : master.Hwnd);
+    }
+
     public void WarmUpAllConnections()
     {
         var master = _getMaster();
-        if (master != null && master.DebugPort > 0)
-        {
-            _ = _cdp.RefreshActiveTabBindingAsync(master.DebugPort, master.Hwnd);
+        var slaves = _getOrderedSlaves().Where(s => s.IsRunning && s.DebugPort > 0).ToList();
 
-            IntPtr rwh = master.RenderHwnd;
-            if (master.Hwnd != IntPtr.Zero &&
-                WindowTracker.TryGetMainWindowSurfaces(master.Hwnd, master.Pid, ref rwh, 0, out var surf) &&
-                surf.HasSidePanel)
+        _ = Task.Run(async () =>
+        {
+            if (master != null && master.DebugPort > 0)
             {
-                _ = Task.Run(async () =>
+                await _cdp.HealAndWarmUpTargetAsync(master.DebugPort, master.Hwnd, isMaster: true);
+
+                IntPtr rwh = master.RenderHwnd;
+                if (master.Hwnd != IntPtr.Zero &&
+                    WindowTracker.TryGetMainWindowSurfaces(master.Hwnd, master.Pid, ref rwh, 0, out var surf) &&
+                    surf.HasSidePanel)
                 {
                     var spTarget = await _cdp.ResolveMasterSidePanelTargetAsync(master.DebugPort, master.Hwnd);
                     if (spTarget != null && _isSyncing && !_isPaused)
@@ -368,15 +399,15 @@ public class GlobalInputSyncService : IDisposable
                         DispatchToSlaves(isClickAction: false, slave =>
                             _cdp.WarmUpSlaveSidePanelAsync(master.DebugPort, slave.DebugPort, slave.Pid, slave.Hwnd, spTarget));
                     }
-                });
+                }
             }
-        }
 
-        foreach (var s in _getOrderedSlaves())
-        {
-            if (s.IsRunning && s.DebugPort > 0)
-                _ = _cdp.RefreshActiveTabBindingAsync(s.DebugPort, s.Hwnd);
-        }
+            if (slaves.Count > 0)
+            {
+                await Task.WhenAll(slaves.Select(s =>
+                    _cdp.HealAndWarmUpTargetAsync(s.DebugPort, s.Hwnd, isMaster: false)));
+            }
+        });
     }
 
     private void CancelPendingDelayedActions()
@@ -393,7 +424,7 @@ public class GlobalInputSyncService : IDisposable
         _draggedDuringLeftDown = false;
         _pendingDelayedPress = null;
         if (_isPaused) CancelPendingDelayedActions();
-        else { AttachMasterImeIfPossible(); WarmUpAllConnections(); }
+        else { AttachMasterImeIfPossible(); WarmUpAllConnections(); RestoreMasterForegroundFocus(); }
         StateChanged?.Invoke();
     }
 
@@ -651,6 +682,35 @@ public class GlobalInputSyncService : IDisposable
             _cdp.InsertPopupTextAsync(slave.DebugPort, slave.Pid, slave.Hwnd, popTarget, preferBubble, committedText, delaySampler, clearFirst: false));
     }
 
+    private bool IsMasterJsDialogActive()
+        => _masterJsDialogOpen && (Environment.TickCount64 - _masterJsDialogOpenedTick) < 120_000;
+
+    private void OnMasterJsDialogOpening(CdpSurfaceKind surface, string dialogType, string? sessionId)
+    {
+        _masterJsDialogOpen = true;
+        _masterJsDialogOpenedTick = Environment.TickCount64;
+        _masterJsDialogSurface = surface;
+        DiagLog("master", "js-dialog-open", $"surface={surface} type={dialogType} sid={sessionId ?? "<main>"}");
+    }
+
+    private void OnMasterJsDialogReset(CdpSurfaceKind surface)
+    {
+        if (_masterJsDialogSurface == surface)
+            _masterJsDialogOpen = false;
+    }
+
+    private void OnMasterJsDialogClosed(CdpSurfaceKind surface, bool accept, string? userInput, string? sessionId)
+    {
+        _masterJsDialogOpen = false;
+        if (!_isSyncing || _isPaused) return;
+        DiagLog("master", "js-dialog-close", $"surface={surface} accept={accept} inputLen={(userInput?.Length ?? -1)} sid={sessionId ?? "<main>"}");
+        DispatchToSlaves(isClickAction: false, async slave =>
+        {
+            bool ok = await _cdp.HandleJavaScriptDialogAsync(slave.DebugPort, slave.Hwnd, surface, accept, userInput);
+            DiagLog(SlaveTag(slave.Hwnd), "js-dialog-close", $"ok={ok} surface={surface} accept={accept}");
+        });
+    }
+
     private void OnMasterSidePanelImeCommitted(string payload, CdpTargetInfo? spInfo)
     {
         if (!_isSyncing || _isPaused || string.IsNullOrEmpty(payload))
@@ -729,7 +789,7 @@ public class GlobalInputSyncService : IDisposable
                 if (popTarget != null)
                 {
                     bool preferBubble = string.IsNullOrWhiteSpace(Win32.GetWindowTitle(liveMasterPop));
-                    await _cdp.InsertPopupTextAsync(target.DebugPort, target.Pid, target.Hwnd, popTarget, preferBubble, text, sampler, clearFirst);
+                    await _cdp.InsertPopupTextAsync(target.DebugPort, target.Pid, target.Hwnd, popTarget, preferBubble, text, sampler, clearFirst, preferCdp: true);
                     return;
                 }
             }
@@ -741,7 +801,7 @@ public class GlobalInputSyncService : IDisposable
                 if (spTarget != null)
                 {
                     _activeMasterSidePanelTarget = spTarget;
-                    await _cdp.InsertSidePanelTextAsync(target.DebugPort, target.Pid, target.Hwnd, spTarget, text, sampler, clearFirst);
+                    await _cdp.InsertSidePanelTextAsync(target.DebugPort, target.Pid, target.Hwnd, spTarget, text, sampler, clearFirst, preferCdp: true);
                     return;
                 }
             }
@@ -774,7 +834,7 @@ public class GlobalInputSyncService : IDisposable
         }
 
         // 4. Default Main Web Page / Full-Tab Extension Mode!
-        await _cdp.InsertTextAsync(target.DebugPort, text, sampler, clearFirst, target.Hwnd);
+        await _cdp.InsertTextAsync(target.DebugPort, text, sampler, clearFirst, target.Hwnd, preferCdp: true);
     }
 
     public async Task SendBatchSpecialKeyToProfileAsync(ProfileItem target, int vkCode, string key, string code)
@@ -793,7 +853,7 @@ public class GlobalInputSyncService : IDisposable
                 if (popTarget != null)
                 {
                     bool preferBubble = string.IsNullOrWhiteSpace(Win32.GetWindowTitle(liveMasterPop));
-                    await _cdp.DispatchPopupSpecialKeyAsync(target.DebugPort, target.Pid, target.Hwnd, popTarget, preferBubble, vkCode, key, code, 0);
+                    await _cdp.DispatchPopupSpecialKeyAsync(target.DebugPort, target.Pid, target.Hwnd, popTarget, preferBubble, vkCode, key, code, 0, preferCdp: true);
                     return;
                 }
             }
@@ -804,7 +864,7 @@ public class GlobalInputSyncService : IDisposable
                 if (spTarget != null)
                 {
                     _activeMasterSidePanelTarget = spTarget;
-                    await _cdp.DispatchSidePanelSpecialKeyAsync(target.DebugPort, target.Pid, target.Hwnd, spTarget, vkCode, key, code, 0);
+                    await _cdp.DispatchSidePanelSpecialKeyAsync(target.DebugPort, target.Pid, target.Hwnd, spTarget, vkCode, key, code, 0, preferCdp: true);
                     return;
                 }
             }
@@ -816,7 +876,7 @@ public class GlobalInputSyncService : IDisposable
             return;
         }
 
-        await _cdp.DispatchSpecialKeyAsync(target.DebugPort, vkCode, key, code, 0, null, target.Hwnd);
+        await _cdp.DispatchSpecialKeyAsync(target.DebugPort, vkCode, key, code, 0, null, target.Hwnd, preferCdp: true);
     }
 
     private static bool ValidateSlaveHwnd(ProfileItem slave)
@@ -849,6 +909,8 @@ public class GlobalInputSyncService : IDisposable
     {
         var slaves = _getOrderedSlaves();
         if (slaves.Count == 0) return;
+        // Keep the Win32 backend's scroll-combination peer list fresh (MoreLogin scroll_combination).
+        _cdp.Win32Backend?.SetSyncedPeers(slaves.Select(s => (s.DebugPort, s.Hwnd)));
 
         bool useDelay = isClickAction && _config.EnableClickDelay;
         var ct = _delayCts.Token;
@@ -1196,7 +1258,7 @@ public class GlobalInputSyncService : IDisposable
                 else if (msg is Win32.WM_LBUTTONUP
                         or Win32.WM_RBUTTONDOWN or Win32.WM_RBUTTONUP
                         or Win32.WM_MBUTTONDOWN or Win32.WM_MBUTTONUP
-                        or Win32.WM_MOUSEWHEEL or Win32.WM_MOUSEMOVE)
+                        or Win32.WM_MOUSEWHEEL or Win32.WM_MOUSEHWHEEL or Win32.WM_MOUSEMOVE)
                 {
                     var hs = Marshal.PtrToStructure<Win32.MSLLHOOKSTRUCT>(lParam);
                     HandleMouseEvent(msg, hs);
@@ -1216,7 +1278,8 @@ public class GlobalInputSyncService : IDisposable
         if (master == null || !master.IsRunning || master.Hwnd == IntPtr.Zero) return;
 
         bool isMove = msg == Win32.WM_MOUSEMOVE;
-        bool isWheel = msg == Win32.WM_MOUSEWHEEL;
+        bool isHWheel = msg == Win32.WM_MOUSEHWHEEL;
+        bool isWheel = msg == Win32.WM_MOUSEWHEEL || isHWheel;
         bool isButtonDown = msg is Win32.WM_LBUTTONDOWN or Win32.WM_RBUTTONDOWN or Win32.WM_MBUTTONDOWN;
         bool isButtonUp = msg is Win32.WM_LBUTTONUP or Win32.WM_RBUTTONUP or Win32.WM_MBUTTONUP;
 
@@ -1318,10 +1381,18 @@ public class GlobalInputSyncService : IDisposable
             _draggedDuringLeftDown = false;
         }
 
+        if (IsMasterJsDialogActive())
+            return;
+
         // ==================== 1. SECONDARY POPUP WINDOW (EXTENSION BUBBLE / NOTIFICATION / NATIVE VIEWS MENU) ====================
-        if (rootHwnd != master.Hwnd)
+        bool isChildNativeDialog = rootHwnd == master.Hwnd &&
+            hitHwnd != master.Hwnd &&
+            hitHwnd != master.RenderHwnd &&
+            Win32.GetWindowClass(hitHwnd) is "Chrome_WidgetWin_1" or "Chrome_WidgetWin_2" &&
+            !WindowTracker.IsWebRenderedPopupWindow(hitHwnd);
+        if (rootHwnd != master.Hwnd || isChildNativeDialog)
         {
-            HandleSecondaryPopupMouseEvent(master, rootHwnd, msg, hs, isMove, isWheel, isButtonDown, isButtonUp, wasDraggingBeforeUp);
+            HandleSecondaryPopupMouseEvent(master, isChildNativeDialog ? hitHwnd : rootHwnd, msg, hs, isMove, isWheel, isHWheel, isButtonDown, isButtonUp, wasDraggingBeforeUp);
             return;
         }
 
@@ -1372,7 +1443,7 @@ public class GlobalInputSyncService : IDisposable
         if (hasSurfaces && surfaces.HasSidePanel && PtInRect(surfaces.SidePanelRect, hs.pt))
         {
             TransitionHoverSurface(ActiveHoverSurface.SidePanel);
-            HandleSidePanelMouseEvent(master, surfaces.SidePanelRect, dpiScale, msg, hs, isMove, isWheel, isButtonDown, isButtonUp, wasDraggingBeforeUp);
+            HandleSidePanelMouseEvent(master, surfaces.SidePanelRect, dpiScale, msg, hs, isMove, isWheel, isHWheel, isButtonDown, isButtonUp, wasDraggingBeforeUp);
             return;
         }
 
@@ -1455,7 +1526,7 @@ public class GlobalInputSyncService : IDisposable
             if (isWheel)
             {
                 short wheelDelta = unchecked((short)((hs.mouseData >> 16) & 0xFFFF));
-                bool isCtrlZoom = (modifiers & 2) != 0 && (modifiers & 1) == 0 && wheelDelta != 0;
+                bool isCtrlZoom = !isHWheel && (modifiers & 2) != 0 && (modifiers & 1) == 0 && wheelDelta != 0;
                 if (isCtrlZoom)
                 {
                     int zoomVk = wheelDelta > 0 ? 0xBB : 0xBD;
@@ -1481,11 +1552,15 @@ public class GlobalInputSyncService : IDisposable
                     return;
                 }
 
-                double cdpDeltaY = Win32.WheelDeltaToCssPixels(wheelDelta, effMasterCssH);
+                // WM_MOUSEWHEEL: positive delta = wheel up = scroll up (negative CSS deltaY).
+                // WM_MOUSEHWHEEL: positive delta = wheel right = scroll right (positive CSS deltaX);
+                // Win32.WheelDeltaToCssPixels negates, so negate again for horizontal.
+                double cdpDeltaY = isHWheel ? 0 : Win32.WheelDeltaToCssPixels(wheelDelta, effMasterCssH);
+                double cdpDeltaX = isHWheel ? -Win32.WheelDeltaToCssPixels(wheelDelta, effMasterCssH) : 0;
                 DispatchToSlaves(isClickAction: false, slave =>
                     _cdp.DispatchSmartMouseAsync(slave.DebugPort, slave.Hwnd, "mouseWheel",
                         masterCssX, masterCssY, effMasterCssW, effMasterCssH, normX, normY,
-                        "none", 0, 0, modifiers, null, false, 0, cdpDeltaY));
+                        "none", 0, 0, modifiers, null, false, cdpDeltaX, cdpDeltaY));
                 SchedulePostWheelScrollCalibration(master, masterCssX, masterCssY, effMasterCssW, effMasterCssH, normX, normY);
                 return;
             }
@@ -1985,6 +2060,7 @@ public class GlobalInputSyncService : IDisposable
         Win32.MSLLHOOKSTRUCT hs,
         bool isMove,
         bool isWheel,
+        bool isHWheel,
         bool isButtonDown,
         bool isButtonUp,
         bool wasDraggingBeforeUp)
@@ -2016,7 +2092,8 @@ public class GlobalInputSyncService : IDisposable
         if (isWheel)
         {
             short wheelDelta = unchecked((short)((hs.mouseData >> 16) & 0xFFFF));
-            double cdpDeltaY = Win32.WheelDeltaToCssPixels(wheelDelta, effCssH);
+            double cdpDeltaY = isHWheel ? 0 : Win32.WheelDeltaToCssPixels(wheelDelta, effCssH);
+            double cdpDeltaX = isHWheel ? -Win32.WheelDeltaToCssPixels(wheelDelta, effCssH) : 0;
             DispatchToSlaves(isClickAction: false, async slave =>
             {
                 var spTarget = await spTargetTask;
@@ -2024,7 +2101,7 @@ public class GlobalInputSyncService : IDisposable
                 {
                     _activeMasterSidePanelTarget = spTarget;
                     await _cdp.DispatchSmartSidePanelMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, spTarget,
-                        "mouseWheel", masterCssX, masterCssY, effCssW, effCssH, normX, normY, "none", 0, 0, modifiers, null, false, 0, cdpDeltaY);
+                        "mouseWheel", masterCssX, masterCssY, effCssW, effCssH, normX, normY, "none", 0, 0, modifiers, null, false, cdpDeltaX, cdpDeltaY);
                 }
             });
             return;
@@ -2137,6 +2214,7 @@ public class GlobalInputSyncService : IDisposable
         Win32.MSLLHOOKSTRUCT hs,
         bool isMove,
         bool isWheel,
+        bool isHWheel,
         bool isButtonDown,
         bool isButtonUp,
         bool wasDraggingBeforeUp)
@@ -2144,7 +2222,7 @@ public class GlobalInputSyncService : IDisposable
         if (!Win32.GetClientRect(masterPopupHwnd, out var rawPopClient) || rawPopClient.Width <= 15 || rawPopClient.Height <= 15)
             return;
 
-        // ==================== NATIVE CHROME VIEWS MENU (UNTITLED TYPE_MENU) ====================
+        // ==================== NATIVE CHROME VIEWS POPUP (DIALOG / BUBBLE / CONTEXT MENU) ====================
         if (!WindowTracker.IsWebRenderedPopupWindow(masterPopupHwnd))
         {
             TransitionHoverSurface(ActiveHoverSurface.ChromeUi);
@@ -2156,7 +2234,7 @@ public class GlobalInputSyncService : IDisposable
             double mNx = Math.Clamp((hs.pt.X - mOrigin.X) / (double)Math.Max(1, rawPopClient.Width), 0.01, 0.99);
             double mNy = Math.Clamp((hs.pt.Y - mOrigin.Y) / (double)Math.Max(1, rawPopClient.Height), 0.01, 0.99);
 
-            // Match Z-order index so even nested right-click submenus strictly follow Master's cursor!
+            // Match Z-order index so nested right-click submenus and stacked bubbles strictly follow Master!
             var masterMenus = FindOpenNativeMenus(master.Pid, master.Hwnd);
             int masterMenuIdx = masterMenus.IndexOf(masterPopupHwnd);
             if (masterMenuIdx < 0) masterMenuIdx = 0;
@@ -2165,68 +2243,8 @@ public class GlobalInputSyncService : IDisposable
             uint capData = hs.mouseData;
             bool leftDown = _leftButtonDownInMaster;
 
-            // O11: menu CLICKS go by MENU ITEM NAME, not by relative coordinates.
-            // Relative coordinates only select the same item when both menus have
-            // identical items in identical order; Chromium builds each menu from that
-            // window's own text/selection/clipboard, so a mismatch silently clicks a
-            // different item on the slave. The name lookup uses UIA, so it runs in a
-            // Task.Run (never synchronously on the mouse hook thread); the menu stays
-            // open while it runs, and the dismiss delay below was widened to 400ms so
-            // the click still lands in time. Hover/move events keep the old synchronous
-            // relative-coordinate path (no UIA, no log spam).
-            if (isButtonDown || isButtonUp)
-            {
-                IntPtr capMenuHwnd = masterPopupHwnd;
-                Win32.POINT capPt = hs.pt;
-                _ = Task.Run(async () =>
-                {
-                    if (!_isSyncing || _isPaused) return;
-                    string? clickedItem = TryGetMenuItemNameAtPoint(capMenuHwnd, capPt);
-                    string? masterMenuText = null;
-                    if (TryReadNativeMenuItems(capMenuHwnd, out var mItems))
-                        masterMenuText = MenuItemsSummary(mItems);
-                    DiagLog("master", "menu-click", $"menu=[{masterMenuText ?? "<unreadable>"}] clicked-item={QuoteOmni(clickedItem)} rel=({mNx:F2},{mNy:F2})");
-                    if (string.IsNullOrEmpty(clickedItem))
-                    {
-                        DiagLog("master", "menu-click-no-name", "could not resolve the clicked item by UIA; falling back to relative coordinates");
-                    }
-                    DispatchToSlaves(isClickAction: false, slave =>
-                    {
-                        var slaveMenus = FindOpenNativeMenus(slave.Pid, slave.Hwnd);
-                        if (slaveMenus.Count == 0)
-                        {
-                            DiagLog(SlaveTag(slave.Hwnd), "menu-click", "no slave menu open; skipped");
-                            return Task.CompletedTask;
-                        }
-                        IntPtr sMenuHwnd = slaveMenus[Math.Min(masterMenuIdx, slaveMenus.Count - 1)];
-                        if (!Win32.GetClientRect(sMenuHwnd, out var sMenuRc) || sMenuRc.Width <= 10 || sMenuRc.Height <= 10) return Task.CompletedTask;
-                        int tx;
-                        int ty;
-                        bool byName = false;
-                        if (!string.IsNullOrEmpty(clickedItem) && TryFindMenuItemCenter(sMenuHwnd, clickedItem, out int cx, out int cy))
-                        {
-                            tx = cx;
-                            ty = cy;
-                            byName = true;
-                        }
-                        else
-                        {
-                            tx = Math.Clamp((int)Math.Round(mNx * sMenuRc.Width), 1, sMenuRc.Width - 1);
-                            ty = Math.Clamp((int)Math.Round(mNy * sMenuRc.Height), 1, sMenuRc.Height - 1);
-                        }
-                        if (TryReadNativeMenuItems(sMenuHwnd, out var sItems))
-                            DiagLog(SlaveTag(slave.Hwnd), "menu-click", $"by-name={byName} item={QuoteOmni(clickedItem)} slave-menu=[{MenuItemsSummary(sItems)}] master-menu=[{masterMenuText ?? "<unreadable>"}]");
-                        if (capMsg == Win32.WM_LBUTTONDOWN)
-                        {
-                            PostWin32ClientMouse(sMenuHwnd, Win32.WM_MOUSEMOVE, tx, ty, 0, false);
-                        }
-                        PostWin32ClientMouse(sMenuHwnd, capMsg, tx, ty, capData, leftDown);
-                        return Task.CompletedTask;
-                    });
-                    await Task.CompletedTask;
-                });
-            }
-            else
+            // Hover / wheel events keep the synchronous relative-coordinate forwarding path (no UIA on hook thread).
+            if (!isButtonDown && !isButtonUp)
             {
                 DispatchToSlaves(isClickAction: false, slave =>
                 {
@@ -2241,28 +2259,91 @@ public class GlobalInputSyncService : IDisposable
                     }
                     return Task.CompletedTask;
                 });
+                return;
             }
 
-            if (msg == Win32.WM_LBUTTONUP)
+            // Snapshot the clicked UIA control immediately on LBUTTONDOWN while Master's dialog/menu is guaranteed open.
+            if (msg == Win32.WM_LBUTTONDOWN)
             {
-                bool wasOmniMenu = _omniboxContextMenuOpen || _nativeContextMenuFromOmnibox;
-                if (wasOmniMenu && Win32.GetWindowRect(masterPopupHwnd, out var menuWinRc) && menuWinRc.Height > 20)
-                {
-                    _omniboxContextMenuOpen = false;
-                    _nativeContextMenuFromOmnibox = false;
-                    string? clipSnapshot = Win32.TryGetClipboardUnicodeText();
-                    string? preUrlSnapshot = _omniboxPreContextMenuMasterUrl;
-                    string? preTextSnapshot = _omniboxPreContextMenuMasterText;
-                    double menuNy = Math.Clamp((hs.pt.Y - menuWinRc.Top) / (double)menuWinRc.Height, 0.0, 1.0);
-                    _pendingOmniboxPasteTask = HandleOmniboxContextMenuSelectionAsync(master, preUrlSnapshot, preTextSnapshot, clipSnapshot, menuNy);
-                }
+                IntPtr capHwnd = masterPopupHwnd;
+                Win32.POINT capPt = hs.pt;
+                _pendingNativeDownHwnd = capHwnd;
+                _pendingNativeDownIdx = masterMenuIdx;
+                _pendingNativeDownHitTask = Task.Run(() => TryHitNativeControlAtPoint(capHwnd, capPt, mNx, mNy));
+                return;
+            }
 
-                // Check shortly after click: if Master's menu closed (not a submenu toggle), close any lingering Slave menu cleanly.
-                // O11: 400ms instead of 110ms -- the name-based slave click runs through a
-                // Task.Run UIA lookup first and must land before the menus are dismissed.
-                _ = Task.Run(async () =>
+            // Non-left clicks (right/middle) keep lightweight forwarding.
+            if (msg != Win32.WM_LBUTTONUP)
+            {
+                if (msg == Win32.WM_RBUTTONUP)
                 {
-                    await Task.Delay(400);
+                    IntPtr capHwnd = masterPopupHwnd;
+                    int capIdx = masterMenuIdx;
+                    DispatchToSlaves(isClickAction: false, slave =>
+                    {
+                        var slaveMenus = FindOpenNativeMenus(slave.Pid, slave.Hwnd);
+                        if (slaveMenus.Count == 0) return Task.CompletedTask;
+                        IntPtr sMenuHwnd = slaveMenus[Math.Min(capIdx, slaveMenus.Count - 1)];
+                        if (Win32.GetClientRect(sMenuHwnd, out var sMenuRc) && sMenuRc.Width > 10 && sMenuRc.Height > 10)
+                        {
+                            int tx = Math.Clamp((int)Math.Round(mNx * sMenuRc.Width), 1, sMenuRc.Width - 1);
+                            int ty = Math.Clamp((int)Math.Round(mNy * sMenuRc.Height), 1, sMenuRc.Height - 1);
+                            PostWin32ClientMouse(sMenuHwnd, Win32.WM_RBUTTONDOWN, tx, ty, capData, false);
+                            PostWin32ClientMouse(sMenuHwnd, Win32.WM_RBUTTONUP, tx, ty, capData, false);
+                        }
+                        return Task.CompletedTask;
+                    });
+                }
+                return;
+            }
+
+            // WM_LBUTTONUP: consume the snapshotted UIA hit (or probe immediately if UP arrived without DOWN).
+            IntPtr upHwnd = masterPopupHwnd;
+            int upIdx = masterMenuIdx;
+            Win32.POINT upPt = hs.pt;
+            Task<NativeControlHit?> hitTask = (_pendingNativeDownHitTask != null && _pendingNativeDownHwnd == upHwnd)
+                ? _pendingNativeDownHitTask
+                : Task.Run(() => TryHitNativeControlAtPoint(upHwnd, upPt, mNx, mNy));
+            int hitIdx = (_pendingNativeDownHitTask != null && _pendingNativeDownHwnd == upHwnd)
+                ? _pendingNativeDownIdx
+                : upIdx;
+            _pendingNativeDownHitTask = null;
+            _pendingNativeDownHwnd = IntPtr.Zero;
+            _pendingNativeDownIdx = 0;
+
+            bool wasOmniMenu = _omniboxContextMenuOpen || _nativeContextMenuFromOmnibox;
+            string? clipSnapshot = wasOmniMenu ? Win32.TryGetClipboardUnicodeText() : null;
+            string? preUrlSnapshot = wasOmniMenu ? _omniboxPreContextMenuMasterUrl : null;
+            string? preTextSnapshot = wasOmniMenu ? _omniboxPreContextMenuMasterText : null;
+            double menuNy = 0.0;
+            if (wasOmniMenu && Win32.GetWindowRect(masterPopupHwnd, out var menuWinRc) && menuWinRc.Height > 20)
+                menuNy = Math.Clamp((hs.pt.Y - menuWinRc.Top) / (double)menuWinRc.Height, 0.0, 1.0);
+
+            _ = Task.Run(async () =>
+            {
+                if (!_isSyncing || _isPaused) return;
+                NativeControlHit? hit = null;
+                try { hit = await hitTask; } catch { }
+
+                if (hit is { IsDialogControl: true })
+                {
+                    DiagLog("master", "dialog-click", $"type={hit.ControlType.ProgrammaticName} name={QuoteOmni(hit.Name)} ord={hit.OrdinalAmongSameType} editLen={(hit.EditTextSnapshot?.Length ?? -1)} rel=({hit.RelX:F2},{hit.RelY:F2})");
+                    DispatchToSlaves(isClickAction: false, async slave =>
+                    {
+                        var slaveDialogs = FindOpenNativeMenus(slave.Pid, slave.Hwnd);
+                        if (slaveDialogs.Count == 0)
+                        {
+                            DiagLog(SlaveTag(slave.Hwnd), "dialog-click", "no slave native dialog open; skipped");
+                            return;
+                        }
+                        IntPtr sDialogHwnd = slaveDialogs[Math.Min(hitIdx, slaveDialogs.Count - 1)];
+                        bool ok = await TryInvokeSlaveNativeControlAsync(sDialogHwnd, hit);
+                        DiagLog(SlaveTag(slave.Hwnd), "dialog-click", $"ok={ok} name={QuoteOmni(hit.Name)} type={hit.ControlType.ProgrammaticName}");
+                    });
+
+                    // Clean up tracking flags once Master's dialog closes — NEVER send ESC to Slave dialogs!
+                    await Task.Delay(250);
                     if (!_isSyncing || _isPaused) return;
                     if (FindOpenNativeMenus(master.Pid, master.Hwnd).Count == 0)
                     {
@@ -2270,10 +2351,76 @@ public class GlobalInputSyncService : IDisposable
                         _nativeContextMenuFromOmnibox = false;
                         _omniboxContextMenuOpen = false;
                         _activeMasterMenuHwnd = IntPtr.Zero;
-                        DismissSlaveNativeMenus();
                     }
+                    return;
+                }
+
+                // True native context menu (MenuItem) or fallback: click atomically by name (DOWN+UP on one thread, zero race).
+                string? clickedItem = (hit != null && hit.ControlType == ControlType.MenuItem && !string.IsNullOrEmpty(hit.Name))
+                    ? hit.Name
+                    : TryGetMenuItemNameAtPoint(upHwnd, upPt);
+                string? masterMenuText = null;
+                if (TryReadNativeMenuItems(upHwnd, out var mItems))
+                    masterMenuText = MenuItemsSummary(mItems);
+                DiagLog("master", "menu-click", $"menu=[{masterMenuText ?? "<unreadable>"}] clicked-item={QuoteOmni(clickedItem)} rel=({mNx:F2},{mNy:F2})");
+                if (string.IsNullOrEmpty(clickedItem))
+                    DiagLog("master", "menu-click-no-name", "could not resolve clicked item by UIA; falling back to relative coordinates");
+
+                DispatchToSlaves(isClickAction: false, slave =>
+                {
+                    var slaveMenus = FindOpenNativeMenus(slave.Pid, slave.Hwnd);
+                    if (slaveMenus.Count == 0)
+                    {
+                        DiagLog(SlaveTag(slave.Hwnd), "menu-click", "no slave menu open; skipped");
+                        return Task.CompletedTask;
+                    }
+                    IntPtr sMenuHwnd = slaveMenus[Math.Min(hitIdx, slaveMenus.Count - 1)];
+                    if (!Win32.GetClientRect(sMenuHwnd, out var sMenuRc) || sMenuRc.Width <= 10 || sMenuRc.Height <= 10) return Task.CompletedTask;
+                    int tx;
+                    int ty;
+                    bool byName = false;
+                    if (!string.IsNullOrEmpty(clickedItem) && TryFindMenuItemCenter(sMenuHwnd, clickedItem, out int cx, out int cy))
+                    {
+                        tx = cx;
+                        ty = cy;
+                        byName = true;
+                    }
+                    else
+                    {
+                        tx = Math.Clamp((int)Math.Round(mNx * sMenuRc.Width), 1, sMenuRc.Width - 1);
+                        ty = Math.Clamp((int)Math.Round(mNy * sMenuRc.Height), 1, sMenuRc.Height - 1);
+                    }
+                    bool isRealMenu = TryReadNativeMenuItems(sMenuHwnd, out var sItems) && sItems.Count > 0;
+                    if (isRealMenu)
+                        DiagLog(SlaveTag(slave.Hwnd), "menu-click", $"by-name={byName} item={QuoteOmni(clickedItem)} slave-menu=[{MenuItemsSummary(sItems)}] master-menu=[{masterMenuText ?? "<unreadable>"}]");
+                    else
+                        Win32.SendMessageTimeout(sMenuHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
+                    PostWin32ClientMouse(sMenuHwnd, Win32.WM_MOUSEMOVE, tx, ty, 0, false);
+                    PostWin32ClientMouse(sMenuHwnd, Win32.WM_LBUTTONDOWN, tx, ty, capData, true);
+                    PostWin32ClientMouse(sMenuHwnd, Win32.WM_LBUTTONUP, tx, ty, capData, false);
+                    return Task.CompletedTask;
                 });
-            }
+
+                if (wasOmniMenu)
+                {
+                    _omniboxContextMenuOpen = false;
+                    _nativeContextMenuFromOmnibox = false;
+                    _pendingOmniboxPasteTask = HandleOmniboxContextMenuSelectionAsync(master, preUrlSnapshot, preTextSnapshot, clipSnapshot, menuNy);
+                }
+
+                await Task.Delay(400);
+                if (!_isSyncing || _isPaused) return;
+                if (FindOpenNativeMenus(master.Pid, master.Hwnd).Count == 0)
+                {
+                    bool shouldDismissSlaveMenus = wasOmniMenu || !string.IsNullOrEmpty(masterMenuText);
+                    _nativeContextMenuActive = false;
+                    _nativeContextMenuFromOmnibox = false;
+                    _omniboxContextMenuOpen = false;
+                    _activeMasterMenuHwnd = IntPtr.Zero;
+                    if (shouldDismissSlaveMenus)
+                        DismissSlaveNativeMenus();
+                }
+            });
             return;
         }
 
@@ -2343,7 +2490,8 @@ public class GlobalInputSyncService : IDisposable
         if (isWheel)
         {
             short wheelDelta = unchecked((short)((hs.mouseData >> 16) & 0xFFFF));
-            double cdpDeltaY = Win32.WheelDeltaToCssPixels(wheelDelta, effCssH);
+            double cdpDeltaY = isHWheel ? 0 : Win32.WheelDeltaToCssPixels(wheelDelta, effCssH);
+            double cdpDeltaX = isHWheel ? -Win32.WheelDeltaToCssPixels(wheelDelta, effCssH) : 0;
             DispatchToSlaves(isClickAction: false, async slave =>
             {
                 var popTarget = await popupTargetTask;
@@ -2351,7 +2499,7 @@ public class GlobalInputSyncService : IDisposable
                 {
                     _activeMasterPopupTarget = popTarget;
                     await _cdp.DispatchSmartPopupMouseAsync(slave.DebugPort, slave.Pid, slave.Hwnd, popTarget, preferBubble,
-                        "mouseWheel", masterCssX, masterCssY, effCssW, effCssH, normX, normY, "none", 0, 0, modifiers, null, false, 0, cdpDeltaY);
+                        "mouseWheel", masterCssX, masterCssY, effCssW, effCssH, normX, normY, "none", 0, 0, modifiers, null, false, cdpDeltaX, cdpDeltaY);
                 }
             });
             return;
@@ -2600,14 +2748,420 @@ public class GlobalInputSyncService : IDisposable
         return null;
     }
 
+    private sealed record NativeControlHit(
+        bool IsDialogControl,
+        ControlType ControlType,
+        string Name,
+        string AutomationId,
+        int OrdinalAmongSameType,
+        double RelX,
+        double RelY,
+        string? EditTextSnapshot);
+
+    private static readonly ControlType[] InteractiveDialogControlTypes =
+    [
+        ControlType.Button,
+        ControlType.CheckBox,
+        ControlType.RadioButton,
+        ControlType.Hyperlink,
+        ControlType.TabItem,
+        ControlType.Edit,
+        ControlType.MenuItem,
+    ];
+
+    private static bool IsDialogControlType(ControlType ct) =>
+        ct == ControlType.Button ||
+        ct == ControlType.CheckBox ||
+        ct == ControlType.RadioButton ||
+        ct == ControlType.Hyperlink ||
+        ct == ControlType.TabItem ||
+        ct == ControlType.Edit;
+
+    private static string? TryReadDialogEditText(AutomationElement root)
+    {
+        try
+        {
+            var edit = root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
+            if (edit != null && edit.TryGetCurrentPattern(ValuePattern.Pattern, out object vpObj) && vpObj is ValuePattern vp)
+                return vp.Current.Value ?? string.Empty;
+        }
+        catch { }
+        return null;
+    }
+
+    private static void TryWriteDialogEditText(AutomationElement root, string text)
+    {
+        try
+        {
+            var edit = root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
+            if (edit != null && edit.TryGetCurrentPattern(ValuePattern.Pattern, out object vpObj) && vpObj is ValuePattern vp && !vp.Current.IsReadOnly)
+                vp.SetValue(text);
+        }
+        catch { }
+    }
+
+    private static int ComputeOrdinalAmongSameType(AutomationElement root, AutomationElement target, ControlType ct)
+    {
+        try
+        {
+            var all = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ct));
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (Automation.Compare(all[i], target))
+                    return i;
+            }
+        }
+        catch { }
+        return -1;
+    }
+
+    private static NativeControlHit? TryHitNativeControlAtPoint(IntPtr popupHwnd, Win32.POINT screenPt, double relX, double relY)
+    {
+        if (popupHwnd == IntPtr.Zero || !Win32.IsWindow(popupHwnd)) return null;
+        try
+        {
+            var root = AutomationElement.FromHandle(popupHwnd);
+            if (root == null) return null;
+
+            AutomationElement? matched = null;
+            ControlType? matchedType = null;
+
+            // 1. Fast path: FromPoint + walk up to nearest interactive ancestor inside this popup HWND.
+            try
+            {
+                var el = AutomationElement.FromPoint(new System.Windows.Point(screenPt.X, screenPt.Y));
+                var walker = TreeWalker.ControlViewWalker;
+                for (int depth = 0; el != null && depth < 12; depth++)
+                {
+                    if (Automation.Compare(el, root)) break;
+                    var ct = el.Current.ControlType;
+                    if (Array.IndexOf(InteractiveDialogControlTypes, ct) >= 0)
+                    {
+                        matched = el;
+                        matchedType = ct;
+                        break;
+                    }
+                    el = walker.GetParent(el);
+                }
+            }
+            catch { }
+
+            // 2. Fallback: scan interactive descendants inside popupHwnd whose bounding rect contains screenPt.
+            if (matched == null)
+            {
+                double bestArea = double.MaxValue;
+                foreach (var ct in InteractiveDialogControlTypes)
+                {
+                    try
+                    {
+                        var found = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ct));
+                        foreach (AutomationElement cand in found)
+                        {
+                            try
+                            {
+                                var rc = cand.Current.BoundingRectangle;
+                                if (rc.IsEmpty) continue;
+                                if (screenPt.X >= rc.Left - 4 && screenPt.X <= rc.Right + 4 &&
+                                    screenPt.Y >= rc.Top - 4 && screenPt.Y <= rc.Bottom + 4)
+                                {
+                                    double area = rc.Width * rc.Height;
+                                    if (area < bestArea)
+                                    {
+                                        bestArea = area;
+                                        matched = cand;
+                                        matchedType = ct;
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (matched == null || matchedType == null) return null;
+            string name = string.Empty;
+            string automationId = string.Empty;
+            try { name = matched.Current.Name ?? string.Empty; } catch { }
+            try { automationId = matched.Current.AutomationId ?? string.Empty; } catch { }
+            bool isDialogCtrl = IsDialogControlType(matchedType);
+            int ord = ComputeOrdinalAmongSameType(root, matched, matchedType);
+            string? editSnap = isDialogCtrl ? TryReadDialogEditText(root) : null;
+            return new NativeControlHit(isDialogCtrl, matchedType, name, automationId, ord, relX, relY, editSnap);
+        }
+        catch { return null; }
+    }
+
+    private static async Task<bool> TryInvokeSlaveNativeControlAsync(IntPtr slaveDialogHwnd, NativeControlHit hit)
+    {
+        if (slaveDialogHwnd == IntPtr.Zero || !Win32.IsWindow(slaveDialogHwnd)) return false;
+        try
+        {
+            var root = AutomationElement.FromHandle(slaveDialogHwnd);
+            if (root != null)
+            {
+                if (hit.EditTextSnapshot != null)
+                    TryWriteDialogEditText(root, hit.EditTextSnapshot);
+
+                AutomationElement? target = null;
+                var candidates = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, hit.ControlType));
+
+                if (!string.IsNullOrEmpty(hit.Name))
+                {
+                    foreach (AutomationElement cand in candidates)
+                    {
+                        try
+                        {
+                            if (string.Equals(cand.Current.Name, hit.Name, StringComparison.Ordinal))
+                            {
+                                target = cand;
+                                break;
+                            }
+                        }
+                        catch { }
+                    }
+                    if (target == null)
+                    {
+                        string trimmedHitName = hit.Name.Trim();
+                        foreach (AutomationElement cand in candidates)
+                        {
+                            try
+                            {
+                                if (string.Equals((cand.Current.Name ?? string.Empty).Trim(), trimmedHitName, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    target = cand;
+                                    break;
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                if (target == null && !string.IsNullOrEmpty(hit.AutomationId))
+                {
+                    foreach (AutomationElement cand in candidates)
+                    {
+                        try
+                        {
+                            if (string.Equals(cand.Current.AutomationId, hit.AutomationId, StringComparison.Ordinal))
+                            {
+                                target = cand;
+                                break;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                if (target == null && hit.OrdinalAmongSameType >= 0 && hit.OrdinalAmongSameType < candidates.Count)
+                {
+                    target = candidates[hit.OrdinalAmongSameType];
+                }
+
+                if (target != null)
+                {
+                    // Prefer background UIA patterns — zero focus steal and works even when Slave dialog is inactive.
+                    if (hit.ControlType == ControlType.CheckBox)
+                    {
+                        if (target.TryGetCurrentPattern(TogglePattern.Pattern, out object tpObj) && tpObj is TogglePattern tp)
+                        {
+                            tp.Toggle();
+                            return true;
+                        }
+                    }
+                    else if (hit.ControlType == ControlType.RadioButton || hit.ControlType == ControlType.TabItem)
+                    {
+                        if (target.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object spObj) && spObj is SelectionItemPattern sp)
+                        {
+                            sp.Select();
+                            return true;
+                        }
+                    }
+                    if (hit.ControlType != ControlType.Edit &&
+                        target.TryGetCurrentPattern(InvokePattern.Pattern, out object ipObj) && ipObj is InvokePattern ip)
+                    {
+                        ip.Invoke();
+                        if (hit.ControlType != ControlType.Button)
+                            return true;
+
+                        await Task.Delay(50);
+                        if (!Win32.IsWindow(slaveDialogHwnd) || !Win32.IsWindowVisible(slaveDialogHwnd))
+                            return true;
+
+                        bool buttonStillPresent = false;
+                        try
+                        {
+                            var rcCheck = target.Current.BoundingRectangle;
+                            if (!rcCheck.IsEmpty && rcCheck.Width > 0 && rcCheck.Height > 0)
+                                buttonStillPresent = true;
+                        }
+                        catch (ElementNotAvailableException)
+                        {
+                            return true;
+                        }
+                        catch { }
+
+                        if (!buttonStillPresent)
+                            return true;
+                    }
+                    if (hit.ControlType == ControlType.Edit)
+                    {
+                        try { target.SetFocus(); } catch { }
+                        return true;
+                    }
+
+                    // Pattern unavailable or dropped by inactive-widget guard — fallback to activated atomic client click at UIA control center.
+                    var rc = target.Current.BoundingRectangle;
+                    if (!rc.IsEmpty)
+                    {
+                        var pt = new Win32.POINT { X = (int)Math.Round(rc.Left + rc.Width / 2), Y = (int)Math.Round(rc.Top + rc.Height / 2) };
+                        if (Win32.ScreenToClient(slaveDialogHwnd, ref pt))
+                        {
+                            Win32.SendMessageTimeout(slaveDialogHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
+                            PostWin32ClientMouse(slaveDialogHwnd, Win32.WM_MOUSEMOVE, pt.X, pt.Y, 0, false);
+                            PostWin32ClientMouse(slaveDialogHwnd, Win32.WM_LBUTTONDOWN, pt.X, pt.Y, 0, true);
+                            PostWin32ClientMouse(slaveDialogHwnd, Win32.WM_LBUTTONUP, pt.X, pt.Y, 0, false);
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        // Final fallback: activated relative coordinate atomic click.
+        if (Win32.GetClientRect(slaveDialogHwnd, out var sRc) && sRc.Width > 10 && sRc.Height > 10)
+        {
+            int tx = Math.Clamp((int)Math.Round(hit.RelX * sRc.Width), 1, sRc.Width - 1);
+            int ty = Math.Clamp((int)Math.Round(hit.RelY * sRc.Height), 1, sRc.Height - 1);
+            Win32.SendMessageTimeout(slaveDialogHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
+            PostWin32ClientMouse(slaveDialogHwnd, Win32.WM_MOUSEMOVE, tx, ty, 0, false);
+            PostWin32ClientMouse(slaveDialogHwnd, Win32.WM_LBUTTONDOWN, tx, ty, 0, true);
+            PostWin32ClientMouse(slaveDialogHwnd, Win32.WM_LBUTTONUP, tx, ty, 0, false);
+            return true;
+        }
+        return false;
+    }
+
+    private static readonly string[] NativeDialogAcceptLabels =
+    [
+        "确定", "确认", "允许", "始终允许", "本次允许", "保存", "继续", "是", "好的", "打开", "安装", "添加",
+        "OK", "Ok", "Confirm", "Allow", "Save", "Continue", "Yes", "Open", "Add", "Accept",
+    ];
+
+    private static readonly string[] NativeDialogCancelLabels =
+    [
+        "取消", "阻止", "拒绝", "不允许", "关闭", "否", "以后再说", "不保存", "暂不",
+        "Cancel", "Block", "Deny", "Close", "No", "Never", "Dismiss", "Don't save",
+    ];
+
+    private static bool TryInvokeDialogActionButton(IntPtr slaveDialogHwnd, bool accept, string? editTextSnapshot)
+    {
+        if (slaveDialogHwnd == IntPtr.Zero || !Win32.IsWindow(slaveDialogHwnd)) return false;
+        try
+        {
+            var root = AutomationElement.FromHandle(slaveDialogHwnd);
+            if (root != null)
+            {
+                if (accept && editTextSnapshot != null)
+                    TryWriteDialogEditText(root, editTextSnapshot);
+
+                var buttons = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+                var labels = accept ? NativeDialogAcceptLabels : NativeDialogCancelLabels;
+                AutomationElement? chosen = null;
+                foreach (var label in labels)
+                {
+                    foreach (AutomationElement btn in buttons)
+                    {
+                        try
+                        {
+                            if (!btn.Current.IsEnabled) continue;
+                            if (string.Equals((btn.Current.Name ?? string.Empty).Trim(), label, StringComparison.OrdinalIgnoreCase))
+                            {
+                                chosen = btn;
+                                break;
+                            }
+                        }
+                        catch { }
+                    }
+                    if (chosen != null) break;
+                }
+                if (chosen != null && chosen.TryGetCurrentPattern(InvokePattern.Pattern, out object ipObj) && ipObj is InvokePattern ip)
+                {
+                    ip.Invoke();
+                    return true;
+                }
+            }
+        }
+        catch { }
+
+        // Fallback: post VK_RETURN / VK_ESCAPE directly to the Slave dialog HWND.
+        uint vk = accept ? 0x0Du : 0x1Bu;
+        uint scan = Win32.MapVirtualKey(vk, 0);
+        Win32.SendMessageTimeout(slaveDialogHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 120, out _);
+        Win32.PostMessage(slaveDialogHwnd, Win32.WM_KEYDOWN, (IntPtr)vk, Win32.BuildKeyLParam(scan, keyUp: false));
+        Win32.PostMessage(slaveDialogHwnd, Win32.WM_KEYUP, (IntPtr)vk, Win32.BuildKeyLParam(scan, keyUp: true));
+        return true;
+    }
+
+    private void ScheduleNativeDialogEditSync(IntPtr masterDialogHwnd, int dialogIdx)
+    {
+        int gen = Interlocked.Increment(ref _nativeDialogEditSyncGen);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(50);
+            if (!_isSyncing || _isPaused) return;
+            if (Volatile.Read(ref _nativeDialogEditSyncGen) != gen) return;
+            if (masterDialogHwnd == IntPtr.Zero || !Win32.IsWindow(masterDialogHwnd)) return;
+            string? text = null;
+            try
+            {
+                var root = AutomationElement.FromHandle(masterDialogHwnd);
+                if (root != null) text = TryReadDialogEditText(root);
+            }
+            catch { }
+            if (text == null) return;
+            string capText = text;
+            DispatchToSlaves(isClickAction: false, slave =>
+            {
+                var slaveDialogs = FindOpenNativeMenus(slave.Pid, slave.Hwnd);
+                if (slaveDialogs.Count == 0) return Task.CompletedTask;
+                IntPtr sDialogHwnd = slaveDialogs[Math.Min(dialogIdx, slaveDialogs.Count - 1)];
+                try
+                {
+                    var sRoot = AutomationElement.FromHandle(sDialogHwnd);
+                    if (sRoot != null) TryWriteDialogEditText(sRoot, capText);
+                }
+                catch { }
+                return Task.CompletedTask;
+            });
+        });
+    }
+
     private static List<IntPtr> FindOpenNativeMenus(uint pid, IntPtr mainHwnd)
     {
         var all = WindowTracker.FindSecondaryPopupWindows(pid, mainHwnd, requireRenderWidget: false);
         var menus = new List<IntPtr>(all.Count);
+        var seen = new HashSet<IntPtr>();
         foreach (var h in all)
         {
-            if (!WindowTracker.IsWebRenderedPopupWindow(h))
+            if (!WindowTracker.IsWebRenderedPopupWindow(h) && seen.Add(h))
                 menus.Add(h);
+        }
+        if (mainHwnd != IntPtr.Zero && Win32.IsWindow(mainHwnd))
+        {
+            Win32.EnumChildWindows(mainHwnd, (child, _) =>
+            {
+                if (!Win32.IsWindowVisible(child)) return true;
+                string cls = Win32.GetWindowClass(child);
+                if (cls is not ("Chrome_WidgetWin_1" or "Chrome_WidgetWin_2")) return true;
+                if (Win32.GetWindowRect(child, out var rc) && rc.Width >= 40 && rc.Height >= 40 &&
+                    !WindowTracker.IsWebRenderedPopupWindow(child) && seen.Add(child))
+                {
+                    menus.Add(child);
+                }
+                return true;
+            }, IntPtr.Zero);
         }
         return menus;
     }
@@ -3346,6 +3900,62 @@ public class GlobalInputSyncService : IDisposable
         }
 
         if (_config.MatchesAnyGlobalHotkey(ctrl, alt, shift, (uint)vk)) return;
+
+        if (IsMasterJsDialogActive()) return;
+
+        // Native Chromium Views dialog/bubble focused in Master (e.g. window.confirm / alert / prompt / permissions)
+        if (fgHwnd != IntPtr.Zero && fgHwnd != master.Hwnd && !WindowTracker.IsWebRenderedPopupWindow(fgHwnd))
+        {
+            var openDialogs = FindOpenNativeMenus(master.Pid, master.Hwnd);
+            int dialogIdx = openDialogs.IndexOf(fgHwnd);
+            if (dialogIdx < 0) dialogIdx = 0;
+
+            if (vk == 0x0D) // Enter -> mirror prompt text (if any) and accept dialog on Slaves
+            {
+                IntPtr capDlg = fgHwnd;
+                int capIdx = dialogIdx;
+                _ = Task.Run(() =>
+                {
+                    if (!_isSyncing || _isPaused) return;
+                    string? editSnap = null;
+                    try
+                    {
+                        var mRoot = AutomationElement.FromHandle(capDlg);
+                        if (mRoot != null) editSnap = TryReadDialogEditText(mRoot);
+                    }
+                    catch { }
+                    DispatchToSlaves(isClickAction: false, slave =>
+                    {
+                        var slaveDialogs = FindOpenNativeMenus(slave.Pid, slave.Hwnd);
+                        if (slaveDialogs.Count == 0) return Task.CompletedTask;
+                        IntPtr sDlg = slaveDialogs[Math.Min(capIdx, slaveDialogs.Count - 1)];
+                        TryInvokeDialogActionButton(sDlg, accept: true, editSnap);
+                        return Task.CompletedTask;
+                    });
+                });
+                return;
+            }
+            if (vk == 0x1B) // Escape -> cancel dialog / dismiss menu on Slaves
+            {
+                int capIdx = dialogIdx;
+                _nativeContextMenuActive = false;
+                _nativeContextMenuFromOmnibox = false;
+                _omniboxContextMenuOpen = false;
+                _activeMasterMenuHwnd = IntPtr.Zero;
+                DispatchToSlaves(isClickAction: false, slave =>
+                {
+                    var slaveDialogs = FindOpenNativeMenus(slave.Pid, slave.Hwnd);
+                    if (slaveDialogs.Count == 0) return Task.CompletedTask;
+                    IntPtr sDlg = slaveDialogs[Math.Min(capIdx, slaveDialogs.Count - 1)];
+                    TryInvokeDialogActionButton(sDlg, accept: false, null);
+                    return Task.CompletedTask;
+                });
+                return;
+            }
+            // Mirror typed/pasted text in prompt dialogs cleanly to all Slaves.
+            ScheduleNativeDialogEditSync(fgHwnd, dialogIdx);
+            return;
+        }
 
         // Pressing Escape while a native right-click context menu is open dismisses menus on all Slaves cleanly
         if (vk == 0x1B && (_nativeContextMenuActive || _omniboxContextMenuOpen))
@@ -4224,10 +4834,14 @@ public class GlobalInputSyncService : IDisposable
         double normY)
     {
         if (master.DebugPort <= 0) return;
+        // A: configurable/optional post-wheel calibration (was hard-coded 180ms + 2px).
+        if (!_config.EnableWheelCalibration) return;
+        int delayMs = Math.Clamp(_config.WheelCalibrationDelayMs, 30, 2000);
+        double tolerancePx = Math.Clamp(_config.WheelCalibrationTolerancePx, 0.0, 200.0);
         long seq = Interlocked.Increment(ref _wheelCalibrateSeq);
         _ = Task.Run(async () =>
         {
-            await Task.Delay(180);
+            await Task.Delay(delayMs);
             if (Volatile.Read(ref _wheelCalibrateSeq) != seq || !_isSyncing || _isPaused)
                 return;
 
@@ -4243,7 +4857,7 @@ public class GlobalInputSyncService : IDisposable
             await Task.WhenAll(slaves.Select(s =>
                 _cdp.AlignSlaveScrollSnapshotAsync(
                     s.DebugPort, s.Hwnd, snap,
-                    masterCssX, masterCssY, masterCssW, masterCssH, normX, normY)));
+                    masterCssX, masterCssY, masterCssW, masterCssH, normX, normY, tolerancePx)));
         });
     }
 
