@@ -1004,6 +1004,143 @@ public static class LayoutEngine
         }
     }
 
+    /// <summary>
+    /// Computes the clamped physical-pixel rectangle for a standalone extension popup window:
+    /// anchored to the upper-right of <paramref name="mainVisibleRect"/>, clamped inside
+    /// <paramref name="workArea"/> so bottom-row popups never overflow below the screen and
+    /// narrow leftmost windows never push popups past the left edge.
+    /// </summary>
+    internal static System.Drawing.Rectangle ComputeClampedTopRightPopupRect(
+        System.Drawing.Rectangle mainVisibleRect,
+        int popupWidth,
+        int popupHeight,
+        System.Drawing.Rectangle workArea,
+        int marginPx)
+    {
+        int w = Math.Min(Math.Max(220, popupWidth), Math.Max(220, workArea.Width));
+        int h = Math.Min(Math.Max(220, popupHeight), Math.Max(220, workArea.Height));
+        int rawLeft = mainVisibleRect.Right - w - marginPx;
+        int left = Math.Clamp(rawLeft, workArea.Left, Math.Max(workArea.Left, workArea.Right - w));
+        int rawTop = mainVisibleRect.Top + marginPx;
+        int top = Math.Clamp(rawTop, workArea.Top, Math.Max(workArea.Top, workArea.Bottom - h));
+        return new System.Drawing.Rectangle(left, top, w, h);
+    }
+
+    /// <summary>
+    /// Reads the DIP width and height of a standalone titled popup window so Slaves on
+    /// different DPI monitors (or after cross-monitor WM_DPICHANGED) can match Master's exact size.
+    /// </summary>
+    internal static (int DipW, int DipH) TryGetStandalonePopupDipSize(IntPtr popupHwnd)
+    {
+        if (popupHwnd == IntPtr.Zero || !Win32.IsWindow(popupHwnd)) return (0, 0);
+        if (string.IsNullOrWhiteSpace(Win32.GetWindowTitle(popupHwnd))) return (0, 0);
+        if (!Win32.GetWindowRect(popupHwnd, out var rc) || rc.Width < 180 || rc.Height < 180) return (0, 0);
+        double dpi = Math.Max(1.0, Win32.GetDpiForWindow(popupHwnd) / 96.0);
+        return ((int)Math.Round(rc.Width / dpi), (int)Math.Round(rc.Height / dpi));
+    }
+
+    /// <summary>
+    /// Clamps a standalone titled extension popup window inside its owner monitor's working area
+    /// (aligned to the upper-right of <paramref name="mainHwnd"/>), optionally normalizing its size
+    /// to <paramref name="referencePopupDipW"/> x <paramref name="referencePopupDipH"/> (Master's DIP size)
+    /// to resist cross-monitor WM_DPICHANGED shrinking, and lifts its Z-order above overlapping sibling
+    /// browser windows without stealing foreground focus.
+    /// </summary>
+    public static void ClampAndRaiseExtensionPopup(
+        IntPtr mainHwnd,
+        IntPtr popupHwnd,
+        bool repositionStandalone = true,
+        int referencePopupDipW = 0,
+        int referencePopupDipH = 0)
+    {
+        if (popupHwnd == IntPtr.Zero || !Win32.IsWindow(popupHwnd)) return;
+        if (Win32.IsIconic(popupHwnd))
+            Win32.ShowWindow(popupHwnd, Win32.SW_SHOWNOACTIVATE);
+
+        bool isStandaloneTitled = repositionStandalone &&
+            mainHwnd != IntPtr.Zero &&
+            Win32.IsWindow(mainHwnd) &&
+            !string.IsNullOrWhiteSpace(Win32.GetWindowTitle(popupHwnd));
+
+        if (isStandaloneTitled &&
+            TryGetVisibleFrameRect(mainHwnd, out var mainRect) &&
+            Win32.GetWindowRect(popupHwnd, out var popRect) &&
+            popRect.Width >= 100 && popRect.Height >= 100)
+        {
+            var workArea = System.Windows.Forms.Screen.FromRectangle(mainRect).WorkingArea;
+            double dpiScale = Math.Max(1.0, Win32.GetDpiForWindow(mainHwnd) / 96.0);
+            int margin = (int)Math.Round(8 * dpiScale);
+            int desiredW = referencePopupDipW >= 220 ? (int)Math.Round(referencePopupDipW * dpiScale) : popRect.Width;
+            int desiredH = referencePopupDipH >= 220 ? (int)Math.Round(referencePopupDipH * dpiScale) : popRect.Height;
+            var target = ComputeClampedTopRightPopupRect(mainRect, desiredW, desiredH, workArea, margin);
+
+            bool outOfWorkArea =
+                popRect.Left < workArea.Left ||
+                popRect.Top < workArea.Top ||
+                popRect.Right > workArea.Right ||
+                popRect.Bottom > workArea.Bottom;
+            bool drifted =
+                Math.Abs(popRect.Left - target.Left) > 6 ||
+                Math.Abs(popRect.Top - target.Top) > 6 ||
+                Math.Abs(popRect.Width - target.Width) > 6 ||
+                Math.Abs(popRect.Height - target.Height) > 6;
+
+            if (outOfWorkArea || drifted)
+            {
+                Win32.SetWindowPos(popupHwnd, Win32.HWND_TOPMOST, target.Left, target.Top, target.Width, target.Height,
+                    Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+                Win32.SetWindowPos(popupHwnd, Win32.HWND_NOTOPMOST, 0, 0, 0, 0,
+                    Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+                return;
+            }
+        }
+
+        // Lift Z-order above overlapping sibling browser windows without stealing foreground focus
+        Win32.SetWindowPos(popupHwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0,
+            Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+        Win32.SetWindowPos(popupHwnd, Win32.HWND_NOTOPMOST, 0, 0, 0, 0,
+            Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+    }
+
+    /// <summary>
+    /// Clamps and lifts all currently open web-rendered extension popups across Slaves (in reverse
+    /// layout order so leftmost popups stay visible above right neighbors) and finally Master.
+    /// Uses Master's standalone popup DIP size as reference so cross-DPI Slaves stay uniform.
+    /// </summary>
+    public static void RaiseAllOpenExtensionPopups(ProfileItem? master, IReadOnlyList<ProfileItem> slaves)
+    {
+        int refDipW = 0, refDipH = 0;
+        List<IntPtr>? masterPopups = null;
+        if (master != null && master.IsRunning && master.Hwnd != IntPtr.Zero && Win32.IsWindow(master.Hwnd))
+        {
+            masterPopups = WindowTracker.FindSecondaryPopupWindows(master.Pid, master.Hwnd, requireRenderWidget: true);
+            foreach (var mp in masterPopups)
+            {
+                var (w, h) = TryGetStandalonePopupDipSize(mp);
+                if (w >= 220 && h >= 220)
+                {
+                    refDipW = w;
+                    refDipH = h;
+                    break;
+                }
+            }
+        }
+
+        for (int i = slaves.Count - 1; i >= 0; i--)
+        {
+            var s = slaves[i];
+            if (!s.IsRunning || s.Hwnd == IntPtr.Zero || !Win32.IsWindow(s.Hwnd)) continue;
+            foreach (var pop in WindowTracker.FindSecondaryPopupWindows(s.Pid, s.Hwnd, requireRenderWidget: true))
+                ClampAndRaiseExtensionPopup(s.Hwnd, pop, repositionStandalone: true, referencePopupDipW: refDipW, referencePopupDipH: refDipH);
+        }
+
+        if (master != null && masterPopups != null)
+        {
+            foreach (var pop in masterPopups)
+                ClampAndRaiseExtensionPopup(master.Hwnd, pop);
+        }
+    }
+
     public static void ForceForegroundWindow(IntPtr targetHwnd)
     {
         if (targetHwnd == IntPtr.Zero || !Win32.IsWindow(targetHwnd)) return;
@@ -1306,9 +1443,9 @@ public static class LayoutEngine
         int gy = gapYPx >= 0 ? gapYPx : gx;
         var slices = ComputeDisplaySlices(windowCount, orderedDisplays.Count);
 
-        var perScreenPlans = new List<(DisplayInfo Display, int Count, int Rows, int Cols, int CellW, int CellH)>();
-        int uniformW = capW;
-        int uniformH = capH;
+        var perScreenPlans = new List<(DisplayInfo Display, int Count, int Rows, int Cols, double Scale)>();
+        double uniformDipW = double.MaxValue;
+        double uniformDipH = double.MaxValue;
 
         for (int dIdx = 0; dIdx < orderedDisplays.Count; dIdx++)
         {
@@ -1316,6 +1453,7 @@ public static class LayoutEngine
             if (count <= 0) continue;
             var disp = orderedDisplays[dIdx];
             var area = disp.WorkingArea;
+            double scale = disp.ScaleFactor > 0.01 ? disp.ScaleFactor : 1.0;
 
             int rows, cols;
             if (customRows > 0 && customCols > 0) { rows = customRows; cols = customCols; }
@@ -1327,28 +1465,29 @@ public static class LayoutEngine
             cols = Math.Max(1, cols);
             int availW = Math.Max(cols * 260, area.Width - gx * (cols - 1));
             int availH = Math.Max(rows * 220, area.Height - gy * (rows - 1));
-            int cellW = Math.Min(capW, Math.Max(260, availW / cols));
-            int cellH = Math.Min(capH, Math.Max(220, availH / rows));
+            int cellPhysW = Math.Min(capW, Math.Max(260, availW / cols));
+            int cellPhysH = Math.Min(capH, Math.Max(220, availH / rows));
 
-            uniformW = Math.Min(uniformW, cellW);
-            uniformH = Math.Min(uniformH, cellH);
-            perScreenPlans.Add((disp, count, rows, cols, cellW, cellH));
+            // Unify cell size in logical DIPs so mixed-DPI monitors share identical CSS viewport dimensions
+            uniformDipW = Math.Min(uniformDipW, cellPhysW / scale);
+            uniformDipH = Math.Min(uniformDipH, cellPhysH / scale);
+            perScreenPlans.Add((disp, count, rows, cols, scale));
         }
 
         if (perScreenPlans.Count == 0) return result;
 
-        foreach (var (disp, count, rows, cols, _, _) in perScreenPlans)
+        foreach (var (disp, count, rows, cols, scale) in perScreenPlans)
         {
             var area = disp.WorkingArea;
-            int w = Math.Min(uniformW, area.Width);
-            int h = Math.Min(uniformH, area.Height);
+            int w = Math.Min(area.Width, Math.Max(220, (int)Math.Round(uniformDipW * scale)));
+            int h = Math.Min(area.Height, Math.Max(180, (int)Math.Round(uniformDipH * scale)));
             for (int i = 0; i < count; i++)
             {
                 int r = (i / cols) % rows;
                 int c = i % cols;
                 int x = area.Left + c * (w + gx);
                 int y = area.Top + r * (h + gy);
-                result.Add(new System.Drawing.Rectangle(x, y, Math.Max(220, w), Math.Max(180, h)));
+                result.Add(new System.Drawing.Rectangle(x, y, w, h));
             }
         }
 
@@ -1386,16 +1525,21 @@ public static class LayoutEngine
         if (windowCount <= 0 || orderedDisplays.Count == 0) return result;
 
         var slices = ComputeDisplaySlices(windowCount, orderedDisplays.Count);
+        double baseScale = orderedDisplays[0].ScaleFactor > 0.01 ? orderedDisplays[0].ScaleFactor : 1.0;
         for (int dIdx = 0; dIdx < orderedDisplays.Count; dIdx++)
         {
             int count = slices[dIdx];
             if (count <= 0) continue;
+            var disp = orderedDisplays[dIdx];
+            double scaleRatio = (disp.ScaleFactor > 0.01 ? disp.ScaleFactor : 1.0) / baseScale;
+            int scaledW = Math.Max(260, (int)Math.Round(masterW * scaleRatio));
+            int scaledH = Math.Max(200, (int)Math.Round(masterH * scaleRatio));
             var rects = ComputeMasterDrivenRects(
-                orderedDisplays[dIdx].WorkingArea,
+                disp.WorkingArea,
                 count,
                 rowCount,
-                masterW,
-                masterH,
+                scaledW,
+                scaledH,
                 allowOverflowX,
                 allowOverflowY);
             result.AddRange(rects);
@@ -1418,20 +1562,23 @@ public static class LayoutEngine
         if (windowCount <= 0 || orderedDisplays.Count == 0) return result;
 
         var slices = ComputeDisplaySlices(windowCount, orderedDisplays.Count);
+        double baseScale = orderedDisplays[0].ScaleFactor > 0.01 ? orderedDisplays[0].ScaleFactor : 1.0;
         for (int dIdx = 0; dIdx < orderedDisplays.Count; dIdx++)
         {
             int count = slices[dIdx];
             if (count <= 0) continue;
+            var disp = orderedDisplays[dIdx];
+            double scaleRatio = (disp.ScaleFactor > 0.01 ? disp.ScaleFactor : 1.0) / baseScale;
             var rects = ComputeAdvancedCustomRects(
-                orderedDisplays[dIdx].WorkingArea,
+                disp.WorkingArea,
                 count,
                 colsPerRow,
-                startX,
-                startY,
-                winWidth,
-                winHeight,
-                gapX,
-                gapY);
+                (int)Math.Round(startX * scaleRatio),
+                (int)Math.Round(startY * scaleRatio),
+                Math.Max(500, (int)Math.Round(winWidth * scaleRatio)),
+                Math.Max(200, (int)Math.Round(winHeight * scaleRatio)),
+                Math.Max(0, (int)Math.Round(gapX * scaleRatio)),
+                Math.Max(0, (int)Math.Round(gapY * scaleRatio)));
             result.AddRange(rects);
         }
         return result;

@@ -274,8 +274,7 @@
                 <!-- Footer: Advanced Mode & Follow Master Move Toggles + Primary Apply Button -->
                 <StackPanel Grid.Row="2" Margin="24,4,24,22">
                     <!-- 显示器选择区（仅多屏时可见） -->
-                    <StackPanel x:Name="DisplaySectionPanel" Visibility="Collapsed" Margin="0,0,0,14">
-                        <TextBlock Text="显示器" FontSize="13.5" Foreground="#30343B" Margin="0,0,0,8"/>
+                    <StackPanel x:Name="DisplaySectionPanel" Visibility="Collapsed" Margin="0,0,0,16">
                         <local:DisplaySelector x:Name="DialogDisplaySelector"/>
                     </StackPanel>
                     <Grid Margin="0,0,0,14">

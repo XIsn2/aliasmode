@@ -191,6 +191,17 @@ public partial class App : System.Windows.Application
                 if (multiRects.Select(r => (r.Width, r.Height)).Distinct().Count() != 1)
                     throw new Exception("Multi-display uniform cell size invariant violated");
 
+                // Mixed-DPI (1.5x internal + 1.0x external) must unify logical DIP viewport width & height
+                var mixedRects = LayoutEngine.ComputeMultiDisplayUniformRects(new[] { dInternal, dExtLeft }, 4);
+                if (mixedRects.Count != 4)
+                    throw new Exception("Mixed-DPI ComputeMultiDisplayUniformRects(4) failed");
+                double dipW0 = mixedRects[0].Width / dInternal.ScaleFactor;
+                double dipW2 = mixedRects[2].Width / dExtLeft.ScaleFactor;
+                double dipH0 = mixedRects[0].Height / dInternal.ScaleFactor;
+                double dipH2 = mixedRects[2].Height / dExtLeft.ScaleFactor;
+                if (Math.Abs(dipW0 - dipW2) > 2.0 || Math.Abs(dipH0 - dipH2) > 2.0)
+                    throw new Exception($"Mixed-DPI DIP unification failed: ({dipW0:F1}x{dipH0:F1}) vs ({dipW2:F1}x{dipH2:F1})");
+
                 // CascadeStack must reject multi-display
                 bool cascadeThrew = false;
                 try { LayoutEngine.CascadeStack(Array.Empty<Models.ProfileItem>(), new Models.SyncConfig(), targetDisplays: orderedDisplays); }
@@ -199,6 +210,29 @@ public partial class App : System.Windows.Application
                     throw new Exception("CascadeStack should throw InvalidOperationException for multiple displays");
 
                 lines.Add("[OK] Multi-Display DisplayService & LayoutEngine invariants verified (external-first, mode-switch, scaleFactor, negative-X slicing, stack guard)");
+
+                // Verify extension popup clamping (Row 3 bottom-overflow & narrow leftmost window left-edge)
+                var wa1080 = new System.Drawing.Rectangle(0, 0, 1920, 1040);
+                var row3Pop = LayoutEngine.ComputeClampedTopRightPopupRect(
+                    new System.Drawing.Rectangle(384, 693, 384, 347), 376, 460, wa1080, 8);
+                if (row3Pop.Bottom > wa1080.Bottom || row3Pop.Top != wa1080.Bottom - 460)
+                    throw new Exception($"Row-3 popup bottom clamp failed: {row3Pop}");
+                var leftPop = LayoutEngine.ComputeClampedTopRightPopupRect(
+                    new System.Drawing.Rectangle(0, 0, 274, 520), 376, 504, wa1080, 8);
+                if (leftPop.Left < wa1080.Left || leftPop.Left != 0)
+                    throw new Exception($"Leftmost narrow window popup clamp failed: {leftPop}");
+                lines.Add($"[OK] Extension popup work-area clamp verified: row3={row3Pop}, left={leftPop}");
+
+                // Verify ResolveSlavePopupRelativeUrl (strip Master UUID on notification pages, preserve static routes)
+                string strippedNotify = CdpController.ResolveSlavePopupRelativeUrl(
+                    "notification.html#/connect/860e1441-ff17-4c4a-b478-41ffb13e320f", "notification.html");
+                string keptStatic = CdpController.ResolveSlavePopupRelativeUrl(
+                    "popup.html?tab=settings", "popup.html");
+                string strippedUuidPopup = CdpController.ResolveSlavePopupRelativeUrl(
+                    "popup.html?requestId=9824ff39-b554-4698-8e0d-7600d3891076", "popup.html");
+                if (strippedNotify != "notification.html" || keptStatic != "popup.html?tab=settings" || strippedUuidPopup != "popup.html")
+                    throw new Exception($"ResolveSlavePopupRelativeUrl failed: notify={strippedNotify}, static={keptStatic}, uuid={strippedUuidPopup}");
+                lines.Add($"[OK] ResolveSlavePopupRelativeUrl verified: notify={strippedNotify}, static={keptStatic}");
             }
 
             var fs3 = LayoutEngine.ComputeFullScreenRects(screen4k, 3);

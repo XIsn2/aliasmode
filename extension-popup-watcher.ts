@@ -32,11 +32,20 @@ export interface PopupBoundsSpec {
   marginTop?: number;
 }
 
+export interface WorkAreaBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 export interface ExtensionPopupWatcherOptions {
   /** Exact profile number rendered in the toolbar (same source as `--mlionix-toolbar-no`). */
   displayNo?: string | number | null;
   /** Target outer popup dimensions in DIP (defaults to 376x640 -> ~360x600 client viewport). */
   popupSpec?: PopupBoundsSpec;
+  /** Optional resolver for the monitor work area (in DIP) containing the main browser window. */
+  getWorkArea?: (mainBounds: BrowserBounds) => WorkAreaBounds | null;
   /** Delay before one follow-up bounds check in case an extension resizes itself on mount. */
   settleRecheckMs?: number;
   /** Background refresh interval for cached main browser window bounds (0 disables timer). */
@@ -102,11 +111,14 @@ function maximizedBorder({ left = 0, top = 0 }: BrowserBounds): number {
 
 /**
  * Computes consistent vertical popup bounds anchored to the top-right corner
- * of the profile's main browser window.
+ * of the profile's main browser window, clamped inside the monitor work area
+ * so bottom-row popups never overflow off-screen and leftmost narrow windows
+ * never push popups past the left edge.
  */
 export function computeTopRightPopupBounds(
   mainBounds: BrowserBounds | null | undefined,
   spec: PopupBoundsSpec = {},
+  workArea?: WorkAreaBounds | null,
 ): { left?: number; top?: number; width: number; height: number; windowState: "normal" } {
   const targetW = spec.width ?? DEFAULT_POPUP_WIDTH;
   const desiredH = spec.height ?? DEFAULT_POPUP_HEIGHT;
@@ -132,15 +144,41 @@ export function computeTopRightPopupBounds(
   const visW = Math.max(100, mainBounds.width - 2 * border);
   const visH = Math.max(100, mainBounds.height - 2 * border);
 
-  const height = Math.min(desiredH, Math.max(DEFAULT_POPUP_MIN_HEIGHT, visH - marginTop * 2));
-  const rawLeft = visLeft + visW - targetW - marginRight;
-  const left = visW >= targetW + marginRight ? Math.max(visLeft, rawLeft) : visLeft + visW - targetW;
-  const top = visTop + marginTop;
+  const hasWorkArea =
+    !!workArea &&
+    Number.isFinite(workArea.left) &&
+    Number.isFinite(workArea.top) &&
+    Number.isFinite(workArea.right) &&
+    Number.isFinite(workArea.bottom) &&
+    workArea.right > workArea.left &&
+    workArea.bottom > workArea.top;
+
+  let width = targetW;
+  let height = Math.min(desiredH, Math.max(DEFAULT_POPUP_MIN_HEIGHT, visH - marginTop * 2));
+  if (hasWorkArea) {
+    const workW = Math.max(200, workArea!.right - workArea!.left);
+    const workH = Math.max(200, workArea!.bottom - workArea!.top);
+    width = Math.min(width, workW);
+    height = Math.min(height, workH);
+  }
+
+  const rawLeft = visLeft + visW - width - marginRight;
+  let left = visW >= width + marginRight
+    ? Math.max(visLeft, rawLeft)
+    : Math.max(visLeft, visLeft + visW - width);
+  let top = visTop + marginTop;
+
+  if (hasWorkArea) {
+    const maxLeft = Math.max(workArea!.left, workArea!.right - width);
+    const maxTop = Math.max(workArea!.top, workArea!.bottom - height);
+    left = Math.min(Math.max(workArea!.left, rawLeft), maxLeft);
+    top = Math.min(Math.max(workArea!.top, top), maxTop);
+  }
 
   return {
     left: Math.round(left),
     top: Math.round(top),
-    width: Math.round(targetW),
+    width: Math.round(width),
     height: Math.round(height),
     windowState: "normal",
   };
@@ -171,7 +209,22 @@ export function buildSeededPopupPlacement(
       windowState: mainPlacement.maximized ? "maximized" : "normal",
     };
   }
-  const desired = computeTopRightPopupBounds(mainBounds, spec);
+  const hasSeedWorkArea =
+    typeof mainPlacement?.work_area_left === "number" &&
+    typeof mainPlacement?.work_area_top === "number" &&
+    typeof mainPlacement?.work_area_right === "number" &&
+    typeof mainPlacement?.work_area_bottom === "number" &&
+    mainPlacement.work_area_right > mainPlacement.work_area_left &&
+    mainPlacement.work_area_bottom > mainPlacement.work_area_top;
+  const seedWorkArea: WorkAreaBounds | null = hasSeedWorkArea
+    ? {
+        left: mainPlacement!.work_area_left,
+        top: mainPlacement!.work_area_top,
+        right: mainPlacement!.work_area_right,
+        bottom: mainPlacement!.work_area_bottom,
+      }
+    : null;
+  const desired = computeTopRightPopupBounds(mainBounds, spec, seedWorkArea);
   const left = desired.left ?? 100;
   const top = desired.top ?? 60;
   const workLeft = typeof mainPlacement?.work_area_left === "number" ? mainPlacement.work_area_left : 0;
@@ -449,12 +502,17 @@ export function watchExtensionPopups(
     }
   };
 
+  const resolveWorkArea = (bounds: BrowserBounds | null | undefined): WorkAreaBounds | null => {
+    if (!bounds || !opts.getWorkArea) return null;
+    try { return opts.getWorkArea(bounds); } catch { return null; }
+  };
+
   const applyPopupBoundsFast = async (windowId: number, initialPopupBounds?: BrowserBounds) => {
     if (closed || handledWindows.has(windowId)) return;
     handledWindows.add(windowId);
 
     // Fast path: immediately resize using pre-cached mainBounds (0 extra round-trips!).
-    const desiredImmediate = computeTopRightPopupBounds(cachedMainBounds, opts.popupSpec);
+    const desiredImmediate = computeTopRightPopupBounds(cachedMainBounds, opts.popupSpec, resolveWorkArea(cachedMainBounds));
     if (initialPopupBounds?.windowState === "maximized") {
       await send("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
     }
@@ -463,13 +521,16 @@ export function watchExtensionPopups(
     // Background accuracy check: refresh live mainBounds once in case user dragged the main window recently.
     const liveMainId = await refreshMainWindowCache();
     if (closed) return;
+    const liveBounds = liveMainId !== null ? cachedMainBounds : null;
     const desiredLive = computeTopRightPopupBounds(
-      liveMainId !== null ? cachedMainBounds : null,
+      liveBounds,
       opts.popupSpec,
+      resolveWorkArea(liveBounds),
     );
     if (
       desiredLive.left !== desiredImmediate.left ||
       desiredLive.top !== desiredImmediate.top ||
+      desiredLive.width !== desiredImmediate.width ||
       desiredLive.height !== desiredImmediate.height
     ) {
       await send("Browser.setWindowBounds", { windowId, bounds: desiredLive });
@@ -484,7 +545,9 @@ export function watchExtensionPopups(
           if (closed || !after) return;
           const widthDrift = Math.abs((after.width ?? 0) - desiredLive.width);
           const heightDrift = Math.abs((after.height ?? 0) - desiredLive.height);
-          if (after.windowState === "maximized" || widthDrift > 20 || heightDrift > 40) {
+          const leftDrift = desiredLive.left !== undefined ? Math.abs((after.left ?? 0) - desiredLive.left) : 0;
+          const topDrift = desiredLive.top !== undefined ? Math.abs((after.top ?? 0) - desiredLive.top) : 0;
+          if (after.windowState === "maximized" || widthDrift > 20 || heightDrift > 40 || leftDrift > 24 || topDrift > 24) {
             if (after.windowState === "maximized") {
               await send("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
             }

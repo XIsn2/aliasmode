@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using MlioNixSync.Models;
 using MlioNixSync.Services;
 
@@ -23,7 +25,18 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
 {
     private static readonly SolidColorBrush ActiveRowBg = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#EEF4FF"));
     private static readonly SolidColorBrush ActiveRowFg = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#2955E5"));
-    private static readonly SolidColorBrush DefaultRowFg = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#181C24"));
+    private static readonly SolidColorBrush DefaultRowFg = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#1E293B"));
+    private static readonly SolidColorBrush MutedFg = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#64748B"));
+    private static readonly SolidColorBrush ActivePillBg = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#FFFFFF"));
+    private static readonly SolidColorBrush ActiveBorderBrush = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#386BFF"));
+    private static readonly SolidColorBrush DefaultBorderBrush = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#DCE3F0"));
+    private static readonly SolidColorBrush DividerBrush = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#EDF1F7"));
+    private static readonly SolidColorBrush CheckboxCheckedBg = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#386BFF"));
+    private static readonly SolidColorBrush CheckboxBorderBrush = new((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#CBD5E1"));
+
+    private static readonly HashSet<string> _dismissedScaleSignatures = new(StringComparer.OrdinalIgnoreCase);
+    private string _currentScaleSignature = "";
+    private long _lastPopupClosedTick;
 
     private bool _suppressEvents;
     private string _mode = DisplaySelectModes.Single;
@@ -62,12 +75,12 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
         }
     }
 
-    public bool IsAnyDropdownOpen
-        => CmbMode.IsDropDownOpen || CmbSingleDisplay.IsDropDownOpen || MultiDisplayPopup.IsOpen;
+    public bool IsAnyDropdownOpen => DisplayOptionsPopup.IsOpen;
 
     public event EventHandler<string>? ModeChanged;
     public event EventHandler<DisplaySelectionChangedEventArgs>? SelectionChanged;
     public event EventHandler? DropDownStateChanged;
+    public event EventHandler? BannerVisibilityChanged;
 
     public DisplaySelector()
     {
@@ -75,9 +88,6 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
         RenderState();
     }
 
-    /// <summary>
-    /// Updates displays, mode, and selected IDs atomically without emitting spurious change events.
-    /// </summary>
     public void BindState(IReadOnlyList<DisplayInfo> displays, string mode, IReadOnlyList<string> selectedIds)
     {
         _suppressEvents = true;
@@ -96,9 +106,7 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
 
     public void CloseDropdowns()
     {
-        CmbMode.IsDropDownOpen = false;
-        CmbSingleDisplay.IsDropDownOpen = false;
-        MultiDisplayPopup.IsOpen = false;
+        DisplayOptionsPopup.IsOpen = false;
     }
 
     private void RenderState()
@@ -107,58 +115,65 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
         _suppressEvents = true;
         try
         {
-            // 1. Mode ComboBox
-            CmbMode.SelectedIndex = _mode == DisplaySelectModes.Multiple ? 1 : 0;
-
             bool isMultiple = _mode == DisplaySelectModes.Multiple;
-            CmbSingleDisplay.Visibility = isMultiple ? Visibility.Collapsed : Visibility.Visible;
-            MultiDisplayRoot.Visibility = isMultiple ? Visibility.Visible : Visibility.Collapsed;
 
-            // 2. Single mode dropdown: "全部显示器" (-2) + each display
-            CmbSingleDisplay.Items.Clear();
-            CmbSingleDisplay.Items.Add(new ComboBoxItem
-            {
-                Content = "全部显示器",
-                Tag = DisplayService.AllDisplaysSentinel,
-                ToolTip = "全部显示器",
-            });
-            foreach (var d in _displays)
-            {
-                CmbSingleDisplay.Items.Add(new ComboBoxItem
-                {
-                    Content = d.DisplayLabel,
-                    Tag = d.Id,
-                    ToolTip = d.DisplayLabel,
-                });
-            }
+            // 1. Segmented Pill Styling
+            ApplySegmentStyle(BtnModeSingle, !isMultiple);
+            ApplySegmentStyle(BtnModeMultiple, isMultiple);
 
+            // 2. Trigger Display Content
             if (!isMultiple)
             {
-                string singleValue = _selectedDisplayIds.Count > 1
-                    ? DisplayService.AllDisplaysSentinel
-                    : (_selectedDisplayIds.Count == 1 ? _selectedDisplayIds[0] : "");
+                TxtSingleValue.Visibility = Visibility.Visible;
+                TxtMultiPlaceholder.Visibility = Visibility.Collapsed;
+                FirstTagChip.Visibility = Visibility.Collapsed;
+                ExtraCountBadge.Visibility = Visibility.Collapsed;
 
-                int matchIndex = -1;
-                for (int i = 0; i < CmbSingleDisplay.Items.Count; i++)
+                if (_selectedDisplayIds.Count > 1 ||
+                    _selectedDisplayIds.Any(id => string.Equals(id, DisplayService.AllDisplaysSentinel, StringComparison.Ordinal)))
                 {
-                    if (CmbSingleDisplay.Items[i] is ComboBoxItem ci &&
-                        string.Equals(ci.Tag as string, singleValue, StringComparison.OrdinalIgnoreCase))
-                    {
-                        matchIndex = i;
-                        break;
-                    }
+                    TxtSingleValue.Text = "全部显示器";
+                    TriggerBorder.ToolTip = $"全部显示器（共 {_displays.Count} 块）";
                 }
-                CmbSingleDisplay.SelectedIndex = matchIndex;
+                else if (_selectedDisplayIds.Count == 1)
+                {
+                    var match = _displays.FirstOrDefault(d => string.Equals(d.Id, _selectedDisplayIds[0], StringComparison.OrdinalIgnoreCase));
+                    string text = match?.DisplayLabel ?? _selectedDisplayIds[0];
+                    TxtSingleValue.Text = text;
+                    TriggerBorder.ToolTip = text;
+                }
+                else
+                {
+                    TxtSingleValue.Text = "选择显示器";
+                    TriggerBorder.ToolTip = null;
+                }
+            }
+            else
+            {
+                TxtSingleValue.Visibility = Visibility.Collapsed;
+                RenderMultiSummary();
             }
 
-            // 3. Multiple mode tag summary + popup list (NO "全部显示器")
-            RenderMultiSummary();
-            RenderMultiPopupOptions();
+            // 3. Dropdown Option List
+            RenderPopupOptions();
+
+            // 4. Inline Scale-Mismatch Banner (non-blocking, session-deduplicated)
+            RenderScaleWarningBanner();
         }
         finally
         {
             _suppressEvents = prev;
         }
+    }
+
+    private static void ApplySegmentStyle(System.Windows.Controls.Button btn, bool active)
+    {
+        btn.Background = active ? ActivePillBg : System.Windows.Media.Brushes.Transparent;
+        btn.Foreground = active ? ActiveRowFg : MutedFg;
+        btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Medium;
+        btn.Effect = active
+            ? new DropShadowEffect { BlurRadius = 4, ShadowDepth = 1, Opacity = 0.08, Color = System.Windows.Media.Color.FromRgb(15, 23, 42) }
+            : null;
     }
 
     private void RenderMultiSummary()
@@ -175,15 +190,18 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
             TxtMultiPlaceholder.Visibility = Visibility.Visible;
             FirstTagChip.Visibility = Visibility.Collapsed;
             ExtraCountBadge.Visibility = Visibility.Collapsed;
+            TriggerBorder.ToolTip = null;
             return;
         }
 
         TxtMultiPlaceholder.Visibility = Visibility.Collapsed;
         FirstTagChip.Visibility = Visibility.Visible;
         TxtFirstTag.Text = resolvedSelected[0].DisplayLabel;
-        FirstTagChip.ToolTip = string.Join(Environment.NewLine, resolvedSelected.Select(d => d.DisplayLabel));
+        string tip = string.Join(Environment.NewLine, resolvedSelected.Select(d => d.DisplayLabel));
+        FirstTagChip.ToolTip = tip;
+        TriggerBorder.ToolTip = tip;
 
-        // Do not allow removing down to 0
+        // Never allow clearing down to 0
         BtnRemoveFirstTag.Visibility = resolvedSelected.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
 
         if (resolvedSelected.Count > 1)
@@ -197,75 +215,200 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
         }
     }
 
-    private void RenderMultiPopupOptions()
+    private void RenderPopupOptions()
     {
-        MultiOptionsPanel.Children.Clear();
-        var selectedSet = new HashSet<string>(_selectedDisplayIds, StringComparer.OrdinalIgnoreCase);
+        OptionsPanel.Children.Clear();
+        bool isMultiple = _mode == DisplaySelectModes.Multiple;
 
-        foreach (var disp in _displays)
+        if (!isMultiple)
         {
-            bool isSelected = selectedSet.Contains(disp.Id);
-            bool isLockedLast = isSelected && _selectedDisplayIds.Count <= 1;
+            bool isAllSelected = _selectedDisplayIds.Count > 1 ||
+                _selectedDisplayIds.Any(id => string.Equals(id, DisplayService.AllDisplaysSentinel, StringComparison.Ordinal));
 
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            OptionsPanel.Children.Add(BuildSingleRow("全部显示器", DisplayService.AllDisplaysSentinel, isAllSelected, $"全部 {_displays.Count} 块"));
 
-            var lbl = new TextBlock
+            if (_displays.Count > 0)
             {
-                Text = disp.DisplayLabel,
-                FontSize = 12,
-                Foreground = isSelected ? ActiveRowFg : DefaultRowFg,
-                FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
-            Grid.SetColumn(lbl, 0);
-            grid.Children.Add(lbl);
+                OptionsPanel.Children.Add(new Border
+                {
+                    Height = 1,
+                    Background = DividerBrush,
+                    Margin = new Thickness(6, 4, 6, 4),
+                });
+            }
 
-            var chk = new TextBlock
+            foreach (var disp in _displays)
             {
-                Text = "✓",
-                FontSize = 12,
-                FontWeight = FontWeights.Bold,
-                Foreground = ActiveRowFg,
-                Margin = new Thickness(8, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                Visibility = isSelected ? Visibility.Visible : Visibility.Collapsed,
-            };
-            Grid.SetColumn(chk, 1);
-            grid.Children.Add(chk);
-
-            var btn = new System.Windows.Controls.Button
+                bool isSelected = !isAllSelected && _selectedDisplayIds.Count == 1 &&
+                    string.Equals(_selectedDisplayIds[0], disp.Id, StringComparison.OrdinalIgnoreCase);
+                string badge = disp.IsPrimary ? "主屏" : "";
+                OptionsPanel.Children.Add(BuildSingleRow(disp.DisplayLabel, disp.Id, isSelected, badge));
+            }
+        }
+        else
+        {
+            var selectedSet = new HashSet<string>(_selectedDisplayIds, StringComparer.OrdinalIgnoreCase);
+            foreach (var disp in _displays)
             {
-                Style = (Style)FindResource("DsMultiRowBtn"),
-                Background = isSelected ? ActiveRowBg : System.Windows.Media.Brushes.Transparent,
-                Content = grid,
-                Tag = disp.Id,
-                ToolTip = isLockedLast ? "至少保留一个显示器" : disp.DisplayLabel,
-                Opacity = isLockedLast ? 0.85 : 1.0,
-            };
-            btn.Click += MultiOptionRow_Click;
-            MultiOptionsPanel.Children.Add(btn);
+                bool isSelected = selectedSet.Contains(disp.Id);
+                bool isLockedLast = isSelected && _selectedDisplayIds.Count <= 1;
+                OptionsPanel.Children.Add(BuildMultiRow(disp, isSelected, isLockedLast));
+            }
         }
     }
 
-    private void CmbMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private System.Windows.Controls.Button BuildSingleRow(string label, string tagValue, bool isSelected, string subBadge)
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var lbl = new TextBlock
+        {
+            Text = label,
+            FontSize = 12.5,
+            Foreground = isSelected ? ActiveRowFg : DefaultRowFg,
+            FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        Grid.SetColumn(lbl, 0);
+        grid.Children.Add(lbl);
+
+        if (!string.IsNullOrEmpty(subBadge))
+        {
+            var badge = new Border
+            {
+                Background = isSelected ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(219, 234, 254)) : new SolidColorBrush(System.Windows.Media.Color.FromRgb(241, 245, 249)),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1, 5, 1),
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = subBadge,
+                    FontSize = 10.5,
+                    Foreground = isSelected ? ActiveRowFg : MutedFg,
+                },
+            };
+            Grid.SetColumn(badge, 1);
+            grid.Children.Add(badge);
+        }
+
+        var chk = new TextBlock
+        {
+            Text = "✓",
+            FontSize = 12.5,
+            FontWeight = FontWeights.Bold,
+            Foreground = ActiveRowFg,
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = isSelected ? Visibility.Visible : Visibility.Collapsed,
+        };
+        Grid.SetColumn(chk, 2);
+        grid.Children.Add(chk);
+
+        var btn = new System.Windows.Controls.Button
+        {
+            Style = (Style)FindResource("DsOptionRowBtn"),
+            Background = isSelected ? ActiveRowBg : System.Windows.Media.Brushes.Transparent,
+            Content = grid,
+            Tag = tagValue,
+            ToolTip = label,
+        };
+        btn.Click += SingleOptionRow_Click;
+        return btn;
+    }
+
+    private System.Windows.Controls.Button BuildMultiRow(DisplayInfo disp, bool isSelected, bool isLockedLast)
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        // Custom crisp rounded checkbox indicator
+        var box = new Border
+        {
+            Width = 15,
+            Height = 15,
+            CornerRadius = new CornerRadius(4),
+            Background = isSelected ? CheckboxCheckedBg : System.Windows.Media.Brushes.White,
+            BorderBrush = isSelected ? CheckboxCheckedBg : CheckboxBorderBrush,
+            BorderThickness = new Thickness(1.2),
+            Margin = new Thickness(0, 0, 9, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Opacity = isLockedLast ? 0.65 : 1.0,
+            Child = isSelected
+                ? new TextBlock
+                {
+                    Text = "✓",
+                    FontSize = 10,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = System.Windows.Media.Brushes.White,
+                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                }
+                : null,
+        };
+        Grid.SetColumn(box, 0);
+        grid.Children.Add(box);
+
+        var lbl = new TextBlock
+        {
+            Text = disp.DisplayLabel,
+            FontSize = 12.5,
+            Foreground = isSelected ? ActiveRowFg : DefaultRowFg,
+            FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        Grid.SetColumn(lbl, 1);
+        grid.Children.Add(lbl);
+
+        if (disp.IsPrimary)
+        {
+            var badge = new Border
+            {
+                Background = isSelected ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(219, 234, 254)) : new SolidColorBrush(System.Windows.Media.Color.FromRgb(241, 245, 249)),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1, 5, 1),
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = "主屏",
+                    FontSize = 10.5,
+                    Foreground = isSelected ? ActiveRowFg : MutedFg,
+                },
+            };
+            Grid.SetColumn(badge, 2);
+            grid.Children.Add(badge);
+        }
+
+        var btn = new System.Windows.Controls.Button
+        {
+            Style = (Style)FindResource("DsOptionRowBtn"),
+            Background = isSelected ? ActiveRowBg : System.Windows.Media.Brushes.Transparent,
+            Content = grid,
+            Tag = disp.Id,
+            ToolTip = isLockedLast ? "至少保留一个显示器" : disp.DisplayLabel,
+        };
+        btn.Click += MultiOptionRow_Click;
+        return btn;
+    }
+
+    private void SwitchMode(string targetMode)
     {
         if (_suppressEvents) return;
-        if (CmbMode.SelectedItem is not ComboBoxItem ci || ci.Tag is not string rawMode)
-            return;
-
-        string newMode = DisplaySelectModes.Normalize(rawMode);
+        string newMode = DisplaySelectModes.Normalize(targetMode);
         if (newMode == _mode) return;
 
-        MultiDisplayPopup.IsOpen = false;
+        DisplayOptionsPopup.IsOpen = false;
         _mode = newMode;
         ModeChanged?.Invoke(this, _mode);
 
-        // Apply MoreLogin mode-switch conversion rules:
-        // - Multiple -> Single: if >1 selected, collapse to [first] and trigger re-layout
-        // - Single -> Multiple: if sentinel -2, expand to all display IDs and trigger SelectionChanged
         bool shouldEmitSelection = false;
         if (_mode == DisplaySelectModes.Single)
         {
@@ -291,13 +434,27 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
         }
     }
 
-    private void CmbSingleDisplay_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppressEvents) return;
-        if (CmbSingleDisplay.SelectedItem is not ComboBoxItem ci || ci.Tag is not string selectedTag)
-            return;
+    private void BtnModeSingle_Click(object sender, RoutedEventArgs e) => SwitchMode(DisplaySelectModes.Single);
+    private void BtnModeMultiple_Click(object sender, RoutedEventArgs e) => SwitchMode(DisplaySelectModes.Multiple);
 
-        // Always report as array (including sentinel "-2" so parent expands + checks scaleFactor)
+    private void TriggerBorder_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!IsEnabled) return;
+        if (!DisplayOptionsPopup.IsOpen && Environment.TickCount64 - _lastPopupClosedTick < 180)
+        {
+            e.Handled = true;
+            return;
+        }
+        PopupContentBorder.MinWidth = Math.Max(260, TriggerBorder.ActualWidth);
+        DisplayOptionsPopup.IsOpen = !DisplayOptionsPopup.IsOpen;
+        e.Handled = true;
+    }
+
+    private void SingleOptionRow_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string selectedTag) return;
+        DisplayOptionsPopup.IsOpen = false;
+
         var rawList = new List<string> { selectedTag };
         if (string.Equals(selectedTag, DisplayService.AllDisplaysSentinel, StringComparison.Ordinal))
         {
@@ -307,16 +464,8 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
         {
             _selectedDisplayIds = new List<string> { selectedTag };
         }
-        RenderMultiSummary();
-        RenderMultiPopupOptions();
+        RenderState();
         SelectionChanged?.Invoke(this, new DisplaySelectionChangedEventArgs(_mode, rawList));
-    }
-
-    private void MultiDisplayTrigger_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
-    {
-        if (!IsEnabled) return;
-        MultiDisplayPopup.IsOpen = !MultiDisplayPopup.IsOpen;
-        e.Handled = true;
     }
 
     private void BtnRemoveFirstTag_Click(object sender, RoutedEventArgs e)
@@ -324,7 +473,7 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
         e.Handled = true;
         if (_selectedDisplayIds.Count <= 1) return;
         _selectedDisplayIds.RemoveAt(0);
-        MultiDisplayPopup.IsOpen = false;
+        DisplayOptionsPopup.IsOpen = false;
         RenderState();
         SelectionChanged?.Invoke(this, new DisplaySelectionChangedEventArgs(_mode, _selectedDisplayIds.ToList()));
     }
@@ -335,10 +484,9 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
         int existingIdx = _selectedDisplayIds.FindIndex(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
         if (existingIdx >= 0)
         {
-            // Never allow clearing down to 0
             if (_selectedDisplayIds.Count <= 1)
             {
-                MultiDisplayPopup.IsOpen = false;
+                DisplayOptionsPopup.IsOpen = false;
                 return;
             }
             _selectedDisplayIds.RemoveAt(existingIdx);
@@ -348,11 +496,88 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
             _selectedDisplayIds.Add(id);
         }
 
-        MultiDisplayPopup.IsOpen = false;
+        DisplayOptionsPopup.IsOpen = false;
         RenderState();
         SelectionChanged?.Invoke(this, new DisplaySelectionChangedEventArgs(_mode, _selectedDisplayIds.ToList()));
     }
 
-    private void ChildDropDown_Opened(object? sender, EventArgs e) => DropDownStateChanged?.Invoke(this, EventArgs.Empty);
-    private void ChildDropDown_Closed(object? sender, EventArgs e) => DropDownStateChanged?.Invoke(this, EventArgs.Empty);
+    private void DisplayOptionsPopup_Opened(object? sender, EventArgs e)
+    {
+        TriggerBorder.BorderBrush = ActiveBorderBrush;
+        DropDownStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void RenderScaleWarningBanner()
+    {
+        var selectedDisplays = new List<DisplayInfo>();
+        if (_selectedDisplayIds.Any(id => string.Equals(id, DisplayService.AllDisplaysSentinel, StringComparison.Ordinal)))
+        {
+            selectedDisplays.AddRange(_displays);
+        }
+        else
+        {
+            foreach (var id in _selectedDisplayIds)
+            {
+                var m = _displays.FirstOrDefault(d => string.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase));
+                if (m != null) selectedDisplays.Add(m);
+            }
+        }
+
+        bool hasMismatch = selectedDisplays.Count > 1 &&
+            selectedDisplays.Any(d => Math.Abs(d.ScaleFactor - selectedDisplays[0].ScaleFactor) > 0.001);
+
+        if (!hasMismatch)
+        {
+            _currentScaleSignature = "";
+            if (ScaleWarningBanner.Visibility != Visibility.Collapsed)
+            {
+                ScaleWarningBanner.Visibility = Visibility.Collapsed;
+                BannerVisibilityChanged?.Invoke(this, EventArgs.Empty);
+            }
+            return;
+        }
+
+        _currentScaleSignature = string.Join("|", selectedDisplays
+            .OrderBy(d => d.Id, StringComparer.OrdinalIgnoreCase)
+            .Select(d => $"{d.Id}:{(int)Math.Round(d.ScaleFactor * 100)}"));
+
+        bool dismissed = _dismissedScaleSignatures.Contains(_currentScaleSignature);
+        var parts = selectedDisplays.Select(d => $"{(d.IsInternal ? "内建" : "外接")} {(int)Math.Round(d.ScaleFactor * 100)}%");
+        TxtScaleWarning.Text = $"缩放比例不同（{string.Join(" · ", parts)}），已按逻辑视口自动适配";
+
+        var nextVis = dismissed ? Visibility.Collapsed : Visibility.Visible;
+        if (ScaleWarningBanner.Visibility != nextVis)
+        {
+            ScaleWarningBanner.Visibility = nextVis;
+            BannerVisibilityChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public bool IsScaleWarningVisible => ScaleWarningBanner.Visibility == Visibility.Visible;
+
+    private void BtnDismissScaleWarning_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (!string.IsNullOrEmpty(_currentScaleSignature))
+            _dismissedScaleSignatures.Add(_currentScaleSignature);
+        ScaleWarningBanner.Visibility = Visibility.Collapsed;
+        BannerVisibilityChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void BtnOpenDisplaySettings_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        try
+        {
+            Process.Start(new ProcessStartInfo("ms-settings:display") { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private void DisplayOptionsPopup_Closed(object? sender, EventArgs e)
+    {
+        _lastPopupClosedTick = Environment.TickCount64;
+        TriggerBorder.ClearValue(Border.BorderBrushProperty);
+        DropDownStateChanged?.Invoke(this, EventArgs.Empty);
+    }
 }

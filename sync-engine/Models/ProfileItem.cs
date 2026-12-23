@@ -280,6 +280,13 @@ public class SyncConfig : INotifyPropertyChanged
     public bool BatchCustomDelimiterEnabled { get; set; }
     public string BatchCustomDelimiter { get; set; } = "----";
 
+    // 批量打开网址记忆（上次输入网址、模式、打开方式、错峰间隔及常用快捷标签）
+    public string BatchUrlLastText { get; set; } = "";
+    public bool BatchUrlPerEnvMode { get; set; }
+    public bool BatchUrlOpenInNewTab { get; set; } = true;
+    public int BatchUrlIntervalMs { get; set; }
+    public List<BatchUrlPreset>? BatchUrlPresets { get; set; }
+
     public bool MatchesAnyGlobalHotkey(bool ctrl, bool alt, bool shift, uint vk)
     {
         return (Services.HotkeyChord.TryParse(_hotkeyStartPause, out var c1) && c1.Matches(ctrl, alt, shift, vk))
@@ -439,4 +446,10 @@ public class SyncConfig : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
         return true;
     }
+}
+
+public sealed class BatchUrlPreset
+{
+    public string Name { get; set; } = "";
+    public string Url { get; set; } = "";
 }

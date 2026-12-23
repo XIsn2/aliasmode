@@ -130,6 +130,7 @@ public class GlobalInputSyncService : IDisposable
     private CdpTargetInfo? _activeMasterSidePanelTarget;
 
     private bool _extensionPopupMode;
+    private long _popupEpoch;
     private IntPtr _activeMasterPopupHwnd = IntPtr.Zero;
     private CdpTargetInfo? _activeMasterPopupTarget;
     private bool _activeMasterPopupPreferBubble = true;
@@ -572,6 +573,7 @@ public class GlobalInputSyncService : IDisposable
                 return;
 
             bool preferBubble = string.IsNullOrWhiteSpace(Win32.GetWindowTitle(mPopHwnd));
+            long openEpoch = Interlocked.Increment(ref _popupEpoch);
             _extensionPopupMode = true;
             _sidePanelFocused = false;
             _chromeUiMode = false;
@@ -582,6 +584,7 @@ public class GlobalInputSyncService : IDisposable
             _activeMasterPopupPreferBubble = preferBubble;
 
             // Warm up Master's own popup socket & layout metrics immediately so GetEffectiveRenderScale & hit-testing are 0ms warm!
+            LayoutEngine.ClampAndRaiseExtensionPopup(master.Hwnd, mPopHwnd);
             _ = _cdp.WarmUpMasterExtensionPopupAsync(master.DebugPort, mPopHwnd, extTarget);
 
             if (!preferBubble)
@@ -589,13 +592,50 @@ public class GlobalInputSyncService : IDisposable
                 // Standalone DApp notification windows (e.g. OKX/MetaMask notification.html): give Slave's own DApp click ~150ms
                 // extra to spawn its authentic RPC popup before falling back to chrome.windows.create!
                 await Task.Delay(140);
-                if (!_isSyncing || _isPaused) return;
+                if (!_isSyncing || _isPaused || Volatile.Read(ref _popupEpoch) != openEpoch) return;
                 if (_config.EnableClickDelay) return; // Delayed DApp click will open Slave's own notification window naturally
             }
 
             DispatchToSlaves(isClickAction: false, async slave =>
             {
+                if (Volatile.Read(ref _popupEpoch) != openEpoch) return;
                 await _cdp.WarmUpSlaveExtensionPopupAsync(master.DebugPort, mPopHwnd, slave.DebugPort, slave.Pid, slave.Hwnd, extTarget, preferBubble);
+            });
+
+            // Settle + slow-Slave badge-1 auto-wake passes:
+            // 380ms: align & lift all popups after extension-popup-watcher's 250ms recheck;
+            // 480ms & 1250ms: if any slower Slave still has no popup window but shows a pending extension badge
+            // (e.g. OKX Wallet badge "1") while Master's popup is still open, auto-open its clean notification page.
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(380);
+                if (!_isSyncing || _isPaused || !_extensionPopupMode || Volatile.Read(ref _popupEpoch) != openEpoch) return;
+                if (!Win32.IsWindow(mPopHwnd) || !Win32.IsWindowVisible(mPopHwnd)) return;
+                LayoutEngine.RaiseAllOpenExtensionPopups(_getMaster(), _getOrderedSlaves());
+
+                if (preferBubble) return;
+
+                foreach (int waitMs in new[] { 120, 750 })
+                {
+                    await Task.Delay(waitMs);
+                    if (!_isSyncing || _isPaused || !_extensionPopupMode || Volatile.Read(ref _popupEpoch) != openEpoch) return;
+                    if (!Win32.IsWindow(mPopHwnd) || !Win32.IsWindowVisible(mPopHwnd)) return;
+
+                    var slaves = _getOrderedSlaves();
+                    var missing = slaves.Where(s =>
+                        s.IsRunning && s.DebugPort > 0 && s.Hwnd != IntPtr.Zero && Win32.IsWindow(s.Hwnd) &&
+                        WindowTracker.FindTopSecondaryPopupWindow(s.Pid, s.Hwnd, preferUntitledBubble: false) == IntPtr.Zero).ToList();
+                    if (missing.Count == 0) return;
+
+                    var results = await Task.WhenAll(missing.Select(s =>
+                        _cdp.EnsurePendingBadgeExtensionPopupOpenAsync(master.DebugPort, mPopHwnd, s.DebugPort, s.Pid, s.Hwnd, extTarget, preferBubble: false)));
+                    if (results.Any(opened => opened) && Volatile.Read(ref _popupEpoch) == openEpoch)
+                    {
+                        await Task.Delay(120);
+                        if (_isSyncing && !_isPaused && _extensionPopupMode && Volatile.Read(ref _popupEpoch) == openEpoch)
+                            LayoutEngine.RaiseAllOpenExtensionPopups(_getMaster(), _getOrderedSlaves());
+                    }
+                }
             });
         });
     }
@@ -1458,13 +1498,19 @@ public class GlobalInputSyncService : IDisposable
                 bool masterBubbleGone = _activeMasterPopupHwnd == IntPtr.Zero ||
                                         !Win32.IsWindow(_activeMasterPopupHwnd) ||
                                         !Win32.IsWindowVisible(_activeMasterPopupHwnd);
+                long closeEpoch = Interlocked.Increment(ref _popupEpoch);
                 _extensionPopupMode = false;
                 _activeMasterPopupHwnd = IntPtr.Zero;
                 _activeMasterPopupTarget = null;
 
                 if (masterBubbleGone && !_config.EnableClickDelay)
                 {
-                    DispatchToSlaves(isClickAction: false, slave => _cdp.CloseLingeringExtensionPopupsAsync(slave.DebugPort));
+                    DispatchToSlaves(isClickAction: false, async slave =>
+                    {
+                        if (Volatile.Read(ref _popupEpoch) != closeEpoch) return;
+                        DiagLog(SlaveTag(slave.Hwnd), "close-lingering-popup", $"epoch={closeEpoch}");
+                        await _cdp.CloseLingeringExtensionPopupsAsync(slave.DebugPort);
+                    });
                 }
             }
         }

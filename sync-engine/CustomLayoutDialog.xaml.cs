@@ -88,8 +88,10 @@ public partial class CustomLayoutDialog : Window
         if (_displays.Count > 1)
         {
             DisplaySectionPanel.Visibility = Visibility.Visible;
-            Height = 682;
             DialogDisplaySelector.BindState(_displays, SelectedDisplayMode, SelectedDisplayIds);
+            Height = DialogDisplaySelector.IsScaleWarningVisible ? 768 : 696;
+            DialogDisplaySelector.BannerVisibilityChanged += (_, _) =>
+                Height = DialogDisplaySelector.IsScaleWarningVisible ? 768 : 696;
             DialogDisplaySelector.ModeChanged += (_, m) => SelectedDisplayMode = m;
             DialogDisplaySelector.SelectionChanged += (_, ev) =>
             {

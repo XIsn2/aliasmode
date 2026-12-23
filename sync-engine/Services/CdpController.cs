@@ -2203,12 +2203,45 @@ public class CdpController : IDisposable
         return pages.FirstOrDefault(t => t.Id != slaveMainId && string.Equals(t.Url, masterPopupTarget.Url, StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// Resolves the relative extension URL to open on a Slave. Strips Master-specific #hash/?query
+    /// on approval/notification pages or when a per-request UUID/hex ID is present so the Slave
+    /// opens its own pending queue instead of failing on Master's foreign request ID; preserves
+    /// static routes (e.g. popup.html?tab=settings) on ordinary pages.
+    /// </summary>
+    internal static string ResolveSlavePopupRelativeUrl(string relPathWithQuery, string cleanRelPath)
+    {
+        if (string.IsNullOrEmpty(cleanRelPath))
+            return string.IsNullOrEmpty(relPathWithQuery) ? "popup.html" : relPathWithQuery;
+        if (string.IsNullOrEmpty(relPathWithQuery) || string.Equals(relPathWithQuery, cleanRelPath, StringComparison.Ordinal))
+            return cleanRelPath;
+
+        bool isNotificationPage =
+            cleanRelPath.Contains("notification", StringComparison.OrdinalIgnoreCase) ||
+            cleanRelPath.Contains("notify", StringComparison.OrdinalIgnoreCase) ||
+            cleanRelPath.Contains("confirm", StringComparison.OrdinalIgnoreCase) ||
+            cleanRelPath.Contains("approve", StringComparison.OrdinalIgnoreCase);
+        if (isNotificationPage)
+            return cleanRelPath;
+
+        string suffix = relPathWithQuery[cleanRelPath.Length..];
+        if (System.Text.RegularExpressions.Regex.IsMatch(
+                suffix,
+                @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}|[0-9a-fA-F]{12,}|(requestId|reqId|txId|approvalId)=",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+        {
+            return cleanRelPath;
+        }
+        return relPathWithQuery;
+    }
+
     public async Task<CdpTargetInfo?> EnsureExtensionPopupOpenOnSlaveAsync(
         int slavePort,
         uint slavePid,
         IntPtr slaveMainHwnd,
         CdpTargetInfo masterPopupTarget,
-        bool preferBubble = true)
+        bool preferBubble = true,
+        bool onlyIfBadgePresent = false)
     {
         if (slavePort <= 0) return null;
 
@@ -2216,7 +2249,7 @@ public class CdpController : IDisposable
         var existing = FindMatchingPopupTargetOnSlave(all, slavePort, slaveMainHwnd, masterPopupTarget);
         if (existing != null) return existing;
 
-        if (!preferBubble)
+        if (!preferBubble && !onlyIfBadgePresent)
         {
             // Give Slave's own delayed DApp click ~130ms to open its authentic RPC notification popup before synthesizing one!
             for (int w = 0; w < 2; w++)
@@ -2237,12 +2270,15 @@ public class CdpController : IDisposable
             return null;
         _slavePopupOpenCooldown[cooldownKey] = now;
 
-        string relUrlToOpen = string.IsNullOrEmpty(relPathWithQuery) ? "popup.html" : relPathWithQuery;
+        string relUrlToOpen = ResolveSlavePopupRelativeUrl(relPathWithQuery, cleanRelPath);
 
         // Prioritize real service_worker targets above background_page, and ALWAYS exclude offscreen.html (which lacks chrome.action/chrome.windows)!
         var workers = all.Where(t => t.Type is "service_worker" or "background_page" &&
                                      t.Url.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) &&
                                      !IsOffscreenOrSandboxUrl(t.Url))
+                         .Where(t => !onlyIfBadgePresent ||
+                                     (TryParseChromeExtensionUrl(t.Url, out string widOnly, out _, out _) &&
+                                      string.Equals(widOnly, masterExtId, StringComparison.OrdinalIgnoreCase)))
                          .OrderByDescending(t =>
                          {
                              int score = t.Type == "service_worker" ? 10 : 0;
@@ -2255,40 +2291,56 @@ public class CdpController : IDisposable
                          })
                          .ToList();
 
-        string? resolvedSlaveExtId = null;
         foreach (var worker in workers)
         {
-            if (TryParseChromeExtensionUrl(worker.Url, out string wid, out _, out _))
-                resolvedSlaveExtId ??= wid;
-
             string escapedRel = relUrlToOpen.Replace("\\", "\\\\").Replace("'", "\\'");
+            string badgeGuard = onlyIfBadgePresent
+                ? @"let badge = '';
+                    try {
+                        if (chrome.action && chrome.action.getBadgeText) badge = (await chrome.action.getBadgeText({})) || '';
+                        else if (chrome.browserAction && chrome.browserAction.getBadgeText) badge = await new Promise(r => chrome.browserAction.getBadgeText({}, v => r(v || '')));
+                    } catch (e) {}
+                    if (!badge || !badge.trim()) return 'NO_BADGE';"
+                : "";
+            string atomicWinCheck = @"if (chrome.windows && chrome.windows.getAll) {
+                    try {
+                        const existingPopups = await chrome.windows.getAll({ windowTypes: ['popup'] });
+                        if (existingPopups && existingPopups.length > 0) return 'ALREADY_OPEN';
+                    } catch (e) {}
+                }";
             string js = preferBubble
                 ? $@"(async () => {{
                         if (typeof chrome !== 'undefined') {{
+                            {badgeGuard}
                             if (chrome.action && chrome.action.openPopup) {{
                                 try {{ await chrome.action.openPopup(); return 'BUBBLE_OK'; }} catch (e) {{}}
                             }}
                             if (chrome.browserAction && chrome.browserAction.openPopup) {{
                                 try {{ chrome.browserAction.openPopup(); return 'BUBBLE_MV2'; }} catch (e) {{}}
                             }}
+                            {atomicWinCheck}
                             if (chrome.windows && chrome.windows.create) {{
-                                try {{ await chrome.windows.create({{ url: '{escapedRel}', type: 'popup', width: 360, height: 580, focused: false }}); return 'WIN_OK'; }} catch (e) {{}}
+                                try {{ await chrome.windows.create({{ url: '{escapedRel}', type: 'popup', width: 376, height: 600, focused: false }}); return 'WIN_OK'; }} catch (e) {{}}
                             }}
                         }}
                         return 'NONE';
                     }})()"
                 : $@"(async () => {{
-                        if (typeof chrome !== 'undefined' && chrome.windows && chrome.windows.create) {{
-                            try {{ await chrome.windows.create({{ url: '{escapedRel}', type: 'popup', width: 360, height: 580, focused: false }}); return 'WIN_OK'; }} catch (e) {{}}
-                        }}
-                        if (typeof chrome !== 'undefined' && chrome.action && chrome.action.openPopup) {{
-                            try {{ await chrome.action.openPopup(); return 'BUBBLE_OK'; }} catch (e) {{}}
+                        if (typeof chrome !== 'undefined') {{
+                            {badgeGuard}
+                            {atomicWinCheck}
+                            if (chrome.windows && chrome.windows.create) {{
+                                try {{ await chrome.windows.create({{ url: '{escapedRel}', type: 'popup', width: 376, height: 600, focused: false }}); return 'WIN_OK'; }} catch (e) {{}}
+                            }}
+                            if (chrome.action && chrome.action.openPopup) {{
+                                try {{ await chrome.action.openPopup(); return 'BUBBLE_OK'; }} catch (e) {{}}
+                            }}
                         }}
                         return 'NONE';
                     }})()";
 
-            string outcome = await EvalOneShotPromiseAsync(worker.WebSocketDebuggerUrl, js, 800);
-            if (outcome is "BUBBLE_OK" or "BUBBLE_MV2" or "WIN_OK")
+            string outcome = await EvalOneShotPromiseAsync(worker.WebSocketDebuggerUrl, js, 800, userGesture: preferBubble);
+            if (outcome is "BUBBLE_OK" or "BUBBLE_MV2" or "WIN_OK" or "ALREADY_OPEN")
             {
                 for (int w = 0; w < 6; w++)
                 {
@@ -2298,20 +2350,6 @@ public class CdpController : IDisposable
                     if (opened != null) return opened;
                 }
             }
-        }
-
-        string fallbackExtId = resolvedSlaveExtId ?? masterExtId;
-        if (!string.IsNullOrEmpty(fallbackExtId))
-        {
-            try
-            {
-                using var req = new HttpRequestMessage(HttpMethod.Put, $"http://127.0.0.1:{slavePort}/json/new?chrome-extension://{fallbackExtId}/{relUrlToOpen}");
-                await _http.SendAsync(req);
-                await Task.Delay(140);
-                var afterTab = await GetAllTargetsAsync(slavePort);
-                return FindMatchingPopupTargetOnSlave(afterTab, slavePort, slaveMainHwnd, masterPopupTarget);
-            }
-            catch { }
         }
 
         return null;
@@ -2420,8 +2458,49 @@ public class CdpController : IDisposable
         bool preferBubble)
     {
         var slaveConn = await EnsureSlavePopupConnectionAsync(slavePort, slavePid, slaveMainHwnd, masterPopupTarget, preferBubble);
-        if (slaveConn == null || slaveConn.HasSyncedInitialAutoFocus) return;
+        if (slaveConn == null) return;
+
+        IntPtr sPopHwnd = slaveConn.OwnerHwnd != IntPtr.Zero && Win32.IsWindow(slaveConn.OwnerHwnd)
+            ? slaveConn.OwnerHwnd
+            : WindowTracker.FindTopSecondaryPopupWindow(slavePid, slaveMainHwnd, preferUntitledBubble: preferBubble);
+        if (sPopHwnd != IntPtr.Zero)
+        {
+            var (refDipW, refDipH) = LayoutEngine.TryGetStandalonePopupDipSize(masterPopupHwnd);
+            LayoutEngine.ClampAndRaiseExtensionPopup(slaveMainHwnd, sPopHwnd, repositionStandalone: true, referencePopupDipW: refDipW, referencePopupDipH: refDipH);
+        }
+
+        if (slaveConn.HasSyncedInitialAutoFocus) return;
         await SyncPopupAutoFocusFromMasterAsync(masterPort, masterPopupHwnd, masterPopupTarget, slaveConn);
+    }
+
+    /// <summary>
+    /// Checks a slower Slave that still has no open popup window while Master's popup is open:
+    /// if the matching extension shows a pending badge (e.g. OKX Wallet badge "1"), atomically
+    /// opens its clean notification page without duplicating an existing popup, then clamps &amp; raises it.
+    /// </summary>
+    public async Task<bool> EnsurePendingBadgeExtensionPopupOpenAsync(
+        int masterPort,
+        IntPtr masterPopupHwnd,
+        int slavePort,
+        uint slavePid,
+        IntPtr slaveMainHwnd,
+        CdpTargetInfo masterPopupTarget,
+        bool preferBubble)
+    {
+        if (slavePort <= 0) return false;
+        IntPtr existingPop = WindowTracker.FindTopSecondaryPopupWindow(slavePid, slaveMainHwnd, preferUntitledBubble: preferBubble);
+        if (existingPop != IntPtr.Zero)
+        {
+            var (refDipW, refDipH) = LayoutEngine.TryGetStandalonePopupDipSize(masterPopupHwnd);
+            LayoutEngine.ClampAndRaiseExtensionPopup(slaveMainHwnd, existingPop, repositionStandalone: true, referencePopupDipW: refDipW, referencePopupDipH: refDipH);
+            return false;
+        }
+
+        var opened = await EnsureExtensionPopupOpenOnSlaveAsync(slavePort, slavePid, slaveMainHwnd, masterPopupTarget, preferBubble, onlyIfBadgePresent: true);
+        if (opened == null) return false;
+
+        await WarmUpSlaveExtensionPopupAsync(masterPort, masterPopupHwnd, slavePort, slavePid, slaveMainHwnd, masterPopupTarget, preferBubble);
+        return true;
     }
 
     private async Task SyncPopupAutoFocusFromMasterAsync(

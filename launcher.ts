@@ -88,6 +88,7 @@ import {
   captureCdpWindowBounds,
   isWindowBoundsVisible,
   queryHostVirtualScreen,
+  queryMonitorWorkAreaForRect,
   readChromiumPrefsWindowBounds,
   restoreCdpWindowBounds,
   watchBrowserWindowBounds,
@@ -2001,6 +2002,7 @@ export class Launcher {
     const watcher = this.watchExtensionPopupsFn(ws, {
       displayNo,
       suppressStartupWelcomeTabs,
+      getWorkArea: (bounds) => queryMonitorWorkAreaForRect(bounds, this.deviceScale(profile)),
       log: (msg) => this.log(`${profileId}: ${msg}`),
       onClose: () => {
         if (this.extensionPopupWatchers.get(profileId) === watcher) {

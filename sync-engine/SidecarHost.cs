@@ -1895,17 +1895,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
         Config.SaveToDisk();
         _floatingBar?.RefreshLayoutSelection();
 
-        if (scaleMismatch)
-        {
-            _app.Dispatcher.BeginInvoke(() =>
-            {
-                System.Windows.MessageBox.Show(
-                    DisplayService.ScaleMismatchMessage,
-                    DisplayService.ScaleMismatchTitle,
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Warning);
-            });
-        }
+        _ = scaleMismatch; // Handled inline via DisplaySelector non-blocking amber banner & DIP-unified layout
 
         string last = !string.IsNullOrWhiteSpace(Config.LastLayoutMethod)
             ? Config.LastLayoutMethod

@@ -23,6 +23,13 @@ export interface ScreenVirtualBounds {
   height: number;
 }
 
+export interface MonitorWorkArea {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 /**
  * Check whether `bounds` is reasonably visible within `screen` (at least 120x80 px
  * inside the virtual desktop so a disconnected secondary monitor falls back cleanly).
@@ -76,8 +83,69 @@ export function queryHostVirtualScreen(hostScale = 1): ScreenVirtualBounds | nul
 }
 
 /**
+ * Query the Windows monitor work area (excluding taskbar) containing `rect`,
+ * returned in Chromium DIP coordinates matching `Browser.getWindowBounds` / `setWindowBounds`.
+ */
+export function queryMonitorWorkAreaForRect(
+  rect: { left?: number; top?: number; width?: number; height?: number } | null | undefined,
+  deviceScale = 1,
+): MonitorWorkArea | null {
+  if (process.platform !== "win32") return null;
+  if (
+    !rect ||
+    typeof rect.left !== "number" || !Number.isFinite(rect.left) ||
+    typeof rect.top !== "number" || !Number.isFinite(rect.top) ||
+    typeof rect.width !== "number" || !Number.isFinite(rect.width) || rect.width <= 0 ||
+    typeof rect.height !== "number" || !Number.isFinite(rect.height) || rect.height <= 0
+  ) {
+    return null;
+  }
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { dlopen, FFIType, ptr } = require("bun:ffi");
+    const user32 = dlopen("user32.dll", {
+      MonitorFromRect: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.ptr },
+      GetMonitorInfoW: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+      GetThreadDpiAwarenessContext: { args: [], returns: FFIType.ptr },
+      GetAwarenessFromDpiAwarenessContext: { args: [FFIType.ptr], returns: FFIType.i32 },
+    });
+    try {
+      const ctx = user32.symbols.GetThreadDpiAwarenessContext();
+      const awareness = ctx ? (user32.symbols.GetAwarenessFromDpiAwarenessContext(ctx) as number) : 0;
+      const isDpiAware = awareness === 1 || awareness === 2;
+      const scale = isDpiAware && Number.isFinite(deviceScale) && deviceScale > 0 ? deviceScale : 1;
+
+      const rcBuf = new Int32Array([
+        Math.round(rect.left * scale),
+        Math.round(rect.top * scale),
+        Math.round((rect.left + rect.width) * scale),
+        Math.round((rect.top + rect.height) * scale),
+      ]);
+      const hMon = user32.symbols.MonitorFromRect(ptr(rcBuf), 2 /* MONITOR_DEFAULTTONEAREST */);
+      if (!hMon) return null;
+
+      const miBuf = new Int32Array(10); // sizeof(MONITORINFO) = 40 bytes
+      miBuf[0] = 40;
+      const ok = user32.symbols.GetMonitorInfoW(hMon, ptr(miBuf)) as number;
+      if (!ok) return null;
+
+      // rcWork is at int32 indices 5..8 (left, top, right, bottom)
+      const left = Math.round(miBuf[5]! / scale);
+      const top = Math.round(miBuf[6]! / scale);
+      const right = Math.round(miBuf[7]! / scale);
+      const bottom = Math.round(miBuf[8]! / scale);
+      if (right > left && bottom > top) {
+        return { left, top, right, bottom };
+      }
+    } finally {
+      user32.close();
+    }
+  } catch {}
+  return null;
+}
+
+/**
  * Read saved window placement from Chromium's `<userDataDir>/Default/Preferences`.
- * Chromium atomically writes `browser.window_placement` whenever the user closes a
  * browser window via the native OS `X` button, even if closed within milliseconds.
  */
 export function readChromiumPrefsWindowBounds(userDataDir: string): StoredWindowBounds | null {

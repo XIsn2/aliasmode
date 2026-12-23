@@ -897,17 +897,7 @@ public partial class MainWindow : Window, ISyncBarHost
         Config.SaveToDisk();
         _floatingBar?.RefreshLayoutSelection();
 
-        if (scaleMismatch)
-        {
-            Dispatcher.BeginInvoke(() =>
-            {
-                System.Windows.MessageBox.Show(
-                    DisplayService.ScaleMismatchMessage,
-                    DisplayService.ScaleMismatchTitle,
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Warning);
-            });
-        }
+        _ = scaleMismatch; // Handled inline via DisplaySelector non-blocking amber banner & DIP-unified layout
 
         ApplyLastLayoutMethod();
     }
@@ -1127,17 +1117,7 @@ public partial class MainWindow : Window, ISyncBarHost
             if (dlg.SelectedDisplayIds.Count > 0)
                 Config.SelectedDisplayIds = dlg.SelectedDisplayIds;
             SaveSelectedLayoutMode("Custom");
-            if (dlg.HasScaleFactorMismatch)
-            {
-                Dispatcher.BeginInvoke(() =>
-                {
-                    System.Windows.MessageBox.Show(
-                        DisplayService.ScaleMismatchMessage,
-                        DisplayService.ScaleMismatchTitle,
-                        MessageBoxButton.OK,
-                        MessageBoxImage.Warning);
-                });
-            }
+            _ = dlg.HasScaleFactorMismatch;
             _ = _api.SetWindowFitPausedAsync(true);
 
             var synced = GetOrderedSyncedProfiles();

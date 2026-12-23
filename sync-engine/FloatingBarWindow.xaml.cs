@@ -80,6 +80,8 @@ public partial class FloatingBarWindow : Window
     private bool _isDragging;
 
     private int _lastSyncedCount = 2;
+    private long _lastLayoutPopupClosedTick;
+    private long _lastTabPopupClosedTick;
     private bool _lastPaused;
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -140,8 +142,19 @@ public partial class FloatingBarWindow : Window
         };
         LayoutDisplaySelector.DropDownStateChanged += (_, _) =>
         {
-            if (PopupLayout.IsOpen)
-                PopupLayout.StaysOpen = LayoutDisplaySelector.IsAnyDropdownOpen;
+            if (!PopupLayout.IsOpen) return;
+            if (LayoutDisplaySelector.IsAnyDropdownOpen)
+            {
+                PopupLayout.StaysOpen = true;
+            }
+            else
+            {
+                PopupLayout.StaysOpen = false;
+                if (!IsCursorInsidePopup(PopupLayout))
+                {
+                    PopupLayout.IsOpen = false;
+                }
+            }
         };
 
         owner.Config.PropertyChanged += (_, e) =>
@@ -165,6 +178,23 @@ public partial class FloatingBarWindow : Window
     }
 
     private bool HasOpenPopup => PopupLayout.IsOpen || PopupTabs.IsOpen;
+
+    private static bool IsCursorInsidePopup(System.Windows.Controls.Primitives.Popup popup)
+    {
+        try
+        {
+            if (!Win32.GetCursorPos(out var pt)) return false;
+            if (popup.Child != null && PresentationSource.FromVisual(popup.Child) is HwndSource src && src.Handle != IntPtr.Zero)
+            {
+                if (Win32.GetWindowRect(src.Handle, out var rc))
+                {
+                    return pt.X >= rc.Left && pt.X <= rc.Right && pt.Y >= rc.Top && pt.Y <= rc.Bottom;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
 
     private void InitializeBarDimensions()
     {
@@ -521,8 +551,13 @@ public partial class FloatingBarWindow : Window
     {
         if (sender == PopupLayout)
         {
+            _lastLayoutPopupClosedTick = Environment.TickCount64;
             PopupLayout.StaysOpen = false;
             LayoutDisplaySelector.CloseDropdowns();
+        }
+        else if (sender == PopupTabs)
+        {
+            _lastTabPopupClosedTick = Environment.TickCount64;
         }
         Dispatcher.BeginInvoke(ReconcileHoverState, DispatcherPriority.Background);
     }
@@ -661,8 +696,19 @@ public partial class FloatingBarWindow : Window
         ReconcileHoverState();
     }
 
-    private void BtnLayoutMenu_Click(object sender, RoutedEventArgs e) => PopupLayout.IsOpen = !PopupLayout.IsOpen;
-    private void BtnTabMenu_Click(object sender, RoutedEventArgs e) => PopupTabs.IsOpen = !PopupTabs.IsOpen;
+    private void BtnLayoutMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (!PopupLayout.IsOpen && Environment.TickCount64 - _lastLayoutPopupClosedTick < 250)
+            return;
+        PopupLayout.IsOpen = !PopupLayout.IsOpen;
+    }
+
+    private void BtnTabMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (!PopupTabs.IsOpen && Environment.TickCount64 - _lastTabPopupClosedTick < 250)
+            return;
+        PopupTabs.IsOpen = !PopupTabs.IsOpen;
+    }
 
     private void BtnBatchInput_Click(object sender, RoutedEventArgs e) => _owner.OpenBatchInputDialog();
     private void BtnBringFront_Click(object sender, RoutedEventArgs e) => _owner.BringSyncedWindowsToFront();

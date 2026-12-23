@@ -7,11 +7,13 @@ import {
   buildSeededPopupPlacement,
   computeTopRightPopupBounds,
   DEFAULT_POPUP_HEIGHT,
+  DEFAULT_POPUP_MIN_HEIGHT,
   DEFAULT_POPUP_WIDTH,
   hasInitializedWalletExtensionStorage,
   isExtensionStartupWelcomeTab,
   watchExtensionPopups,
 } from "./extension-popup-watcher.ts";
+import { queryMonitorWorkAreaForRect } from "./window-bounds.ts";
 
 describe("extension-popup-watcher helpers", () => {
   test("buildPopupTitlePrefix matches toolbar number format verbatim", () => {
@@ -47,6 +49,62 @@ describe("extension-popup-watcher helpers", () => {
     expect(b.height).toBe(504);
     expect(b.left).toBe(640 - DEFAULT_POPUP_WIDTH - 8);
     expect(b.top).toBe(8);
+  });
+
+  test("computeTopRightPopupBounds clamps 3rd-row popup inside monitor work area bottom without overflowing", () => {
+    const workArea = { left: 0, top: 0, right: 1920, bottom: 1040 };
+    // Row 3 of 3 rows on 1920x1040: top=693, height=347 -> raw top+460 = 1161 > 1040
+    const b = computeTopRightPopupBounds(
+      { left: 384, top: 693, width: 384, height: 347, windowState: "normal" },
+      {},
+      workArea,
+    );
+    expect(b.height).toBe(DEFAULT_POPUP_MIN_HEIGHT);
+    expect(b.top).toBe(1040 - DEFAULT_POPUP_MIN_HEIGHT);
+    expect(b.top! + b.height).toBeLessThanOrEqual(workArea.bottom);
+    expect(b.left).toBe(384 + 384 - DEFAULT_POPUP_WIDTH - 8);
+    expect(b.left!).toBeGreaterThanOrEqual(workArea.left);
+  });
+
+  test("computeTopRightPopupBounds never pushes narrow leftmost window popup off left edge", () => {
+    const workArea = { left: 0, top: 0, right: 1920, bottom: 1040 };
+    const b = computeTopRightPopupBounds(
+      { left: 0, top: 0, width: 274, height: 520, windowState: "normal" },
+      {},
+      workArea,
+    );
+    expect(b.left).toBe(0);
+    expect(b.top).toBe(8);
+    expect(b.left! + b.width).toBeLessThanOrEqual(workArea.right);
+
+    // Even without workArea, narrow leftmost window does not go negative
+    const noWork = computeTopRightPopupBounds({ left: 0, top: 0, width: 274, height: 520, windowState: "normal" });
+    expect(noWork.left).toBe(0);
+  });
+
+  test("buildSeededPopupPlacement clamps bottom-row popup inside work_area_bottom", () => {
+    const seeded = buildSeededPopupPlacement({
+      left: 0,
+      top: 700,
+      right: 500,
+      bottom: 1040,
+      maximized: false,
+      work_area_left: 0,
+      work_area_top: 0,
+      work_area_right: 1920,
+      work_area_bottom: 1040,
+    });
+    expect(seeded.bottom).toBeLessThanOrEqual(1040);
+    expect(seeded.top).toBe(1040 - DEFAULT_POPUP_MIN_HEIGHT);
+    expect(seeded.left).toBeGreaterThanOrEqual(0);
+  });
+
+  test("queryMonitorWorkAreaForRect returns valid Windows work area", () => {
+    if (process.platform !== "win32") return;
+    const wa = queryMonitorWorkAreaForRect({ left: 10, top: 10, width: 500, height: 400 }, 1);
+    expect(wa).not.toBeNull();
+    expect(wa!.right).toBeGreaterThan(wa!.left);
+    expect(wa!.bottom).toBeGreaterThan(wa!.top);
   });
 
   test("buildSeededPopupPlacement seeds Chromium Preferences popup bounds at main top-right", () => {
