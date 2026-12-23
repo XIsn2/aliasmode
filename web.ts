@@ -341,22 +341,11 @@ export function serveDashboard(opts: DashboardServerOptions) {
   const sync = opts.sync ?? new WindowSyncController({ store, log, apiBaseUrl: `http://127.0.0.1:${port}` });
   let tempStore = opts.tempStore;
   let tempLauncher = opts.tempLauncher;
-  if (!tempStore && !tempLauncher && opts.paths) {
-    mkdirSync(opts.paths.tempProfiles, { recursive: true });
-    mkdirSync(opts.paths.tempExtensions, { recursive: true });
-    tempStore = new ProfileStore(opts.paths.tempDatabase);
-    tempLauncher = new Launcher({
-      store: tempStore,
-      extensionSourceStore: store,
-      dataRoot: opts.paths.tempProfiles,
-      chromiumRuntimeRoot: join(opts.paths.root, "runtimes"),
-      portRange: { start: 10333, end: 10999 },
-    });
-  }
-  tempStore?.clearAllProxyCheckStatuses();
-  const tempSync = tempStore
+  let tempSync: WindowSyncController | undefined = tempStore
     ? new WindowSyncController({ store: tempStore, log, apiBaseUrl: `http://127.0.0.1:${port}` })
     : undefined;
+  tempStore?.clearAllProxyCheckStatuses();
+  let liveServerPort = port;
   const tempPaths: StatePaths | undefined = opts.paths
     ? {
         ...opts.paths,
@@ -365,6 +354,31 @@ export function serveDashboard(opts: DashboardServerOptions) {
         extensions: opts.paths.tempExtensions,
       }
     : undefined;
+  // P1-1: Lazily initialize the temporary workspace store/launcher/sync only when actually used
+  // (or when a persisted tempDatabase already exists on disk), avoiding idle startup overhead.
+  const ensureTempWorkspace = (createIfMissing = true): boolean => {
+    if (tempStore && tempLauncher) return true;
+    if (!opts.paths) return false;
+    if (!createIfMissing && !existsSync(opts.paths.tempDatabase)) return false;
+    mkdirSync(opts.paths.tempProfiles, { recursive: true });
+    mkdirSync(opts.paths.tempExtensions, { recursive: true });
+    tempStore = new ProfileStore(opts.paths.tempDatabase);
+    tempStore.clearAllProxyCheckStatuses();
+    tempLauncher = new Launcher({
+      store: tempStore,
+      extensionSourceStore: store,
+      dataRoot: opts.paths.tempProfiles,
+      chromiumRuntimeRoot: join(opts.paths.root, "runtimes"),
+      portRange: { start: 10333, end: 10999 },
+    });
+    tempSync = new WindowSyncController({
+      store: tempStore,
+      log,
+      apiBaseUrl: `http://${hostname}:${liveServerPort}`,
+    });
+    tempSync.setApiTokenProvider(() => governance.getRawToken());
+    return true;
+  };
   const secretBroker = getOrCreateSecretBroker(store, log, opts.secrets);
   const ephemeralManager = getOrCreateEphemeralManager(store, launcher, secretBroker, log, opts.ephemeral);
   const governance = opts.governance ?? getOrCreateDevGovernance(store, {
@@ -555,6 +569,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
       if (reqUrl.pathname === "/ui/api/workspace-counts" && req.method === "GET") {
         const mainProfiles = store.listProfiles();
         const mainLaunches = store.listLaunches();
+        if (!tempStore) ensureTempWorkspace(false);
         const tempProfiles = tempStore ? tempStore.listProfiles() : [];
         const tempLaunches = tempStore ? tempStore.listLaunches() : [];
         return Response.json(
@@ -572,7 +587,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
           req.headers.get("x-mlionix-workspace-scope") === "temp" ||
           reqUrl.searchParams.get("workspaceScope") === "temp";
         const useTempWorkspace = Boolean(
-          requestedTempScope && tempStore && tempLauncher && isTempWorkspaceScopedRoute(reqUrl.pathname),
+          requestedTempScope && isTempWorkspaceScopedRoute(reqUrl.pathname) && ensureTempWorkspace(true),
         );
         const ui = useTempWorkspace
           ? await handleUiRequest(req, tempLauncher!, tempStore!, null, {
@@ -622,6 +637,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
         if (reqUrl.pathname === "/card") {
           const cardId = reqUrl.searchParams.get("id") ?? "";
           if (store.getProfile(cardId)) return renderProfileCard(store, cardId);
+          if (!tempStore) ensureTempWorkspace(false);
           if (tempStore && tempStore.getProfile(cardId)) return renderProfileCard(tempStore, cardId);
           return renderProfileCard(store, cardId);
         }
@@ -630,6 +646,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
     },
   });
   if (server.port) {
+    liveServerPort = server.port;
     process.env.MLIONIX_DASHBOARD_PORT = String(server.port);
     sync.setApiBaseUrl(`http://${hostname}:${server.port}`);
     tempSync?.setApiBaseUrl(`http://${hostname}:${server.port}`);

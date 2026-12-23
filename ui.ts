@@ -1839,6 +1839,15 @@ export async function handleUiRequest(
     }
   }
 
+  if (pathname === "/ui/api/diagnostics/lifecycle-timing" && req.method === "GET") {
+    return noStoreJson({
+      ok: true,
+      start: launcher.getLifecycleTimingSummary("start"),
+      stop: launcher.getLifecycleTimingSummary("stop"),
+      recent: launcher.getRecentLifecycleTimings(undefined, 40),
+    });
+  }
+
   if (pathname === "/ui/api/app-mode" && req.method === "GET") {
     const config = options.appConfig?.read() ?? { version: 1 as const, mode: "local" as const, localAnalytics: false };
     return Response.json({

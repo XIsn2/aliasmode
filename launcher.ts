@@ -83,6 +83,13 @@ import type { FingerprintSample } from "./diagnose.ts";
 import { claimedScreenArea, watchWindowFit } from "./window-fit.ts";
 import { buildSeededPopupPlacement, hasInitializedWalletExtensionStorage, watchExtensionPopups } from "./extension-popup-watcher.ts";
 import { cleanupManagedPersistentExtensions } from "./persistent-extensions.ts";
+import {
+  AsyncSemaphore,
+  LifecycleTimingRecorder,
+  type LifecycleOp,
+  type LifecyclePhaseSummary,
+  type LifecycleTimingEvent,
+} from "./lifecycle-timing.ts";
 import { applyWindowsTaskbarIcon, removeWindowsTaskbarIcon, type TaskbarIconApplier } from "./taskbar-icon.ts";
 import {
   captureCdpWindowBounds,
@@ -810,6 +817,16 @@ export interface LauncherOptions {
    * elsewhere (remote/hub mode) — off by default so standalone mode never discards local session state.
    */
   resetStorageOnUncleanExit?: boolean;
+  /** Bounded concurrency for simultaneous start() launches (default 4, clamped 1..8). */
+  startConcurrency?: number;
+  /** Bounded concurrency for simultaneous stop() teardowns (default 5, clamped 1..8). */
+  closeConcurrency?: number;
+  /** Optional hard timeout ceiling (ms) per profile start() to prevent a stuck launch from holding a pool slot. */
+  startTimeoutMs?: number;
+  /** Optional override directory for lifecycle-timing.jsonl (P0-1). */
+  timingLogDir?: string;
+  /** Disable writing lifecycle-timing.jsonl to disk (in-memory ring buffer stays active). */
+  disableTimingLog?: boolean;
   /** Poll budget for the CDP /json/version endpoint after spawn. */
   cdpReadyTimeoutMs?: number;
   log?: (msg: string) => void;
@@ -1138,6 +1155,10 @@ export class Launcher {
   private openProfileCardTabFn?: (ws: string, url: string, opts?: { active?: boolean }) => Promise<void>;
   private gracefulStopMs: number;
   private cdpReadyTimeoutMs: number;
+  private readonly startPool: AsyncSemaphore;
+  private readonly closePool: AsyncSemaphore;
+  private readonly startTimeoutMs: number;
+  private readonly timingRecorder: LifecycleTimingRecorder;
   private resetStorageOnUncleanExit: boolean;
   private log: (msg: string) => void;
 
@@ -1284,6 +1305,17 @@ export class Launcher {
     );
     this.gracefulStopMs = opts.gracefulStopMs ?? 8000;
     this.cdpReadyTimeoutMs = opts.cdpReadyTimeoutMs ?? DEFAULT_CDP_READY_TIMEOUT_MS;
+    this.startPool = new AsyncSemaphore(opts.startConcurrency ?? 4);
+    this.closePool = new AsyncSemaphore(opts.closeConcurrency ?? 5);
+    this.startTimeoutMs = opts.startTimeoutMs !== undefined
+      ? Math.max(0, opts.startTimeoutMs)
+      : Math.max(45_000, this.cdpReadyTimeoutMs + 15_000);
+    this.timingRecorder = new LifecycleTimingRecorder({
+      logDir: opts.timingLogDir,
+      enabled: opts.disableTimingLog !== undefined
+        ? !opts.disableTimingLog
+        : (!this.unsafeDisableIdentityGates || opts.timingLogDir !== undefined),
+    });
     this.resetStorageOnUncleanExit = opts.resetStorageOnUncleanExit ?? false;
     this.log = opts.log ?? ((m) => console.log(`[mlionix] ${m}`));
     if (!this.unsafeDisableIdentityGates && savedCache.autoCleanEnabled) {
@@ -1301,6 +1333,67 @@ export class Launcher {
 
   getDefaultDataRoot(): string {
     return this.defaultDataRoot;
+  }
+
+  /** P0-1: Return aggregated P50/P90/Max timings for recent start or stop phases. */
+  getLifecycleTimingSummary(op?: LifecycleOp, limit = 200): LifecyclePhaseSummary[] {
+    return this.timingRecorder.summarize(op, limit);
+  }
+
+  /** P0-1: Return recent raw lifecycle timing events from the in-memory ring buffer. */
+  getRecentLifecycleTimings(op?: LifecycleOp, limit = 100): LifecycleTimingEvent[] {
+    return this.timingRecorder.recentEvents(op, limit);
+  }
+
+  /** P0-1: Await any pending async lifecycle-timing.jsonl appends (used in tests/shutdown). */
+  async flushLifecycleTimings(): Promise<void> {
+    await this.timingRecorder.flush();
+  }
+
+  /** P1-4: Start multiple profiles under bounded concurrency with per-profile failure isolation. */
+  async startMany(
+    profileIds: string[],
+    launchArgs: string[] = [],
+    opts: LaunchStartOptions = {},
+  ): Promise<Array<{ profileId: string; ok: boolean; result?: LaunchStartResult; error?: string }>> {
+    const unique = [...new Set(profileIds)];
+    const settled = await Promise.allSettled(
+      unique.map((id) => this.start(id, launchArgs, opts)),
+    );
+    return unique.map((profileId, idx) => {
+      const outcome = settled[idx]!;
+      if (outcome.status === "fulfilled") {
+        return { profileId, ok: true, result: outcome.value };
+      }
+      const err = outcome.reason;
+      return {
+        profileId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    });
+  }
+
+  /** P0-2: Stop multiple profiles under bounded concurrency (default 5) with per-profile failure isolation. */
+  async stopMany(
+    profileIds: string[],
+  ): Promise<Array<{ profileId: string; stopped: boolean; error?: string }>> {
+    const unique = [...new Set(profileIds)];
+    const settled = await Promise.allSettled(
+      unique.map((id) => this.stop(id)),
+    );
+    return unique.map((profileId, idx) => {
+      const outcome = settled[idx]!;
+      if (outcome.status === "fulfilled") {
+        return { profileId, stopped: outcome.value };
+      }
+      const err = outcome.reason;
+      return {
+        profileId,
+        stopped: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    });
   }
 
   setDataRoot(nextDir: string): string {
@@ -2249,7 +2342,7 @@ export class Launcher {
           this.log(`start ${profileId}: waiting for in-flight stop to settle`);
           await stopping;
         }
-        return await this.doStart(profileId, launchArgs, opts);
+        return await this.startPool.run(() => this.runBoundedStart(profileId, launchArgs, opts));
       })
       .catch((error) => {
         if (error instanceof BrowserLaunchError || error instanceof SessionRestoreError) {
@@ -2279,10 +2372,70 @@ export class Launcher {
     return promise;
   }
 
+  private async runBoundedStart(
+    profileId: string,
+    launchArgs: string[],
+    opts: LaunchStartOptions = {},
+  ): Promise<LaunchStartResult> {
+    const startedPerf = performance.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    try {
+      const startPromise = this.doStart(profileId, launchArgs, opts, startedPerf);
+      let result: LaunchStartResult;
+      if (this.startTimeoutMs > 0) {
+        result = await Promise.race([
+          startPromise,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              reject(new BrowserLaunchError("cdp_readiness"));
+            }, this.startTimeoutMs);
+          }),
+        ]);
+      } else {
+        result = await startPromise;
+      }
+      this.timingRecorder.record({
+        profileId,
+        op: "start",
+        phase: "start_total",
+        elapsedMs: performance.now() - startedPerf,
+        ok: true,
+      });
+      return result;
+    } catch (error) {
+      const errorCode = timedOut
+        ? "start_timeout"
+        : error instanceof BrowserLaunchError
+          ? (error.preflightReason ? `${error.failure}:${error.preflightReason}` : error.failure)
+          : error instanceof Error
+            ? error.name
+            : "error";
+      this.timingRecorder.record({
+        profileId,
+        op: "start",
+        phase: "start_total",
+        elapsedMs: performance.now() - startedPerf,
+        ok: false,
+        errorCode,
+      });
+      if (timedOut) {
+        this.log(`start ${profileId}: exceeded per-profile start timeout (${this.startTimeoutMs}ms); releasing slot and scheduling cleanup`);
+        // Avoid leaving an orphaned browser behind if the underlying launch finishes after timeout.
+        void this.stop(profileId).catch(() => {});
+      }
+      throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   private async doStart(
     profileId: string,
     launchArgs: string[],
     opts: LaunchStartOptions = {},
+    startPerfOrigin: number = performance.now(),
   ): Promise<LaunchStartResult> {
     const { chromeArgs, startupUrls } = splitLaunchUrls(launchArgs);
     const headless = opts.headless ?? this.headless;
@@ -2679,10 +2832,18 @@ export class Launcher {
         this.log(`proxy relay ready for ${profileId}`);
         profile = this.requireUnchangedProfile(profileId, profileSnapshot, "proxy relay startup");
       }
+      const buildArgsStartPerf = performance.now();
       const args = this.buildArgs(
         profile, port, userDataDir, chromeArgs, relayPort, headless, restoreLastSession, webRtcIp, opts.keepAliveWithoutWindows,
         SESSION_LAUNCH || !!pendingSession,
       );
+      this.timingRecorder.record({
+        profileId,
+        op: "start",
+        phase: "resolve_ext",
+        elapsedMs: performance.now() - buildArgsStartPerf,
+        ok: true,
+      });
       this.log(`launching ${profileId} on port ${port} (seed ${profile.fingerprintSeed})`);
       launchStartedAt = Date.now();
       this.verifiedExternal.delete(profileId);
@@ -2746,6 +2907,13 @@ export class Launcher {
       this.procs.set(profileId, proc);
       const earlyPid = proc.pid;
       this.log(`${profileId}: launch stage browser spawned`);
+      this.timingRecorder.record({
+        profileId,
+        op: "start",
+        phase: "spawn",
+        elapsedMs: performance.now() - startPerfOrigin,
+        ok: true,
+      });
       this.store.recordLaunch({
         ...provisionalLaunch,
         pid: proc.pid,
@@ -2755,6 +2923,13 @@ export class Launcher {
 
       const ws = await this.waitForCdp(port, proc);
       this.log(`${profileId}: launch stage CDP ready`);
+      this.timingRecorder.record({
+        profileId,
+        op: "start",
+        phase: "cdp_ready",
+        elapsedMs: performance.now() - startPerfOrigin,
+        ok: true,
+      });
       profile = this.requireUnchangedProfile(profileId, profileSnapshot, "browser startup");
 
       // F6 & F7: Restore remembered window position immediately when CDP comes up, start
@@ -4134,7 +4309,30 @@ export class Launcher {
           await starting.catch(() => {});
         }
         // The post-stop cache delete runs on; start() waits for it and deletion is blocked until it ends.
-        return await this.doStop(profileId, expected);
+        return await this.closePool.run(async () => {
+          const stopPerf = performance.now();
+          try {
+            const stopped = await this.doStop(profileId, expected, stopPerf);
+            this.timingRecorder.record({
+              profileId,
+              op: "stop",
+              phase: "stop_total",
+              elapsedMs: performance.now() - stopPerf,
+              ok: stopped,
+            });
+            return stopped;
+          } catch (error) {
+            this.timingRecorder.record({
+              profileId,
+              op: "stop",
+              phase: "stop_total",
+              elapsedMs: performance.now() - stopPerf,
+              ok: false,
+              errorCode: error instanceof Error ? error.name : "stop_error",
+            });
+            throw error;
+          }
+        });
       })
       .finally(() => {
         if (this.stopsInFlight.get(profileId) === promise) {
@@ -4150,7 +4348,7 @@ export class Launcher {
     return current?.debugPort === expected.debugPort && current.startedAt === expected.startedAt;
   }
 
-  private async doStop(profileId: string, expected?: LaunchGeneration): Promise<boolean> {
+  private async doStop(profileId: string, expected?: LaunchGeneration, stopPerfOrigin: number = performance.now()): Promise<boolean> {
     let launch = this.store.getLaunch(profileId);
     if (expected && !this.launchGenerationMatches(profileId, expected)) return false;
     if (launch && (!launch.binaryPath || !launch.userDataDir)) {
@@ -4205,11 +4403,26 @@ export class Launcher {
           }
         }
         try {
+          const gracefulPerf = performance.now();
           const closed = launch.engine === "firefox" && launch.firefoxOwner
             ? await this.firefoxRuntime.close(launch.firefoxOwner, { timeoutMs: this.gracefulStopMs }).then(() => true)
             : await this.browserCloseFn(launch.ws, this.gracefulStopMs);
+          this.timingRecorder.record({
+            profileId,
+            op: "stop",
+            phase: "stop_graceful",
+            elapsedMs: performance.now() - gracefulPerf,
+            ok: closed,
+          });
           if (closed) {
             if (await this.confirmLaunchStopped(profileId, launch, linuxProof ?? undefined, true)) {
+              this.timingRecorder.record({
+                profileId,
+                op: "stop",
+                phase: "stop_confirm",
+                elapsedMs: performance.now() - stopPerfOrigin,
+                ok: true,
+              });
               if (this.forgetLaunch(profileId, launch)) return true;
               // A dashboard poll may have forgotten this same closed launch first.
               if (!this.store.getLaunch(profileId)) return true;

@@ -4214,13 +4214,13 @@ function App() {
     return [...inFiltered, ...rest];
   }, [filtered, profiles, selected]);
 
-  const bulkRun = async (op: (id: string) => Promise<any>, pick: (p: UiProfile) => boolean, kind: BusyAction = "other") => {
+  const bulkRun = async (op: (id: string) => Promise<any>, pick: (p: UiProfile) => boolean, kind: BusyAction = "other", concurrency = 4) => {
     const ids = [...selected].filter((id) => { const p = profiles.find((x) => x.id === id); return p && pick(p); });
     if (!ids.length) return;
     setActionErr(null);
     setBusy((b) => { const n = { ...b }; ids.forEach((id) => (n[id] = kind)); return n; });
     const issues: string[] = [];
-    await runPool(ids, 4, async (id) => {
+    await runPool(ids, concurrency, async (id) => {
       try {
         const r = await op(id);
         if (r?.ok === false) issues.push(`${id}: ${r.error || "action failed"}`);
@@ -4247,7 +4247,7 @@ function App() {
     }
     bulkRun(openCountedProfile, (p) => !p.running && !p.mobilePersona, "opening");
   };
-  const closeSelected = () => bulkRun(closeAndArchiveProfile, (p) => p.running, "closing");
+  const closeSelected = () => bulkRun(closeAndArchiveProfile, (p) => p.running, "closing", 5);
   /**
    * F2: Execute sequential batch launch with configurable interval AFTER each profile finishes opening.
    * Marks only the actively opening profile busy one at a time, shows live countdown state, and supports abort.

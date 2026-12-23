@@ -402,6 +402,8 @@ export interface WindowSyncControllerOptions {
   readyTimeoutMs?: number;
   /** Per-command response timeout. Defaults to 15_000 ms. */
   commandTimeoutMs?: number;
+  /** Auto-exit idle sidecar after this many ms while stopped (default 600_000 = 10m; 0 disables). */
+  idleTimeoutMs?: number;
   log?: (msg: string) => void;
 }
 
@@ -871,7 +873,9 @@ export class WindowSyncController {
   private apiTokenProvider?: () => string;
   private readonly readyTimeoutMs: number;
   private readonly commandTimeoutMs: number;
+  private readonly idleTimeoutMs: number;
   private readonly log: (msg: string) => void;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
 
   private config: SyncConfig;
   private state: SyncStateSnapshot;
@@ -900,6 +904,7 @@ export class WindowSyncController {
     this.apiBaseUrl = assertLoopbackApiBaseUrl(options.apiBaseUrl ?? `http://127.0.0.1:${port}`);
     this.readyTimeoutMs = options.readyTimeoutMs ?? 10_000;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 15_000;
+    this.idleTimeoutMs = options.idleTimeoutMs !== undefined ? Math.max(0, options.idleTimeoutMs) : 10 * 60_000;
     this.log = options.log ?? (() => {});
 
     this.config = this.readPersistedConfig();
@@ -1407,6 +1412,7 @@ export class WindowSyncController {
     } else {
       this.resetStoppedState(this.state.lastError);
     }
+    this.refreshIdleTimer();
     return this.formatStatus(this.buildLiveRoster().runningProfiles);
   }
 
@@ -1662,33 +1668,45 @@ export class WindowSyncController {
     return this.formatStatus(this.buildLiveRoster().runningProfiles);
   }
 
-  /** Cleanly shut down the sidecar process (idempotent). */
-  dispose(): Promise<void> {
-    if (this.disposePromise) return this.disposePromise;
-    this.disposed = true;
-    process.off("exit", this.onProcessExit);
-    this.disposePromise = this.runDispose();
-    return this.disposePromise;
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
   }
 
-  private async runDispose(): Promise<void> {
-    const activeSpawn = this.spawnPromise;
-    if (activeSpawn) {
-      await activeSpawn.catch(() => {});
-    }
-    const session = this.session;
-    if (!session) {
-      this.resetStoppedState(null);
-      return;
-    }
+  private refreshIdleTimer(): void {
+    this.clearIdleTimer();
+    if (this.disposed || this.idleTimeoutMs <= 0) return;
+    if (!this.session || !this.session.ready || this.session.closing) return;
+    if (this.state.status !== "stopped" || this.session.pending.size > 0) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      void this.shutdownSidecarForIdle();
+    }, this.idleTimeoutMs);
+    this.idleTimer.unref?.();
+  }
 
+  private async shutdownSidecarForIdle(): Promise<void> {
+    if (this.disposed || this.state.status !== "stopped") return;
+    const session = this.session;
+    if (!session || session.closing || session.pending.size > 0) return;
+    this.log(`window sync sidecar idle for ${this.idleTimeoutMs}ms while stopped; shutting down to release resources`);
+    await this.terminateSession(session, "Synchronizer sidecar stopped due to idle timeout");
+  }
+
+  private async terminateSession(session: SidecarSession, pendingErrorMessage: string): Promise<void> {
+    if (session.closing) return;
+    this.clearIdleTimer();
     session.closing = true;
-    this.session = null;
+    if (this.session === session) {
+      this.session = null;
+    }
     this.lastSyncedSignature = null;
 
     for (const [, pending] of session.pending) {
       clearTimeout(pending.timer);
-      pending.reject(new WindowSyncError("Synchronizer controller disposed", 503));
+      pending.reject(new WindowSyncError(pendingErrorMessage, 503));
     }
     session.pending.clear();
 
@@ -1718,7 +1736,30 @@ export class WindowSyncController {
         new Promise<void>((r) => setTimeout(r, 500)),
       ]);
     }
+  }
 
+  /** Cleanly shut down the sidecar process (idempotent). */
+  dispose(): Promise<void> {
+    if (this.disposePromise) return this.disposePromise;
+    this.disposed = true;
+    this.clearIdleTimer();
+    process.off("exit", this.onProcessExit);
+    this.disposePromise = this.runDispose();
+    return this.disposePromise;
+  }
+
+  private async runDispose(): Promise<void> {
+    const activeSpawn = this.spawnPromise;
+    if (activeSpawn) {
+      await activeSpawn.catch(() => {});
+    }
+    const session = this.session;
+    if (!session) {
+      this.resetStoppedState(null);
+      return;
+    }
+
+    await this.terminateSession(session, "Synchronizer controller disposed");
     this.resetStoppedState(null);
   }
 
@@ -1855,6 +1896,7 @@ export class WindowSyncController {
     if (this.hostPlatform !== "win32") {
       throw new WindowSyncError(UNSUPPORTED_SYNC_PLATFORM_REASON, 400);
     }
+    this.clearIdleTimer();
     if (this.session && this.session.ready && !this.session.closing) {
       return this.session;
     }
@@ -2133,7 +2175,12 @@ export class WindowSyncController {
     if (!session || !session.ready || session.closing) {
       throw new WindowSyncError("Synchronizer sidecar is not running", 400);
     }
-    return this.sendCommandOnSession(session, cmd, params);
+    this.clearIdleTimer();
+    try {
+      return await this.sendCommandOnSession(session, cmd, params);
+    } finally {
+      this.refreshIdleTimer();
+    }
   }
 
   private sendCommandOnSession(
