@@ -13,20 +13,24 @@
         <SolidColorBrush x:Key="MlTextPrimary" Color="#181C24"/>
         <SolidColorBrush x:Key="MlTextSecondary" Color="#5B6370"/>
         <SolidColorBrush x:Key="MlTextMuted" Color="#8F959E"/>
-        <SolidColorBrush x:Key="MlBorder" Color="#D4D9E2"/>
+        <!-- Low-opacity ink-tinted hairline borders (10% / 6% / 16%) -->
+        <SolidColorBrush x:Key="MlBorder" Color="#1A181C24"/>
+        <SolidColorBrush x:Key="MlBorderSoft" Color="#10181C24"/>
+        <SolidColorBrush x:Key="MlBorderStrong" Color="#29181C24"/>
         <SolidColorBrush x:Key="MlBgSubtle" Color="#F5F6F8"/>
         <SolidColorBrush x:Key="MlSurface" Color="#FFFFFF"/>
 
-        <!-- Crisp Global Font & Rendering Defaults -->
+        <!-- Crisp Global Font, Rendering & Tabular Numerals Defaults -->
         <Style TargetType="TextBlock">
             <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
+            <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
             <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
             <Setter Property="TextOptions.TextRenderingMode" Value="ClearType"/>
         </Style>
 
         <!-- Dark Floating Control Bar Palette -->
         <SolidColorBrush x:Key="BarBg" Color="#20242D"/>
-        <SolidColorBrush x:Key="BarBorder" Color="#323846"/>
+        <SolidColorBrush x:Key="BarBorder" Color="#22FFFFFF"/>
         <SolidColorBrush x:Key="BarHover" Color="#343A48"/>
         <SolidColorBrush x:Key="BarText" Color="#E5E7EB"/>
         <SolidColorBrush x:Key="BarGreen" Color="#22E568"/>
@@ -44,7 +48,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -130,13 +134,13 @@
                         <Border x:Name="bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="7" Padding="{TemplateBinding Padding}">
+                                CornerRadius="8" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="bd" Property="Background" Value="#F2F4F7"/>
-                                <Setter TargetName="bd" Property="BorderBrush" Value="#C9CDD4"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource MlBorderStrong}"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="bd" Property="Opacity" Value="0.45"/>
@@ -176,6 +180,7 @@
         <ScaleTransform x:Key="GlassBtnPressScale" ScaleX="0.96" ScaleY="0.96"/>
 
         <Style x:Key="MlLiquidGlassBtn" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Background" Value="{StaticResource GlassBtnIdleBg}"/>
             <Setter Property="Foreground" Value="#4F74F9"/>
             <Setter Property="BorderBrush" Value="#E0597EF7"/>
@@ -282,11 +287,11 @@
             </Style.Triggers>
         </Style>
 
-        <!-- Subtle Icon Button (Titlebars) -->
+        <!-- Subtle Icon Button (Titlebars, 3-tier grayscale) -->
         <Style x:Key="MlIconBtn" TargetType="Button">
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Foreground" Value="{StaticResource MlTextSecondary}"/>
+            <Setter Property="Foreground" Value="#94A3B8"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Width" Value="28"/>
             <Setter Property="Height" Value="28"/>
@@ -299,7 +304,7 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Background" Value="#EFF1F5"/>
+                                <Setter TargetName="bd" Property="Background" Value="#EBF1FF"/>
                                 <Setter Property="Foreground" Value="{StaticResource MlTextPrimary}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -320,7 +325,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -363,12 +368,14 @@
             </Setter>
         </Style>
 
-        <!-- Rounded Light TextBox -->
+        <!-- Rounded Light TextBox (tabular numerals + soft focus ring) -->
         <Style x:Key="MlTextBox" TargetType="TextBox">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
             <Setter Property="Background" Value="#FFFFFF"/>
             <Setter Property="Foreground" Value="{StaticResource MlTextPrimary}"/>
             <Setter Property="CaretBrush" Value="{StaticResource MlBlue}"/>
-            <Setter Property="BorderBrush" Value="#DCDEE2"/>
+            <Setter Property="BorderBrush" Value="{StaticResource MlBorder}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="10,6"/>
             <Setter Property="FontSize" Value="13"/>
@@ -379,12 +386,15 @@
                         <Border x:Name="bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="6">
+                                CornerRadius="8">
                             <ScrollViewer x:Name="PART_ContentHost" Margin="0"/>
                         </Border>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource MlBorderStrong}"/>
+                            </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource MlBlue}"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#8C386BFF"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>

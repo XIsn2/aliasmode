@@ -10,12 +10,12 @@
         RenderOptions.BitmapScalingMode="HighQuality"
         FontFamily="Microsoft YaHei UI, Segoe UI">
     <Grid Margin="12">
-        <Border Background="#FFFFFF" CornerRadius="12" IsHitTestVisible="False">
+        <Border Background="#FFFFFF" CornerRadius="14" IsHitTestVisible="False">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.18" Color="#0F172A"/>
             </Border.Effect>
         </Border>
-        <Border Background="#FFFFFF" CornerRadius="12" BorderBrush="#E3E6EC" BorderThickness="1">
+        <Border Background="#FFFFFF" CornerRadius="14" BorderBrush="{StaticResource MlBorder}" BorderThickness="1">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="52"/>
@@ -148,7 +148,7 @@
                                           Checked="DefaultOption_Changed" Unchecked="DefaultOption_Changed"/>
                             </StackPanel>
                             <Border Grid.Column="2" Height="84" VerticalAlignment="Center"
-                                    CornerRadius="8" BorderThickness="1.2" ClipToBounds="True"
+                                    CornerRadius="8" BorderThickness="1" ClipToBounds="True"
                                     Cursor="Hand" ToolTip="点击查看大图示意"
                                     MouseLeftButtonUp="GuidePreviewThumb_MouseLeftButtonUp">
                                 <Border.Style>
@@ -179,7 +179,7 @@
                         <Grid HorizontalAlignment="Center" Width="276" Height="174" Margin="0,8,0,0">
                             <!-- Screen Bezel -->
                             <Border Width="240" Height="148" VerticalAlignment="Top" HorizontalAlignment="Center"
-                                    CornerRadius="12" BorderBrush="#243554" BorderThickness="1.6" Background="#F7FAFF"
+                                    CornerRadius="12" BorderBrush="#243554" BorderThickness="1" Background="#F7FAFF"
                                     ClipToBounds="True">
                                 <Grid>
                                     <!-- Top Notch -->

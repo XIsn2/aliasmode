@@ -4236,10 +4236,8 @@ export class Launcher {
               teardownConfirmed = await this.confirmLaunchStopped(profileId, launch, linuxProof, true);
             }
           } else {
-            for (const pid of forceState.ownedPids) {
-              if (!this.launchGenerationMatches(profileId, launch)) return false;
-              await this.killPidFn(pid);
-            }
+            if (!this.launchGenerationMatches(profileId, launch)) return false;
+            await Promise.all(forceState.ownedPids.map((pid) => this.killPidFn(pid)));
             teardownConfirmed = await this.confirmLaunchStopped(profileId, launch, undefined, true);
           }
         } else if (forceState.process === "dead") {

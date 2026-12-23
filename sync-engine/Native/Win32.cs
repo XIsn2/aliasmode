@@ -823,7 +823,7 @@ public static class Win32
     /// the slave Omnibox after paste+Enter; the ';' half has no proven in-code source
     /// yet and must be pinned by the per-key diagnostic log, not guessed).
     /// </returns>
-    public static bool SendWindowModifiedKey(IntPtr hwnd, int vk, bool ctrl, bool shift = false, bool alt = false)
+    public static bool SendWindowModifiedKey(IntPtr hwnd, int vk, bool ctrl, bool shift = false, bool alt = false, bool activateWindow = true)
     {
         if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
 
@@ -840,7 +840,8 @@ public static class Win32
             // otherwise AttachThreadInput fails when curTid has no Win32 message queue yet!
             IsGUIThread(true);
 
-            SendMessageTimeout(hwnd, WM_ACTIVATE, (IntPtr)WA_ACTIVE, IntPtr.Zero, SMTO_ABORTIFHUNG, 200, out _);
+            if (activateWindow)
+                SendMessageTimeout(hwnd, WM_ACTIVATE, (IntPtr)WA_ACTIVE, IntPtr.Zero, SMTO_ABORTIFHUNG, 200, out _);
             SendMessageTimeout(hwnd, WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 200, out _);
 
             if (targetTid != 0 && targetTid != curTid)

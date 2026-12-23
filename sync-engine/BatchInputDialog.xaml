@@ -11,12 +11,12 @@
         RenderOptions.BitmapScalingMode="HighQuality"
         FontFamily="Microsoft YaHei UI, Segoe UI">
     <Grid Margin="12">
-        <Border Background="#FFFFFF" CornerRadius="12" IsHitTestVisible="False">
+        <Border Background="#FFFFFF" CornerRadius="14" IsHitTestVisible="False">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.18" Color="#0F172A"/>
             </Border.Effect>
         </Border>
-        <Border Background="#FFFFFF" CornerRadius="12" BorderBrush="#D8DCE5" BorderThickness="1">
+        <Border Background="#FFFFFF" CornerRadius="14" BorderBrush="{StaticResource MlBorder}" BorderThickness="1">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="48"/>
@@ -35,7 +35,7 @@
             </Border>
 
             <!-- MoreLogin 3 Underline Tabs: 不同文本 / 相同文本 / 随机数字 -->
-            <Border Grid.Row="1" BorderBrush="#ECEEF2" BorderThickness="0,0,0,1" Margin="20,0">
+            <Border Grid.Row="1" BorderBrush="{StaticResource MlBorderSoft}" BorderThickness="0,0,0,1" Margin="20,0">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="110"/>
@@ -65,7 +65,7 @@
                         <ColumnDefinition Width="34"/>
                     </Grid.ColumnDefinitions>
 
-                    <Border Grid.Column="0" BorderBrush="#E2E5EC" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+                    <Border Grid.Column="0" BorderBrush="{StaticResource MlBorder}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="38"/>
@@ -73,7 +73,7 @@
                             </Grid.RowDefinitions>
 
                             <!-- Table Header -->
-                            <Border Grid.Row="0" Background="#F8F9FB" BorderBrush="#ECEEF2" BorderThickness="0,0,0,1">
+                            <Border Grid.Row="0" Background="#F8F9FB" BorderBrush="{StaticResource MlBorderSoft}" BorderThickness="0,0,0,1">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="78"/>
@@ -82,10 +82,10 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="环境名" FontWeight="SemiBold" FontSize="13" Foreground="#1F2329" VerticalAlignment="Center" Margin="12,0,0,0"/>
-                                    <Border Grid.Column="1" BorderBrush="#ECEEF2" BorderThickness="1,0,0,0">
+                                    <Border Grid.Column="1" BorderBrush="{StaticResource MlBorderSoft}" BorderThickness="1,0,0,0">
                                         <TextBlock x:Name="TxtCol1Title" Text="文本" FontWeight="SemiBold" FontSize="13" Foreground="#1F2329" VerticalAlignment="Center" Margin="12,0,0,0"/>
                                     </Border>
-                                    <Border Grid.Column="2" BorderBrush="#ECEEF2" BorderThickness="1,0,0,0">
+                                    <Border Grid.Column="2" BorderBrush="{StaticResource MlBorderSoft}" BorderThickness="1,0,0,0">
                                         <TextBlock Text="连续文本2 (Tab切换)" FontWeight="SemiBold" FontSize="12.5" Foreground="#386BFF" VerticalAlignment="Center" Margin="10,0,0,0"/>
                                     </Border>
                                     <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,8,0">
@@ -100,7 +100,7 @@
                                 <ItemsControl x:Name="ListDistinctRows">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <Border BorderBrush="#F0F2F5" BorderThickness="0,0,0,1" Height="38" Background="#FFFFFF">
+                                            <Border BorderBrush="{StaticResource MlBorderSoft}" BorderThickness="0,0,0,1" Height="38" Background="#FFFFFF">
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="78"/>
@@ -108,13 +108,13 @@
                                                         <ColumnDefinition Width="{Binding SecondColGridWidth}"/>
                                                     </Grid.ColumnDefinitions>
                                                     <TextBlock Grid.Column="0" Text="{Binding EnvName}" FontSize="13" Foreground="#374151" VerticalAlignment="Center" Margin="12,0,4,0"/>
-                                                    <Border Grid.Column="1" BorderBrush="#F0F2F5" BorderThickness="1,0,0,0">
+                                                    <Border Grid.Column="1" BorderBrush="{StaticResource MlBorderSoft}" BorderThickness="1,0,0,0">
                                                         <TextBox Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}"
                                                                  BorderThickness="0" Background="Transparent" Padding="10,8"
                                                                  FontSize="13" Foreground="#1F2329" VerticalContentAlignment="Center"
                                                                  DataObject.Pasting="RowTextBox_Pasting"/>
                                                     </Border>
-                                                    <Border Grid.Column="2" BorderBrush="#F0F2F5" BorderThickness="1,0,0,0" Visibility="{Binding SecondColVisibility}">
+                                                    <Border Grid.Column="2" BorderBrush="{StaticResource MlBorderSoft}" BorderThickness="1,0,0,0" Visibility="{Binding SecondColVisibility}">
                                                         <TextBox Text="{Binding Text2, UpdateSourceTrigger=PropertyChanged}"
                                                                  BorderThickness="0" Background="Transparent" Padding="10,8"
                                                                  FontSize="13" Foreground="#1F2329" VerticalContentAlignment="Center"/>

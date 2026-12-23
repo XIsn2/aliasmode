@@ -161,7 +161,6 @@ public static class OmniboxAutomationHelper
                     lock (_setValueLock)
                     {
                         if (vp.Current.IsReadOnly) return false;
-                        Win32.SendMessageTimeout(mainHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 120, out _);
                         Interlocked.Increment(ref _setValueInFlight);
                         Volatile.Write(ref _lastSetValueTick, Environment.TickCount64);
                         try

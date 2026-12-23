@@ -8,6 +8,43 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>MlioNix</title>
     <link rel="icon" href="./mlio-logo.png" />
+    <script>
+      (function () {
+        try {
+          var KEY = "mlionix.shell.theme";
+          var VALID = {
+            system: 1, light: 1, "linear-dark": 1, "linear-light": 1, "soft-dark": 1,
+            midnight: 1, "pure-snow": 1, "nordic-mist": 1, "sage-zen": 1, "warm-paper": 1,
+            "graphite-mono": 1, dark: 1, "midnight-slate": 1, "nord-night": 1,
+            "forest-night": 1, "oled-black": 1
+          };
+          var DARK = {
+            "linear-dark": 1, "soft-dark": 1, midnight: 1, dark: 1,
+            "midnight-slate": 1, "nord-night": 1, "forest-night": 1, "oled-black": 1
+          };
+          var choice = "";
+          var parts = (document.cookie || "").split(";");
+          var prefix = KEY + "=";
+          for (var i = 0; i < parts.length; i++) {
+            var part = parts[i].trim();
+            if (part.indexOf(prefix) === 0) {
+              var val = part.slice(prefix.length);
+              if (VALID[val]) { choice = val; break; }
+            }
+          }
+          if (!choice) {
+            var stored = localStorage.getItem(KEY);
+            choice = stored && VALID[stored] ? stored : "linear-dark";
+          }
+          var resolved = choice === "system"
+            ? (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+            : choice;
+          var root = document.documentElement;
+          root.dataset.theme = resolved;
+          root.dataset.colorScheme = DARK[resolved] ? "dark" : "light";
+        } catch (e) {}
+      })();
+    </script>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>

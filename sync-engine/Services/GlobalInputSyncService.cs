@@ -96,6 +96,7 @@ public class GlobalInputSyncService : IDisposable
     private readonly Channel<Func<Task>> _serialChannel;
     private readonly ConcurrentDictionary<string, Channel<Func<Task>>> _parallelSlaveChannels = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _slaveDispatchLocks = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _omniboxClipboardPasteLock = new(1, 1);
 
     private volatile bool _isSyncing;
     private volatile bool _isPaused;
@@ -812,24 +813,62 @@ public class GlobalInputSyncService : IDisposable
         {
             DiagLog(SlaveTag(target.Hwnd), "batch-omnibox-entry", $"len={text.Length} clear={clearFirst}");
             string sanitized = SanitizeOmniboxPasteText(text);
-            if (clearFirst)
+            if (clearFirst && string.IsNullOrEmpty(sanitized))
             {
-                if (!useInputDelay && OmniboxAutomationHelper.TrySetOmniboxText(target.Hwnd, sanitized) &&
-                    OmniboxAutomationHelper.TryGetOmniboxText(target.Hwnd, out string verifiedOmni) &&
-                    string.Equals(verifiedOmni, sanitized, StringComparison.Ordinal))
+                FocusAndSelectAllSlaveOmnibox(target.Hwnd, activateWindow: false);
+                SendOmniboxKeyQuiet(target.Hwnd, 0x08);
+                return;
+            }
+
+            if (!useInputDelay && !string.IsNullOrEmpty(sanitized))
+            {
+                if (clearFirst)
+                    FocusAndSelectAllSlaveOmnibox(target.Hwnd, activateWindow: false);
+                else
+                    Win32.SendMessageTimeout(target.Hwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, 0x0002, 150, out _);
+
+                bool pasteOk = false;
+                await _omniboxClipboardPasteLock.WaitAsync();
+                try
                 {
-                    return;
+                    string? savedClip = Win32.TryGetClipboardUnicodeText();
+                    bool needRestore = !string.Equals(savedClip, sanitized, StringComparison.Ordinal);
+                    if (!needRestore || Win32.TrySetClipboardUnicodeText(sanitized))
+                    {
+                        Win32.SendWindowModifiedKey(target.Hwnd, 0x56, ctrl: true, activateWindow: false);
+                        if (needRestore && savedClip != null)
+                        {
+                            await Task.Delay(6);
+                            Win32.TrySetClipboardUnicodeText(savedClip);
+                        }
+                        pasteOk = true;
+                    }
                 }
-                if (!OmniboxAutomationHelper.TrySetOmniboxText(target.Hwnd, ""))
+                finally
                 {
-                    FocusAndSelectAllSlaveOmnibox(target.Hwnd);
-                    await Task.Delay(20);
-                    SendOmniboxKey(target.Hwnd, 0x08);
-                    await Task.Delay(15);
+                    _omniboxClipboardPasteLock.Release();
+                }
+
+                if (pasteOk)
+                {
+                    await Task.Delay(12);
+                    if (!clearFirst ||
+                        (OmniboxAutomationHelper.TryGetOmniboxText(target.Hwnd, out string verifiedOmni) &&
+                         string.Equals(verifiedOmni, sanitized, StringComparison.Ordinal)))
+                    {
+                        return;
+                    }
                 }
             }
+
+            if (clearFirst)
+            {
+                FocusAndSelectAllSlaveOmnibox(target.Hwnd, activateWindow: false);
+                await SendOmniboxStringAsync(target.Hwnd, sanitized, sampler, stripInlineAutocomplete: true, clearCtrlState: true, caller: "batch", activateWindow: false, clearBeforeTyping: true);
+                return;
+            }
             if (!string.IsNullOrEmpty(sanitized))
-                await SendOmniboxStringAsync(target.Hwnd, sanitized, sampler, stripInlineAutocomplete: true, caller: "batch");
+                await SendOmniboxStringAsync(target.Hwnd, sanitized, sampler, stripInlineAutocomplete: true, clearCtrlState: false, caller: "batch", activateWindow: false);
             return;
         }
 
@@ -1963,14 +2002,17 @@ public class GlobalInputSyncService : IDisposable
 
                 if (inOmnibox && wasFresh && msg == Win32.WM_LBUTTONUP)
                 {
-                    FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
+                    FocusAndSelectAllSlaveOmnibox(slave.Hwnd, activateWindow: false);
                     return;
                 }
 
-                if (wasFresh)
-                    Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_INACTIVE, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
-                Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
-                Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
+                if (!inOmnibox)
+                {
+                    if (wasFresh)
+                        Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_INACTIVE, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
+                    Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
+                    Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
+                }
 
                 PostWin32ClientMouse(slave.Hwnd, PairDownMsg(msg), targetX, capturedClientY, 0);
                 await Task.Delay(35);
@@ -1996,11 +2038,11 @@ public class GlobalInputSyncService : IDisposable
             if (inOmnibox && (enteringOmniboxFresh || omniTripleSelectAll))
             {
                 if (msg == Win32.WM_LBUTTONUP)
-                    FocusAndSelectAllSlaveOmnibox(slave.Hwnd);
+                    FocusAndSelectAllSlaveOmnibox(slave.Hwnd, activateWindow: false);
                 return;
             }
 
-            if (isButtonDown)
+            if (isButtonDown && !inOmnibox)
             {
                 Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
                 Win32.SendMessageTimeout(slave.Hwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, Win32.SMTO_ABORTIFHUNG, 150, out _);
@@ -2645,13 +2687,14 @@ public class GlobalInputSyncService : IDisposable
                 _omniboxNeedsUrlReconcile = !string.IsNullOrWhiteSpace(targetText);
                 _omniboxUsedNavKeySincePaste = false;
                 _lastOmniboxPastedText = targetText;
+                bool clipMatches = string.Equals(SanitizeOmniboxPasteText(clipBeforeClick), targetText, StringComparison.Ordinal);
                 DispatchToSlaves(isClickAction: false, async slave =>
                 {
                     OmniboxAutomationHelper.TryGetOmniboxText(slave.Hwnd, out string sCur);
                     DiagLog(SlaveTag(slave.Hwnd), "menu-select-text", $"slave-text={QuoteOmni(sCur)} target={QuoteOmni(targetText)} equal={string.Equals(sCur, targetText, StringComparison.Ordinal)}");
                     if (!string.Equals(sCur, targetText, StringComparison.Ordinal))
                     {
-                        await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, targetText);
+                        await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, targetText, clipboardMatchesText: clipMatches);
                     }
                 });
                 return;
@@ -2673,7 +2716,7 @@ public class GlobalInputSyncService : IDisposable
                     _lastOmniboxPastedText = sanitized;
                     DispatchToSlaves(isClickAction: false, async slave =>
                     {
-                        await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, sanitized);
+                        await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, sanitized, clipboardMatchesText: true);
                     });
                 }
             }
@@ -3360,7 +3403,7 @@ public class GlobalInputSyncService : IDisposable
     private static string ReadableKeyChar(char ch)
         => char.IsControl(ch) ? "U+" + ((int)ch).ToString("X4") : "'" + ch + "'";
 
-    private bool FocusAndSelectAllSlaveOmnibox(IntPtr slaveHwnd)
+    private bool FocusAndSelectAllSlaveOmnibox(IntPtr slaveHwnd, bool activateWindow = true)
     {
         if (slaveHwnd == IntPtr.Zero || !Win32.IsWindow(slaveHwnd)) return false;
 
@@ -3385,8 +3428,11 @@ public class GlobalInputSyncService : IDisposable
             }
 
             IntPtr lp = Win32.MakeLParam(omniX, omniY);
-            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_INACTIVE, IntPtr.Zero, 0x0002, 150, out _);
-            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 150, out _);
+            if (activateWindow)
+            {
+                Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_INACTIVE, IntPtr.Zero, 0x0002, 150, out _);
+                Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 150, out _);
+            }
             Win32.SendMessageTimeout(slaveHwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, 0x0002, 150, out _);
             Win32.SendMessageTimeout(slaveHwnd, Win32.WM_LBUTTONDOWN, (IntPtr)Win32.MK_LBUTTON, lp, 0x0002, 150, out _);
             Win32.SendMessageTimeout(slaveHwnd, Win32.WM_LBUTTONUP, IntPtr.Zero, lp, 0x0002, 150, out _);
@@ -3395,8 +3441,8 @@ public class GlobalInputSyncService : IDisposable
         // Ctrl+L guarantees OmniboxViewViews focus + select-all regardless of site-info chips or prior WebContents focus.
         // O11: the return value matters now (see Win32.SendWindowModifiedKey): a false
         // return means the chord may have landed as a bare key and typed a character.
-        bool lOk = Win32.SendWindowModifiedKey(slaveHwnd, 0x4C, ctrl: true);
-        bool aOk = Win32.SendWindowModifiedKey(slaveHwnd, 0x41, ctrl: true);
+        bool lOk = Win32.SendWindowModifiedKey(slaveHwnd, 0x4C, ctrl: true, activateWindow: activateWindow);
+        bool aOk = Win32.SendWindowModifiedKey(slaveHwnd, 0x41, ctrl: true, activateWindow: activateWindow);
         DiagLog(SlaveTag(slaveHwnd), "focus-select-all", $"ctrlL-attached={lOk} ctrlA-attached={aOk} (false = chord may have landed as a bare key)");
         return lOk && aOk;
     }
@@ -3626,50 +3672,90 @@ public class GlobalInputSyncService : IDisposable
         return !string.IsNullOrEmpty(sanitizedClip) ? sanitizedClip : lastRead;
     }
 
-    private async Task PasteTextIntoSlaveOmniboxAsync(IntPtr slaveHwnd, string sanitizedText)
+    private async Task PasteTextIntoSlaveOmniboxAsync(IntPtr slaveHwnd, string sanitizedText, bool clipboardMatchesText = false)
     {
         if (slaveHwnd == IntPtr.Zero || !Win32.IsWindow(slaveHwnd) || string.IsNullOrEmpty(sanitizedText)) return;
         string text = sanitizedText.Length > 2048 ? sanitizedText[..2048] : sanitizedText;
         string tag = SlaveTag(slaveHwnd);
-        DiagLog(tag, "paste-begin", $"text={QuoteOmni(text)}");
+        DiagLog(tag, "paste-begin", $"text={QuoteOmni(text)} clipMatch={clipboardMatchesText}");
 
-        // Primary path: serialized UIA ValuePattern.SetValue (instant atomic full-text replacement, no OS clipboard
-        // contention, no per-character WM_CHAR inline-autocomplete flash) + VK_END + immediate Master foreground guard.
-        bool uiaOk = TrySetSlaveOmniboxTextSafe(slaveHwnd, text);
-        if (uiaOk)
+        // Primary path: instant serialized atomic native Ctrl+V (MoreLogin-style OmniboxViewViews::OnPaste).
+        // 1) Master reads clipboard ONCE (zero concurrent OpenClipboard() calls from slaves).
+        // 2) Focus/select-all and post-paste UIA verification run IN PARALLEL outside the lock.
+        // 3) SemaphoreSlim(1,1) wraps ONLY the synchronous ~1-2ms SendWindowModifiedKey(VK_V) call so
+        //    all slaves finish pasting inside a single frame with zero UIA SetValue focus steal and zero
+        //    inline autocomplete flash.
+        if (clipboardMatchesText)
         {
-            SendOmniboxKey(slaveHwnd, 0x23); // VK_END: collapse selection to match Master's post-paste caret state
-            if (OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string afterUia) &&
-                string.Equals(afterUia, text, StringComparison.Ordinal))
+            bool focusDelivered = FocusAndSelectAllSlaveOmnibox(slaveHwnd, activateWindow: false);
+            bool pasteSent;
+            await _omniboxClipboardPasteLock.WaitAsync();
+            try
             {
-                DiagLog(tag, "paste-uia-ok", $"text={QuoteOmni(afterUia)}");
-                RestoreMasterFocusIfStolen();
+                pasteSent = Win32.SendWindowModifiedKey(slaveHwnd, 0x56, ctrl: true, activateWindow: false);
+            }
+            finally
+            {
+                _omniboxClipboardPasteLock.Release();
+            }
+
+            await Task.Delay(12);
+            if (OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string afterPaste) &&
+                string.Equals(afterPaste, text, StringComparison.Ordinal))
+            {
+                DiagLog(tag, "paste-ctrlv-quiet-ok", $"focus={focusDelivered} sent={pasteSent} text={QuoteOmni(afterPaste)}");
                 return;
             }
-            DiagLog(tag, "paste-uia-mismatch", $"expected={QuoteOmni(text)}; fallback to WM_CHAR");
+
+            bool retryFocus = FocusAndSelectAllSlaveOmnibox(slaveHwnd, activateWindow: true);
+            bool retryPaste;
+            await _omniboxClipboardPasteLock.WaitAsync();
+            try
+            {
+                retryPaste = Win32.SendWindowModifiedKey(slaveHwnd, 0x56, ctrl: true, activateWindow: true);
+            }
+            finally
+            {
+                _omniboxClipboardPasteLock.Release();
+            }
+
+            await Task.Delay(15);
+            if (OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string afterRetry) &&
+                string.Equals(afterRetry, text, StringComparison.Ordinal))
+            {
+                DiagLog(tag, "paste-ctrlv-retry-ok", $"focus={retryFocus} sent={retryPaste} text={QuoteOmni(afterRetry)}");
+                return;
+            }
+
+            DiagLog(tag, "paste-ctrlv-mismatch", $"focus={focusDelivered}/{retryFocus} sent={pasteSent}/{retryPaste} expected={QuoteOmni(text)}; falling back to WM_CHAR");
         }
-        else
+
+        // Fallback path (mid-URL splice paste or Ctrl+V mismatch): pure Win32 WM_CHAR (zero UIA SetValue).
+        bool quietFocus = FocusAndSelectAllSlaveOmnibox(slaveHwnd, activateWindow: false);
+        await SendOmniboxStringAsync(slaveHwnd, text, perCharDelaySampler: null, stripInlineAutocomplete: true, clearCtrlState: true, caller: "paste-wmchar-quiet", activateWindow: false, clearBeforeTyping: true);
+        SendOmniboxKeyQuiet(slaveHwnd, 0x23); // VK_END
+        if (OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string afterQuiet) &&
+            string.Equals(afterQuiet, text, StringComparison.Ordinal))
         {
-            DiagLog(tag, "paste-uia-unavailable", "SetValue failed; fallback to WM_CHAR");
+            DiagLog(tag, "paste-wmchar-quiet-ok", $"focus-delivered={quietFocus} text={QuoteOmni(afterQuiet)}");
+            return;
         }
+        DiagLog(tag, "paste-wmchar-quiet-mismatch", $"focus-delivered={quietFocus} expected={QuoteOmni(text)}; retrying with activate");
 
-        // Fallback path: pure Win32 focus + select-all + WM_CHAR + End.
-        bool focusDelivered = FocusAndSelectAllSlaveOmnibox(slaveHwnd);
+        bool fallbackFocus = FocusAndSelectAllSlaveOmnibox(slaveHwnd, activateWindow: true);
         await Task.Delay(15);
-        await SendOmniboxStringAsync(slaveHwnd, text, perCharDelaySampler: null, stripInlineAutocomplete: true, clearCtrlState: true, caller: "paste-wmchar-fallback");
-        SendOmniboxKey(slaveHwnd, 0x23); // VK_END
+        await SendOmniboxStringAsync(slaveHwnd, text, perCharDelaySampler: null, stripInlineAutocomplete: true, clearCtrlState: true, caller: "paste-wmchar-fallback", activateWindow: true, clearBeforeTyping: true);
+        SendOmniboxKeyQuiet(slaveHwnd, 0x23);
         await Task.Delay(25);
-
         if (OmniboxAutomationHelper.TryGetOmniboxText(slaveHwnd, out string afterWmChar) &&
             string.Equals(afterWmChar, text, StringComparison.Ordinal))
         {
-            DiagLog(tag, "paste-wmchar-fallback-ok", $"focus-delivered={focusDelivered} text={QuoteOmni(afterWmChar)}");
+            DiagLog(tag, "paste-wmchar-fallback-ok", $"focus-delivered={fallbackFocus} text={QuoteOmni(afterWmChar)}");
         }
         else
         {
-            DiagLog(tag, "paste-wmchar-fallback-mismatch", $"focus-delivered={focusDelivered} expected={QuoteOmni(text)} actual={QuoteOmni(afterWmChar)}");
+            DiagLog(tag, "paste-wmchar-fallback-mismatch", $"focus-delivered={fallbackFocus} expected={QuoteOmni(text)} actual={QuoteOmni(afterWmChar)}");
         }
-        RestoreMasterFocusIfStolen();
     }
 
     private async Task SendOmniboxStringAsync(
@@ -3678,7 +3764,9 @@ public class GlobalInputSyncService : IDisposable
         Func<int>? perCharDelaySampler = null,
         bool stripInlineAutocomplete = false,
         bool clearCtrlState = false,
-        string caller = "unknown")
+        string caller = "unknown",
+        bool activateWindow = true,
+        bool clearBeforeTyping = false)
     {
         if (slaveHwnd == IntPtr.Zero || string.IsNullOrEmpty(text)) return;
 
@@ -3709,15 +3797,32 @@ public class GlobalInputSyncService : IDisposable
                 }
             }
 
-            Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 150, out _);
+            if (activateWindow)
+                Win32.SendMessageTimeout(slaveHwnd, Win32.WM_ACTIVATE, (IntPtr)Win32.WA_ACTIVE, IntPtr.Zero, 0x0002, 150, out _);
             Win32.SendMessageTimeout(slaveHwnd, Win32.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero, 0x0002, 150, out _);
-            foreach (char ch in text)
+            if (clearBeforeTyping)
             {
-                // O12: per-key diagnostic: one line per WM_CHAR, control chars as U+XXXX.
-                DiagLog(SlaveTag(slaveHwnd), "key-wmchar", $"ch={ReadableKeyChar(ch)} caller={caller}");
-                Win32.SendMessageTimeout(slaveHwnd, Win32.WM_CHAR, (IntPtr)ch, (IntPtr)1, 0x0002, 150, out _);
-                if (perCharDelaySampler != null)
+                uint backScan = Win32.MapVirtualKey(0x08, 0);
+                Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYDOWN, (IntPtr)0x08, Win32.BuildKeyLParam(backScan, keyUp: false), 0x0002, 150, out _);
+                Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYUP, (IntPtr)0x08, Win32.BuildKeyLParam(backScan, keyUp: true), 0x0002, 150, out _);
+            }
+            if (perCharDelaySampler == null)
+            {
+                foreach (char ch in text)
                 {
+                    DiagLog(SlaveTag(slaveHwnd), "key-wmchar", $"ch={ReadableKeyChar(ch)} caller={caller}");
+                    Win32.PostMessageW(slaveHwnd, Win32.WM_CHAR, (IntPtr)ch, (IntPtr)1);
+                }
+                if (stripInlineAutocomplete)
+                    await Task.Delay(12);
+            }
+            else
+            {
+                foreach (char ch in text)
+                {
+                    // O12: per-key diagnostic: one line per WM_CHAR, control chars as U+XXXX.
+                    DiagLog(SlaveTag(slaveHwnd), "key-wmchar", $"ch={ReadableKeyChar(ch)} caller={caller}");
+                    Win32.SendMessageTimeout(slaveHwnd, Win32.WM_CHAR, (IntPtr)ch, (IntPtr)1, 0x0002, 150, out _);
                     int d = perCharDelaySampler();
                     if (d > 0) await Task.Delay(d);
                 }
@@ -3758,6 +3863,16 @@ public class GlobalInputSyncService : IDisposable
             Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYDOWN, (IntPtr)vk, Win32.BuildKeyLParam(scanCode, keyUp: false, extended: ext), 0x0002, 150, out _);
             Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYUP, (IntPtr)vk, Win32.BuildKeyLParam(scanCode, keyUp: true, extended: ext), 0x0002, 150, out _);
         }
+    }
+
+    private void SendOmniboxKeyQuiet(IntPtr slaveHwnd, int vk, uint scanCode = 0)
+    {
+        if (slaveHwnd == IntPtr.Zero) return;
+        DiagLog(SlaveTag(slaveHwnd), "key-omnibox-quiet", $"vk=0x{vk:X2}");
+        if (scanCode == 0) scanCode = Win32.MapVirtualKey((uint)vk, 0);
+        bool ext = vk is 0x21 or 0x22 or 0x23 or 0x24 or 0x25 or 0x26 or 0x27 or 0x28 or 0x2D or 0x2E;
+        Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYDOWN, (IntPtr)vk, Win32.BuildKeyLParam(scanCode, keyUp: false, extended: ext), 0x0002, 150, out _);
+        Win32.SendMessageTimeout(slaveHwnd, Win32.WM_KEYUP, (IntPtr)vk, Win32.BuildKeyLParam(scanCode, keyUp: true, extended: ext), 0x0002, 150, out _);
     }
 
     internal void SimulateMasterMouseForTest(int msg, int screenX, int screenY, uint mouseData = 0)
@@ -4303,9 +4418,10 @@ public class GlobalInputSyncService : IDisposable
                         string targetText = await ResolveMasterPastedOmniboxTextAsync(masterHwndSnap, sanitized);
                         if (!_isSyncing || _isPaused || string.IsNullOrEmpty(targetText)) return;
                         _lastOmniboxPastedText = targetText;
+                        bool clipMatches = string.Equals(targetText, sanitized, StringComparison.Ordinal);
                         DispatchToSlaves(false, async slave =>
                         {
-                            await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, targetText);
+                            await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, targetText, clipboardMatchesText: clipMatches);
                         });
                     });
                 }
@@ -4415,9 +4531,10 @@ public class GlobalInputSyncService : IDisposable
                         _omniboxNeedsUrlReconcile = true;
                         _omniboxUsedNavKeySincePaste = false;
                         _lastOmniboxPastedText = targetText;
+                        bool clipMatches = string.Equals(targetText, sanitizedPre, StringComparison.Ordinal);
                         DispatchToSlaves(false, async slave =>
                         {
-                            await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, targetText);
+                            await PasteTextIntoSlaveOmniboxAsync(slave.Hwnd, targetText, clipboardMatchesText: clipMatches);
                         });
                     }
                 }

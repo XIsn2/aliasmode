@@ -2990,6 +2990,7 @@ async function main() {
           admission: lifecycleAdmission!,
           store,
           launcher,
+          extraWorkspaces: [{ store: tempStore, launcher: tempLauncher }],
           stopInbox,
         }), desktopHealth, assignedPort, desktopCredentials!);
       }

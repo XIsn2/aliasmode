@@ -10,12 +10,12 @@
         RenderOptions.BitmapScalingMode="HighQuality"
         FontFamily="Microsoft YaHei UI, Segoe UI">
     <Grid Margin="12">
-        <Border Background="#FFFFFF" CornerRadius="12" IsHitTestVisible="False">
+        <Border Background="#FFFFFF" CornerRadius="14" IsHitTestVisible="False">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.18" Color="#0F172A"/>
             </Border.Effect>
         </Border>
-        <Border Background="#FFFFFF" CornerRadius="12" BorderBrush="#D8DCE5" BorderThickness="1">
+        <Border Background="#FFFFFF" CornerRadius="14" BorderBrush="{StaticResource MlBorder}" BorderThickness="1">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="48"/>
@@ -23,7 +23,7 @@
                 <RowDefinition Height="62"/>
             </Grid.RowDefinitions>
 
-            <Border Grid.Row="0" Background="Transparent" BorderBrush="#ECEFF4" BorderThickness="0,0,0,1" MouseLeftButtonDown="Header_MouseLeftButtonDown">
+            <Border Grid.Row="0" Background="Transparent" BorderBrush="{StaticResource MlBorderSoft}" BorderThickness="0,0,0,1" MouseLeftButtonDown="Header_MouseLeftButtonDown">
                 <Grid Margin="20,0,12,0" Background="Transparent">
                     <TextBlock Text="批量打开网址" FontSize="15.5" FontWeight="SemiBold" Foreground="#1F2329" VerticalAlignment="Center"/>
                     <Button Style="{StaticResource MlIconBtn}" Content="✕" HorizontalAlignment="Right" Click="BtnCancel_Click"/>
@@ -48,7 +48,7 @@
                           IsChecked="True" Margin="0,12,0,0"/>
             </StackPanel>
 
-            <Border Grid.Row="2" BorderBrush="#F0F1F4" BorderThickness="0,1,0,0" Padding="22,0">
+            <Border Grid.Row="2" BorderBrush="{StaticResource MlBorderSoft}" BorderThickness="0,1,0,0" Padding="22,0">
                 <Button Style="{StaticResource MlPrimaryBtn}" Content="立即打开" Height="38" Click="BtnOpen_Click"/>
             </Border>
         </Grid>

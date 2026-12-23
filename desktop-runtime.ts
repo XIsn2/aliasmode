@@ -52,6 +52,7 @@ export interface ManagedDesktopRuntimeOptions {
   admission: LifecycleAdmissionController;
   store: ManagedStore;
   launcher: ManagedLauncher;
+  extraWorkspaces?: ReadonlyArray<{ store: ManagedStore; launcher: ManagedLauncher }>;
   remoteShutdown?: (remainingMs: number) => Promise<void>;
   stopInbox?: () => void | Promise<void>;
   wait?: (ms: number) => Promise<void>;
@@ -223,6 +224,7 @@ export class ManagedDesktopRuntime {
       admission,
       store,
       launcher,
+      extraWorkspaces = [],
       remoteShutdown,
       stopInbox = () => {},
       wait = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
@@ -252,14 +254,24 @@ export class ManagedDesktopRuntime {
         if (remainingMs <= 0) throw new Error("desktop shutdown deadline expired before remote cleanup");
         await beforeDeadline(remoteShutdown(remainingMs), deadline);
       } else {
+        const targets: Array<{ profileId: string; targetLauncher: ManagedLauncher }> = [
+          ...store.listLaunches().map(({ profileId }) => ({ profileId, targetLauncher: launcher })),
+          ...extraWorkspaces.flatMap((ws) =>
+            ws.store.listLaunches().map(({ profileId }) => ({ profileId, targetLauncher: ws.launcher })),
+          ),
+        ];
         const failed: string[] = [];
-        for (const { profileId } of store.listLaunches()) {
-          try {
-            if (await beforeDeadline(launcher.stop(profileId), deadline) !== true) failed.push(profileId);
-          } catch {
-            failed.push(profileId);
-          }
-        }
+        await Promise.all(
+          targets.map(async ({ profileId, targetLauncher }) => {
+            try {
+              if (await beforeDeadline(targetLauncher.stop(profileId), deadline) !== true) {
+                failed.push(profileId);
+              }
+            } catch {
+              failed.push(profileId);
+            }
+          }),
+        );
         if (failed.length) {
           throw new Error(`browser teardown was not confirmed for ${failed.length} profile(s)`);
         }

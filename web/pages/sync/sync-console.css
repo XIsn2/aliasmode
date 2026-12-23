@@ -27,7 +27,7 @@
   display: inline-flex;
   align-items: center;
   padding: 2px 9px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   font-size: 11.5px;
   border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
   background: var(--surface-2, rgba(128, 128, 128, 0.08));
@@ -38,7 +38,7 @@
 
 .sync-banner {
   padding: 10px 14px;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   font-size: 12.5px;
   border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
 }
@@ -55,7 +55,7 @@
 }
 .sync-tab {
   padding: 6px 12px;
-  border-radius: 8px;
+  border-radius: var(--r-sm);
   border: 1px solid transparent;
   background: transparent;
   color: inherit;
@@ -71,7 +71,7 @@
 .sync-grid { display: flex; flex-direction: column; gap: 14px; }
 .sync-card {
   padding: 16px 18px;
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
   background: var(--surface, transparent);
   display: flex;
@@ -101,7 +101,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
 }
 .sync-window-row.master {
@@ -120,7 +120,7 @@
   flex: 1;
   min-width: 240px;
   padding: 6px 10px;
-  border-radius: 8px;
+  border-radius: var(--r-sm);
   border: 1px solid var(--border, rgba(128, 128, 128, 0.28));
   background: transparent;
   color: inherit;
@@ -137,7 +137,7 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   border: 1px solid var(--border, rgba(128, 128, 128, 0.16));
 }
 .sync-field-group h4 { margin: 0; font-size: 13px; opacity: 0.88; }
@@ -151,7 +151,7 @@
 .sync-input-row select,
 .sync-pair input {
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: var(--r-xs);
   border: 1px solid var(--border, rgba(128, 128, 128, 0.28));
   background: var(--surface, transparent);
   color: inherit;
@@ -163,7 +163,7 @@
 .sync-textarea {
   width: 100%;
   padding: 10px;
-  border-radius: 8px;
+  border-radius: var(--r-sm);
   border: 1px solid var(--border, rgba(128, 128, 128, 0.28));
   background: transparent;
   color: inherit;
@@ -177,7 +177,7 @@
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border-radius: 8px;
+  border-radius: var(--r-sm);
   font-size: 12px;
   border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
 }

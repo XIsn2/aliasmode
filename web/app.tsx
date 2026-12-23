@@ -1115,6 +1115,8 @@ function App() {
   const [sharedOnly, setSharedOnly] = useState(false);
   const [folderMenu, setFolderMenu] = useState<string | null>(null);
   const [folderMenuPosition, setFolderMenuPosition] = useState({ left: 0, top: 0 });
+  const [rowMoreMenu, setRowMoreMenu] = useState<string | null>(null);
+  const [rowMoreMenuPos, setRowMoreMenuPos] = useState({ left: 0, top: 0 });
   const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
   const [movingFolder, setMovingFolder] = useState<string | null>(null);
   const [folderParent, setFolderParent] = useState("");
@@ -1624,13 +1626,16 @@ function App() {
   // Phase 3 — theme switch anti-flash: on a real theme change (never on first
   // mount), <html> carries .theme-animating for 300ms so key surfaces
   // cross-fade their colors instead of snapping.
+  const THEME_ANIMATING_WINDOW_MS = 260;
   const themeAnimTimerRef = useRef<number | null>(null);
   const themeAnimFirstRunRef = useRef(true);
+  const prefersReducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const markThemeAnimating = () => {
+    if (prefersReducedMotion()) return;
     const el = document.documentElement;
     el.classList.add("theme-animating");
     if (themeAnimTimerRef.current !== null) window.clearTimeout(themeAnimTimerRef.current);
-    themeAnimTimerRef.current = window.setTimeout(() => el.classList.remove("theme-animating"), 300);
+    themeAnimTimerRef.current = window.setTimeout(() => el.classList.remove("theme-animating"), THEME_ANIMATING_WINDOW_MS);
   };
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -1639,15 +1644,24 @@ function App() {
       document.documentElement.dataset.theme = resolved;
       document.documentElement.dataset.colorScheme = DARK_THEME_KEYS.has(resolved) ? "dark" : "light";
     };
-    apply();
+    const applyAnimated = () => {
+      if (prefersReducedMotion()) { apply(); return; }
+      const docWithVt = document as Document & { startViewTransition?: (cb: () => void) => unknown };
+      if (typeof docWithVt.startViewTransition === "function") {
+        try { docWithVt.startViewTransition(apply); return; } catch {}
+      }
+      apply();
+      markThemeAnimating();
+    };
     if (themeAnimFirstRunRef.current) {
       themeAnimFirstRunRef.current = false;
+      apply();
     } else {
-      markThemeAnimating();
+      applyAnimated();
     }
     // Only follow the OS while the operator has actually asked us to.
     if (theme !== "system") return;
-    const onSystemThemeChange = () => { apply(); markThemeAnimating(); };
+    const onSystemThemeChange = () => applyAnimated();
     media.addEventListener("change", onSystemThemeChange);
     return () => media.removeEventListener("change", onSystemThemeChange);
   }, [theme]);
@@ -2744,6 +2758,7 @@ function App() {
   const pastedRecordCount = bulkText.trim() ? countPastedRecords(bulkText) : null;
 
   const folderMenuRef = useDismiss<HTMLSpanElement>(folderMenu !== null, () => setFolderMenu(null));
+  const rowMoreMenuRef = useDismiss<HTMLSpanElement>(rowMoreMenu !== null, () => setRowMoreMenu(null));
   const colsRef = useDismiss<HTMLDivElement>(colsOpen, () => setColsOpen(false));
   const themeMenuRef = useDismiss<HTMLDivElement>(themeMenuOpen, () => setThemeMenuOpen(false));
   const nodesRef = useDismiss<HTMLDivElement>(nodesOpen, () => setNodesOpen(false));
@@ -3265,6 +3280,7 @@ function App() {
   const batchProxyExit = useExitTransition(batchProxyModifyOpen ? true : null);
   const proxyEditExit = useExitTransition(proxyEditProfile);
   const folderMenuExit = useExitTransition(folderMenu);
+  const rowMoreMenuExit = useExitTransition(rowMoreMenu);
   const nodesExit = useExitTransition(nodesOpen ? true : null);
   const colsExit = useExitTransition(colsOpen ? true : null);
   const themeExit = useExitTransition(themeMenuOpen ? true : null);
@@ -6770,6 +6786,20 @@ function App() {
                   {columnVisible("action") && (
                     <td className="col-action">
                       <span className="rowactions">
+                        <span className="row-raise-slot">
+                          {p.running && !busy[p.id] && !archivingIds[p.id] && (
+                            <button
+                              type="button"
+                              className="iconbtn run-extra"
+                              aria-label={t("Bring this browser window to the front")}
+                              onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Bring to front"))}
+                              onMouseLeave={hideRowActionTip}
+                              onFocus={(e) => showRowActionTip(e.currentTarget, t("Bring to front"))}
+                              onBlur={hideRowActionTip}
+                              onClick={() => { hideRowActionTip(); void act(p.id, bringToFront); }}
+                            ><Icon name="raise" className="sm" /></button>
+                          )}
+                        </span>
                         {busy[p.id] === "opening" ? (
                           <button
                             className={`btn sm lifecycle-btn is-launching${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
@@ -6856,28 +6886,6 @@ function App() {
                             <Icon name="edit" className="sm" />
                           </button>
                         )}
-                        {canEditRow && (
-                          <button
-                            className="iconbtn"
-                            aria-label={t("Open Cookie Robot for {profile}", { profile: p.name })}
-                            onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Cookie Robot"))}
-                            onMouseLeave={hideRowActionTip}
-                            onFocus={(e) => showRowActionTip(e.currentTarget, t("Cookie Robot"))}
-                            onBlur={hideRowActionTip}
-                            onClick={() => { hideRowActionTip(); openCookieBot([p]); }}
-                          ><Icon name="robot" className="sm" /></button>
-                        )}
-                        {canEditRow && (
-                          <button
-                            className="iconbtn"
-                            aria-label={t("Clear cache for {profile}", { profile: p.name })}
-                            onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Clear cache"))}
-                            onMouseLeave={hideRowActionTip}
-                            onFocus={(e) => showRowActionTip(e.currentTarget, t("Clear cache"))}
-                            onBlur={hideRowActionTip}
-                            onClick={() => { hideRowActionTip(); openClearCache([p]); }}
-                          ><Icon name="clearCache" className="sm" /></button>
-                        )}
                         {!isCloudMode && p.has2fa && (
                           <button
                             className={`iconbtn twofa${twoFaFlash?.id === p.id ? " flash" : ""}`}
@@ -6891,28 +6899,70 @@ function App() {
                             <Icon name={twoFaFlash?.id === p.id ? "check" : "key"} className="sm" />
                           </button>
                         )}
-                        {isCloudMode && canManageCloudFolders && (
-                          <button
-                            className="iconbtn"
-                            aria-label={t("Manage access for {profile}", { profile: p.name })}
-                            onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Manage access"))}
-                            onMouseLeave={hideRowActionTip}
-                            onFocus={(e) => showRowActionTip(e.currentTarget, t("Manage access"))}
-                            onBlur={hideRowActionTip}
-                            onClick={() => { hideRowActionTip(); openAccess({ kind: "profile", id: p.id, name: p.name, folder: p.group }); }}
-                          ><Icon name="user" className="sm" /></button>
-                        )}
-                        {p.running && (
-                          <button
-                            className="iconbtn run-extra"
-                            aria-label={t("Bring this browser window to the front")}
-                            disabled={!!busy[p.id]}
-                            onMouseEnter={(e) => showRowActionTip(e.currentTarget, t("Bring to front"))}
-                            onMouseLeave={hideRowActionTip}
-                            onFocus={(e) => showRowActionTip(e.currentTarget, t("Bring to front"))}
-                            onBlur={hideRowActionTip}
-                            onClick={() => { hideRowActionTip(); void act(p.id, bringToFront); }}
-                          ><Icon name="raise" className="sm" /></button>
+                        {(canEditRow || (isCloudMode && canManageCloudFolders)) && (
+                          <span className="row-more-wrap" ref={rowMoreMenu === p.id ? rowMoreMenuRef : undefined} onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              className={`iconbtn row-more-btn${rowMoreMenu === p.id ? " active" : ""}`}
+                              aria-label={t("More actions for {profile}", { profile: p.name })}
+                              aria-haspopup="menu"
+                              aria-expanded={rowMoreMenu === p.id}
+                              onMouseEnter={(e) => { if (rowMoreMenu !== p.id) showRowActionTip(e.currentTarget, t("More actions")); }}
+                              onMouseLeave={hideRowActionTip}
+                              onFocus={(e) => { if (rowMoreMenu !== p.id) showRowActionTip(e.currentTarget, t("More actions")); }}
+                              onBlur={hideRowActionTip}
+                              onClick={(e) => {
+                                hideRowActionTip();
+                                if (rowMoreMenu === p.id) { setRowMoreMenu(null); return; }
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const menuW = 168;
+                                const menuH = 128;
+                                const left = Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8));
+                                const top = rect.bottom + menuH + 8 > window.innerHeight ? Math.max(8, rect.top - menuH - 4) : rect.bottom + 4;
+                                setRowMoreMenuPos({ left, top });
+                                setRowMoreMenu(p.id);
+                              }}
+                            >
+                              <Icon name="more" className="sm" />
+                            </button>
+                            {rowMoreMenuExit.shouldRender && rowMoreMenuExit.snapshot === p.id && (
+                              <div className={rowMoreMenuExit.isExiting ? "popover row-more-menu is-exiting" : "popover row-more-menu"} role="menu" style={rowMoreMenuPos}>
+                                {canEditRow && (
+                                  <button
+                                    type="button"
+                                    className="pop-item"
+                                    role="menuitem"
+                                    aria-label={t("Open Cookie Robot for {profile}", { profile: p.name })}
+                                    onClick={() => { setRowMoreMenu(null); openCookieBot([p]); }}
+                                  >
+                                    <Icon name="robot" className="sm" />{t("Cookie Robot")}
+                                  </button>
+                                )}
+                                {canEditRow && (
+                                  <button
+                                    type="button"
+                                    className="pop-item"
+                                    role="menuitem"
+                                    aria-label={t("Clear cache for {profile}", { profile: p.name })}
+                                    onClick={() => { setRowMoreMenu(null); openClearCache([p]); }}
+                                  >
+                                    <Icon name="clearCache" className="sm" />{t("Clear cache")}
+                                  </button>
+                                )}
+                                {isCloudMode && canManageCloudFolders && (
+                                  <button
+                                    type="button"
+                                    className="pop-item"
+                                    role="menuitem"
+                                    aria-label={t("Manage access for {profile}", { profile: p.name })}
+                                    onClick={() => { setRowMoreMenu(null); openAccess({ kind: "profile", id: p.id, name: p.name, folder: p.group }); }}
+                                  >
+                                    <Icon name="user" className="sm" />{t("Manage access")}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </span>
                         )}
                       </span>
                     </td>
@@ -8740,11 +8790,18 @@ function App() {
                     : t("Downloads once (about 190 MB) on each computer that opens it.")}</small>
                 </label>
               )}
-              <details className="fingerprint-settings" open={createProxyOpen} onToggle={(event) => setCreateProxyOpen(event.currentTarget.open)}>
-                <summary>
+              <div className={`fingerprint-settings${createProxyOpen ? " is-open" : ""}`}>
+                <button
+                  type="button"
+                  className="disclosure-summary"
+                  aria-expanded={createProxyOpen}
+                  onClick={() => setCreateProxyOpen((open) => !open)}
+                >
                   <span>{t("Proxy")}</span>
                   <span className="automatic-badge">{createHasProxy ? `${form.host}${form.port ? `:${form.port}` : ""}` : t("Optional")}</span>
-                </summary>
+                </button>
+                <div className="disclosure-body">
+                  <div className="disclosure-body-inner">
                 <div className="proxy-settings">
                   <div className="proxy-paste-row">
                     <label className="fld grow">
@@ -8780,7 +8837,7 @@ function App() {
                     </label>
                     <label className="fld port">
                       <span>{t("Port")}</span>
-                      <input value={form.port} inputMode="numeric" placeholder="8080" onChange={(e) => setF("port", e.target.value)} />
+                      <input className="num-input" value={form.port} inputMode="numeric" placeholder="8080" onChange={(e) => setF("port", e.target.value)} />
                     </label>
                   </div>
                   <div className="fld-row">
@@ -8800,7 +8857,9 @@ function App() {
                     </button>
                   </div>
                 </div>
-              </details>
+                  </div>
+                </div>
+              </div>
               <ProxyCheckFeedback hasProxy={createHasProxy} state={createProxyCheck} />
               <FingerprintSettings engine={form.engine} chromiumRuntime={appMode?.legacyRemote ? "" : appMode?.chromiumRuntime ?? form.chromiumRuntime} screen={form.screen} onScreenChange={(value) => setF("screen", value)} platformOs={form.platformOs} onPlatformOsChange={(value) => setF("platformOs", value)} />
             </div>
@@ -9366,6 +9425,7 @@ function App() {
                 <label className="fld grow">
                   <span>{t("Proxy")}</span>
                   <input
+                    className="proxy-edit-input"
                     autoFocus
                     disabled={proxyEditLoading || proxyEditSaving}
                     value={proxyEditVal}
@@ -9467,7 +9527,7 @@ function App() {
                         </label>
                         <label className="fld port">
                           <span>{t("Port")}</span>
-                          <input value={batchProxySamePort} inputMode="numeric" placeholder="8080" onChange={(e) => setBatchProxySamePort(e.target.value)} />
+                          <input className="num-input" value={batchProxySamePort} inputMode="numeric" placeholder="8080" onChange={(e) => setBatchProxySamePort(e.target.value)} />
                         </label>
                       </div>
                       <div className="fld-row">

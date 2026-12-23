@@ -1792,5 +1792,6 @@
   "External MCP Server Registry (stdio / SSE)": "External MCP Server Registry (stdio / SSE)",
   "+ Add MCP": "+ Add MCP",
   "Validate": "Validate",
-  "Restart": "Restart"
+  "Restart": "Restart",
+  "More actions for {profile}": "More actions for {profile}"
 }

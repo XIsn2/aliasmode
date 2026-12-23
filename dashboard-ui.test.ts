@@ -21,7 +21,7 @@ test("dashboard renders the MlioNix logo", () => {
   expect(app).not.toContain("<MlioLogo");
   expect(app).not.toContain("function AliasLoop(");
   expect(app).not.toContain("by Xreacher");
-  expect(styles).toContain(".mlio-logo { flex: 0 0 auto; display: block; width: 32px; height: 32px; border-radius: 6px; object-fit: cover; }");
+  expect(styles).toContain(".mlio-logo { flex: 0 0 auto; display: block; width: 32px; height: 32px; border-radius: var(--r-xs); object-fit: cover; }");
   expect(styles).toContain(".brand-wordmark {");
   expect(styles).not.toContain(".alias-loop");
   expect(styles).not.toContain(".brand::before");

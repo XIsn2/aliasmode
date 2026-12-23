@@ -57,7 +57,7 @@
                 </Border.Effect>
             </Border>
 
-            <Border x:Name="MainCard" Background="#1A1D24" BorderBrush="#2B303B"
+            <Border x:Name="MainCard" Background="#1A1D24" BorderBrush="{StaticResource BarBorder}"
                     BorderThickness="1" CornerRadius="14" Padding="10,7" ClipToBounds="True"
                     MouseEnter="MainCard_MouseEnter"
                     MouseMove="MainCard_MouseMove"
@@ -201,7 +201,7 @@
                         <DropShadowEffect BlurRadius="16" ShadowDepth="4" Opacity="0.18" Color="#000000"/>
                     </Border.Effect>
                 </Border>
-                <Border Background="#FFFFFF" CornerRadius="10" BorderBrush="#DCDFE6" BorderThickness="1" Width="244" Padding="8,10">
+                <Border Background="#FFFFFF" CornerRadius="10" BorderBrush="{StaticResource MlBorder}" BorderThickness="1" Width="244" Padding="8,10">
                     <StackPanel>
                         <TextBlock Text="排列方式" FontSize="12" Foreground="#8F959E" Margin="12,2,0,6"/>
 
@@ -283,7 +283,7 @@
                         <DropShadowEffect BlurRadius="16" ShadowDepth="4" Opacity="0.18" Color="#000000"/>
                     </Border.Effect>
                 </Border>
-                <Border Background="#FFFFFF" CornerRadius="10" BorderBrush="#DCDFE6" BorderThickness="1" Width="220" Padding="8,10">
+                <Border Background="#FFFFFF" CornerRadius="10" BorderBrush="{StaticResource MlBorder}" BorderThickness="1" Width="220" Padding="8,10">
                     <StackPanel>
                         <TextBlock Text="标签页管理" FontSize="12" Foreground="#8F959E" Margin="12,2,0,6"/>
                         <Button Style="{StaticResource PopupMenuItemBtn}" Content="☑   统一标签页" ToolTip="将所有受控窗口的标签页统一成与主控窗口完全一致" Click="MenuUnifyTabs_Click"/>

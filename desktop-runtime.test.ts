@@ -245,6 +245,33 @@ test("desktop shutdown attempts every local browser after one stop throws", asyn
   expect(attempted).toEqual(["one", "two"]);
 });
 
+test("desktop shutdown stops all running local browsers concurrently instead of one by one", async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let releaseBarrier!: () => void;
+  const allStarted = new Promise<void>((resolve) => { releaseBarrier = resolve; });
+  const runtime = new ManagedDesktopRuntime({
+    server: { stop: async () => {} },
+    admission: admission(),
+    store: {
+      listLaunches: () => [{ profileId: "p1" }, { profileId: "p2" }, { profileId: "p3" }],
+      close: () => {},
+    },
+    launcher: {
+      stop: async () => {
+        inFlight += 1;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        if (inFlight === 3) releaseBarrier();
+        await allStarted;
+        inFlight -= 1;
+        return true;
+      },
+    },
+  });
+  await runtime.shutdown();
+  expect(maxInFlight).toBe(3);
+});
+
 test("desktop shutdown fails closed when browser teardown is unconfirmed", async () => {
   let storeClosed = false;
   const runtime = new ManagedDesktopRuntime({

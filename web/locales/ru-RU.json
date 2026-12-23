@@ -911,5 +911,7 @@
   "Export JSON": "Экспорт JSON",
   "+ Add MCP": "+ Добавить MCP",
   "Validate": "Проверить",
-  "Restart": "Перезапустить"
+  "Restart": "Перезапустить",
+  "More actions": "Дополнительные действия",
+  "More actions for {profile}": "Дополнительные действия для {profile}"
 }

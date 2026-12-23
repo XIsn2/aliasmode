@@ -1792,5 +1792,6 @@
   "External MCP Server Registry (stdio / SSE)": "外部 MCP Server 注册表（stdio / SSE）",
   "+ Add MCP": "+ 新增 MCP",
   "Validate": "体检",
-  "Restart": "重启"
+  "Restart": "重启",
+  "More actions for {profile}": "{profile} 的更多操作"
 }

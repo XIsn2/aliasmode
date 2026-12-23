@@ -13,14 +13,14 @@
         PreviewMouseDown="Window_PreviewMouseDown">
     <Grid Margin="12">
         <!-- Separate Shadow Layer: keeps all foreground text & 1px borders razor-sharp ClearType -->
-        <Border Background="#FFFFFF" CornerRadius="12" IsHitTestVisible="False">
+        <Border Background="#FFFFFF" CornerRadius="14" IsHitTestVisible="False">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.16" Color="#0F172A"/>
             </Border.Effect>
         </Border>
 
         <!-- Crisp Content Card (NO Effect applied!) -->
-        <Border Background="#FFFFFF" CornerRadius="12" BorderBrush="#D8DCE5" BorderThickness="1">
+        <Border Background="#FFFFFF" CornerRadius="14" BorderBrush="{StaticResource MlBorder}" BorderThickness="1">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="52"/>
@@ -29,7 +29,7 @@
                 </Grid.RowDefinitions>
 
                 <!-- Draggable Header -->
-                <Border Grid.Row="0" Background="Transparent" BorderBrush="#ECEFF4" BorderThickness="0,0,0,1"
+                <Border Grid.Row="0" Background="Transparent" BorderBrush="{StaticResource MlBorderSoft}" BorderThickness="0,0,0,1"
                         MouseLeftButtonDown="Header_MouseLeftButtonDown">
                     <Grid Margin="22,0,14,0" Background="Transparent">
                         <TextBlock Text="设置" FontSize="15.5" FontWeight="SemiBold" Foreground="#181C24" VerticalAlignment="Center"/>
@@ -146,7 +146,7 @@
                                     HorizontalAlignment="Right" Click="BtnResetHotkeys_Click"/>
                         </Grid>
 
-                        <Border Background="#F7F8FA" BorderBrush="#E6E9F0" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="8,0,0,6">
+                        <Border Background="#F7F8FA" BorderBrush="{StaticResource MlBorderSoft}" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="8,0,0,6">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="36"/>
@@ -161,7 +161,7 @@
 
                                 <TextBlock Grid.Row="0" Grid.Column="0" Text="开始 / 暂停同步" FontSize="13" Foreground="#181C24" VerticalAlignment="Center"/>
                                 <Border x:Name="BoxHkStartPause" Grid.Row="0" Grid.Column="1" MinWidth="156" Height="28"
-                                        Background="#FFFFFF" BorderBrush="#D4D9E2" BorderThickness="1" CornerRadius="6"
+                                        Background="#FFFFFF" BorderBrush="{StaticResource MlBorder}" BorderThickness="1" CornerRadius="6"
                                         Padding="12,0" Cursor="Hand" VerticalAlignment="Center"
                                         MouseLeftButtonDown="HotkeyBox_MouseLeftButtonDown" Tag="StartPause">
                                     <TextBlock x:Name="TxtHkStartPause" Text="Ctrl + Alt + S" FontSize="12.5" FontWeight="SemiBold"
@@ -170,7 +170,7 @@
 
                                 <TextBlock Grid.Row="1" Grid.Column="0" Text="停止同步" FontSize="13" Foreground="#181C24" VerticalAlignment="Center"/>
                                 <Border x:Name="BoxHkStopSync" Grid.Row="1" Grid.Column="1" MinWidth="156" Height="28"
-                                        Background="#FFFFFF" BorderBrush="#D4D9E2" BorderThickness="1" CornerRadius="6"
+                                        Background="#FFFFFF" BorderBrush="{StaticResource MlBorder}" BorderThickness="1" CornerRadius="6"
                                         Padding="12,0" Cursor="Hand" VerticalAlignment="Center"
                                         MouseLeftButtonDown="HotkeyBox_MouseLeftButtonDown" Tag="StopSync">
                                     <TextBlock x:Name="TxtHkStopSync" Text="Ctrl + Alt + E" FontSize="12.5" FontWeight="SemiBold"
@@ -179,7 +179,7 @@
 
                                 <TextBlock Grid.Row="2" Grid.Column="0" Text="隐藏 / 显示控制栏" FontSize="13" Foreground="#181C24" VerticalAlignment="Center"/>
                                 <Border x:Name="BoxHkToggleBar" Grid.Row="2" Grid.Column="1" MinWidth="156" Height="28"
-                                        Background="#FFFFFF" BorderBrush="#D4D9E2" BorderThickness="1" CornerRadius="6"
+                                        Background="#FFFFFF" BorderBrush="{StaticResource MlBorder}" BorderThickness="1" CornerRadius="6"
                                         Padding="12,0" Cursor="Hand" VerticalAlignment="Center"
                                         MouseLeftButtonDown="HotkeyBox_MouseLeftButtonDown" Tag="ToggleBar">
                                     <TextBlock x:Name="TxtHkToggleBar" Text="Ctrl + Alt + H" FontSize="12.5" FontWeight="SemiBold"
@@ -188,7 +188,7 @@
 
                                 <TextBlock Grid.Row="3" Grid.Column="0" Text="显示所有同步窗口" FontSize="13" Foreground="#181C24" VerticalAlignment="Center"/>
                                 <Border x:Name="BoxHkShowWindows" Grid.Row="3" Grid.Column="1" MinWidth="156" Height="28"
-                                        Background="#FFFFFF" BorderBrush="#D4D9E2" BorderThickness="1" CornerRadius="6"
+                                        Background="#FFFFFF" BorderBrush="{StaticResource MlBorder}" BorderThickness="1" CornerRadius="6"
                                         Padding="12,0" Cursor="Hand" VerticalAlignment="Center"
                                         MouseLeftButtonDown="HotkeyBox_MouseLeftButtonDown" Tag="ShowWindows">
                                     <TextBlock x:Name="TxtHkShowWindows" Text="Ctrl + Alt + V" FontSize="12.5" FontWeight="SemiBold"
@@ -202,7 +202,7 @@
                 </ScrollViewer>
 
                 <!-- Footer -->
-                <Border Grid.Row="2" BorderBrush="#ECEFF4" BorderThickness="0,1,0,0" Padding="22,0" Background="#FAFBFD" CornerRadius="0,0,12,12">
+                <Border Grid.Row="2" BorderBrush="{StaticResource MlBorderSoft}" BorderThickness="0,1,0,0" Padding="22,0" Background="#FAFBFD" CornerRadius="0,0,14,14">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                         <Button Style="{StaticResource MlSecondaryBtn}" Content="取消" Width="80" Margin="0,0,10,0" Click="BtnCancel_Click"/>
                         <Button Style="{StaticResource MlPrimaryBtn}" Content="保存" Width="80" Click="BtnSave_Click"/>
