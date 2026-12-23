@@ -158,14 +158,34 @@ public static class LayoutEngine
         int startXOverride = -1,
         int startYOverride = -1,
         IntPtr floatingBarHwnd = default,
-        int gapYPx = -1)
+        int gapYPx = -1,
+        IReadOnlyList<DisplayInfo>? targetDisplays = null)
     {
         var ordered = OrderForLayout(profiles, config);
         if (ordered.Count == 0) return;
 
-        var area = GetPrimaryWorkingArea();
-        int sx = startXOverride >= 0 ? startXOverride : area.Left;
-        int sy = startYOverride >= 0 ? startYOverride : area.Top;
+        if (targetDisplays != null && targetDisplays.Count > 1)
+        {
+            var (capW, capH) = GetSafeProfileCapPx(ordered);
+            var rects = ComputeMultiDisplayUniformRects(
+                targetDisplays,
+                ordered.Count,
+                capW,
+                capH,
+                customRows,
+                customCols,
+                gapPx,
+                gapYPx >= 0 ? gapYPx : gapPx);
+            var multiPlacements = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(ordered.Count);
+            for (int i = 0; i < ordered.Count && i < rects.Count; i++)
+                multiPlacements.Add((ordered[i], rects[i]));
+            ApplyPlacementsMoreLoginStyle(multiPlacements, floatingBarHwnd);
+            return;
+        }
+
+        var area = ResolveSingleArea(targetDisplays);
+        int sx = startXOverride >= 0 ? area.Left + startXOverride : area.Left;
+        int sy = startYOverride >= 0 ? area.Top + startYOverride : area.Top;
         int totalW = Math.Max(400, area.Right - sx);
         int totalH = Math.Max(300, area.Bottom - sy);
 
@@ -247,12 +267,51 @@ public static class LayoutEngine
         IntPtr floatingBarHwnd = default,
         bool instant = false,
         int? originX = null,
-        int? originY = null)
+        int? originY = null,
+        IReadOnlyList<DisplayInfo>? targetDisplays = null)
     {
         var ordered = OrderForLayout(profiles, config);
         if (ordered.Count == 0) return (0, 0, 0, 0);
 
-        var area = GetPrimaryWorkingArea();
+        if (targetDisplays != null && targetDisplays.Count > 1)
+        {
+            int mIdx = ordered.FindIndex(p => p.IsMaster);
+            if (mIdx < 0) mIdx = 0;
+            var mItem = ordered[mIdx];
+            int mw, mh;
+            if (overrideMasterW.HasValue && overrideMasterH.HasValue)
+            {
+                mw = Math.Max(260, overrideMasterW.Value);
+                mh = Math.Max(200, overrideMasterH.Value);
+            }
+            else if (!Win32.IsIconic(mItem.Hwnd) && !Win32.IsZoomed(mItem.Hwnd)
+                && TryGetVisibleFrameRect(mItem.Hwnd, out var mr)
+                && mr.Width >= 260 && mr.Height >= 200)
+            {
+                mw = mr.Width;
+                mh = mr.Height;
+            }
+            else
+            {
+                var firstArea = targetDisplays[0].WorkingArea;
+                int perScreen = Math.Max(1, (int)Math.Ceiling(ordered.Count / (double)targetDisplays.Count));
+                int rCount = Math.Clamp(rowCount, 1, perScreen);
+                int cCount = (int)Math.Ceiling(perScreen / (double)rCount);
+                mw = Math.Max(480, firstArea.Width / Math.Max(1, cCount));
+                mh = Math.Max(320, firstArea.Height / Math.Max(1, rCount));
+            }
+
+            var multiRects = ComputeMultiDisplayMasterDrivenRects(
+                targetDisplays, ordered.Count, rowCount, mw, mh, allowOverflowX, allowOverflowY);
+            var multiPlacements = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(ordered.Count);
+            for (int i = 0; i < ordered.Count && i < multiRects.Count; i++)
+                multiPlacements.Add((ordered[i], multiRects[i]));
+            ApplyPlacementsMoreLoginStyle(multiPlacements, floatingBarHwnd, stagger: !instant);
+            var masterR = multiRects[Math.Clamp(mIdx, 0, multiRects.Count - 1)];
+            return (masterR.Left, masterR.Top, masterR.Width, masterR.Height);
+        }
+
+        var area = ResolveSingleArea(targetDisplays);
         int masterIdx = ordered.FindIndex(p => p.IsMaster);
         if (masterIdx < 0) masterIdx = 0;
         var master = ordered[masterIdx];
@@ -344,12 +403,27 @@ public static class LayoutEngine
         IntPtr floatingBarHwnd = default,
         int? absoluteOriginX = null,
         int? absoluteOriginY = null,
-        bool instant = false)
+        bool instant = false,
+        IReadOnlyList<DisplayInfo>? targetDisplays = null)
     {
         var ordered = OrderForLayout(profiles, config);
         if (ordered.Count == 0) return (0, 0, 0, 0);
 
-        var area = GetPrimaryWorkingArea();
+        if (targetDisplays != null && targetDisplays.Count > 1)
+        {
+            int mIdx = ordered.FindIndex(p => p.IsMaster);
+            if (mIdx < 0) mIdx = 0;
+            var multiRects = ComputeMultiDisplayCustomAdvancedRects(
+                targetDisplays, ordered.Count, colsPerRow, startX, startY, winWidth, winHeight, gapX, gapY);
+            var multiPlacements = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(ordered.Count);
+            for (int i = 0; i < ordered.Count && i < multiRects.Count; i++)
+                multiPlacements.Add((ordered[i], multiRects[i]));
+            ApplyPlacementsMoreLoginStyle(multiPlacements, floatingBarHwnd, stagger: !instant);
+            var masterR = multiRects[Math.Clamp(mIdx, 0, multiRects.Count - 1)];
+            return (masterR.Left, masterR.Top, masterR.Width, masterR.Height);
+        }
+
+        var area = ResolveSingleArea(targetDisplays);
         int masterIdx = ordered.FindIndex(p => p.IsMaster);
         if (masterIdx < 0) masterIdx = 0;
         var rects = ComputeAdvancedCustomRects(
@@ -371,13 +445,22 @@ public static class LayoutEngine
     public static void TileFullScreen(
         IReadOnlyList<ProfileItem> profiles,
         SyncConfig config,
-        IntPtr floatingBarHwnd = default)
+        IntPtr floatingBarHwnd = default,
+        IReadOnlyList<DisplayInfo>? targetDisplays = null)
     {
         var ordered = OrderForLayout(profiles, config);
         if (ordered.Count == 0) return;
 
-        var area = GetPrimaryWorkingArea();
-        var rects = ComputeFullScreenRects(area, ordered.Count);
+        List<System.Drawing.Rectangle> rects;
+        if (targetDisplays != null && targetDisplays.Count > 1)
+        {
+            rects = ComputeMultiDisplayFullScreenRects(targetDisplays, ordered.Count);
+        }
+        else
+        {
+            var area = ResolveSingleArea(targetDisplays);
+            rects = ComputeFullScreenRects(area, ordered.Count);
+        }
         var placements = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(Math.Min(ordered.Count, rects.Count));
         for (int i = 0; i < ordered.Count && i < rects.Count; i++)
             placements.Add((ordered[i], rects[i]));
@@ -397,12 +480,13 @@ public static class LayoutEngine
         IReadOnlyList<ProfileItem> profiles,
         SyncConfig config,
         System.Drawing.Rectangle avoidRectPx,
-        IntPtr floatingBarHwnd = default)
+        IntPtr floatingBarHwnd = default,
+        IReadOnlyList<DisplayInfo>? targetDisplays = null)
     {
         var ordered = OrderForLayout(profiles, config);
         if (ordered.Count == 0) return;
 
-        var area = GetPrimaryWorkingArea();
+        var area = ResolveSingleArea(targetDisplays);
         var rects = ComputeUniformAvoidRegionRects(area, avoidRectPx, ordered.Count);
         var placements = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(Math.Min(ordered.Count, rects.Count));
         for (int i = 0; i < ordered.Count && i < rects.Count; i++)
@@ -797,12 +881,18 @@ public static class LayoutEngine
         };
     }
 
-    public static void TileMasterLeftSlavesRight(IReadOnlyList<ProfileItem> profiles, SyncConfig config, double masterRatio = 0.40, int gapPx = 0, IntPtr floatingBarHwnd = default)
+    public static void TileMasterLeftSlavesRight(
+        IReadOnlyList<ProfileItem> profiles,
+        SyncConfig config,
+        double masterRatio = 0.40,
+        int gapPx = 0,
+        IntPtr floatingBarHwnd = default,
+        IReadOnlyList<DisplayInfo>? targetDisplays = null)
     {
         var ordered = OrderForLayout(profiles, config);
         if (ordered.Count == 0) return;
 
-        var area = GetPrimaryWorkingArea();
+        var area = ResolveSingleArea(targetDisplays);
         var master = ordered.FirstOrDefault(p => p.IsMaster) ?? ordered[0];
         var slaves = ordered.Where(p => p != master).ToList();
         var (capW, capH) = GetSafeProfileCapPx(ordered);
@@ -829,12 +919,19 @@ public static class LayoutEngine
         ApplyPlacementsMoreLoginStyle(placements, floatingBarHwnd);
     }
 
-    public static void CascadeStack(IReadOnlyList<ProfileItem> profiles, SyncConfig config, IntPtr floatingBarHwnd = default)
+    public static void CascadeStack(
+        IReadOnlyList<ProfileItem> profiles,
+        SyncConfig config,
+        IntPtr floatingBarHwnd = default,
+        IReadOnlyList<DisplayInfo>? targetDisplays = null)
     {
+        if (targetDisplays != null && targetDisplays.Count > 1)
+            throw new InvalidOperationException("Stack layout is not supported with multiple displays");
+
         var ordered = OrderForLayout(profiles, config);
         if (ordered.Count == 0) return;
 
-        var area = GetPrimaryWorkingArea();
+        var area = ResolveSingleArea(targetDisplays);
         var (capW, capH) = GetSafeProfileCapPx(ordered);
         int winW = Math.Min(capW, Math.Max(640, (int)(area.Width * 0.56)));
         int winH = Math.Min(capH, Math.Max(480, (int)(area.Height * 0.68)));
@@ -941,11 +1038,16 @@ public static class LayoutEngine
         Win32.GetWindowRect(master.Hwnd, out var mRect);
         if (mRect.Width < 200 || mRect.Height < 200) return;
 
+        double masterDpi = Math.Max(96.0, Win32.GetDpiForWindow(master.Hwnd));
         foreach (var s in profiles.Where(p => !p.IsMaster && p.Hwnd != IntPtr.Zero && Win32.IsWindow(p.Hwnd)))
         {
             if (Win32.IsIconic(s.Hwnd)) Win32.ShowWindow(s.Hwnd, Win32.SW_RESTORE);
             Win32.GetWindowRect(s.Hwnd, out var sRect);
-            Win32.SetWindowPos(s.Hwnd, Win32.HWND_TOP, sRect.Left, sRect.Top, mRect.Width, mRect.Height, Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+            double slaveDpi = Math.Max(96.0, Win32.GetDpiForWindow(s.Hwnd));
+            double ratio = slaveDpi / masterDpi;
+            int targetW = Math.Max(200, (int)Math.Round(mRect.Width * ratio));
+            int targetH = Math.Max(200, (int)Math.Round(mRect.Height * ratio));
+            Win32.SetWindowPos(s.Hwnd, Win32.HWND_TOP, sRect.Left, sRect.Top, targetW, targetH, Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
         }
         BringAllToFront(profiles, floatingBarHwnd);
     }
@@ -1150,5 +1252,188 @@ public static class LayoutEngine
             Win32.SetWindowPos(pop, Win32.HWND_NOTOPMOST, 0, 0, 0, 0,
                 Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
         }
+    }
+
+    // ==================== MULTI-DISPLAY LAYOUT ENGINE ====================
+
+    private static System.Drawing.Rectangle ResolveSingleArea(IReadOnlyList<DisplayInfo>? targetDisplays)
+    {
+        if (targetDisplays != null && targetDisplays.Count > 0)
+            return targetDisplays[0].WorkingArea;
+        return GetPrimaryWorkingArea();
+    }
+
+    /// <summary>
+    /// Slices `totalWindows` contiguously across `displayCount` screens:
+    /// base = floor(N / K), rem = N % K, earlier displays receive +1 window.
+    /// </summary>
+    public static List<int> ComputeDisplaySlices(int totalWindows, int displayCount)
+    {
+        var counts = new List<int>();
+        if (totalWindows <= 0 || displayCount <= 0) return counts;
+        int k = Math.Min(totalWindows, displayCount);
+        int baseCount = totalWindows / k;
+        int rem = totalWindows % k;
+        for (int i = 0; i < displayCount; i++)
+        {
+            if (i < k) counts.Add(baseCount + (i < rem ? 1 : 0));
+            else counts.Add(0);
+        }
+        return counts;
+    }
+
+    /// <summary>
+    /// Pure multi-display uniform tile calculation:
+    /// 1. Contiguously slices windows evenly across orderedDisplays (main display first).
+    /// 2. Computes each display's natural grid cell dimensions.
+    /// 3. Unifies cell width & height to the minimum across active displays (matching MoreLogin's uniform unit size).
+    /// 4. Places windows inside each display's physical working area (supporting negative coordinates for left/top monitors).
+    /// </summary>
+    public static List<System.Drawing.Rectangle> ComputeMultiDisplayUniformRects(
+        IReadOnlyList<DisplayInfo> orderedDisplays,
+        int windowCount,
+        int capW = int.MaxValue,
+        int capH = int.MaxValue,
+        int customRows = 0,
+        int customCols = 0,
+        int gapPx = 0,
+        int gapYPx = -1)
+    {
+        var result = new List<System.Drawing.Rectangle>(Math.Max(0, windowCount));
+        if (windowCount <= 0 || orderedDisplays.Count == 0) return result;
+
+        int gx = Math.Max(0, gapPx);
+        int gy = gapYPx >= 0 ? gapYPx : gx;
+        var slices = ComputeDisplaySlices(windowCount, orderedDisplays.Count);
+
+        var perScreenPlans = new List<(DisplayInfo Display, int Count, int Rows, int Cols, int CellW, int CellH)>();
+        int uniformW = capW;
+        int uniformH = capH;
+
+        for (int dIdx = 0; dIdx < orderedDisplays.Count; dIdx++)
+        {
+            int count = slices[dIdx];
+            if (count <= 0) continue;
+            var disp = orderedDisplays[dIdx];
+            var area = disp.WorkingArea;
+
+            int rows, cols;
+            if (customRows > 0 && customCols > 0) { rows = customRows; cols = customCols; }
+            else if (customCols > 0) { cols = customCols; rows = (int)Math.Ceiling(count / (double)cols); }
+            else if (customRows > 0) { rows = customRows; cols = (int)Math.Ceiling(count / (double)rows); }
+            else (rows, cols) = ComputeBestGrid(count, area.Width, area.Height);
+
+            rows = Math.Max(1, rows);
+            cols = Math.Max(1, cols);
+            int availW = Math.Max(cols * 260, area.Width - gx * (cols - 1));
+            int availH = Math.Max(rows * 220, area.Height - gy * (rows - 1));
+            int cellW = Math.Min(capW, Math.Max(260, availW / cols));
+            int cellH = Math.Min(capH, Math.Max(220, availH / rows));
+
+            uniformW = Math.Min(uniformW, cellW);
+            uniformH = Math.Min(uniformH, cellH);
+            perScreenPlans.Add((disp, count, rows, cols, cellW, cellH));
+        }
+
+        if (perScreenPlans.Count == 0) return result;
+
+        foreach (var (disp, count, rows, cols, _, _) in perScreenPlans)
+        {
+            var area = disp.WorkingArea;
+            int w = Math.Min(uniformW, area.Width);
+            int h = Math.Min(uniformH, area.Height);
+            for (int i = 0; i < count; i++)
+            {
+                int r = (i / cols) % rows;
+                int c = i % cols;
+                int x = area.Left + c * (w + gx);
+                int y = area.Top + r * (h + gy);
+                result.Add(new System.Drawing.Rectangle(x, y, Math.Max(220, w), Math.Max(180, h)));
+            }
+        }
+
+        return result;
+    }
+
+    public static List<System.Drawing.Rectangle> ComputeMultiDisplayFullScreenRects(
+        IReadOnlyList<DisplayInfo> orderedDisplays,
+        int windowCount)
+    {
+        var result = new List<System.Drawing.Rectangle>(Math.Max(0, windowCount));
+        if (windowCount <= 0 || orderedDisplays.Count == 0) return result;
+
+        var slices = ComputeDisplaySlices(windowCount, orderedDisplays.Count);
+        for (int dIdx = 0; dIdx < orderedDisplays.Count; dIdx++)
+        {
+            int count = slices[dIdx];
+            if (count <= 0) continue;
+            var rects = ComputeFullScreenRects(orderedDisplays[dIdx].WorkingArea, count);
+            result.AddRange(rects);
+        }
+        return result;
+    }
+
+    public static List<System.Drawing.Rectangle> ComputeMultiDisplayMasterDrivenRects(
+        IReadOnlyList<DisplayInfo> orderedDisplays,
+        int windowCount,
+        int rowCount,
+        int masterW,
+        int masterH,
+        bool allowOverflowX,
+        bool allowOverflowY)
+    {
+        var result = new List<System.Drawing.Rectangle>(Math.Max(0, windowCount));
+        if (windowCount <= 0 || orderedDisplays.Count == 0) return result;
+
+        var slices = ComputeDisplaySlices(windowCount, orderedDisplays.Count);
+        for (int dIdx = 0; dIdx < orderedDisplays.Count; dIdx++)
+        {
+            int count = slices[dIdx];
+            if (count <= 0) continue;
+            var rects = ComputeMasterDrivenRects(
+                orderedDisplays[dIdx].WorkingArea,
+                count,
+                rowCount,
+                masterW,
+                masterH,
+                allowOverflowX,
+                allowOverflowY);
+            result.AddRange(rects);
+        }
+        return result;
+    }
+
+    public static List<System.Drawing.Rectangle> ComputeMultiDisplayCustomAdvancedRects(
+        IReadOnlyList<DisplayInfo> orderedDisplays,
+        int windowCount,
+        int colsPerRow,
+        int startX,
+        int startY,
+        int winWidth,
+        int winHeight,
+        int gapX,
+        int gapY)
+    {
+        var result = new List<System.Drawing.Rectangle>(Math.Max(0, windowCount));
+        if (windowCount <= 0 || orderedDisplays.Count == 0) return result;
+
+        var slices = ComputeDisplaySlices(windowCount, orderedDisplays.Count);
+        for (int dIdx = 0; dIdx < orderedDisplays.Count; dIdx++)
+        {
+            int count = slices[dIdx];
+            if (count <= 0) continue;
+            var rects = ComputeAdvancedCustomRects(
+                orderedDisplays[dIdx].WorkingArea,
+                count,
+                colsPerRow,
+                startX,
+                startY,
+                winWidth,
+                winHeight,
+                gapX,
+                gapY);
+            result.AddRange(rects);
+        }
+        return result;
     }
 }

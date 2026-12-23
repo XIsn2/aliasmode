@@ -58,7 +58,8 @@
                             <RadioButton x:Name="RbInputWin32" Style="{StaticResource MlRadio}" GroupName="InputMode" Content="Win32（完整 MoreLogin）" Margin="0,0,0,0"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="8,0,0,14" VerticalAlignment="Center">
-                            <CheckBox x:Name="ChkWheelCalibration" Style="{StaticResource MlCheckBox}" Content="滚轮后校准从窗口滚动位置" Margin="0,0,16,0"/>
+                            <CheckBox x:Name="ChkWheelCalibration" Style="{StaticResource MlCheckBox}" Content="滚轮后校准从窗口滚动位置" Margin="0,0,16,0"
+                                      ToolTip="默认关闭（MoreLogin 纯增量滚动，页面长短不一时绝不反弹）；开启后仅在主从页面可滚动高度一致且未触顶/触底时微调对齐"/>
                             <TextBlock Text="延迟(ms)" FontSize="13" Foreground="#5B6370" VerticalAlignment="Center" Margin="0,0,6,0"/>
                             <TextBox x:Name="TxtWheelCalibDelay" Style="{StaticResource MlTextBox}" Width="70" Height="30" Margin="0,0,12,0"/>
                             <TextBlock Text="容差(px)" FontSize="13" Foreground="#5B6370" VerticalAlignment="Center" Margin="0,0,6,0"/>

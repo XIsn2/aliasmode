@@ -138,6 +138,10 @@ export interface SyncConfig {
   hotkeys: SyncHotkeys;
   avoidRegion: SyncAvoidRegion;
   customLayout: SyncCustomLayout;
+  displaySelectMode?: "single" | "multiple";
+  selectedDisplayIds?: string[];
+  mainDisplayId?: string;
+  lastLayoutMethod?: string;
 }
 
 export const DEFAULT_SYNC_HOTKEYS: Readonly<SyncHotkeys> = Object.freeze({
@@ -180,7 +184,7 @@ export const DEFAULT_SYNC_CONFIG: Readonly<SyncConfig> = Object.freeze({
   wheelMergeTimeoutMs: 20,
   suppressCtrlCX: true,
   enableScrollCombination: true,
-  enableWheelCalibration: true,
+  enableWheelCalibration: false,
   wheelCalibrationDelayMs: 180,
   wheelCalibrationTolerancePx: 2.0,
   enableClickDelay: false,
@@ -198,6 +202,10 @@ export const DEFAULT_SYNC_CONFIG: Readonly<SyncConfig> = Object.freeze({
   hotkeys: DEFAULT_SYNC_HOTKEYS,
   avoidRegion: DEFAULT_SYNC_AVOID_REGION,
   customLayout: DEFAULT_SYNC_CUSTOM_LAYOUT,
+  displaySelectMode: "single",
+  selectedDisplayIds: [],
+  mainDisplayId: "",
+  lastLayoutMethod: "",
 });
 
 function cloneSyncConfig(cfg: SyncConfig): SyncConfig {
@@ -206,6 +214,7 @@ function cloneSyncConfig(cfg: SyncConfig): SyncConfig {
     hotkeys: { ...cfg.hotkeys },
     avoidRegion: { ...cfg.avoidRegion },
     customLayout: { ...cfg.customLayout },
+    selectedDisplayIds: Array.isArray(cfg.selectedDisplayIds) ? [...cfg.selectedDisplayIds] : [],
   };
 }
 
@@ -561,6 +570,14 @@ export function parseStoredSyncConfig(raw: string | null | undefined): SyncConfi
     if (typeof cl.width === "number" && Number.isFinite(cl.width)) base.customLayout.width = Math.max(500, Math.trunc(cl.width));
     if (typeof cl.height === "number" && Number.isFinite(cl.height)) base.customLayout.height = Math.max(200, Math.trunc(cl.height));
   }
+  if (parsed.displaySelectMode === "single" || parsed.displaySelectMode === "multiple") {
+    base.displaySelectMode = parsed.displaySelectMode;
+  }
+  if (Array.isArray(parsed.selectedDisplayIds)) {
+    base.selectedDisplayIds = parsed.selectedDisplayIds.filter((s): s is string => typeof s === "string" && s.trim().length > 0);
+  }
+  if (typeof parsed.mainDisplayId === "string") base.mainDisplayId = parsed.mainDisplayId.trim();
+  if (typeof parsed.lastLayoutMethod === "string") base.lastLayoutMethod = parsed.lastLayoutMethod.trim();
   return base;
 }
 
@@ -736,6 +753,30 @@ export function mergeValidatedSyncConfig(current: SyncConfig, patch: unknown): S
       }
     }
   }
+  if (patch.displaySelectMode !== undefined) {
+    if (patch.displaySelectMode !== "single" && patch.displaySelectMode !== "multiple") {
+      throw new WindowSyncError('displaySelectMode must be "single" or "multiple"', 400);
+    }
+    next.displaySelectMode = patch.displaySelectMode;
+  }
+  if (patch.selectedDisplayIds !== undefined) {
+    if (!Array.isArray(patch.selectedDisplayIds) || !patch.selectedDisplayIds.every((s) => typeof s === "string")) {
+      throw new WindowSyncError("selectedDisplayIds must be an array of strings", 400);
+    }
+    next.selectedDisplayIds = patch.selectedDisplayIds.map((s) => s.trim()).filter((s) => s.length > 0);
+  }
+  if (patch.mainDisplayId !== undefined) {
+    if (typeof patch.mainDisplayId !== "string") {
+      throw new WindowSyncError("mainDisplayId must be a string", 400);
+    }
+    next.mainDisplayId = patch.mainDisplayId.trim();
+  }
+  if (patch.lastLayoutMethod !== undefined) {
+    if (typeof patch.lastLayoutMethod !== "string") {
+      throw new WindowSyncError("lastLayoutMethod must be a string", 400);
+    }
+    next.lastLayoutMethod = patch.lastLayoutMethod.trim();
+  }
 
   return next;
 }
@@ -786,7 +827,11 @@ function configsEqual(a: SyncConfig, b: SyncConfig): boolean {
     a.customLayout.startX === b.customLayout.startX &&
     a.customLayout.startY === b.customLayout.startY &&
     a.customLayout.width === b.customLayout.width &&
-    a.customLayout.height === b.customLayout.height
+    a.customLayout.height === b.customLayout.height &&
+    (a.displaySelectMode ?? "single") === (b.displaySelectMode ?? "single") &&
+    (a.mainDisplayId ?? "") === (b.mainDisplayId ?? "") &&
+    (a.lastLayoutMethod ?? "") === (b.lastLayoutMethod ?? "") &&
+    JSON.stringify(a.selectedDisplayIds ?? []) === JSON.stringify(b.selectedDisplayIds ?? [])
   );
 }
 

@@ -26,6 +26,8 @@ public interface ISyncBarHost
     void ApplyMasterLeftTile();
     void OpenCustomLayoutDialog();
     void ApplyUnifyWindowSize();
+    void OnDisplayModeChanged(string mode);
+    void OnDisplaySelectionChanged(string mode, IReadOnlyList<string> rawSelectedIds);
     Task UnifyTabsToMasterAsync();
     Task CloseOtherTabsAsync();
     Task CloseCurrentTabAsync();
@@ -129,6 +131,19 @@ public partial class FloatingBarWindow : Window
         RefreshHotkeyTooltips();
         RefreshLayoutSelection();
 
+        LayoutDisplaySelector.ModeChanged += (_, mode) => _owner.OnDisplayModeChanged(mode);
+        LayoutDisplaySelector.SelectionChanged += (_, ev) =>
+        {
+            PopupLayout.StaysOpen = false;
+            PopupLayout.IsOpen = false;
+            _owner.OnDisplaySelectionChanged(ev.Mode, ev.RawSelectedIds);
+        };
+        LayoutDisplaySelector.DropDownStateChanged += (_, _) =>
+        {
+            if (PopupLayout.IsOpen)
+                PopupLayout.StaysOpen = LayoutDisplaySelector.IsAnyDropdownOpen;
+        };
+
         owner.Config.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(Models.SyncConfig.EnableClickDelay) or nameof(Models.SyncConfig.DelayRule))
@@ -142,7 +157,7 @@ public partial class FloatingBarWindow : Window
             {
                 Dispatcher.BeginInvoke(RefreshHotkeyTooltips);
             }
-            else if (e.PropertyName is nameof(Models.SyncConfig.AutoTileOnStart))
+            else if (e.PropertyName is nameof(Models.SyncConfig.AutoTileOnStart) or nameof(Models.SyncConfig.SelectedDisplayIds) or nameof(Models.SyncConfig.DisplaySelectMode))
             {
                 Dispatcher.BeginInvoke(RefreshLayoutSelection);
             }
@@ -494,13 +509,31 @@ public partial class FloatingBarWindow : Window
 
     private void Popup_Opened(object? sender, EventArgs e)
     {
-        if (sender == PopupLayout) RefreshLayoutSelection();
+        if (sender == PopupLayout)
+        {
+            RefreshDisplaySelector();
+            RefreshLayoutSelection();
+        }
         TransitionToState(BarVisualState.ExpandedOpaque);
     }
 
     private void Popup_Closed(object? sender, EventArgs e)
     {
+        if (sender == PopupLayout)
+        {
+            PopupLayout.StaysOpen = false;
+            LayoutDisplaySelector.CloseDropdowns();
+        }
         Dispatcher.BeginInvoke(ReconcileHoverState, DispatcherPriority.Background);
+    }
+
+    public void RefreshDisplaySelector()
+    {
+        var displays = DisplayService.GetAllDisplays();
+        DisplayService.NormalizeAndPersistSelection(_owner.Config, displays, saveIfChanged: true);
+        DisplaySectionPanel.Visibility = displays.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        LayoutDisplaySelector.BindState(displays, _owner.Config.DisplaySelectMode, _owner.Config.SelectedDisplayIds);
+        BtnLayoutCascade.Visibility = _owner.Config.SelectedDisplayIds.Count > 1 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private static string CompactHotkeyText(string? raw)
@@ -553,6 +586,7 @@ public partial class FloatingBarWindow : Window
         ApplyStyle(BtnLayoutMasterLeft, ChkLayoutMasterLeft, mode.Equals("MasterLeft", StringComparison.OrdinalIgnoreCase));
         ApplyStyle(BtnLayoutCustom, ChkLayoutCustom, mode.Equals("Custom", StringComparison.OrdinalIgnoreCase));
         ApplyStyle(BtnAvoidRegion, ChkLayoutAvoidRegion, mode.Equals("AvoidRegion", StringComparison.OrdinalIgnoreCase));
+        BtnLayoutCascade.Visibility = _owner.Config.SelectedDisplayIds.Count > 1 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     public void RefreshStatus(int totalSyncedCount, bool isPaused)

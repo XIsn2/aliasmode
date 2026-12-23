@@ -9,7 +9,7 @@ describe("MoreLogin-aligned Win32 input backend config", () => {
     expect(DEFAULT_SYNC_CONFIG.wheelMergeTimeoutMs).toBe(20);
     expect(DEFAULT_SYNC_CONFIG.suppressCtrlCX).toBe(true);
     expect(DEFAULT_SYNC_CONFIG.enableScrollCombination).toBe(true);
-    expect(DEFAULT_SYNC_CONFIG.enableWheelCalibration).toBe(true);
+    expect(DEFAULT_SYNC_CONFIG.enableWheelCalibration).toBe(false);
     expect(DEFAULT_SYNC_CONFIG.wheelCalibrationDelayMs).toBe(180);
     expect(DEFAULT_SYNC_CONFIG.wheelCalibrationTolerancePx).toBe(2.0);
   });
@@ -36,7 +36,7 @@ describe("MoreLogin-aligned Win32 input backend config", () => {
       wheelMergeTimeoutMs: 9999,
       suppressCtrlCX: false,
       enableScrollCombination: false,
-      enableWheelCalibration: false,
+      enableWheelCalibration: true,
       wheelCalibrationDelayMs: 5,
       wheelCalibrationTolerancePx: 999,
     });
@@ -44,7 +44,7 @@ describe("MoreLogin-aligned Win32 input backend config", () => {
     expect(tuned.wheelMergeTimeoutMs).toBe(500);
     expect(tuned.suppressCtrlCX).toBe(false);
     expect(tuned.enableScrollCombination).toBe(false);
-    expect(tuned.enableWheelCalibration).toBe(false);
+    expect(tuned.enableWheelCalibration).toBe(true);
     expect(tuned.wheelCalibrationDelayMs).toBe(30);
     expect(tuned.wheelCalibrationTolerancePx).toBe(200);
 

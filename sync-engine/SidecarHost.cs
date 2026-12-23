@@ -58,7 +58,7 @@ public sealed class SidecarWireConfig
     public int WheelMergeTimeoutMs { get; set; } = 20;
     public bool SuppressCtrlCX { get; set; } = true;
     public bool EnableScrollCombination { get; set; } = true;
-    public bool EnableWheelCalibration { get; set; } = true;
+    public bool EnableWheelCalibration { get; set; } = false;
     public int WheelCalibrationDelayMs { get; set; } = 180;
     public double WheelCalibrationTolerancePx { get; set; } = 2.0;
     public bool EnableClickDelay { get; set; }
@@ -76,6 +76,10 @@ public sealed class SidecarWireConfig
     public SidecarHotkeysDto Hotkeys { get; set; } = new();
     public SidecarAvoidRegionDto AvoidRegion { get; set; } = new();
     public SidecarCustomLayoutDto CustomLayout { get; set; } = new();
+    public string DisplaySelectMode { get; set; } = DisplaySelectModes.Single;
+    public List<string> SelectedDisplayIds { get; set; } = new();
+    public string MainDisplayId { get; set; } = "";
+    public string LastLayoutMethod { get; set; } = "";
 }
 
 public sealed class SyncRosterEntryDto
@@ -1475,24 +1479,27 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
     private void ApplyAutoTileMode(string? mode, IReadOnlyList<ProfileItem> synced, IntPtr barHwnd)
     {
         if (synced.Count == 0) return;
+        var displays = ResolveTargetDisplays();
         string raw = (mode ?? "Uniform").Trim();
+        if (displays.Count > 1 && raw.Equals("Cascade", StringComparison.OrdinalIgnoreCase))
+            raw = "Uniform";
         switch (raw.ToLowerInvariant())
         {
             case "uniform":
                 _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
-                LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd);
+                LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd, targetDisplays: displays);
                 break;
             case "fullscreen":
                 _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
-                LayoutEngine.TileFullScreen(synced, Config, floatingBarHwnd: barHwnd);
+                LayoutEngine.TileFullScreen(synced, Config, floatingBarHwnd: barHwnd, targetDisplays: displays);
                 break;
             case "masterleft":
                 _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
-                LayoutEngine.TileMasterLeftSlavesRight(synced, Config, floatingBarHwnd: barHwnd);
+                LayoutEngine.TileMasterLeftSlavesRight(synced, Config, floatingBarHwnd: barHwnd, targetDisplays: displays);
                 break;
             case "cascade":
                 _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
-                LayoutEngine.CascadeStack(synced, Config, floatingBarHwnd: barHwnd);
+                LayoutEngine.CascadeStack(synced, Config, floatingBarHwnd: barHwnd, targetDisplays: displays);
                 break;
             case "custom":
                 if (!Config.CustomLayoutAdvanced)
@@ -1695,7 +1702,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
     {
         _masterResizeWatcher.Stop();
         var synced = GetOrderedSyncedProfiles();
-        LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: FloatingBarHwnd);
+        Config.LastLayoutMethod = "Uniform"; LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: FloatingBarHwnd, targetDisplays: ResolveTargetDisplays());
         _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
         WriteEvent("stateChanged", "floatingBarLayoutUniform");
     }
@@ -1704,7 +1711,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
     {
         _masterResizeWatcher.Stop();
         var synced = GetOrderedSyncedProfiles();
-        LayoutEngine.TileFullScreen(synced, Config, floatingBarHwnd: FloatingBarHwnd);
+        Config.LastLayoutMethod = "FullScreen"; LayoutEngine.TileFullScreen(synced, Config, floatingBarHwnd: FloatingBarHwnd, targetDisplays: ResolveTargetDisplays());
         _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
         WriteEvent("stateChanged", "floatingBarLayoutFullScreen");
     }
@@ -1770,7 +1777,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
     {
         _masterResizeWatcher.Stop();
         var synced = GetOrderedSyncedProfiles();
-        LayoutEngine.CascadeStack(synced, Config, floatingBarHwnd: FloatingBarHwnd);
+        var d = ResolveTargetDisplays(); if (d.Count > 1) { Config.LastLayoutMethod = "Uniform"; LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: FloatingBarHwnd, targetDisplays: d); } else { Config.LastLayoutMethod = "Cascade"; LayoutEngine.CascadeStack(synced, Config, floatingBarHwnd: FloatingBarHwnd, targetDisplays: d); }
         _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
         WriteEvent("stateChanged", "floatingBarLayoutCascade");
     }
@@ -1779,7 +1786,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
     {
         _masterResizeWatcher.Stop();
         var synced = GetOrderedSyncedProfiles();
-        LayoutEngine.TileMasterLeftSlavesRight(synced, Config, floatingBarHwnd: FloatingBarHwnd);
+        Config.LastLayoutMethod = "MasterLeft"; LayoutEngine.TileMasterLeftSlavesRight(synced, Config, floatingBarHwnd: FloatingBarHwnd, targetDisplays: ResolveTargetDisplays());
         _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
         WriteEvent("stateChanged", "floatingBarLayoutMasterLeft");
     }
@@ -1815,6 +1822,10 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
                 Config.CustomLayoutWidth = dlg.WinWidth;
                 Config.CustomLayoutHeight = dlg.WinHeight;
                 Config.CustomLayoutGapPx = dlg.GapX;
+                Config.DisplaySelectMode = dlg.SelectedDisplayMode;
+                if (dlg.SelectedDisplayIds.Count > 0)
+                    Config.SelectedDisplayIds = dlg.SelectedDisplayIds;
+                Config.LastLayoutMethod = "Custom";
                 Config.CustomLayoutGapYPx = dlg.GapY;
                 Config.AutoTileOnStart = "Custom";
                 Config.SaveToDisk();
@@ -1863,6 +1874,54 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
             _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
             WriteEvent("stateChanged", "floatingBarLayoutCustom");
         }
+    }
+
+    private List<DisplayInfo> ResolveTargetDisplays()
+        => DisplayService.ResolveTargetDisplays(Config.SelectedDisplayIds, mainDisplayId: Config.MainDisplayId);
+
+    public void OnDisplayModeChanged(string mode)
+    {
+        Config.DisplaySelectMode = mode;
+        Config.SaveToDisk();
+        WriteEvent("stateChanged", "displayModeChanged");
+    }
+
+    public void OnDisplaySelectionChanged(string mode, IReadOnlyList<string> rawSelectedIds)
+    {
+        var displays = DisplayService.GetAllDisplays();
+        var resolvedIds = DisplayService.ResolveSelectionChange(rawSelectedIds, displays, out bool scaleMismatch);
+        Config.DisplaySelectMode = mode;
+        Config.SelectedDisplayIds = resolvedIds;
+        Config.SaveToDisk();
+        _floatingBar?.RefreshLayoutSelection();
+
+        if (scaleMismatch)
+        {
+            _app.Dispatcher.BeginInvoke(() =>
+            {
+                System.Windows.MessageBox.Show(
+                    DisplayService.ScaleMismatchMessage,
+                    DisplayService.ScaleMismatchTitle,
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            });
+        }
+
+        string last = !string.IsNullOrWhiteSpace(Config.LastLayoutMethod)
+            ? Config.LastLayoutMethod
+            : (Config.AutoTileOnStart ?? "Uniform");
+        if (string.IsNullOrWhiteSpace(last) ||
+            (resolvedIds.Count > 1 && last.Equals("Cascade", StringComparison.OrdinalIgnoreCase)))
+        {
+            ApplyUniformTile();
+        }
+        else
+        {
+            var synced = GetOrderedSyncedProfiles();
+            ApplyAutoTileMode(last, synced, FloatingBarHwnd);
+            _cdp.InvalidateAllMetrics(synced.Select(p => (p.DebugPort, p.Hwnd)));
+        }
+        WriteEvent("stateChanged", "displaySelectionChanged");
     }
 
     public void ApplyUnifyWindowSize()
@@ -2016,6 +2075,14 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
                 if (GetIntProp(clEl, "width") is { } clW) Config.CustomLayoutWidth = Math.Max(500, clW);
                 if (GetIntProp(clEl, "height") is { } clH) Config.CustomLayoutHeight = Math.Max(200, clH);
             }
+            if (GetStringProp(cfgEl, "displaySelectMode") is { } dsm)
+                Config.DisplaySelectMode = DisplaySelectModes.Normalize(dsm);
+            if (TryGetPropertyCaseInsensitive(cfgEl, "selectedDisplayIds", out var sdiEl) && sdiEl.ValueKind == JsonValueKind.Array)
+                Config.SelectedDisplayIds = GetStringListProp(cfgEl, "selectedDisplayIds");
+            if (GetStringProp(cfgEl, "mainDisplayId") is { } mdi)
+                Config.MainDisplayId = mdi;
+            if (GetStringProp(cfgEl, "lastLayoutMethod") is { } llm)
+                Config.LastLayoutMethod = llm;
         }
         finally
         {
@@ -2109,6 +2176,10 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
                 Width = Math.Max(500, Config.CustomLayoutWidth),
                 Height = Math.Max(200, Config.CustomLayoutHeight),
             },
+            DisplaySelectMode = DisplaySelectModes.Normalize(Config.DisplaySelectMode),
+            SelectedDisplayIds = Config.SelectedDisplayIds.ToList(),
+            MainDisplayId = Config.MainDisplayId ?? "",
+            LastLayoutMethod = Config.LastLayoutMethod ?? "", 
         };
 
     private SyncStateSnapshotDto BuildStateSnapshot()

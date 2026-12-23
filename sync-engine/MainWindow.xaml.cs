@@ -172,6 +172,7 @@ public partial class MainWindow : Window, ISyncBarHost
     {
         try
         {
+            DisplayService.NormalizeAndPersistSelection(Config, DisplayService.GetAllDisplays(), saveIfChanged: true);
             RegisterGlobalHotkeys();
             UpdateHotkeyHints();
             BringToFrontForcefully();
@@ -740,27 +741,34 @@ public partial class MainWindow : Window, ISyncBarHost
         }
     }
 
+    private List<DisplayInfo> ResolveTargetDisplays()
+        => DisplayService.ResolveTargetDisplays(Config.SelectedDisplayIds, mainDisplayId: Config.MainDisplayId);
+
     private void ApplyPersistedLayoutMode(IReadOnlyList<ProfileItem> synced, IntPtr barHwnd)
     {
+        var displays = ResolveTargetDisplays();
         string mode = (Config.AutoTileOnStart ?? "Uniform").Trim();
+        if (displays.Count > 1 && mode.Equals("Cascade", StringComparison.OrdinalIgnoreCase))
+            mode = "Uniform";
+
         switch (mode.ToLowerInvariant())
         {
             case "fullscreen":
                 _masterResizeWatcher.Stop();
                 _ = _api.SetWindowFitPausedAsync(true);
-                LayoutEngine.TileFullScreen(synced, Config, floatingBarHwnd: barHwnd);
+                LayoutEngine.TileFullScreen(synced, Config, floatingBarHwnd: barHwnd, targetDisplays: displays);
                 break;
 
             case "cascade":
                 _masterResizeWatcher.Stop();
                 _ = _api.SetWindowFitPausedAsync(false);
-                LayoutEngine.CascadeStack(synced, Config, floatingBarHwnd: barHwnd);
+                LayoutEngine.CascadeStack(synced, Config, floatingBarHwnd: barHwnd, targetDisplays: displays);
                 break;
 
             case "masterleft":
                 _masterResizeWatcher.Stop();
                 _ = _api.SetWindowFitPausedAsync(false);
-                LayoutEngine.TileMasterLeftSlavesRight(synced, Config, floatingBarHwnd: barHwnd);
+                LayoutEngine.TileMasterLeftSlavesRight(synced, Config, floatingBarHwnd: barHwnd, targetDisplays: displays);
                 break;
 
             case "custom":
@@ -774,7 +782,8 @@ public partial class MainWindow : Window, ISyncBarHost
                         Config.CustomLayoutAllowOverflowX,
                         Config.CustomLayoutAllowOverflowY,
                         floatingBarHwnd: barHwnd,
-                        instant: true);
+                        instant: true,
+                        targetDisplays: displays);
                     if (aw > 0 && ah > 0)
                         _masterResizeWatcher.Start(ax, ay, aw, ah, watchResize: true, watchMove: Config.CustomLayoutFollowMasterMove);
                     else
@@ -792,7 +801,8 @@ public partial class MainWindow : Window, ISyncBarHost
                         Config.CustomLayoutHeight,
                         Config.CustomLayoutGapPx,
                         Config.CustomLayoutGapYPx,
-                        barHwnd);
+                        barHwnd,
+                        targetDisplays: displays);
                     if (Config.CustomLayoutFollowMasterMove && aw > 0 && ah > 0)
                         _masterResizeWatcher.Start(ax, ay, aw, ah, watchResize: false, watchMove: true);
                     else
@@ -806,19 +816,19 @@ public partial class MainWindow : Window, ISyncBarHost
                 {
                     _ = _api.SetWindowFitPausedAsync(true);
                     var avoid = new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight);
-                    LayoutEngine.TileAvoidingRegion(synced, Config, avoid, floatingBarHwnd: barHwnd);
+                    LayoutEngine.TileAvoidingRegion(synced, Config, avoid, floatingBarHwnd: barHwnd, targetDisplays: displays);
                 }
                 else
                 {
                     _ = _api.SetWindowFitPausedAsync(false);
-                    LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd);
+                    LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd, targetDisplays: displays);
                 }
                 break;
 
             default:
                 _masterResizeWatcher.Stop();
                 _ = _api.SetWindowFitPausedAsync(false);
-                LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd);
+                LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd, targetDisplays: displays);
                 break;
         }
     }
@@ -867,8 +877,123 @@ public partial class MainWindow : Window, ISyncBarHost
     private void SaveSelectedLayoutMode(string mode)
     {
         Config.AutoTileOnStart = mode;
+        Config.LastLayoutMethod = mode;
         Config.SaveToDisk();
         _floatingBar?.RefreshLayoutSelection();
+    }
+
+    public void OnDisplayModeChanged(string mode)
+    {
+        Config.DisplaySelectMode = mode;
+        Config.SaveToDisk();
+    }
+
+    public void OnDisplaySelectionChanged(string mode, IReadOnlyList<string> rawSelectedIds)
+    {
+        var displays = DisplayService.GetAllDisplays();
+        var resolvedIds = DisplayService.ResolveSelectionChange(rawSelectedIds, displays, out bool scaleMismatch);
+        Config.DisplaySelectMode = mode;
+        Config.SelectedDisplayIds = resolvedIds;
+        Config.SaveToDisk();
+        _floatingBar?.RefreshLayoutSelection();
+
+        if (scaleMismatch)
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                System.Windows.MessageBox.Show(
+                    DisplayService.ScaleMismatchMessage,
+                    DisplayService.ScaleMismatchTitle,
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            });
+        }
+
+        ApplyLastLayoutMethod();
+    }
+
+    private void ApplyLastLayoutMethod()
+    {
+        var synced = GetOrderedSyncedProfiles();
+        if (synced.Count == 0) return;
+
+        string last = !string.IsNullOrWhiteSpace(Config.LastLayoutMethod)
+            ? Config.LastLayoutMethod
+            : (Config.AutoTileOnStart ?? "Uniform");
+
+        if (string.IsNullOrWhiteSpace(last) ||
+            (Config.SelectedDisplayIds.Count > 1 && last.Equals("Cascade", StringComparison.OrdinalIgnoreCase)))
+        {
+            ApplyUniformTile();
+            return;
+        }
+
+        switch (last.Trim().ToLowerInvariant())
+        {
+            case "fullscreen":
+                ApplyFullScreenTile();
+                break;
+            case "cascade":
+                ApplyCascadeStack();
+                break;
+            case "masterleft":
+                ApplyMasterLeftTile();
+                break;
+            case "avoidregion":
+                if (Config.HasAvoidRegion) ApplyAvoidRegionTile();
+                else ApplyUniformTile();
+                break;
+            case "custom":
+                ApplyCurrentCustomLayout();
+                break;
+            default:
+                ApplyUniformTile();
+                break;
+        }
+    }
+
+    private void ApplyCurrentCustomLayout()
+    {
+        var displays = ResolveTargetDisplays();
+        var synced = GetOrderedSyncedProfiles();
+        if (synced.Count == 0) return;
+        _ = _api.SetWindowFitPausedAsync(true);
+        if (!Config.CustomLayoutAdvanced)
+        {
+            var (ax, ay, aw, ah) = LayoutEngine.TileMasterDriven(
+                synced,
+                Config,
+                Config.CustomLayoutRows,
+                Config.CustomLayoutAllowOverflowX,
+                Config.CustomLayoutAllowOverflowY,
+                floatingBarHwnd: FloatingBarHwnd,
+                instant: true,
+                targetDisplays: displays);
+            if (aw > 0 && ah > 0)
+                _masterResizeWatcher.Start(ax, ay, aw, ah, watchResize: true, watchMove: Config.CustomLayoutFollowMasterMove);
+            else
+                _masterResizeWatcher.Stop();
+        }
+        else
+        {
+            var (ax, ay, aw, ah) = LayoutEngine.TileCustomAdvanced(
+                synced,
+                Config,
+                Config.CustomLayoutCols,
+                Config.CustomLayoutStartX,
+                Config.CustomLayoutStartY,
+                Config.CustomLayoutWidth,
+                Config.CustomLayoutHeight,
+                Config.CustomLayoutGapPx,
+                Config.CustomLayoutGapYPx,
+                FloatingBarHwnd,
+                targetDisplays: displays);
+            if (Config.CustomLayoutFollowMasterMove && aw > 0 && ah > 0)
+                _masterResizeWatcher.Start(ax, ay, aw, ah, watchResize: false, watchMove: true);
+            else
+                _masterResizeWatcher.Stop();
+        }
+        _cdp.InvalidateAllMetrics(SyncedPortHwnds);
     }
 
     public void ApplyUniformTile()
@@ -876,7 +1001,7 @@ public partial class MainWindow : Window, ISyncBarHost
         _masterResizeWatcher.Stop();
         SaveSelectedLayoutMode("Uniform");
         _ = _api.SetWindowFitPausedAsync(false);
-        LayoutEngine.TileUniform(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd);
+        LayoutEngine.TileUniform(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd, targetDisplays: ResolveTargetDisplays());
         _cdp.InvalidateAllMetrics(SyncedPortHwnds);
     }
 
@@ -885,7 +1010,7 @@ public partial class MainWindow : Window, ISyncBarHost
         _masterResizeWatcher.Stop();
         SaveSelectedLayoutMode("FullScreen");
         _ = _api.SetWindowFitPausedAsync(true);
-        LayoutEngine.TileFullScreen(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd);
+        LayoutEngine.TileFullScreen(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd, targetDisplays: ResolveTargetDisplays());
         _cdp.InvalidateAllMetrics(SyncedPortHwnds);
     }
 
@@ -900,7 +1025,7 @@ public partial class MainWindow : Window, ISyncBarHost
         SaveSelectedLayoutMode("AvoidRegion");
         _ = _api.SetWindowFitPausedAsync(true);
         var avoid = new System.Drawing.Rectangle(Config.AvoidRegionLeft, Config.AvoidRegionTop, Config.AvoidRegionWidth, Config.AvoidRegionHeight);
-        LayoutEngine.TileAvoidingRegion(GetOrderedSyncedProfiles(), Config, avoid, floatingBarHwnd: FloatingBarHwnd);
+        LayoutEngine.TileAvoidingRegion(GetOrderedSyncedProfiles(), Config, avoid, floatingBarHwnd: FloatingBarHwnd, targetDisplays: ResolveTargetDisplays());
         _cdp.InvalidateAllMetrics(SyncedPortHwnds);
     }
 
@@ -948,10 +1073,16 @@ public partial class MainWindow : Window, ISyncBarHost
 
     public void ApplyCascadeStack()
     {
+        var displays = ResolveTargetDisplays();
+        if (displays.Count > 1)
+        {
+            ApplyUniformTile();
+            return;
+        }
         _masterResizeWatcher.Stop();
         SaveSelectedLayoutMode("Cascade");
         _ = _api.SetWindowFitPausedAsync(false);
-        LayoutEngine.CascadeStack(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd);
+        LayoutEngine.CascadeStack(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd, targetDisplays: displays);
         _cdp.InvalidateAllMetrics(SyncedPortHwnds);
     }
 
@@ -960,7 +1091,7 @@ public partial class MainWindow : Window, ISyncBarHost
         _masterResizeWatcher.Stop();
         SaveSelectedLayoutMode("MasterLeft");
         _ = _api.SetWindowFitPausedAsync(false);
-        LayoutEngine.TileMasterLeftSlavesRight(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd);
+        LayoutEngine.TileMasterLeftSlavesRight(GetOrderedSyncedProfiles(), Config, floatingBarHwnd: FloatingBarHwnd, targetDisplays: ResolveTargetDisplays());
         _cdp.InvalidateAllMetrics(SyncedPortHwnds);
     }
 
@@ -992,7 +1123,21 @@ public partial class MainWindow : Window, ISyncBarHost
             Config.CustomLayoutHeight = dlg.WinHeight;
             Config.CustomLayoutGapPx = dlg.GapX;
             Config.CustomLayoutGapYPx = dlg.GapY;
+            Config.DisplaySelectMode = dlg.SelectedDisplayMode;
+            if (dlg.SelectedDisplayIds.Count > 0)
+                Config.SelectedDisplayIds = dlg.SelectedDisplayIds;
             SaveSelectedLayoutMode("Custom");
+            if (dlg.HasScaleFactorMismatch)
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    System.Windows.MessageBox.Show(
+                        DisplayService.ScaleMismatchMessage,
+                        DisplayService.ScaleMismatchTitle,
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                });
+            }
             _ = _api.SetWindowFitPausedAsync(true);
 
             var synced = GetOrderedSyncedProfiles();
@@ -1005,7 +1150,8 @@ public partial class MainWindow : Window, ISyncBarHost
                     dlg.AllowOverflowX,
                     dlg.AllowOverflowY,
                     floatingBarHwnd: FloatingBarHwnd,
-                    instant: true);
+                    instant: true,
+                    targetDisplays: ResolveTargetDisplays());
                 if (aw > 0 && ah > 0)
                     _masterResizeWatcher.Start(ax, ay, aw, ah, watchResize: true, watchMove: Config.CustomLayoutFollowMasterMove);
                 else
@@ -1023,7 +1169,8 @@ public partial class MainWindow : Window, ISyncBarHost
                     dlg.WinHeight,
                     dlg.GapX,
                     dlg.GapY,
-                    FloatingBarHwnd);
+                    FloatingBarHwnd,
+                    targetDisplays: ResolveTargetDisplays());
                 if (Config.CustomLayoutFollowMasterMove && aw > 0 && ah > 0)
                     _masterResizeWatcher.Start(ax, ay, aw, ah, watchResize: false, watchMove: true);
                 else
@@ -1290,24 +1437,30 @@ public partial class MainWindow : Window, ISyncBarHost
         }
 
         BtnBatchStart.IsEnabled = false;
-        SetNotice($"正在批量启动 {targets.Count} 个环境...");
-        using var sem = new SemaphoreSlim(4, 4);
+        SetNotice($"正在批量启动 {targets.Count} 个环境（间隔 0.5 秒）...");
+        const int staggerIntervalMs = 500;
         int ok = 0;
+        var launchTasks = new List<Task>(targets.Count);
 
-        await Task.WhenAll(targets.Select(async p =>
+        for (int i = 0; i < targets.Count; i++)
         {
-            await sem.WaitAsync();
-            try
+            if (_isClosing) break;
+            var profile = targets[i];
+            if (i > 0)
             {
-                Dispatcher.Invoke(() => p.StatusText = "启动中...");
-                var res = await _api.StartProfileAsync(p.ProfileId);
+                await Task.Delay(staggerIntervalMs);
+                if (_isClosing) break;
+            }
+
+            profile.StatusText = "启动中...";
+            launchTasks.Add(Task.Run(async () =>
+            {
+                var res = await _api.StartProfileAsync(profile.ProfileId);
                 if (res.Ok) Interlocked.Increment(ref ok);
-            }
-            finally
-            {
-                sem.Release();
-            }
-        }));
+            }));
+        }
+
+        await Task.WhenAll(launchTasks);
 
         await RefreshLiveWindowsAsync();
         RbFilterRunning.IsChecked = true;

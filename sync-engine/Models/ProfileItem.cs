@@ -298,9 +298,13 @@ public class SyncConfig : INotifyPropertyChanged
     private bool _suppressCtrlCX = true;
     private bool _enableScrollCombination = true;
     private string _inputMode = SyncInputModes.Hybrid;
-    private bool _enableWheelCalibration = true;
+    private bool _enableWheelCalibration = false;
     private int _wheelCalibrationDelayMs = 180;
     private double _wheelCalibrationTolerancePx = 2.0;
+    private string _displaySelectMode = DisplaySelectModes.Single;
+    private List<string> _selectedDisplayIds = new();
+    private string _mainDisplayId = "";
+    private string _lastLayoutMethod = "";
 
     /// <summary>Input backend mode: "Cdp" (original MlioNix CDP-only), "Hybrid" (A + small B:
     /// main page/ordinary input via Win32 window messages; extension popup/side panel/Omnibox keep CDP),
@@ -335,6 +339,18 @@ public class SyncConfig : INotifyPropertyChanged
     public bool SuppressCtrlCX { get => _suppressCtrlCX; set => SetField(ref _suppressCtrlCX, value); }
     /// <summary>MoreLogin scroll_combination: temporary transparent windows for serial scrolling.</summary>
     public bool EnableScrollCombination { get => _enableScrollCombination; set => SetField(ref _enableScrollCombination, value); }
+    /// <summary>Display selection mode: "single" or "multiple".</summary>
+    public string DisplaySelectMode { get => _displaySelectMode; set => SetField(ref _displaySelectMode, DisplaySelectModes.Normalize(value)); }
+    /// <summary>Persisted list of selected display IDs (Win32 device names like \\.\DISPLAY1).</summary>
+    public List<string> SelectedDisplayIds
+    {
+        get => _selectedDisplayIds;
+        set => SetField(ref _selectedDisplayIds, value?.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).ToList() ?? new List<string>());
+    }
+    /// <summary>Optional preferred main display ID when tiling across multiple displays.</summary>
+    public string MainDisplayId { get => _mainDisplayId; set => SetField(ref _mainDisplayId, value?.Trim() ?? ""); }
+    /// <summary>Most recently executed layout method (Uniform/FullScreen/Cascade/MasterLeft/Custom/AvoidRegion).</summary>
+    public string LastLayoutMethod { get => _lastLayoutMethod; set => SetField(ref _lastLayoutMethod, value?.Trim() ?? ""); }
 
     /// <summary>True when the Win32 backend should handle this surface. In Hybrid mode only the
     /// main web page (and full-tab extension views) use Win32; extension popup and side panel keep CDP.</summary>
@@ -381,6 +397,20 @@ public class SyncConfig : INotifyPropertyChanged
                     loaded.BatchRandomMin ??= "0.00022";
                     loaded.BatchRandomMax ??= "0.00029";
                     loaded.BatchCustomDelimiter ??= "----";
+                    loaded.DisplaySelectMode = DisplaySelectModes.Normalize(loaded.DisplaySelectMode);
+                    loaded.SelectedDisplayIds ??= new();
+                    loaded.MainDisplayId ??= "";
+                    loaded.LastLayoutMethod ??= "";
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(json);
+                        if (doc.RootElement.TryGetProperty("SelectedDisplayIds", out var sdi) && sdi.ValueKind == JsonValueKind.String)
+                        {
+                            var parsedIds = JsonSerializer.Deserialize<List<string>>(sdi.GetString() ?? "[]");
+                            if (parsedIds != null) loaded.SelectedDisplayIds = parsedIds;
+                        }
+                    }
+                    catch { }
                     return loaded;
                 }
             }

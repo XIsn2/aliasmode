@@ -135,7 +135,73 @@ public partial class App : System.Windows.Application
             // Verify TileFullScreen & Uniform-Aspect TileAvoidingRegion invariants mathematically
             {
                 var screen4k = new System.Drawing.Rectangle(0, 0, 3840, 2100);
-                var fs3 = LayoutEngine.ComputeFullScreenRects(screen4k, 3);
+                // Verify Multi-Display Selection, External-First Default, Mode Switching, ScaleFactor Mismatch & Negative-Coord Multi-Screen Layout
+            {
+                var dInternal = new Models.DisplayInfo(@"\\.\DISPLAY1", @"\\.\DISPLAY1", 0, 0, 1920, 1080, 2880, 1560, 1.5, IsInternal: true, IsPrimary: true);
+                var dExtLeft = new Models.DisplayInfo(@"\\.\DISPLAY2", @"\\.\DISPLAY2", -2560, 0, 2560, 1440, 2560, 1400, 1.0, IsInternal: false, IsPrimary: false);
+                var dExtRight = new Models.DisplayInfo(@"\\.\DISPLAY3", @"\\.\DISPLAY3", 2880, 0, 1920, 1080, 1920, 1040, 1.0, IsInternal: false, IsPrimary: false);
+
+                var sorted = DisplayService.SortDisplaysExternalFirst(new[] { dInternal, dExtLeft, dExtRight });
+                if (sorted[0].IsInternal || sorted[2].IsInternal == false)
+                    throw new Exception("DisplayService external-first sort failed");
+
+                var def = DisplayService.GetDefaultDisplay(sorted);
+                if (def == null || def.IsInternal)
+                    throw new Exception("DisplayService default display should prefer first external display");
+
+                // Mode switch: Single (-2) -> Multiple expands to all display IDs
+                var expanded = DisplayService.ConvertSelectionForMode(Models.DisplaySelectModes.Multiple, new[] { DisplayService.AllDisplaysSentinel }, sorted);
+                if (expanded.Count != 3 || expanded.Contains(DisplayService.AllDisplaysSentinel))
+                    throw new Exception("Single(-2) -> Multiple expansion failed");
+
+                // Mode switch: Multiple -> Single collapses to first selected
+                var collapsed = DisplayService.ConvertSelectionForMode(Models.DisplaySelectModes.Single, new[] { dExtRight.Id, dInternal.Id }, sorted);
+                if (collapsed.Count != 1 || collapsed[0] != dExtRight.Id)
+                    throw new Exception("Multiple -> Single collapse failed");
+
+                // ScaleFactor mismatch check
+                var allResolved = DisplayService.ResolveSelectionChange(new[] { DisplayService.AllDisplaysSentinel }, sorted, out bool mismatchAll);
+                if (allResolved.Count != 3 || !mismatchAll)
+                    throw new Exception("ScaleFactor mismatch detection failed for mixed 1.0 / 1.5 displays");
+
+                var sameScaleResolved = DisplayService.ResolveSelectionChange(new[] { dExtLeft.Id, dExtRight.Id }, sorted, out bool mismatchSame);
+                if (sameScaleResolved.Count != 2 || mismatchSame)
+                    throw new Exception("ScaleFactor false-positive mismatch on two 1.0 displays");
+
+                // Multi-display contiguous slicing (5 windows across 2 displays => [3, 2])
+                var slices = LayoutEngine.ComputeDisplaySlices(5, 2);
+                if (slices.Count != 2 || slices[0] != 3 || slices[1] != 2)
+                    throw new Exception($"ComputeDisplaySlices(5,2) failed: [{string.Join(",", slices)}]");
+
+                // Multi-display uniform tiling with negative-coordinate secondary monitor
+                var orderedDisplays = DisplayService.OrderDisplaysForLayout(new[] { dExtLeft, dExtRight }, mainDisplayId: dExtLeft.Id, cursorDisplayId: dExtRight.Id);
+                if (orderedDisplays[0].Id != dExtLeft.Id)
+                    throw new Exception("OrderDisplaysForLayout mainDisplayId priority failed");
+
+                var multiRects = LayoutEngine.ComputeMultiDisplayUniformRects(orderedDisplays, 5);
+                if (multiRects.Count != 5)
+                    throw new Exception($"ComputeMultiDisplayUniformRects(5) returned {multiRects.Count}");
+                // First 3 windows must lie on dExtLeft (negative X coordinates)
+                if (!multiRects.Take(3).All(r => r.Left >= dExtLeft.X && r.Right <= dExtLeft.X + dExtLeft.RealWidth))
+                    throw new Exception("Multi-display left monitor (negative X) rects out of bounds");
+                // Remaining 2 windows must lie on dExtRight
+                if (!multiRects.Skip(3).All(r => r.Left >= dExtRight.X && r.Right <= dExtRight.X + dExtRight.RealWidth))
+                    throw new Exception("Multi-display right monitor rects out of bounds");
+                // Uniform cell size across displays
+                if (multiRects.Select(r => (r.Width, r.Height)).Distinct().Count() != 1)
+                    throw new Exception("Multi-display uniform cell size invariant violated");
+
+                // CascadeStack must reject multi-display
+                bool cascadeThrew = false;
+                try { LayoutEngine.CascadeStack(Array.Empty<Models.ProfileItem>(), new Models.SyncConfig(), targetDisplays: orderedDisplays); }
+                catch (InvalidOperationException) { cascadeThrew = true; }
+                if (!cascadeThrew)
+                    throw new Exception("CascadeStack should throw InvalidOperationException for multiple displays");
+
+                lines.Add("[OK] Multi-Display DisplayService & LayoutEngine invariants verified (external-first, mode-switch, scaleFactor, negative-X slicing, stack guard)");
+            }
+
+            var fs3 = LayoutEngine.ComputeFullScreenRects(screen4k, 3);
                 if (fs3.Count != 3 || fs3.Any(r => r.Height != 2100) || fs3.Sum(r => r.Width) != 3840)
                     throw new Exception($"TileFullScreen(3 on 4K) failed: {string.Join(", ", fs3)}");
                 lines.Add($"[OK] TileFullScreen(3 on 3840x2100) => {string.Join(" | ", fs3.Select(r => $"{r.Width}x{r.Height}@({r.Left},{r.Top})"))}");

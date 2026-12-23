@@ -1559,8 +1559,6 @@ function App() {
   const [editMobile, setEditMobile] = useState<NonNullable<EditProfile["desktopConversion"]> | null>(null);
   const [editTotp, setEditTotp] = useState<{ code: string; secs: number } | null>(null);
   const [twoFaFlash, setTwoFaFlash] = useState<{ id: string; code: string } | null>(null);
-  const [editExts, setEditExts] = useState<string[]>([]);
-  const [editInitialExts, setEditInitialExts] = useState<string[]>([]);
   // Local extension registry
   const [extensions, setExtensions] = useState<Extension[]>([]);
   const [bulkExt, setBulkExt] = useState(""); // extension chosen for bulk assign
@@ -3325,13 +3323,6 @@ function App() {
       .sort((a, b) => a.localeCompare(b)),
     [profiles],
   );
-  const installedExtensionIds = new Set(extensions.map((item) => item.id));
-  const editExtensionChoices = [
-    ...extensions.filter((item) => item.engine === editEngine).map((item) => ({ ...item, missing: false })),
-    ...[...new Set([...editInitialExts, ...editExts])]
-      .filter((id) => !installedExtensionIds.has(id) && extensionEngine(id) === editEngine)
-      .map((id) => ({ id, name: id, missing: true })),
-  ];
 
   /**
    * F1: Excel-style Shift+Click range selection with fixed anchor.
@@ -3958,8 +3949,6 @@ function App() {
     setEditId(id);
     setEditForm({});
     setEditInitialFingerprint({});
-    setEditExts([]);
-    setEditInitialExts([]);
     setEditMobile(null);
     setEditExpectedVersion(null);
     setEditLive(false);
@@ -4010,8 +3999,6 @@ function App() {
           });
         }).catch(() => {});
         setEditHardware(p.hardware);
-        setEditExts(p.extensions ?? []);
-        setEditInitialExts(p.extensions ?? []);
         setEditMobile(p.desktopConversion ?? null);
         setEditExpectedVersion(p.expectedVersion ?? null);
         setEditLive(p.liveEdit === true);
@@ -4052,8 +4039,6 @@ function App() {
       setEditLoading(false);
       setEditForm({});
       setEditInitialFingerprint({});
-      setEditExts([]);
-      setEditInitialExts([]);
       setEditErr(null);
       setEditMobile(null);
     }
@@ -4142,7 +4127,6 @@ function App() {
         ipChannel: editForm.ipChannel ?? "",
         webRtcMode: editForm.webRtcMode ?? "",
         ...(!isCloudMode ? { customNo: editForm.customNo ?? "" } : {}),
-        ...(!sameExtensionSelection(editExts, editInitialExts) ? { extensions: editExts } : {}),
       }, isCloudMode && !editLive ? editExpectedVersion ?? undefined : undefined);
       if (r.ok) {
         closeEdit();
@@ -4187,8 +4171,6 @@ function App() {
 
   // ---- Extensions manager ----
   const reloadExtensions = async () => { try { setExtensions(await fetchExtensions()); } catch {} };
-  const toggleEditExt = (id: string) =>
-    setEditExts((xs) => (xs.includes(id) ? xs.filter((x) => x !== id) : [...xs, id]));
   const bulkAssignExt = async (op: "add" | "remove") => {
     const ids = [...selected];
     if (!ids.length || !bulkExt) return;
@@ -9125,22 +9107,8 @@ function App() {
                     onUndo={() => setEditForm((form) => ({ ...form, ...editInitialFingerprint }))}
                     hardware={editHardware}
                   />}
-                  {editExtensionChoices.length > 0 && (
-                    <div className="fld">
-                      <span>{t("Extensions")}</span>
-                      <div className="extassign">
-                        {editExtensionChoices.map((x) => (
-                          <label key={x.id} className="extchk">
-                            <input type="checkbox" checked={editExts.includes(x.id)} onChange={() => toggleEditExt(x.id)} />
-                            <span>{x.name}{x.missing && <span className="muted">{t(" · Not installed on this device")}</span>}</span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                   <p className="formnote">
                     {t("Cookies and locked fingerprint values are preserved. Only editable fields change.")}
-                    {t(" Extensions load when the browser opens.")}
                   </p>
                 </div>
               )}

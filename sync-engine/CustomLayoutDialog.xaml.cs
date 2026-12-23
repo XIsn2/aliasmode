@@ -34,6 +34,11 @@ public partial class CustomLayoutDialog : Window
     public int GapX { get; private set; }
     public int GapY { get; private set; }
 
+    public string SelectedDisplayMode { get; private set; } = DisplaySelectModes.Single;
+    public List<string> SelectedDisplayIds { get; private set; } = new();
+    public bool HasScaleFactorMismatch { get; private set; }
+    private List<DisplayInfo> _displays = new();
+
     /// <summary>Backward-compatible alias for horizontal gap.</summary>
     public int GapPx => GapX;
 
@@ -75,6 +80,28 @@ public partial class CustomLayoutDialog : Window
         ChkAdvanced.IsChecked = IsAdvancedMode;
         ChkFollowMasterMove.IsChecked = FollowMasterMove;
         ApplyPageVisibility();
+
+        _displays = DisplayService.GetAllDisplays();
+        DisplayService.NormalizeAndPersistSelection(config, _displays, saveIfChanged: true);
+        SelectedDisplayMode = config.DisplaySelectMode;
+        SelectedDisplayIds = config.SelectedDisplayIds.ToList();
+        if (_displays.Count > 1)
+        {
+            DisplaySectionPanel.Visibility = Visibility.Visible;
+            Height = 682;
+            DialogDisplaySelector.BindState(_displays, SelectedDisplayMode, SelectedDisplayIds);
+            DialogDisplaySelector.ModeChanged += (_, m) => SelectedDisplayMode = m;
+            DialogDisplaySelector.SelectionChanged += (_, ev) =>
+            {
+                SelectedDisplayMode = ev.Mode;
+                SelectedDisplayIds = DisplayService.ResolveSelectionChange(ev.RawSelectedIds, _displays, out bool mismatch);
+                HasScaleFactorMismatch = mismatch;
+            };
+        }
+        else
+        {
+            DisplaySectionPanel.Visibility = Visibility.Collapsed;
+        }
 
         _initializing = false;
         Loaded += (_, _) => RenderDefaultPreview();
@@ -365,6 +392,16 @@ public partial class CustomLayoutDialog : Window
         TxtWinHeight.Text = WinHeight.ToString();
         TxtGapX.Text = GapX.ToString();
         TxtGapY.Text = GapY.ToString();
+
+        if (_displays.Count > 1)
+        {
+            SelectedDisplayMode = DialogDisplaySelector.Mode;
+            SelectedDisplayIds = DisplayService.ResolveSelectionChange(
+                DialogDisplaySelector.SelectedDisplayIds,
+                _displays,
+                out bool mismatch);
+            HasScaleFactorMismatch = mismatch;
+        }
 
         DialogResult = true;
         Close();

@@ -33,7 +33,15 @@ public enum CdpSurfaceKind
     SidePanel,
 }
 
-public sealed record ScrollCalibrationSnapshot(double WinX, double WinY, double? InnerLeft, double? InnerTop);
+public sealed record ScrollCalibrationSnapshot(
+    double WinX,
+    double WinY,
+    double? InnerLeft,
+    double? InnerTop,
+    double WinMaxX = 0,
+    double WinMaxY = 0,
+    double? InnerMaxLeft = null,
+    double? InnerMaxTop = null);
 
 /// <summary>Identifies a slave browser surface for the Win32 window-message input backend.</summary>
 public readonly record struct InputSurfaceTarget(
@@ -4959,8 +4967,12 @@ public class CdpController : IDisposable
                     return JSON.stringify({{
                         wx: Math.round((window.scrollX || document.documentElement.scrollLeft || 0) * 10) / 10,
                         wy: Math.round((window.scrollY || document.documentElement.scrollTop || 0) * 10) / 10,
+                        wmx: Math.round(Math.max(0, Math.max(document.documentElement.scrollWidth || 0, (document.body && document.body.scrollWidth) || 0) - window.innerWidth) * 10) / 10,
+                        wmy: Math.round(Math.max(0, Math.max(document.documentElement.scrollHeight || 0, (document.body && document.body.scrollHeight) || 0) - window.innerHeight) * 10) / 10,
                         il: scroller ? Math.round(scroller.scrollLeft * 10) / 10 : null,
-                        it: scroller ? Math.round(scroller.scrollTop * 10) / 10 : null
+                        it: scroller ? Math.round(scroller.scrollTop * 10) / 10 : null,
+                        iml: scroller ? Math.round(Math.max(0, scroller.scrollWidth - scroller.clientWidth) * 10) / 10 : null,
+                        imt: scroller ? Math.round(Math.max(0, scroller.scrollHeight - scroller.clientHeight) * 10) / 10 : null
                     }});
                 }} catch (_) {{ return ''; }}
             }})()";
@@ -4971,9 +4983,13 @@ public class CdpController : IDisposable
             var r = doc.RootElement;
             double wx = r.TryGetProperty("wx", out var wxEl) && wxEl.ValueKind == JsonValueKind.Number ? wxEl.GetDouble() : 0;
             double wy = r.TryGetProperty("wy", out var wyEl) && wyEl.ValueKind == JsonValueKind.Number ? wyEl.GetDouble() : 0;
+            double wmx = r.TryGetProperty("wmx", out var wmxEl) && wmxEl.ValueKind == JsonValueKind.Number ? wmxEl.GetDouble() : 0;
+            double wmy = r.TryGetProperty("wmy", out var wmyEl) && wmyEl.ValueKind == JsonValueKind.Number ? wmyEl.GetDouble() : 0;
             double? il = r.TryGetProperty("il", out var ilEl) && ilEl.ValueKind == JsonValueKind.Number ? ilEl.GetDouble() : null;
             double? it = r.TryGetProperty("it", out var itEl) && itEl.ValueKind == JsonValueKind.Number ? itEl.GetDouble() : null;
-            return new ScrollCalibrationSnapshot(wx, wy, il, it);
+            double? iml = r.TryGetProperty("iml", out var imlEl) && imlEl.ValueKind == JsonValueKind.Number ? imlEl.GetDouble() : null;
+            double? imt = r.TryGetProperty("imt", out var imtEl) && imtEl.ValueKind == JsonValueKind.Number ? imtEl.GetDouble() : null;
+            return new ScrollCalibrationSnapshot(wx, wy, il, it, wmx, wmy, iml, imt);
         }
         catch
         {
@@ -5008,13 +5024,24 @@ public class CdpController : IDisposable
             string syS = sy.ToString("F1", CultureInfo.InvariantCulture);
             string wxS = snapshot.WinX.ToString("F1", CultureInfo.InvariantCulture);
             string wyS = snapshot.WinY.ToString("F1", CultureInfo.InvariantCulture);
+            string wmxS = snapshot.WinMaxX.ToString("F1", CultureInfo.InvariantCulture);
+            string wmyS = snapshot.WinMaxY.ToString("F1", CultureInfo.InvariantCulture);
             string ilS = snapshot.InnerLeft.HasValue ? snapshot.InnerLeft.Value.ToString("F1", CultureInfo.InvariantCulture) : "null";
             string itS = snapshot.InnerTop.HasValue ? snapshot.InnerTop.Value.ToString("F1", CultureInfo.InvariantCulture) : "null";
+            string imlS = snapshot.InnerMaxLeft.HasValue ? snapshot.InnerMaxLeft.Value.ToString("F1", CultureInfo.InvariantCulture) : "null";
+            string imtS = snapshot.InnerMaxTop.HasValue ? snapshot.InnerMaxTop.Value.ToString("F1", CultureInfo.InvariantCulture) : "null";
             string tolS = Math.Max(0.0, tolerancePx).ToString("F2", CultureInfo.InvariantCulture);
 
             string expr = $@"(() => {{
                 try {{
-                    const wx = {wxS}, wy = {wyS}, il = {ilS}, it = {itS}, tol = {tolS};
+                    const wx = {wxS}, wy = {wyS}, wmx = {wmxS}, wmy = {wmyS};
+                    const il = {ilS}, it = {itS}, iml = {imlS}, imt = {imtS}, tol = {tolS};
+                    const canAlign = (curPos, targetPos, curMax, masterMax) =>
+                        Math.abs(curMax - masterMax) <= 24 &&
+                        targetPos > 2 &&
+                        targetPos < masterMax - 2 &&
+                        Math.abs(curPos - targetPos) > tol &&
+                        Math.abs(curPos - targetPos) <= 150;
                     if (il !== null || it !== null) {{
                         const deepHit = (x, y) => {{
                             let el = document.elementFromPoint(x, y);
@@ -5036,8 +5063,10 @@ public class CdpController : IDisposable
                         let cur = deepHit({sxS}, {syS});
                         while (cur) {{
                             if (isScrollable(cur)) {{
-                                const nl = il !== null && Math.abs(cur.scrollLeft - il) > tol ? il : cur.scrollLeft;
-                                const nt = it !== null && Math.abs(cur.scrollTop - it) > tol ? it : cur.scrollTop;
+                                const cMaxX = Math.max(0, cur.scrollWidth - cur.clientWidth);
+                                const cMaxY = Math.max(0, cur.scrollHeight - cur.clientHeight);
+                                const nl = il !== null && iml !== null && canAlign(cur.scrollLeft, il, cMaxX, iml) ? il : cur.scrollLeft;
+                                const nt = it !== null && imt !== null && canAlign(cur.scrollTop, it, cMaxY, imt) ? it : cur.scrollTop;
                                 if (nl !== cur.scrollLeft || nt !== cur.scrollTop) {{
                                     try {{ cur.scrollTo({{ left: nl, top: nt, behavior: 'instant' }}); }}
                                     catch (_) {{ cur.scrollLeft = nl; cur.scrollTop = nt; }}
@@ -5049,9 +5078,13 @@ public class CdpController : IDisposable
                     }}
                     const curX = window.scrollX || document.documentElement.scrollLeft || 0;
                     const curY = window.scrollY || document.documentElement.scrollTop || 0;
-                    if (Math.abs(curX - wx) > tol || Math.abs(curY - wy) > tol) {{
-                        try {{ window.scrollTo({{ left: wx, top: wy, behavior: 'instant' }}); }}
-                        catch (_) {{ window.scrollTo(wx, wy); }}
+                    const sMaxX = Math.max(0, Math.max(document.documentElement.scrollWidth || 0, (document.body && document.body.scrollWidth) || 0) - window.innerWidth);
+                    const sMaxY = Math.max(0, Math.max(document.documentElement.scrollHeight || 0, (document.body && document.body.scrollHeight) || 0) - window.innerHeight);
+                    const nx = canAlign(curX, wx, sMaxX, wmx) ? wx : curX;
+                    const ny = canAlign(curY, wy, sMaxY, wmy) ? wy : curY;
+                    if (nx !== curX || ny !== curY) {{
+                        try {{ window.scrollTo({{ left: nx, top: ny, behavior: 'instant' }}); }}
+                        catch (_) {{ window.scrollTo(nx, ny); }}
                     }}
                     return 'OK';
                 }} catch (_) {{ return ''; }}
