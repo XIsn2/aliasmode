@@ -25,6 +25,7 @@ public partial class SettingsDialog : Window
     public SettingsDialog(SyncConfig config)
     {
         InitializeComponent();
+        Loaded += (_, _) => Services.UiMotion.PlayDialogEntrance(DialogRoot, 180);
         _config = config;
         LoadFromConfig();
     }
@@ -238,8 +239,11 @@ public partial class SettingsDialog : Window
 
     private void BtnCancel_Click(object sender, RoutedEventArgs e)
     {
-        DialogResult = false;
-        Close();
+        Services.UiMotion.PlayDialogExit(DialogRoot, () =>
+        {
+            try { DialogResult = false; } catch { }
+            Close();
+        }, 130);
     }
 
     private void BtnSave_Click(object sender, RoutedEventArgs e)

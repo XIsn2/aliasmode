@@ -106,7 +106,11 @@ public partial class CustomLayoutDialog : Window
         }
 
         _initializing = false;
-        Loaded += (_, _) => RenderDefaultPreview();
+        Loaded += (_, _) =>
+        {
+            RenderDefaultPreview();
+            Services.UiMotion.PlayDialogEntrance(DialogRoot, 180);
+        };
         Closed += (_, _) => { if (WindowSizeInfoPopup != null) WindowSizeInfoPopup.IsOpen = false; };
     }
 
@@ -365,8 +369,11 @@ public partial class CustomLayoutDialog : Window
 
     private void BtnCancel_Click(object sender, RoutedEventArgs e)
     {
-        DialogResult = false;
-        Close();
+        Services.UiMotion.PlayDialogExit(DialogRoot, () =>
+        {
+            try { DialogResult = false; } catch { }
+            Close();
+        }, 130);
     }
 
     private void BtnApply_Click(object sender, RoutedEventArgs e)

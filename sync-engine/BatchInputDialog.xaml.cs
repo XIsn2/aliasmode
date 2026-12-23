@@ -84,6 +84,10 @@ public partial class BatchInputDialog : Window
         SyncConfig? config = null)
     {
         InitializeComponent();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible) Services.UiMotion.PlayDialogEntrance(DialogRoot, 180);
+        };
         _getOrderedSyncedProfiles = getOrderedSyncedProfiles;
         _syncService = syncService;
         _cdp = cdp;
@@ -324,7 +328,7 @@ public partial class BatchInputDialog : Window
     {
         CloseDelayPreview();
         PersistBatchStateNow();
-        Hide();
+        Services.UiMotion.PlayDialogExit(DialogRoot, () => Hide(), 130);
     }
 
     private void SwitchTab(int idx)

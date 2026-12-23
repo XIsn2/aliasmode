@@ -10,7 +10,7 @@
         TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType"
         RenderOptions.BitmapScalingMode="HighQuality"
         FontFamily="Microsoft YaHei UI, Segoe UI">
-    <Grid Margin="12">
+    <Grid x:Name="DialogRoot" Margin="12">
         <Border Background="#FFFFFF" CornerRadius="14" IsHitTestVisible="False">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.18" Color="#0F172A"/>

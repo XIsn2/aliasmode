@@ -216,7 +216,10 @@
                     </Border>
 
                     <!-- Crisp Chevron Vector -->
-                    <Viewbox Grid.Column="3" Width="12" Height="12" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Viewbox Grid.Column="3" Width="12" Height="12" HorizontalAlignment="Right" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                        <Viewbox.RenderTransform>
+                            <RotateTransform x:Name="ChevronRotate" Angle="0"/>
+                        </Viewbox.RenderTransform>
                         <Path x:Name="ChevronPath"
                               Stroke="#64748B"
                               StrokeThickness="1.9"
@@ -235,11 +238,10 @@
                    Placement="Bottom"
                    VerticalOffset="6"
                    AllowsTransparency="True"
-                   PopupAnimation="Fade"
                    StaysOpen="False"
                    Opened="DisplayOptionsPopup_Opened"
                    Closed="DisplayOptionsPopup_Closed">
-                <Grid Margin="6">
+                <Grid x:Name="DisplayPopupRoot" Margin="6">
                     <Border Background="#FFFFFF" CornerRadius="10" IsHitTestVisible="False">
                         <Border.Effect>
                             <DropShadowEffect BlurRadius="16" ShadowDepth="4" Opacity="0.16" Color="#0F172A"/>

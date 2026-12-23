@@ -122,6 +122,7 @@ public partial class FloatingBarWindow : Window
                     ReconcileHoverState();
                 else
                     Dispatcher.BeginInvoke(InitializeBarDimensions, DispatcherPriority.Loaded);
+                Services.UiMotion.PlayDialogEntrance(BarRoot, 185);
             }
             else
             {
@@ -543,6 +544,13 @@ public partial class FloatingBarWindow : Window
         {
             RefreshDisplaySelector();
             RefreshLayoutSelection();
+            Services.UiMotion.PlayPopupEntrance(PopupLayoutRoot, 165);
+            Services.UiMotion.AnimateRotation(LayoutChevronRotate, 180, 170);
+        }
+        else if (sender == PopupTabs)
+        {
+            Services.UiMotion.PlayPopupEntrance(PopupTabsRoot, 165);
+            Services.UiMotion.AnimateRotation(TabChevronRotate, 180, 170);
         }
         TransitionToState(BarVisualState.ExpandedOpaque);
     }
@@ -554,10 +562,12 @@ public partial class FloatingBarWindow : Window
             _lastLayoutPopupClosedTick = Environment.TickCount64;
             PopupLayout.StaysOpen = false;
             LayoutDisplaySelector.CloseDropdowns();
+            Services.UiMotion.AnimateRotation(LayoutChevronRotate, 0, 165);
         }
         else if (sender == PopupTabs)
         {
             _lastTabPopupClosedTick = Environment.TickCount64;
+            Services.UiMotion.AnimateRotation(TabChevronRotate, 0, 165);
         }
         Dispatcher.BeginInvoke(ReconcileHoverState, DispatcherPriority.Background);
     }

@@ -1950,24 +1950,42 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
     public async Task OpenBatchUrlDialogAsync()
     {
-        var dlg = new BatchUrlDialog();
+        var initialTargets = GetOrderedSyncedProfiles();
+        var dlg = new BatchUrlDialog(Config, initialTargets.Count);
         if (dlg.ShowDialog() != true) return;
         var targets = GetOrderedSyncedProfiles();
         if (targets.Count == 0) return;
 
+        int intervalMs = Math.Max(0, dlg.IntervalMs);
         if (dlg.PerEnvironmentMode)
         {
             int n = Math.Min(targets.Count, dlg.Urls.Count);
             var tasks = new List<Task>(n);
             for (int i = 0; i < n; i++)
+            {
+                if (i > 0 && intervalMs > 0) await Task.Delay(intervalMs);
                 tasks.Add(_cdp.OpenUrlAsync(targets[i].DebugPort, dlg.Urls[i], dlg.OpenInNewTab, targets[i].Hwnd));
+            }
             await Task.WhenAll(tasks);
         }
         else
         {
             foreach (string url in dlg.Urls)
             {
-                await Task.WhenAll(targets.Select(t => _cdp.OpenUrlAsync(t.DebugPort, url, dlg.OpenInNewTab, t.Hwnd)));
+                if (intervalMs <= 0)
+                {
+                    await Task.WhenAll(targets.Select(t => _cdp.OpenUrlAsync(t.DebugPort, url, dlg.OpenInNewTab, t.Hwnd)));
+                }
+                else
+                {
+                    var tasks = new List<Task>(targets.Count);
+                    for (int i = 0; i < targets.Count; i++)
+                    {
+                        if (i > 0) await Task.Delay(intervalMs);
+                        tasks.Add(_cdp.OpenUrlAsync(targets[i].DebugPort, url, dlg.OpenInNewTab, targets[i].Hwnd));
+                    }
+                    await Task.WhenAll(tasks);
+                }
             }
         }
     }

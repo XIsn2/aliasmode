@@ -504,6 +504,8 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
     private void DisplayOptionsPopup_Opened(object? sender, EventArgs e)
     {
         TriggerBorder.BorderBrush = ActiveBorderBrush;
+        UiMotion.PlayPopupEntrance(DisplayPopupRoot, 155);
+        UiMotion.AnimateRotation(ChevronRotate, 180, 160);
         DropDownStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -578,6 +580,7 @@ public partial class DisplaySelector : System.Windows.Controls.UserControl
     {
         _lastPopupClosedTick = Environment.TickCount64;
         TriggerBorder.ClearValue(Border.BorderBrushProperty);
+        UiMotion.AnimateRotation(ChevronRotate, 0, 160);
         DropDownStateChanged?.Invoke(this, EventArgs.Empty);
     }
 }

@@ -10,7 +10,7 @@
         TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType"
         RenderOptions.BitmapScalingMode="HighQuality"
         FontFamily="Microsoft YaHei UI, Segoe UI">
-    <Grid Margin="12">
+    <Grid x:Name="WindowRoot" Margin="12" Opacity="0">
         <!-- Separate Shadow Layer: keeps all foreground text & 1px borders razor-sharp ClearType -->
         <Border Background="#FFFFFF" CornerRadius="14" IsHitTestVisible="False">
             <Border.Effect>

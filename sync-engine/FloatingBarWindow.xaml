@@ -82,7 +82,11 @@
                                         <Path Fill="#D1D5DB" Data="M3,3 H10 V10 H3 Z M12,3 H19 V10 H12 Z M3,12 H10 V19 H3 Z M12,12 H19 V19 H12 Z"/>
                                     </Viewbox>
                                     <TextBlock Text="窗口排列" VerticalAlignment="Center"/>
-                                    <TextBlock Text=" ⌄" FontSize="12" Foreground="#9CA3AF" Margin="4,-2,0,0" VerticalAlignment="Center"/>
+                                    <TextBlock Text="⌄" FontSize="12" Foreground="#9CA3AF" Margin="5,-2,0,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.55">
+                                        <TextBlock.RenderTransform>
+                                            <RotateTransform x:Name="LayoutChevronRotate" Angle="0"/>
+                                        </TextBlock.RenderTransform>
+                                    </TextBlock>
                                 </StackPanel>
                             </Button>
 
@@ -103,7 +107,11 @@
                                         <Path Fill="#D1D5DB" Data="M6,2 H16 C17.1,2 18,2.9 18,4 V20 L11,16.5 L4,20 V4 C4,2.9 4.9,2 6,2 Z"/>
                                     </Viewbox>
                                     <TextBlock Text="标签页管理" VerticalAlignment="Center"/>
-                                    <TextBlock Text=" ⌄" FontSize="12" Foreground="#9CA3AF" Margin="4,-2,0,0" VerticalAlignment="Center"/>
+                                    <TextBlock Text="⌄" FontSize="12" Foreground="#9CA3AF" Margin="5,-2,0,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.55">
+                                        <TextBlock.RenderTransform>
+                                            <RotateTransform x:Name="TabChevronRotate" Angle="0"/>
+                                        </TextBlock.RenderTransform>
+                                    </TextBlock>
                                 </StackPanel>
                             </Button>
 
@@ -194,7 +202,7 @@
         <Popup x:Name="PopupLayout" PlacementTarget="{Binding ElementName=BtnLayoutMenu}" Placement="Bottom"
                StaysOpen="False" AllowsTransparency="True" VerticalOffset="6"
                Opened="Popup_Opened" Closed="Popup_Closed">
-            <Grid Margin="8" UseLayoutRounding="True" SnapsToDevicePixels="True"
+            <Grid x:Name="PopupLayoutRoot" Margin="8" UseLayoutRounding="True" SnapsToDevicePixels="True"
                   TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType"
                   TextElement.FontFamily="Microsoft YaHei UI, Segoe UI">
                 <Border Background="#FFFFFF" CornerRadius="10" IsHitTestVisible="False">
@@ -282,7 +290,7 @@
         <Popup x:Name="PopupTabs" PlacementTarget="{Binding ElementName=BtnTabMenu}" Placement="Bottom"
                StaysOpen="False" AllowsTransparency="True" VerticalOffset="6"
                Opened="Popup_Opened" Closed="Popup_Closed">
-            <Grid Margin="8" UseLayoutRounding="True" SnapsToDevicePixels="True"
+            <Grid x:Name="PopupTabsRoot" Margin="8" UseLayoutRounding="True" SnapsToDevicePixels="True"
                   TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType"
                   TextElement.FontFamily="Microsoft YaHei UI, Segoe UI">
                 <Border Background="#FFFFFF" CornerRadius="10" IsHitTestVisible="False">

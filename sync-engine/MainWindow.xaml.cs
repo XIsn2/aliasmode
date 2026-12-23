@@ -190,6 +190,7 @@ public partial class MainWindow : Window, ISyncBarHost
         if (_initialBringToFrontDone || _isClosing) return;
         _initialBringToFrontDone = true;
         BringToFrontForcefully();
+        UiMotion.PlaySlideFromLeftEntrance(WindowRoot);
     }
 
     private void MainWindow_Closing(object? sender, CancelEventArgs e)
@@ -449,6 +450,7 @@ public partial class MainWindow : Window, ISyncBarHost
                 try
                 {
                     BringToFrontForcefully();
+                    UiMotion.PlaySlideFromLeftReActivate(WindowRoot);
                     if (!string.IsNullOrWhiteSpace(selectCsv))
                     {
                         _pendingSelect = ParseSelect(selectCsv);
@@ -666,6 +668,7 @@ public partial class MainWindow : Window, ISyncBarHost
         if (_isClosing) return;
         TxtTopToast.Text = message;
         TopToastOverlay.Visibility = Visibility.Visible;
+        UiMotion.PlayToastEntrance(TopToastOverlay, 170);
         _toastTimer.Stop();
         _toastTimer.Start();
     }
@@ -1222,24 +1225,42 @@ public partial class MainWindow : Window, ISyncBarHost
 
     public async Task OpenBatchUrlDialogAsync()
     {
-        var dlg = new BatchUrlDialog();
+        var initialTargets = GetOrderedSyncedProfiles();
+        var dlg = new BatchUrlDialog(Config, initialTargets.Count);
         if (dlg.ShowDialog() != true) return;
         var targets = GetOrderedSyncedProfiles();
         if (targets.Count == 0) return;
 
+        int intervalMs = Math.Max(0, dlg.IntervalMs);
         if (dlg.PerEnvironmentMode)
         {
             int n = Math.Min(targets.Count, dlg.Urls.Count);
             var tasks = new List<Task>(n);
             for (int i = 0; i < n; i++)
+            {
+                if (i > 0 && intervalMs > 0) await Task.Delay(intervalMs);
                 tasks.Add(_cdp.OpenUrlAsync(targets[i].DebugPort, dlg.Urls[i], dlg.OpenInNewTab, targets[i].Hwnd));
+            }
             await Task.WhenAll(tasks);
         }
         else
         {
             foreach (string url in dlg.Urls)
             {
-                await Task.WhenAll(targets.Select(t => _cdp.OpenUrlAsync(t.DebugPort, url, dlg.OpenInNewTab, t.Hwnd)));
+                if (intervalMs <= 0)
+                {
+                    await Task.WhenAll(targets.Select(t => _cdp.OpenUrlAsync(t.DebugPort, url, dlg.OpenInNewTab, t.Hwnd)));
+                }
+                else
+                {
+                    var tasks = new List<Task>(targets.Count);
+                    for (int i = 0; i < targets.Count; i++)
+                    {
+                        if (i > 0) await Task.Delay(intervalMs);
+                        tasks.Add(_cdp.OpenUrlAsync(targets[i].DebugPort, url, dlg.OpenInNewTab, targets[i].Hwnd));
+                    }
+                    await Task.WhenAll(tasks);
+                }
             }
         }
     }
@@ -1292,7 +1313,7 @@ public partial class MainWindow : Window, ISyncBarHost
         BtnPinTop.Background = pinned ? PinActiveBg : System.Windows.Media.Brushes.Transparent;
         IconPinPath.Stroke = pinned ? PinActiveStroke : PinIdleStroke;
         IconPinPath.Fill = pinned ? PinActiveStroke : System.Windows.Media.Brushes.Transparent;
-        IconPinRotate.Angle = pinned ? 0 : 45;
+        UiMotion.AnimateRotation(IconPinRotate, pinned ? 0 : 45, 180);
         BtnPinTop.ToolTip = pinned ? "已置顶（点击取消置顶）" : "置顶窗口（点击开启置顶）";
     }
 
