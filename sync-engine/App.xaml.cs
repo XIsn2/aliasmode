@@ -211,6 +211,27 @@ public partial class App : System.Windows.Application
 
                 lines.Add("[OK] Multi-Display DisplayService & LayoutEngine invariants verified (external-first, mode-switch, scaleFactor, negative-X slicing, stack guard)");
 
+                // Verify MoreLogin-aligned TileUniform (平铺-智能) single-screen rules
+                var disp1080 = new Models.DisplayInfo(@"\\.\DISPLAY_TEST1", @"\\.\DISPLAY_TEST1", 0, 0, 1920, 1080, 1920, 1040, 1.0, false, true);
+                var ml4 = LayoutEngine.ComputeMoreLoginSingleDisplayTileRects(disp1080, 4);
+                if (ml4.Count != 4 || ml4[0] != new System.Drawing.Rectangle(0, 0, 960, 520) || ml4[3] != new System.Drawing.Rectangle(960, 520, 960, 520))
+                    throw new Exception($"MoreLogin 4-window 2x2 failed: {string.Join(" | ", ml4)}");
+
+                var ml3 = LayoutEngine.ComputeMoreLoginSingleDisplayTileRects(disp1080, 3);
+                if (ml3.Count != 3 || ml3[0].Width != 640 || ml3[0].Height != 1040 || ml3[1].Left != 640 || ml3[2].Top != 0)
+                    throw new Exception($"MoreLogin 3-window single-row failed: {string.Join(" | ", ml3)}");
+
+                var disp2k = new Models.DisplayInfo(@"\\.\DISPLAY_TEST2", @"\\.\DISPLAY_TEST2", 0, 0, 2560, 1440, 2560, 1400, 1.0, false, true);
+                var ml5Plan = LayoutEngine.ComputeMoreLoginSingleTilePlan(5, 2560, 1400);
+                if (ml5Plan.ColNum != 3)
+                    throw new Exception($"MoreLogin 5-window 2-row balance failed: expected cols=3, got {ml5Plan.ColNum}");
+
+                var ml8 = LayoutEngine.ComputeMoreLoginSingleDisplayTileRects(disp1080, 8);
+                if (ml8.Count != 8 || Math.Abs(ml8[7].Bottom - 1040) > 2)
+                    throw new Exception($"MoreLogin 8-window bottom-flush gapY failed: bottom={ml8[7].Bottom}");
+
+                lines.Add($"[OK] MoreLogin TileUniform (平铺-智能) verified: 4win=2x2({ml4[0].Width}x{ml4[0].Height}), 3win=1row({ml3[0].Width}x{ml3[0].Height}), 5win2k=balanced({ml5Plan.ColNum}cols), 8win=bottomFlush({ml8[7].Bottom})");
+
                 // Verify extension popup clamping (Row 3 bottom-overflow & narrow leftmost window left-edge)
                 var wa1080 = new System.Drawing.Rectangle(0, 0, 1920, 1040);
                 var row3Pop = LayoutEngine.ComputeClampedTopRightPopupRect(

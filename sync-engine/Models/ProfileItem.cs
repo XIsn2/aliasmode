@@ -279,6 +279,12 @@ public class SyncConfig : INotifyPropertyChanged
     public bool BatchAutoEnterAfter { get; set; }
     public bool BatchCustomDelimiterEnabled { get; set; }
     public string BatchCustomDelimiter { get; set; } = "----";
+    // MoreLogin 对齐的「不同文本」多列动态表格与连接符配置（最多 24 列）
+    public List<List<string>>? BatchDistinctColumns { get; set; }
+    public List<BatchLinkSeparator>? BatchDistinctLinks { get; set; }
+    public string BatchSplitSeparator { get; set; } = "tab";   // tab | space | comma | semicolon
+    public string BatchSplitType { get; set; } = "Tab";        // Tab | Enter
+    public int BatchSplitGroupCount { get; set; } = 1;         // 1 ~ 5
 
     // 批量打开网址记忆（上次输入网址、模式、打开方式、错峰间隔及常用快捷标签）
     public string BatchUrlLastText { get; set; } = "";
@@ -452,4 +458,13 @@ public sealed class BatchUrlPreset
 {
     public string Name { get; set; } = "";
     public string Url { get; set; } = "";
+}
+
+public sealed class BatchLinkSeparator
+{
+    public const string Tab = "%_ML_TAB_%";
+    public const string Enter = "%_ML_ENTER_%";
+
+    public string Value { get; set; } = Tab;
+    public double EnterDelay { get; set; } = 5.0;
 }

@@ -954,7 +954,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
             {
                 case "uniform":
                     _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
-                    LayoutEngine.TileUniform(items, Config, floatingBarHwnd: barHwnd);
+                    LayoutEngine.TileUniform(items, Config, floatingBarHwnd: barHwnd, targetDisplays: ResolveTargetDisplays());
                     break;
 
                 case "fullscreen":
@@ -1553,7 +1553,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
                 }
                 else
                 {
-                    LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd);
+                    LayoutEngine.TileUniform(synced, Config, floatingBarHwnd: barHwnd, targetDisplays: ResolveTargetDisplays());
                 }
                 break;
             default:

@@ -149,6 +149,104 @@ public static class LayoutEngine
         return (capW, capH);
     }
 
+    // MoreLogin「平铺」常量（模块 82577: pQ / p / f）
+    // PlaceSingleWindow 已做 DWM 阴影边框精准补偿，外边距与间距设为 0 实现无缝紧贴平铺
+    public const int MoreLoginTileMarginX = 0;
+    public const int MoreLoginTileMarginY = 0;
+    public const int MoreLoginTileGapX = 0;
+    public const int MoreLoginTileGapY = 0;
+    public const int MoreLoginTileMinWidth = 500;
+    public const int MoreLoginTileMinHeight = 200; // Windows (macOS is 375)
+    public const int MoreLoginTileGrid2x2Threshold = 4;
+    public const int MoreLoginTileTwoRowBalanceThreshold = 2;
+
+    public readonly record struct MoreLoginTilePlan(int WinWidth, int WinHeight, int GapX, int GapY, int ColNum);
+
+    /// <summary>
+    /// MoreLogin 单屏「平铺」算法 p(windows, display, availW, availH, MIN_W, MIN_H)（模块 82577）。
+    /// 1) 4 窗且空间足够 → 固定 2×2
+    /// 2) 单行按最小窗宽可排下 → 一行平分宽度、占满可用高度
+    /// 3) 一般情况 → 按最小窗宽求最大列数；若正好 2 行且 2*cols - N >= 2 则两行均衡 cols = ceil(N/2)；
+    ///    纵向余量均摊进 gapY 实现末行贴底。
+    /// </summary>
+    public static MoreLoginTilePlan ComputeMoreLoginSingleTilePlan(int windowCount, int displayDipW, int displayDipH)
+    {
+        int a = Math.Max(1, windowCount);
+        int availW = Math.Max(MoreLoginTileMinWidth, displayDipW - 2 * MoreLoginTileMarginX);
+        int availH = Math.Max(MoreLoginTileMinHeight, displayDipH - 2 * MoreLoginTileMarginY);
+        const int A = MoreLoginTileGapX;
+        const int s = MoreLoginTileGapY;
+
+        // ① 4 窗且空间足够 → 固定 2×2
+        if (availW > 2 * MoreLoginTileMinWidth + A &&
+            availH > 2 * MoreLoginTileMinHeight + s &&
+            a == MoreLoginTileGrid2x2Threshold)
+        {
+            int winW = Math.Max(MoreLoginTileMinWidth, (int)Math.Floor((availW - A) / 2.0));
+            int winH = Math.Max(MoreLoginTileMinHeight, (int)Math.Floor((availH - s) / 2.0));
+            return new MoreLoginTilePlan(winW, winH, A, s, ColNum: 2);
+        }
+
+        // ② 单行能放下（按最小窗宽排一行也不超宽）→ 一行铺满
+        if ((MoreLoginTileMinWidth + A) * a - A < availW)
+        {
+            int winW = Math.Max(MoreLoginTileMinWidth, (int)Math.Floor((availW - A * (a - 1)) / (double)a));
+            int winH = Math.Max(MoreLoginTileMinHeight, availH);
+            return new MoreLoginTilePlan(winW, winH, A, s, ColNum: a);
+        }
+
+        // ③ 一般情况
+        int cols = Math.Max(1, (int)Math.Floor((availW + A) / (double)(MoreLoginTileMinWidth + A)));
+        int rows = Math.Max(1, (int)Math.Ceiling(a / (double)cols));
+        // 两行均衡：正好 2 行且余量 >= 2 → 列数改为 ceil(a/2)
+        if (rows == 2 && 2 * cols - a >= MoreLoginTileTwoRowBalanceThreshold)
+        {
+            cols = Math.Max(1, (int)Math.Ceiling(a / 2.0));
+        }
+
+        int w = Math.Max(MoreLoginTileMinWidth, (int)Math.Floor((availW - A * (cols - 1)) / (double)cols));
+        int h = Math.Max(MoreLoginTileMinHeight, (int)Math.Floor((availH - s * (rows - 1)) / (double)rows));
+        int gapY = rows > 1
+            ? Math.Max(-(h - 20), (int)Math.Floor((availH - h * rows) / (double)(rows - 1)))
+            : s;
+
+        return new MoreLoginTilePlan(w, h, A, gapY, ColNum: cols);
+    }
+
+    /// <summary>
+    /// 按 MoreLogin 单屏平铺逻辑生成指定显示器上的物理像素窗口矩形列表。
+    /// </summary>
+    public static List<System.Drawing.Rectangle> ComputeMoreLoginSingleDisplayTileRects(DisplayInfo display, int windowCount)
+    {
+        var result = new List<System.Drawing.Rectangle>(Math.Max(0, windowCount));
+        if (windowCount <= 0) return result;
+
+        double scale = display.ScaleFactor > 0.01 ? display.ScaleFactor : 1.0;
+        int workDipW = Math.Max(MoreLoginTileMinWidth, (int)Math.Floor(display.RealWidth / scale));
+        int workDipH = Math.Max(MoreLoginTileMinHeight, (int)Math.Floor(display.RealHeight / scale));
+        var plan = ComputeMoreLoginSingleTilePlan(windowCount, workDipW, workDipH);
+
+        int unitW = Math.Max(plan.WinWidth, MoreLoginTileMinWidth);
+        int unitH = Math.Max(plan.WinHeight, MoreLoginTileMinHeight);
+        int colNum = Math.Max(1, plan.ColNum);
+
+        for (int i = 0; i < windowCount; i++)
+        {
+            int row = i / colNum;
+            int col = i % colNum;
+            int xDip = MoreLoginTileMarginX + col * (unitW + plan.GapX);
+            int yDip = MoreLoginTileMarginY + row * (unitH + plan.GapY);
+
+            int physX = display.X + (int)Math.Round(xDip * scale);
+            int physY = display.Y + (int)Math.Round(yDip * scale);
+            int physW = Math.Max(50, (int)Math.Round(unitW * scale));
+            int physH = Math.Max(50, (int)Math.Round(unitH * scale));
+            result.Add(new System.Drawing.Rectangle(physX, physY, physW, physH));
+        }
+
+        return result;
+    }
+
     public static void TileUniform(
         IReadOnlyList<ProfileItem> profiles,
         SyncConfig config,
@@ -163,6 +261,36 @@ public static class LayoutEngine
     {
         var ordered = OrderForLayout(profiles, config);
         if (ordered.Count == 0) return;
+
+        bool isStandardSmartTile = customRows <= 0 && customCols <= 0 && startXOverride < 0 && startYOverride < 0 && gapPx <= 0 && gapYPx < 0;
+        if (isStandardSmartTile)
+        {
+            IReadOnlyList<DisplayInfo> displays = (targetDisplays != null && targetDisplays.Count > 0)
+                ? targetDisplays
+                : DisplayService.ResolveTargetDisplays(config.SelectedDisplayIds, mainDisplayId: config.MainDisplayId);
+
+            List<System.Drawing.Rectangle> rects;
+            if (displays.Count > 1)
+            {
+                rects = ComputeMultiDisplayUniformRects(displays, ordered.Count);
+            }
+            else if (displays.Count == 1)
+            {
+                rects = ComputeMoreLoginSingleDisplayTileRects(displays[0], ordered.Count);
+            }
+            else
+            {
+                var wa = System.Windows.Forms.Screen.PrimaryScreen?.WorkingArea ?? new System.Drawing.Rectangle(0, 0, 1920, 1040);
+                var fallbackDisp = new DisplayInfo("PRIMARY", "PRIMARY", wa.Left, wa.Top, wa.Width, wa.Height, wa.Width, wa.Height, 1.0, false, true);
+                rects = ComputeMoreLoginSingleDisplayTileRects(fallbackDisp, ordered.Count);
+            }
+
+            var smartPlacements = new List<(ProfileItem Item, System.Drawing.Rectangle Rect)>(ordered.Count);
+            for (int i = 0; i < ordered.Count && i < rects.Count; i++)
+                smartPlacements.Add((ordered[i], rects[i]));
+            ApplyPlacementsMoreLoginStyle(smartPlacements, floatingBarHwnd);
+            return;
+        }
 
         if (targetDisplays != null && targetDisplays.Count > 1)
         {
@@ -1439,9 +1567,61 @@ public static class LayoutEngine
         var result = new List<System.Drawing.Rectangle>(Math.Max(0, windowCount));
         if (windowCount <= 0 || orderedDisplays.Count == 0) return result;
 
+        var slices = ComputeDisplaySlices(windowCount, orderedDisplays.Count);
+
+        // Standard「平铺-智能」→ MoreLogin 多屏平铺算法 f(windows, displays, config)（模块 82577）
+        if (customRows <= 0 && customCols <= 0 && gapPx <= 0 && gapYPx < 0)
+        {
+            var activeScreens = new List<(DisplayInfo Display, int Count, int WorkDipW, int WorkDipH, double Scale)>();
+            int unitW = int.MaxValue;
+            int unitH = int.MaxValue;
+            int unitGapX = int.MaxValue;
+            int unitGapY = int.MaxValue;
+
+            for (int dIdx = 0; dIdx < orderedDisplays.Count; dIdx++)
+            {
+                int count = slices[dIdx];
+                if (count <= 0) continue;
+                var disp = orderedDisplays[dIdx];
+                double scale = disp.ScaleFactor > 0.01 ? disp.ScaleFactor : 1.0;
+                int workDipW = Math.Max(MoreLoginTileMinWidth, (int)Math.Floor(disp.RealWidth / scale));
+                int workDipH = Math.Max(MoreLoginTileMinHeight, (int)Math.Floor(disp.RealHeight / scale));
+
+                // MoreLogin f(): 每块有窗口的屏单独用「该屏 + 全部窗口」算一次单屏 pQ，取所有屏最小的 width/height/gapX/gapY
+                var plan = ComputeMoreLoginSingleTilePlan(windowCount, workDipW, workDipH);
+                unitW = Math.Min(unitW, Math.Max(plan.WinWidth, MoreLoginTileMinWidth));
+                unitH = Math.Min(unitH, Math.Max(plan.WinHeight, MoreLoginTileMinHeight));
+                unitGapX = Math.Min(unitGapX, plan.GapX);
+                unitGapY = Math.Min(unitGapY, plan.GapY);
+
+                activeScreens.Add((disp, count, workDipW, workDipH, scale));
+            }
+
+            if (activeScreens.Count == 0) return result;
+
+            foreach (var (disp, count, workDipW, _, scale) in activeScreens)
+            {
+                int cols = Math.Max(1, (int)Math.Floor((workDipW - 2 * MoreLoginTileMarginX + unitGapX) / (double)(unitW + unitGapX)));
+                for (int j = 0; j < count; j++)
+                {
+                    int row = j / cols;
+                    int col = j % cols;
+                    int xDip = MoreLoginTileMarginX + col * (unitW + unitGapX);
+                    int yDip = MoreLoginTileMarginY + row * (unitH + unitGapY);
+
+                    int physX = disp.X + (int)Math.Round(xDip * scale);
+                    int physY = disp.Y + (int)Math.Round(yDip * scale);
+                    int physW = Math.Max(50, (int)Math.Round(unitW * scale));
+                    int physH = Math.Max(50, (int)Math.Round(unitH * scale));
+                    result.Add(new System.Drawing.Rectangle(physX, physY, physW, physH));
+                }
+            }
+
+            return result;
+        }
+
         int gx = Math.Max(0, gapPx);
         int gy = gapYPx >= 0 ? gapYPx : gx;
-        var slices = ComputeDisplaySlices(windowCount, orderedDisplays.Count);
 
         var perScreenPlans = new List<(DisplayInfo Display, int Count, int Rows, int Cols, double Scale)>();
         double uniformDipW = double.MaxValue;
