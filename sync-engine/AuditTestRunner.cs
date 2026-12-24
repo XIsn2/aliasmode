@@ -341,7 +341,7 @@ public static class AuditTestRunner
 
     /// <summary>
     /// Replicates the EXACT 4 real-world MlioNix failure modes reported by the user:
-    /// R1: "--aliasmode-window-label=1 · #1 —" + 4 restored tabs (chrome://newtab/ at index 0, Baidu page in middle!) -> active tab binding &amp; typing!
+    /// R1: "--mlionix-window-label=1 · #1 —" + 4 restored tabs (chrome://newtab/ at index 0, Baidu page in middle!) -> active tab binding &amp; typing!
     /// R2: Master 1536x816 vs Slaves 806x816 on a fixed-654px margin:0 auto centered Baidu/Google search layout (#kw + #su button, where proportional X=66.4% would miss #su completely!) -> C++ DOM.getBoxModel hits #kw &amp; #su 100%!
     /// R3: "👁 显示窗口" (BringAllToFront) raises all synced browsers in front of a covering window!
     /// R4: Clicking "❌" Close button at top-right of Master closes all Slave windows!
@@ -385,14 +385,14 @@ public static class AuditTestRunner
 
             string baiduUrl = new Uri(baiduMockPath).AbsoluteUri;
 
-            // Launch with REAL MlioNix flags (--aliasmode-window-label, --fingerprint-screen-width=1536, --force-device-scale-factor=1.25)
+            // Launch with REAL MlioNix flags (--mlionix-window-label, --fingerprint-screen-width=1536, --force-device-scale-factor=1.25)
             // AND Master at 1536x816 DIPs vs Slaves at 806x816 DIPs (exact dimensions from user's mlionix-2026-11-26.log lines 218-222!)
             pm = Process.Start(new ProcessStartInfo(ChromeExe,
-                $"--user-data-dir=\"{dirM}\" --remote-debugging-port=59701 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--aliasmode-window-label=4 · #4 —\" --window-position=0,0 --window-size=1536,816 \"{baiduUrl}\"") { UseShellExecute = false });
+                $"--user-data-dir=\"{dirM}\" --remote-debugging-port=59701 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--mlionix-window-label=4 · #4 —\" --window-position=0,0 --window-size=1536,816 \"{baiduUrl}\"") { UseShellExecute = false });
             ps1 = Process.Start(new ProcessStartInfo(ChromeExe,
-                $"--user-data-dir=\"{dirS1}\" --remote-debugging-port=59702 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--aliasmode-window-label=1 · #1 —\" --window-position=1930,0 --window-size=806,816 \"{baiduUrl}\"") { UseShellExecute = false });
+                $"--user-data-dir=\"{dirS1}\" --remote-debugging-port=59702 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--mlionix-window-label=1 · #1 —\" --window-position=1930,0 --window-size=806,816 \"{baiduUrl}\"") { UseShellExecute = false });
             ps2 = Process.Start(new ProcessStartInfo(ChromeExe,
-                $"--user-data-dir=\"{dirS2}\" --remote-debugging-port=59703 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--aliasmode-window-label=2 · #2 —\" --window-position=2950,0 --window-size=806,816 \"{baiduUrl}\"") { UseShellExecute = false });
+                $"--user-data-dir=\"{dirS2}\" --remote-debugging-port=59703 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--mlionix-window-label=2 · #2 —\" --window-position=2950,0 --window-size=806,816 \"{baiduUrl}\"") { UseShellExecute = false });
 
             await Task.Delay(2800);
 
@@ -1053,11 +1053,11 @@ window.addEventListener('DOMContentLoaded', () => {
 
             // Master = 1536x816 (extSharedDir), Slave1 = 806x816 (extSharedDir = SAME Ext ID!), Slave2 = 806x816 (extDiffIdDir = DIFFERENT Ext ID!)
             pm = Process.Start(new ProcessStartInfo(ChromeExe,
-                $"--user-data-dir=\"{dirM}\" --remote-debugging-port=59801 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--aliasmode-window-label=1 · #1 —\" --load-extension=\"{extSharedDir}\" --window-position=0,0 --window-size=1536,816 \"{dappUrl}\"") { UseShellExecute = false });
+                $"--user-data-dir=\"{dirM}\" --remote-debugging-port=59801 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--mlionix-window-label=1 · #1 —\" --load-extension=\"{extSharedDir}\" --window-position=0,0 --window-size=1536,816 \"{dappUrl}\"") { UseShellExecute = false });
             ps1 = Process.Start(new ProcessStartInfo(ChromeExe,
-                $"--user-data-dir=\"{dirS1}\" --remote-debugging-port=59802 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--aliasmode-window-label=2 · #2 —\" --load-extension=\"{extSharedDir}\" --window-position=1930,0 --window-size=806,816 \"{dappUrl}\"") { UseShellExecute = false });
+                $"--user-data-dir=\"{dirS1}\" --remote-debugging-port=59802 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--mlionix-window-label=2 · #2 —\" --load-extension=\"{extSharedDir}\" --window-position=1930,0 --window-size=806,816 \"{dappUrl}\"") { UseShellExecute = false });
             ps2 = Process.Start(new ProcessStartInfo(ChromeExe,
-                $"--user-data-dir=\"{dirS2}\" --remote-debugging-port=59803 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--aliasmode-window-label=3 · #3 —\" --load-extension=\"{extDiffIdDir}\" --window-position=2960,0 --window-size=806,816 \"{dappUrl}\"") { UseShellExecute = false });
+                $"--user-data-dir=\"{dirS2}\" --remote-debugging-port=59803 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--mlionix-window-label=3 · #3 —\" --load-extension=\"{extDiffIdDir}\" --window-position=2960,0 --window-size=806,816 \"{dappUrl}\"") { UseShellExecute = false });
 
             await Task.Delay(3000);
 
@@ -1547,11 +1547,11 @@ window.addEventListener('DOMContentLoaded', () => {
             string navUrl2 = new Uri(navTarget2Path).AbsoluteUri + "?src=shift_ins";
 
             pm = Process.Start(new ProcessStartInfo(ChromeExe,
-                $"--user-data-dir=\"{dirM}\" --remote-debugging-port=59851 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--aliasmode-window-label=1 · #1 —\" --load-extension=\"{OkxExtDir}\" --window-position=0,0 --window-size=1536,816 \"{dappUrl}\"") { UseShellExecute = false });
+                $"--user-data-dir=\"{dirM}\" --remote-debugging-port=59851 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--mlionix-window-label=1 · #1 —\" --load-extension=\"{OkxExtDir}\" --window-position=0,0 --window-size=1536,816 \"{dappUrl}\"") { UseShellExecute = false });
             ps1 = Process.Start(new ProcessStartInfo(ChromeExe,
-                $"--user-data-dir=\"{dirS1}\" --remote-debugging-port=59852 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--aliasmode-window-label=2 · #2 —\" --load-extension=\"{OkxExtDir}\" --window-position=1930,0 --window-size=860,816 \"{dappUrl}\"") { UseShellExecute = false });
+                $"--user-data-dir=\"{dirS1}\" --remote-debugging-port=59852 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--mlionix-window-label=2 · #2 —\" --load-extension=\"{OkxExtDir}\" --window-position=1930,0 --window-size=860,816 \"{dappUrl}\"") { UseShellExecute = false });
             ps2 = Process.Start(new ProcessStartInfo(ChromeExe,
-                $"--user-data-dir=\"{dirS2}\" --remote-debugging-port=59853 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--aliasmode-window-label=3 · #3 —\" --load-extension=\"{OkxExtDir}\" --window-position=3020,0 --window-size=860,816 \"{dappUrl}\"") { UseShellExecute = false });
+                $"--user-data-dir=\"{dirS2}\" --remote-debugging-port=59853 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--mlionix-window-label=3 · #3 —\" --load-extension=\"{OkxExtDir}\" --window-position=3020,0 --window-size=860,816 \"{dappUrl}\"") { UseShellExecute = false });
 
             await Task.Delay(4500);
 
@@ -2019,7 +2019,7 @@ window.addEventListener('DOMContentLoaded', () => {
             try { if (Directory.Exists(dirS3)) Directory.Delete(dirS3, true); } catch { }
             Directory.CreateDirectory(dirS3);
             ps3 = Process.Start(new ProcessStartInfo(ChromeExe,
-                $"--user-data-dir=\"{dirS3}\" --remote-debugging-port=59854 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--aliasmode-window-label=4 · #4 —\" --load-extension=\"{OkxExtDir}\" --window-position=3880,0 --window-size=860,816 \"https://www.google.com/\"") { UseShellExecute = false });
+                $"--user-data-dir=\"{dirS3}\" --remote-debugging-port=59854 --no-first-run --no-default-browser-check --force-device-scale-factor=1.25 --fingerprint-screen-width=1536 --fingerprint-screen-height=864 \"--mlionix-window-label=4 · #4 —\" --load-extension=\"{OkxExtDir}\" --window-position=3880,0 --window-size=860,816 \"https://www.google.com/\"") { UseShellExecute = false });
             await Task.Delay(4500);
             await cdp.OpenUrlAsync(59851, "https://www.google.com/", inNewTab: false, pMaster.Hwnd);
             await cdp.OpenUrlAsync(59852, "https://www.google.com/", inNewTab: false, pSlave1.Hwnd);
@@ -2208,9 +2208,9 @@ window.addEventListener('DOMContentLoaded', () => {
 
             // Launch with --force-device-scale-factor=1 (testing dpr=1 on 125% DPI monitor!) and Slave at compact height!
             pm = Process.Start(new ProcessStartInfo(ChromeExe,
-                $"--user-data-dir=\"{dirM}\" --remote-debugging-port=59881 --no-first-run --no-default-browser-check --force-device-scale-factor=1 \"--aliasmode-window-label=1 · #1 —\" --load-extension=\"{OkxExtDir}\" --window-position=0,0 --window-size=1180,820 \"{u1}\"") { UseShellExecute = false });
+                $"--user-data-dir=\"{dirM}\" --remote-debugging-port=59881 --no-first-run --no-default-browser-check --force-device-scale-factor=1 \"--mlionix-window-label=1 · #1 —\" --load-extension=\"{OkxExtDir}\" --window-position=0,0 --window-size=1180,820 \"{u1}\"") { UseShellExecute = false });
             ps1 = Process.Start(new ProcessStartInfo(ChromeExe,
-                $"--user-data-dir=\"{dirS1}\" --remote-debugging-port=59882 --no-first-run --no-default-browser-check --force-device-scale-factor=1 \"--aliasmode-window-label=2 · #2 —\" --load-extension=\"{OkxExtDir}\" --window-position=1220,0 --window-size=760,420 \"{u1}\"") { UseShellExecute = false });
+                $"--user-data-dir=\"{dirS1}\" --remote-debugging-port=59882 --no-first-run --no-default-browser-check --force-device-scale-factor=1 \"--mlionix-window-label=2 · #2 —\" --load-extension=\"{OkxExtDir}\" --window-position=1220,0 --window-size=760,420 \"{u1}\"") { UseShellExecute = false });
 
             await Task.Delay(4500);
 

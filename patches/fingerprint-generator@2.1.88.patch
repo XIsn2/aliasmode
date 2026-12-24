@@ -5,7 +5,7 @@ index f9d5697f00a56f07242debb69f50ab2e7e0c7271..8774015b8e06b993928a1d19f896a2d4
 @@ -1,4 +1,13 @@
  "use strict";
 +function bundledAssetPath(name) {
-+    const asset = globalThis.__aliasmodeGeneratorAssets?.[name];
++    const asset = globalThis.__mlionixGeneratorAssets?.[name];
 +    if (asset) {
 +        return asset;
 +    }

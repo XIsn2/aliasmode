@@ -7,7 +7,7 @@ index dc1c16f3924048398551a1b9eca548df291fea85..ce59f03584bc5d971ad05a2591a7b0dc
 +const headersOrder = require("./data_files/headers-order.json");
 +const browserHelper = require("./data_files/browser-helper-file.json");
 +function bundledAssetPath(name) {
-+    const asset = globalThis.__aliasmodeGeneratorAssets?.[name];
++    const asset = globalThis.__mlionixGeneratorAssets?.[name];
 +    if (asset) {
 +        return asset;
 +    }

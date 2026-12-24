@@ -2,7 +2,7 @@
 # 用法：在 Win11 主机上双击同目录的 run-o10-fix.bat 即可，全程不用手动敲命令。
 # 流程：检查分支 -> dotnet publish 同步引擎 -> 同步到 src-tauri -> 跳过 O10 审计
 #       -> 只有测试通过才 bunx tauri build 打 NSIS 包并拷到桌面。
-# 不会做的事：不 git push、不跑 bun run desktop:prepare、不杀 aliasmode.exe / sidecar 进程。
+# 不会做的事：不 git push、不跑 bun run desktop:prepare、不杀 mlionix.exe / sidecar 进程。
 $ErrorActionPreference = 'Stop'
 $RepoRoot = $PSScriptRoot
 Set-Location $RepoRoot

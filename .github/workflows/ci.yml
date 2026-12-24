@@ -25,12 +25,12 @@ permissions:
 # whose archive the installer bundles. The release carries that run's archives, which hold no
 # fonts of other operating systems; the app downloads those as font packs when a profile needs them.
 env:
-  ALIASMODE_FIREFOX_RELEASE: aliasmode-runtime-156.0.1-beta.36-r14
-  ALIASMODE_FIREFOX_RELEASE_ARCHIVE_SHA256: 23d2531f5a72dbfde049319259bcee55407a2ba7afc570398446da5c1f20cfcb
-  ALIASMODE_FIREFOX_BUILD_RUN_ID: "42258259106"
-  ALIASMODE_FIREFOX_BUILD_EVENT: workflow_dispatch
-  ALIASMODE_FIREFOX_BUILD_BRANCH: fix/canvas-noise-audit
-  ALIASMODE_FIREFOX_BUILD_SHA: 7eeccbdf0b2c7562dce9d11175c35667b9025a7f
+  MLIONIX_FIREFOX_RELEASE: aliasmode-runtime-156.0.1-beta.36-r14
+  MLIONIX_FIREFOX_RELEASE_ARCHIVE_SHA256: 23d2531f5a72dbfde049319259bcee55407a2ba7afc570398446da5c1f20cfcb
+  MLIONIX_FIREFOX_BUILD_RUN_ID: "42258259106"
+  MLIONIX_FIREFOX_BUILD_EVENT: workflow_dispatch
+  MLIONIX_FIREFOX_BUILD_BRANCH: fix/canvas-noise-audit
+  MLIONIX_FIREFOX_BUILD_SHA: 7eeccbdf0b2c7562dce9d11175c35667b9025a7f
 
 concurrency:
   group: >-
@@ -65,7 +65,7 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 
   windows_firefox:
-    name: Pinned AliasMode Firefox runtime
+    name: Pinned MlioNix Firefox runtime
     if: github.event_name == 'workflow_dispatch' || inputs.client_ci_reusable_call == true
     runs-on: windows-latest
     outputs:
@@ -78,7 +78,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = "Stop"
-          $run = gh api "repos/aliasmode/aliasmode-firefox/actions/runs/$env:ALIASMODE_FIREFOX_BUILD_RUN_ID" | ConvertFrom-Json
+          $run = gh api "repos/aliasmode/aliasmode-firefox/actions/runs/$env:MLIONIX_FIREFOX_BUILD_RUN_ID" | ConvertFrom-Json
           if (
             $run.name -cne "Build and Release" -or
             $run.path -cne ".github/workflows/build.yml" -or
@@ -86,23 +86,23 @@ jobs:
             $run.head_repository.full_name -cne "aliasmode/aliasmode-firefox" -or
             $run.status -cne "completed" -or
             $run.conclusion -cne "success" -or
-            $run.event -cne $env:ALIASMODE_FIREFOX_BUILD_EVENT -or
-            $run.head_branch -cne $env:ALIASMODE_FIREFOX_BUILD_BRANCH -or
-            $run.head_sha -cne $env:ALIASMODE_FIREFOX_BUILD_SHA
+            $run.event -cne $env:MLIONIX_FIREFOX_BUILD_EVENT -or
+            $run.head_branch -cne $env:MLIONIX_FIREFOX_BUILD_BRANCH -or
+            $run.head_sha -cne $env:MLIONIX_FIREFOX_BUILD_SHA
           ) {
-            throw "AliasMode Firefox source build provenance is invalid"
+            throw "MlioNix Firefox source build provenance is invalid"
           }
-      - name: Download the released AliasMode Firefox archive
+      - name: Download the released MlioNix Firefox archive
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path "artifacts/firefox" | Out-Null
-          gh release download $env:ALIASMODE_FIREFOX_RELEASE --repo aliasmode/aliasmode-firefox --pattern "aliasmode-156.0.1-beta.36-win.x86_64.zip" --dir "artifacts/firefox"
+          gh release download $env:MLIONIX_FIREFOX_RELEASE --repo aliasmode/aliasmode-firefox --pattern "aliasmode-156.0.1-beta.36-win.x86_64.zip" --dir "artifacts/firefox"
           $sha = (Get-FileHash -LiteralPath "artifacts/firefox/aliasmode-156.0.1-beta.36-win.x86_64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($sha -cne $env:ALIASMODE_FIREFOX_RELEASE_ARCHIVE_SHA256) { throw "released AliasMode Firefox archive SHA-256 mismatch: $sha" }
-      - name: Verify owned AliasMode Firefox artifact
+          if ($sha -cne $env:MLIONIX_FIREFOX_RELEASE_ARCHIVE_SHA256) { throw "released MlioNix Firefox archive SHA-256 mismatch: $sha" }
+      - name: Verify owned MlioNix Firefox artifact
         id: verify
         shell: pwsh
         run: |
@@ -116,18 +116,18 @@ jobs:
             (($entries[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or
             $entries[0].Name -cne $archiveName
           ) {
-            throw "AliasMode Firefox artifact must contain exactly the approved archive"
+            throw "MlioNix Firefox artifact must contain exactly the approved archive"
           }
           $archive = $entries[0].FullName
           $archiveSha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($archiveSha -notmatch '^[a-f0-9]{64}$') { throw "AliasMode Firefox archive SHA-256 is invalid" }
-          $extracted = Join-Path $env:RUNNER_TEMP "aliasmode-firefox-runtime"
+          if ($archiveSha -notmatch '^[a-f0-9]{64}$') { throw "MlioNix Firefox archive SHA-256 is invalid" }
+          $extracted = Join-Path $env:RUNNER_TEMP "mlionix-firefox-runtime"
           Expand-Archive -LiteralPath $archive -DestinationPath $extracted -Force
-          $executables = @(Get-ChildItem -LiteralPath $extracted -Recurse -File -Filter "aliasmode.exe")
-          if ($executables.Count -ne 1) { throw "AliasMode Firefox archive must contain exactly one aliasmode.exe" }
+          $executables = @(Get-ChildItem -LiteralPath $extracted -Recurse -File -Filter "mlionix.exe")
+          if ($executables.Count -ne 1) { throw "MlioNix Firefox archive must contain exactly one mlionix.exe" }
           $executable = $executables[0].FullName
           $executableSha = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($executableSha -notmatch '^[a-f0-9]{64}$') { throw "AliasMode Firefox executable SHA-256 is invalid" }
+          if ($executableSha -notmatch '^[a-f0-9]{64}$') { throw "MlioNix Firefox executable SHA-256 is invalid" }
           $stdoutPath = Join-Path $env:RUNNER_TEMP "firefox-version-stdout.txt"
           $stderrPath = Join-Path $env:RUNNER_TEMP "firefox-version-stderr.txt"
           $process = Start-Process -FilePath $executable -ArgumentList "--version" -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
@@ -135,13 +135,13 @@ jobs:
           if ($process.ExitCode -ne 0 -or $version -notmatch '156\.0\.1') {
             Write-Host "Firefox version probe exited $($process.ExitCode): $version"
             Write-Host ([IO.File]::ReadAllText($stderrPath))
-            throw "owned AliasMode Firefox did not report Firefox 156.0.1"
+            throw "owned MlioNix Firefox did not report Firefox 156.0.1"
           }
           "archive_sha256=$archiveSha" | Add-Content $env:GITHUB_OUTPUT
           "executable_sha256=$executableSha" | Add-Content $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-firefox-windows-x64
+          name: mlionix-firefox-windows-x64
           path: artifacts/firefox
           if-no-files-found: error
           retention-days: 7
@@ -212,7 +212,7 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:GITHUB_SHA)) { throw "GitHub source identity is missing" }
           foreach ($name in @("FIREFOX_ARCHIVE_SHA256", "FIREFOX_EXECUTABLE_SHA256")) {
             if ([Environment]::GetEnvironmentVariable($name) -notmatch '^[a-f0-9]{64}$') {
-              throw "AliasMode Firefox provenance output is invalid: $name"
+              throw "MlioNix Firefox provenance output is invalid: $name"
             }
           }
 
@@ -226,10 +226,10 @@ jobs:
           ) -join "`n"
           $externalIdentity = @(
             "node-win-x64=22.23.2:1177b4137ba5adaa56354ae40f1080c7450e8ae09cecb47da459d1c52ac99f97"
-            "aliasmode-firefox-source=aliasmode/aliasmode-firefox@$env:ALIASMODE_FIREFOX_BUILD_SHA"
-            "aliasmode-firefox-version=156.0.1-beta.36"
-            "aliasmode-firefox-archive-sha256=$env:FIREFOX_ARCHIVE_SHA256"
-            "aliasmode-firefox-executable-sha256=$env:FIREFOX_EXECUTABLE_SHA256"
+            "mlionix-firefox-source=aliasmode/aliasmode-firefox@$env:MLIONIX_FIREFOX_BUILD_SHA"
+            "mlionix-firefox-version=156.0.1-beta.36"
+            "mlionix-firefox-archive-sha256=$env:FIREFOX_ARCHIVE_SHA256"
+            "mlionix-firefox-executable-sha256=$env:FIREFOX_EXECUTABLE_SHA256"
           ) -join "`n"
           $keyOutput = @(
             & bun scripts/windows-product-key.ts `
@@ -255,7 +255,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: artifacts/windows-candidate
-          key: aliasmode-windows-candidate-v2-${{ steps.provenance.outputs.product_key }}
+          key: mlionix-windows-candidate-v2-${{ steps.provenance.outputs.product_key }}
       - name: Normalize candidate cache result
         id: cache_status
         shell: pwsh
@@ -281,8 +281,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $candidate = ".\artifacts\windows-candidate"
-          $fullName = "AliasMode_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
-          $slimName = "AliasMode_$($env:WINDOWS_VERSION)_x64-setup.exe"
+          $fullName = "MlioNix_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
+          $slimName = "MlioNix_$($env:WINDOWS_VERSION)_x64-setup.exe"
           $payloadNames = @($fullName, $slimName, "browser.json", "SHA256SUMS.txt", "size-report.json")
           $requiredNames = @($payloadNames + "artifact-manifest.json") | Sort-Object
           $entries = @(Get-ChildItem -LiteralPath $candidate -Force)
@@ -377,7 +377,7 @@ jobs:
         if: steps.cache_status.outputs.cache_hit == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-windows-candidate
+          name: mlionix-windows-candidate
           path: artifacts/windows-candidate
           if-no-files-found: error
           retention-days: 7
@@ -404,7 +404,7 @@ jobs:
           cache-on-failure: true
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-firefox-windows-x64
+          name: mlionix-firefox-windows-x64
           path: artifacts/firefox
       - run: bun install --frozen-lockfile
       - name: Build and verify unsigned synthetic successor
@@ -472,7 +472,7 @@ jobs:
             & .\scripts\build-windows-installer.ps1 -Flavor slim -OutputDirectory $artifact
             if ($LASTEXITCODE -ne 0) { throw "synthetic successor build failed" }
 
-            $name = "AliasMode_${successorVersion}_x64-setup.exe"
+            $name = "MlioNix_${successorVersion}_x64-setup.exe"
             $installer = Join-Path $artifact $name
             if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
               throw "synthetic successor installer is missing"
@@ -531,7 +531,7 @@ jobs:
       - name: Upload unsigned synthetic successor
         uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-windows-unsigned-synthetic-successor
+          name: mlionix-windows-unsigned-synthetic-successor
           path: ${{ runner.temp }}/windows-unsigned-synthetic-successor
           if-no-files-found: error
           retention-days: 7
@@ -549,7 +549,7 @@ jobs:
           bun-version: 1.2.21
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-firefox-windows-x64
+          name: mlionix-firefox-windows-x64
           path: artifacts/firefox
       - run: bun install --frozen-lockfile
       - name: Prepare bundle with verified official baseline Bun
@@ -618,7 +618,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "prepared-input manifest verification failed" }
       - uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-windows-prepared
+          name: mlionix-windows-prepared
           path: artifacts/windows-prepared
           if-no-files-found: error
           retention-days: 7
@@ -644,7 +644,7 @@ jobs:
           cache-on-failure: true
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-firefox-windows-x64
+          name: mlionix-firefox-windows-x64
           path: artifacts/firefox
       - run: bun install --frozen-lockfile
       - name: Prepare bundle with verified official baseline Bun
@@ -685,7 +685,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $directory = ".\artifacts\windows-full"
-          $installerName = "AliasMode_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
+          $installerName = "MlioNix_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
           $installer = Join-Path $directory $installerName
           Copy-Item ".\src-tauri\generated\browser.json" (Join-Path $directory "browser.json")
           "$((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant())  $installerName" |
@@ -706,7 +706,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "full-package manifest verification failed" }
       - uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-windows-full
+          name: mlionix-windows-full
           path: artifacts/windows-full
           if-no-files-found: error
           retention-days: 7
@@ -733,7 +733,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-prepared
+          name: mlionix-windows-prepared
           path: artifacts/windows-prepared
       - name: Verify and extract prepared inputs
         shell: pwsh
@@ -766,7 +766,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $directory = ".\artifacts\windows-slim"
-          $installerName = "AliasMode_$($env:WINDOWS_VERSION)_x64-setup.exe"
+          $installerName = "MlioNix_$($env:WINDOWS_VERSION)_x64-setup.exe"
           $arguments = @(
             $directory,
             "--role", "slim",
@@ -781,7 +781,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "slim-package manifest verification failed" }
       - uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-windows-slim
+          name: mlionix-windows-slim
           path: artifacts/windows-slim
           if-no-files-found: error
           retention-days: 7
@@ -811,7 +811,7 @@ jobs:
       - run: bun test
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-prepared
+          name: mlionix-windows-prepared
           path: artifacts/windows-prepared
       - name: Verify and extract prepared inputs
         shell: pwsh
@@ -830,7 +830,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "prepared-input manifest verification failed" }
           & tar.exe -xf ".\artifacts\windows-prepared\windows-prepared.zip" -C ".\src-tauri"
           if ($LASTEXITCODE -ne 0) { throw "prepared-input extraction failed" }
-      - name: Verify owned AliasMode Firefox runtime
+      - name: Verify owned MlioNix Firefox runtime
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -841,12 +841,12 @@ jobs:
             [string]$metadata.firefox.archiveSha256 -notmatch '^[a-f0-9]{64}$' -or
             [string]::IsNullOrWhiteSpace([string]$metadata.firefox.executable)
           ) {
-            throw "AliasMode Firefox metadata is invalid"
+            throw "MlioNix Firefox metadata is invalid"
           }
           $firefox = Resolve-Path (Join-Path ".\src-tauri\resources\firefox" $metadata.firefox.executable)
           $actualSha = (Get-FileHash -LiteralPath $firefox -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actualSha -cne $metadata.firefox.sha256) {
-            throw "packaged AliasMode Firefox SHA-256 mismatch"
+            throw "packaged MlioNix Firefox SHA-256 mismatch"
           }
           $stdoutPath = Join-Path $env:RUNNER_TEMP "firefox-version-stdout.txt"
           $stderrPath = Join-Path $env:RUNNER_TEMP "firefox-version-stderr.txt"
@@ -855,7 +855,7 @@ jobs:
           if ($process.ExitCode -ne 0 -or $version -notmatch '156\.0\.1') {
             Write-Host "Firefox version probe exited $($process.ExitCode): $version"
             Write-Host ([IO.File]::ReadAllText($stderrPath))
-            throw "owned AliasMode Firefox did not report Firefox 156.0.1"
+            throw "owned MlioNix Firefox did not report Firefox 156.0.1"
           }
       - name: Prove packaged Firefox Launcher persistence and portable handoff
         shell: pwsh
@@ -863,7 +863,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $metadata = Get-Content ".\src-tauri\generated\browser.json" -Raw | ConvertFrom-Json
           $browser = Resolve-Path (Join-Path ".\src-tauri\resources\firefox" $metadata.firefox.executable)
-          $env:ALIASMODE_PLAYWRIGHT_RUNTIME = (Resolve-Path ".\src-tauri\resources\playwright").Path
+          $env:MLIONIX_PLAYWRIGHT_RUNTIME = (Resolve-Path ".\src-tauri\resources\playwright").Path
           $proof = Join-Path $env:RUNNER_TEMP "firefox-launcher-packaged-$([guid]::NewGuid().ToString('N'))"
           bun scripts/firefox-launcher-acceptance.ts $browser $proof $metadata.firefox.sha256
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -872,18 +872,18 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $smoke = Join-Path $env:RUNNER_TEMP "aliasmode-sidecar-smoke"
+          $smoke = Join-Path $env:RUNNER_TEMP "mlionix-sidecar-smoke"
           New-Item -ItemType Directory -Force $smoke | Out-Null
-          Copy-Item ".\src-tauri\binaries\aliasmode-sidecar-x86_64-pc-windows-msvc.exe" "$smoke\aliasmode-sidecar.exe"
-          $env:ALIASMODE_PLAYWRIGHT_RUNTIME = (Resolve-Path ".\src-tauri\resources\playwright").Path
-          $env:ALIASMODE_SESSION_LAUNCH = "0"
+          Copy-Item ".\src-tauri\binaries\mlionix-sidecar-x86_64-pc-windows-msvc.exe" "$smoke\mlionix-sidecar.exe"
+          $env:MLIONIX_PLAYWRIGHT_RUNTIME = (Resolve-Path ".\src-tauri\resources\playwright").Path
+          $env:MLIONIX_SESSION_LAUNCH = "0"
           foreach ($name in @("CLOAKBROWSER_BINARY_PATH", "CLOAKBROWSER_BINARY_SHA256")) {
             [Environment]::SetEnvironmentVariable($name, $null, "Process")
           }
           # No CloakBrowser is bundled: the first Cloud profile downloads the pinned build on first use.
           Push-Location $smoke
           try {
-            & ".\aliasmode-sidecar.exe" __cloud-launcher-smoke --headless --state-root "$smoke\cloud-state"
+            & ".\mlionix-sidecar.exe" __cloud-launcher-smoke --headless --state-root "$smoke\cloud-state"
             if ($LASTEXITCODE -ne 0) { throw "Cloud launcher smoke exited with code $LASTEXITCODE" }
           } finally {
             Pop-Location
@@ -917,7 +917,7 @@ jobs:
             if (-not $ready) { throw "CloakBrowser CDP endpoint did not become ready" }
             Push-Location $smoke
             try {
-              & ".\aliasmode-sidecar.exe" __sidecar-smoke --cdp-endpoint "http://127.0.0.1:9222" --state-root "$smoke\state"
+              & ".\mlionix-sidecar.exe" __sidecar-smoke --cdp-endpoint "http://127.0.0.1:9222" --state-root "$smoke\state"
               if ($LASTEXITCODE -ne 0) { throw "compiled sidecar smoke exited with code $LASTEXITCODE" }
             } finally {
               Pop-Location
@@ -933,10 +933,10 @@ jobs:
           $env:CLOAKBROWSER_BINARY_SHA256 = $browserSha256
           Push-Location $smoke
           try {
-            & ".\aliasmode-sidecar.exe" __cloud-launcher-smoke --proxy-mismatch --headless --state-root "$smoke\proxy-mismatch-state"
+            & ".\mlionix-sidecar.exe" __cloud-launcher-smoke --proxy-mismatch --headless --state-root "$smoke\proxy-mismatch-state"
             if ($LASTEXITCODE -ne 0) { throw "deterministic proxy mismatch smoke exited with code $LASTEXITCODE" }
             # A Cloud V3 payload must download and open the Chromium 155 beta, not CloakBrowser.
-            & ".\aliasmode-sidecar.exe" __cloud-launcher-smoke --chromium-runtime aliasmode --headless --state-root "$smoke\cloud-beta-state"
+            & ".\mlionix-sidecar.exe" __cloud-launcher-smoke --chromium-runtime mlionix --headless --state-root "$smoke\cloud-beta-state"
             if ($LASTEXITCODE -ne 0) { throw "Cloud Chromium 155 beta smoke exited with code $LASTEXITCODE" }
             if (-not (Test-Path -LiteralPath "$smoke\cloud-beta-state\runtimes\chromium-155.0.8059.85-aliasmode.5\155.0.8059.85.manifest" -PathType Leaf)) {
               throw "Cloud Chromium 155 beta smoke did not install the beta runtime"
@@ -945,27 +945,27 @@ jobs:
             Pop-Location
           }
       - name: Smoke-test authenticated Cloud proxies
-        if: github.repository != 'aliasmode/aliasmode'
+        if: github.repository != 'mlionix/mlionix'
         shell: pwsh
         env:
-          ALIASMODE_LIVE_PROXY_HOST: ${{ secrets.ALIASMODE_LIVE_PROXY_HOST }}
-          ALIASMODE_LIVE_PROXY_PORT: ${{ secrets.ALIASMODE_LIVE_PROXY_PORT }}
-          ALIASMODE_LIVE_PROXY_USER: ${{ secrets.ALIASMODE_LIVE_PROXY_USER }}
-          ALIASMODE_LIVE_PROXY_PASS: ${{ secrets.ALIASMODE_LIVE_PROXY_PASS }}
-          ALIASMODE_LIVE_PROXY_IP: ${{ secrets.ALIASMODE_LIVE_PROXY_IP }}
+          MLIONIX_LIVE_PROXY_HOST: ${{ secrets.MLIONIX_LIVE_PROXY_HOST }}
+          MLIONIX_LIVE_PROXY_PORT: ${{ secrets.MLIONIX_LIVE_PROXY_PORT }}
+          MLIONIX_LIVE_PROXY_USER: ${{ secrets.MLIONIX_LIVE_PROXY_USER }}
+          MLIONIX_LIVE_PROXY_PASS: ${{ secrets.MLIONIX_LIVE_PROXY_PASS }}
+          MLIONIX_LIVE_PROXY_IP: ${{ secrets.MLIONIX_LIVE_PROXY_IP }}
         run: |
           $ErrorActionPreference = "Stop"
-          if ([string]::IsNullOrWhiteSpace($env:ALIASMODE_LIVE_PROXY_HOST)) {
+          if ([string]::IsNullOrWhiteSpace($env:MLIONIX_LIVE_PROXY_HOST)) {
             Write-Host "Authenticated Cloud proxy smoke skipped: no temporary test proxy configured"
             exit 0
           }
-          $runtimes = Join-Path $env:RUNNER_TEMP "aliasmode-live-runtimes"
-          $browserPath = (& bun -e "import { ensureCloakBrowser } from './aliasmode-chromium.ts'; console.log(await ensureCloakBrowser(process.argv[1]))" $runtimes | Select-Object -Last 1)
+          $runtimes = Join-Path $env:RUNNER_TEMP "mlionix-live-runtimes"
+          $browserPath = (& bun -e "import { ensureCloakBrowser } from './mlionix-chromium.ts'; console.log(await ensureCloakBrowser(process.argv[1]))" $runtimes | Select-Object -Last 1)
           if ($LASTEXITCODE -ne 0) { throw "CloakBrowser download failed" }
-          $env:ALIASMODE_PLAYWRIGHT_RUNTIME = (Resolve-Path ".\src-tauri\resources\playwright").Path
-          $env:ALIASMODE_LIVE_BROWSER = $browserPath
-          $env:ALIASMODE_LIVE_BROWSER_SHA256 = "03f53661a5c47e7b0a661bee2bce8a0d302b7a60834c328df417561fa0636d80"
-          $env:ALIASMODE_LIVE_HEADFUL = "1"
+          $env:MLIONIX_PLAYWRIGHT_RUNTIME = (Resolve-Path ".\src-tauri\resources\playwright").Path
+          $env:MLIONIX_LIVE_BROWSER = $browserPath
+          $env:MLIONIX_LIVE_BROWSER_SHA256 = "03f53661a5c47e7b0a661bee2bce8a0d302b7a60834c328df417561fa0636d80"
+          $env:MLIONIX_LIVE_HEADFUL = "1"
           bun test --silent proxy-live.test.ts -t "real Cloud lifecycle"
           if ($LASTEXITCODE -ne 0) { throw "authenticated Cloud proxy smoke exited with code $LASTEXITCODE" }
 
@@ -989,11 +989,11 @@ jobs:
           bun-version: 1.2.21
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-full
+          name: mlionix-windows-full
           path: artifacts/windows-full
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-slim
+          name: mlionix-windows-slim
           path: artifacts/windows-slim
       - name: Verify package manifests and assemble candidate
         shell: pwsh
@@ -1003,8 +1003,8 @@ jobs:
           WINDOWS_VERSION: ${{ needs.windows_cache.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $fullName = "AliasMode_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
-          $slimName = "AliasMode_$($env:WINDOWS_VERSION)_x64-setup.exe"
+          $fullName = "MlioNix_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
+          $slimName = "MlioNix_$($env:WINDOWS_VERSION)_x64-setup.exe"
           & bun scripts/windows-artifact-manifest.ts verify ".\artifacts\windows-full" `
             --role full `
             --source $env:WINDOWS_SOURCE `
@@ -1082,7 +1082,7 @@ jobs:
       - name: Upload assembled Windows candidate
         uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-windows-candidate
+          name: mlionix-windows-candidate
           path: artifacts/windows-candidate
           if-no-files-found: error
           retention-days: 7
@@ -1111,12 +1111,12 @@ jobs:
       - if: needs.windows_cache.outputs.cache_hit == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-candidate
+          name: mlionix-windows-candidate
           path: package
       - if: needs.windows_cache.outputs.cache_hit == 'false'
         uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-full
+          name: mlionix-windows-full
           path: package
       - name: Run installed ${{ matrix.shard }} acceptance
         shell: pwsh
@@ -1126,7 +1126,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           & .\scripts\windows-installed-acceptance.ps1 `
             -Shard ${{ matrix.shard }} `
-            -InstallerPath ".\package\AliasMode_$($env:WINDOWS_VERSION)_x64-offline-setup.exe" `
+            -InstallerPath ".\package\MlioNix_$($env:WINDOWS_VERSION)_x64-offline-setup.exe" `
             -ChecksumsPath ".\package\SHA256SUMS.txt" `
             -BrowserMetadataPath ".\package\browser.json" `
             -DiagnosticsPath ".\diagnostics\${{ matrix.shard }}.json"
@@ -1134,7 +1134,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-windows-${{ matrix.shard }}-diagnostics-${{ github.run_attempt }}
+          name: mlionix-windows-${{ matrix.shard }}-diagnostics-${{ github.run_attempt }}
           path: diagnostics
           if-no-files-found: warn
           retention-days: 7
@@ -1159,27 +1159,27 @@ jobs:
       - if: needs.windows_cache.outputs.cache_hit == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-candidate
+          name: mlionix-windows-candidate
           path: package
       - if: needs.windows_cache.outputs.cache_hit == 'false'
         uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-full
+          name: mlionix-windows-full
           path: package
       - name: Run installed browser acceptance
         shell: pwsh
         env:
-          ALIASMODE_LIVE_PROXY_HOST: ${{ secrets.ALIASMODE_LIVE_PROXY_HOST }}
-          ALIASMODE_LIVE_PROXY_PORT: ${{ secrets.ALIASMODE_LIVE_PROXY_PORT }}
-          ALIASMODE_LIVE_PROXY_USER: ${{ secrets.ALIASMODE_LIVE_PROXY_USER }}
-          ALIASMODE_LIVE_PROXY_PASS: ${{ secrets.ALIASMODE_LIVE_PROXY_PASS }}
-          ALIASMODE_LIVE_PROXY_IP: ${{ secrets.ALIASMODE_LIVE_PROXY_IP }}
+          MLIONIX_LIVE_PROXY_HOST: ${{ secrets.MLIONIX_LIVE_PROXY_HOST }}
+          MLIONIX_LIVE_PROXY_PORT: ${{ secrets.MLIONIX_LIVE_PROXY_PORT }}
+          MLIONIX_LIVE_PROXY_USER: ${{ secrets.MLIONIX_LIVE_PROXY_USER }}
+          MLIONIX_LIVE_PROXY_PASS: ${{ secrets.MLIONIX_LIVE_PROXY_PASS }}
+          MLIONIX_LIVE_PROXY_IP: ${{ secrets.MLIONIX_LIVE_PROXY_IP }}
           WINDOWS_VERSION: ${{ needs.windows_cache.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
           & .\scripts\windows-installed-acceptance.ps1 `
             -Shard browser `
-            -InstallerPath ".\package\AliasMode_$($env:WINDOWS_VERSION)_x64-offline-setup.exe" `
+            -InstallerPath ".\package\MlioNix_$($env:WINDOWS_VERSION)_x64-offline-setup.exe" `
             -ChecksumsPath ".\package\SHA256SUMS.txt" `
             -BrowserMetadataPath ".\package\browser.json" `
             -DiagnosticsPath ".\diagnostics\browser.json"
@@ -1187,7 +1187,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-windows-browser-diagnostics-${{ github.run_attempt }}
+          name: mlionix-windows-browser-diagnostics-${{ github.run_attempt }}
           path: diagnostics
           if-no-files-found: warn
           retention-days: 7
@@ -1212,12 +1212,12 @@ jobs:
       - if: needs.windows_cache.outputs.cache_hit == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-candidate
+          name: mlionix-windows-candidate
           path: package
       - if: needs.windows_cache.outputs.cache_hit == 'false'
         uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-full
+          name: mlionix-windows-full
           path: package
       - name: Run installed Cloud acceptance
         shell: pwsh
@@ -1227,7 +1227,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           & .\scripts\windows-installed-acceptance.ps1 `
             -Shard cloud `
-            -InstallerPath ".\package\AliasMode_$($env:WINDOWS_VERSION)_x64-offline-setup.exe" `
+            -InstallerPath ".\package\MlioNix_$($env:WINDOWS_VERSION)_x64-offline-setup.exe" `
             -ChecksumsPath ".\package\SHA256SUMS.txt" `
             -BrowserMetadataPath ".\package\browser.json" `
             -DiagnosticsPath ".\diagnostics\cloud.json"
@@ -1235,7 +1235,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-windows-cloud-diagnostics-${{ github.run_attempt }}
+          name: mlionix-windows-cloud-diagnostics-${{ github.run_attempt }}
           path: diagnostics
           if-no-files-found: warn
           retention-days: 7
@@ -1272,7 +1272,7 @@ jobs:
           bun-version: 1.2.21
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-candidate
+          name: mlionix-windows-candidate
           path: artifacts/windows-candidate
       - name: Verify accepted candidate before caching
         shell: pwsh
@@ -1282,8 +1282,8 @@ jobs:
           WINDOWS_VERSION: ${{ needs.windows_cache.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $fullName = "AliasMode_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
-          $slimName = "AliasMode_$($env:WINDOWS_VERSION)_x64-setup.exe"
+          $fullName = "MlioNix_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
+          $slimName = "MlioNix_$($env:WINDOWS_VERSION)_x64-setup.exe"
           $arguments = @(
             ".\artifacts\windows-candidate",
             "--role", "candidate",
@@ -1302,7 +1302,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: artifacts/windows-candidate
-          key: aliasmode-windows-candidate-v2-${{ needs.windows_cache.outputs.product_key }}
+          key: mlionix-windows-candidate-v2-${{ needs.windows_cache.outputs.product_key }}
 
   windows:
     name: Windows NSIS installer

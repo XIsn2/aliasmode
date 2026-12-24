@@ -32,7 +32,7 @@ index 2502a8e..211c914 100644
 -  },
 -  threshold: 10 * 1024
 +const perMessageDeflate = false;
-+const webSocketTransportStats = globalThis[Symbol.for("aliasmode.playwrightTransportStats")] ??= {
++const webSocketTransportStats = globalThis[Symbol.for("mlionix.playwrightTransportStats")] ??= {
 +  opened: 0,
 +  closed: 0,
 +  forced: 0,
@@ -177,8 +177,8 @@ diff --git a/lib/server/chromium/crPage.js b/lib/server/chromium/crPage.js
          promises.push(this.exposePlaywrightBinding());
 -      if (this._isMainFrame())
 +      // Focus emulation makes every attached tab read document.hasFocus() as true and fire focus
-+      // and blur events. AliasMode's own helpers turn it off, so the user's tabs never see them.
-+      if (this._isMainFrame() && globalThis[Symbol.for("aliasmode.playwrightFocusEmulation")] !== false)
++      // and blur events. MlioNix's own helpers turn it off, so the user's tabs never see them.
++      if (this._isMainFrame() && globalThis[Symbol.for("mlionix.playwrightFocusEmulation")] !== false)
          promises.push(this._client.send("Emulation.setFocusEmulationEnabled", { enabled: true }));
        const options = this._crPage._browserContext._options;
        if (options.bypassCSP)

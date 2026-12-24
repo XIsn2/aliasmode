@@ -1629,12 +1629,12 @@ mod tests {
         use std::ffi::{OsStr, OsString};
 
         let current_args = [
-            OsStr::new(r"C:\Program Files\AliasMode\AliasMode.exe"),
-            OsStr::new("--aliasmode-update-attempt=0123456789abcdef0123456789abcdef"),
+            OsStr::new(r"C:\Program Files\MlioNix\MlioNix.exe"),
+            OsStr::new("--mlionix-update-attempt=0123456789abcdef0123456789abcdef"),
         ];
         let installer_args = [
             OsStr::new("/AMATTEMPT=0123456789abcdef0123456789abcdef"),
-            OsStr::new(r"/D=C:\Program Files\AliasMode"),
+            OsStr::new(r"/D=C:\Program Files\MlioNix"),
         ];
         let arguments = nsis_installer_arguments(
             &WindowsUpdateInstallMode::Passive,
@@ -1649,7 +1649,7 @@ mod tests {
         assert_eq!(
             references.join(OsStr::new(" ")),
             OsString::from(
-                r"/P /R /UPDATE /ARGS --aliasmode-update-attempt=0123456789abcdef0123456789abcdef /AMATTEMPT=0123456789abcdef0123456789abcdef /D=C:\Program Files\AliasMode"
+                r"/P /R /UPDATE /ARGS --mlionix-update-attempt=0123456789abcdef0123456789abcdef /AMATTEMPT=0123456789abcdef0123456789abcdef /D=C:\Program Files\MlioNix"
             )
         );
         assert_eq!(
@@ -1657,7 +1657,7 @@ mod tests {
                 .iter()
                 .filter(|argument| argument
                     .to_string_lossy()
-                    .starts_with("--aliasmode-update-attempt="))
+                    .starts_with("--mlionix-update-attempt="))
                 .count(),
             1
         );

@@ -55,7 +55,7 @@ function fakeRelease(options: { archiveHash?: string; executableHash?: string } 
 }
 
 test("installs MlioNix's own 155 build once, beside any earlier runtime", async () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-chromium-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-chromium-"));
   mkdirSync(join(root, ".chromium-155.0.8059.85-mlionix.5-stale"));
   // Earlier runtimes stay put for browsers still running from them.
   const earlier = ["chromium-155.0.8059.31", "chromium-155.0.8059.31-mlionix.1", "chromium-155.0.8059.31-mlionix.2", "chromium-155.0.8059.85-mlionix.1", "chromium-155.0.8059.85-mlionix.2", "chromium-155.0.8059.85-mlionix.3", "chromium-155.0.8059.85-mlionix.4"];
@@ -83,7 +83,7 @@ test("installs MlioNix's own 155 build once, beside any earlier runtime", async 
 });
 
 test("repairs a previously installed Windows runtime without downloading or changing its files", async () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-chromium-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-chromium-"));
   const executable = mlionixChromiumExecutable(root, "win32");
   mkdirSync(dirname(executable), { recursive: true });
   writeFileSync(executable, WINDOWS_155.executableSha256);
@@ -102,7 +102,7 @@ test("repairs a previously installed Windows runtime without downloading or chan
 
 test("a Windows permission failure still returns the runtime and is retried without downloading it again", async () => {
   for (const alreadyInstalled of [false, true]) {
-    const root = mkdtempSync(join(tmpdir(), "aliasmode-chromium-"));
+    const root = mkdtempSync(join(tmpdir(), "mlionix-chromium-"));
     const executable = mlionixChromiumExecutable(root, "win32");
     if (alreadyInstalled) {
       mkdirSync(dirname(executable), { recursive: true });
@@ -122,7 +122,7 @@ test("a Windows permission failure still returns the runtime and is retried with
 });
 
 test("concurrent Windows runtime requests wait for one permission preparation", async () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-chromium-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-chromium-"));
   const release = fakeRelease();
   let started!: () => void;
   let finish!: () => void;
@@ -148,7 +148,7 @@ test("concurrent Windows runtime requests wait for one permission preparation", 
 });
 
 test("replacing a Windows runtime directory prepares its permissions again", async () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-chromium-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-chromium-"));
   const release = fakeRelease();
   const executable = await ensureMlionixChromium(root, release.deps, "win32");
   const directory = dirname(executable);
@@ -162,7 +162,7 @@ test("replacing a Windows runtime directory prepares its permissions again", asy
 });
 
 test("a download in progress reports the bytes of its part against the pinned archive size", async () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-chromium-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-chromium-"));
   const release = fakeRelease();
   let finish!: () => void;
   let started!: () => void;
@@ -185,7 +185,7 @@ test("a download in progress reports the bytes of its part against the pinned ar
 });
 
 test("Linux x64 installs MlioNix's own 155 build from its zstd tar archive", async () => {
-  const root = mkdtempSync(join(tmpdir(), "aliasmode-chromium-"));
+  const root = mkdtempSync(join(tmpdir(), "mlionix-chromium-"));
   const linux = mlionixChromiumArchive("linux");
   const downloads: string[] = [];
   const deps: MlionixChromiumDeps = {
@@ -235,7 +235,7 @@ test("Windows, Linux and Apple Silicon macOS pin MlioNix's own 155.0.8059.85 bui
 
 test("rejects an archive or executable that does not match its pin", async () => {
   for (const options of [{ archiveHash: "0".repeat(64) }, { executableHash: "1".repeat(64) }]) {
-    const root = mkdtempSync(join(tmpdir(), "aliasmode-chromium-"));
+    const root = mkdtempSync(join(tmpdir(), "mlionix-chromium-"));
     const release = fakeRelease(options);
     await expect(ensureMlionixChromium(root, release.deps, "win32")).rejects.toThrow("Chromium 155");
     expect(release.commands).toEqual([]);

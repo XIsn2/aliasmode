@@ -56,27 +56,27 @@ jobs:
           version="$(jq -er .version src-tauri/tauri.conf.json)"
           data="$(find src-tauri/target/release/bundle/deb -mindepth 2 -maxdepth 2 -type d -name data | head -n 1)"
           test -n "$data"
-          app="$RUNNER_TEMP/AliasMode"
+          app="$RUNNER_TEMP/MlioNix"
           rm -rf "$app"
-          # The app folder is the package's /usr tree: bin/ beside lib/AliasMode, where Tauri finds resources.
+          # The app folder is the package's /usr tree: bin/ beside lib/MlioNix, where Tauri finds resources.
           cp -a "$data/usr" "$app"
-          find "$app" -maxdepth 4 -not -path "*/lib/AliasMode/*" | sort
-          for file in aliasmode aliasmode-sidecar aliasmode-mcp; do
+          find "$app" -maxdepth 4 -not -path "*/lib/MlioNix/*" | sort
+          for file in mlionix mlionix-sidecar mlionix-mcp; do
             test -x "$app/bin/$file"
           done
-          test -x "$app/lib/AliasMode/firefox/aliasmode"
-          test -x "$app/lib/AliasMode/playwright/node/node"
-          "$app/lib/AliasMode/playwright/node/node" --version
+          test -x "$app/lib/MlioNix/firefox/aliasmode"
+          test -x "$app/lib/MlioNix/playwright/node/node"
+          "$app/lib/MlioNix/playwright/node/node" --version
           # Python scripts download their runtime on first use; the app carries no Python.
-          test ! -e "$app/lib/AliasMode/playwright/python"
-          test -f "$app/share/icons/hicolor/512x512/apps/aliasmode.png"
+          test ! -e "$app/lib/MlioNix/playwright/python"
+          test -f "$app/share/icons/hicolor/512x512/apps/mlionix.png"
           echo "System libraries of the app:"
-          ldd "$app/bin/aliasmode" | awk '{ print $1 }' | sort | tr '\n' ' '
+          ldd "$app/bin/mlionix" | awk '{ print $1 }' | sort | tr '\n' ' '
           echo
           files="$RUNNER_TEMP/release/v$version"
           mkdir -p "$files"
-          tar --hard-dereference -czf "$files/AliasMode_${version}_x86_64-linux.tar.gz" -C "$RUNNER_TEMP" AliasMode
-          (cd "$files" && sha256sum "AliasMode_${version}_x86_64-linux.tar.gz" > SHA256SUMS-linux.txt)
+          tar --hard-dereference -czf "$files/MlioNix_${version}_x86_64-linux.tar.gz" -C "$RUNNER_TEMP" MlioNix
+          (cd "$files" && sha256sum "MlioNix_${version}_x86_64-linux.tar.gz" > SHA256SUMS-linux.txt)
           ls -l "$files"
           cat "$files/SHA256SUMS-linux.txt"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -84,7 +84,7 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml
       - uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-linux-x64
+          name: mlionix-linux-x64
           path: ${{ runner.temp }}/release/v${{ steps.release.outputs.version }}/
           if-no-files-found: error
           compression-level: 0
@@ -110,7 +110,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-linux-x64
+          name: mlionix-linux-x64
           path: ${{ runner.temp }}/release/v${{ needs.build.outputs.version }}
       - name: Start a desktop session
         shell: bash
@@ -133,42 +133,42 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          root="$HOME/.local/share/aliasmode"
-          archive="AliasMode_${VERSION}_x86_64-linux.tar.gz"
+          root="$HOME/.local/share/mlionix"
+          archive="MlioNix_${VERSION}_x86_64-linux.tar.gz"
           # A damaged download must be refused before anything is installed.
           bad="$RUNNER_TEMP/bad-release/v$VERSION"
           mkdir -p "$bad"
           cp "$RUNNER_TEMP/release/v$VERSION/SHA256SUMS-linux.txt" "$bad/"
           head -c 1000000 "$RUNNER_TEMP/release/v$VERSION/$archive" > "$bad/$archive"
-          if ALIASMODE_RELEASE_BASE="file://$RUNNER_TEMP/bad-release" bash scripts/install-linux.sh --version "$VERSION"; then
+          if MLIONIX_RELEASE_BASE="file://$RUNNER_TEMP/bad-release" bash scripts/install-linux.sh --version "$VERSION"; then
             echo "the installer accepted a damaged download"
             exit 1
           fi
           test ! -e "$root"
-          export ALIASMODE_RELEASE_BASE="file://$RUNNER_TEMP/release"
+          export MLIONIX_RELEASE_BASE="file://$RUNNER_TEMP/release"
           bash scripts/install-linux.sh --version "$VERSION"
           # A second run must find the installed version and change nothing.
           before="$(stat -c %Y "$root")"
           bash scripts/install-linux.sh --version "$VERSION"
           test "$before" = "$(stat -c %Y "$root")"
-          test -x "$root/bin/aliasmode"
-          grep -qx "Exec=\"$root/bin/aliasmode\"" "$HOME/.local/share/applications/aliasmode.desktop"
+          test -x "$root/bin/mlionix"
+          grep -qx "Exec=\"$root/bin/mlionix\"" "$HOME/.local/share/applications/mlionix.desktop"
           if [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" == 1 ]]; then
-            sudo grep -q "^aliasmode-chromium " /sys/kernel/security/apparmor/profiles
+            sudo grep -q "^mlionix-chromium " /sys/kernel/security/apparmor/profiles
           fi
       - name: Start the app, open the engines and close it
         shell: bash
         run: |
           set -euo pipefail
-          root="$HOME/.local/share/aliasmode"
-          data="$HOME/.local/share/com.aliasmode.desktop"
-          helper="$root/bin/aliasmode-mcp"
+          root="$HOME/.local/share/mlionix"
+          data="$HOME/.local/share/com.mlionix"
+          helper="$root/bin/mlionix-mcp"
           evidence="$RUNNER_TEMP/evidence"
           mkdir -p "$evidence" "$data"
           printf '{"version":1,"mode":"local","localAnalytics":false}\n' > "$data/config.json"
           shot() { import -window root "$evidence/$1.png" || true; }
 
-          "$root/bin/aliasmode" > "$evidence/desktop.log" 2>&1 &
+          "$root/bin/mlionix" > "$evidence/desktop.log" 2>&1 &
           for attempt in $(seq 1 120); do
             [[ -f "$data/agent-runtime.json" ]] && break
             sleep 1
@@ -181,10 +181,10 @@ jobs:
           sleep 5
           shot dashboard
           wmctrl -lp | tee "$evidence/windows.txt"
-          grep -q " AliasMode$" "$evidence/windows.txt"
+          grep -q " MlioNix$" "$evidence/windows.txt"
 
           # A second start hands over to the running app and ends by itself.
-          timeout 60 "$root/bin/aliasmode"
+          timeout 60 "$root/bin/mlionix"
           kill -0 "$desktop"
           test "$(jq -er .desktopPid "$data/agent-runtime.json")" = "$desktop"
 
@@ -232,7 +232,7 @@ jobs:
           "$helper" browser close --profile "$winfx" | jq -e '.ok'
 
           # Chromium 155 is downloaded on first use and runs with its sandbox.
-          created="$(curl --fail --silent --show-error -X POST "http://127.0.0.1:$port/ui/api/profiles" -H 'content-type: application/json' -d '{"name":"ci-chromium-155","chromiumRuntime":"aliasmode","platformOs":"windows"}')"
+          created="$(curl --fail --silent --show-error -X POST "http://127.0.0.1:$port/ui/api/profiles" -H 'content-type: application/json' -d '{"name":"ci-chromium-155","chromiumRuntime":"mlionix","platformOs":"windows"}')"
           chromium="$(jq -er '.profile.id // .id' <<<"$created")"
           "$helper" browser open --profile "$chromium" --url https://example.com/ | jq -e '.ok and (.result.port | type == "number")'
           sleep 5
@@ -268,7 +268,7 @@ jobs:
           run_script javascript 'export default async ({ page, log }) => { await page.goto("data:text/html,js"); log("js-script-ran"); };' js-script-ran
           test ! -e "$pyrt"
           run_script python $'async def run(*, page, log, **_):\n    await page.goto("data:text/html,py")\n    log("python-script-ran")\n' python-script-ran
-          test -f "$pyrt/aliasmode-runtime.sha256"
+          test -f "$pyrt/mlionix-runtime.sha256"
           "$pyrt/bin/python3.13" -c "import greenlet, playwright.sync_api; print('python runtime ok')"
           "$helper" browser close --profile "$chromium" | jq -e '.ok'
           ! grep -q "search provider setup failed" "$data"/logs/*.log
@@ -302,7 +302,7 @@ jobs:
           jq -e '.hardwareConcurrency == 20 and .platform == "Win32"' <<<"$observed"
           "$helper" browser close --profile "$cloak" | jq -e '.ok'
 
-          # The stdio MCP host must answer an agent client and list the AliasMode tools.
+          # The stdio MCP host must answer an agent client and list the MlioNix tools.
           {
             printf '%s\n' \
               '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
@@ -310,12 +310,12 @@ jobs:
               '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
             sleep 20
           } | "$helper" serve > "$evidence/mcp.jsonl"
-          grep -q '"aliasmode_profiles_list"' "$evidence/mcp.jsonl"
-          grep -q '"aliasmode_browser_open"' "$evidence/mcp.jsonl"
+          grep -q '"mlionix_profiles_list"' "$evidence/mcp.jsonl"
+          grep -q '"mlionix_browser_open"' "$evidence/mcp.jsonl"
 
           # Remote MCP: the tunnel must start the packaged MCP host and pass messages both ways.
-          # A local server takes the place of AliasMode Cloud.
-          test "$(readlink "/proc/$sidecar/exe")" = "$root/bin/aliasmode-sidecar"
+          # A local server takes the place of MlioNix Cloud.
+          test "$(readlink "/proc/$sidecar/exe")" = "$root/bin/mlionix-sidecar"
           HELPER="$helper" bun -e '
             import { WebSocketServer } from "ws";
             import { MCP_TUNNEL_PROTOCOL } from "./contracts/cloud-v1.ts";
@@ -325,7 +325,7 @@ jobs:
             const tools = new Promise((resolve, reject) => {
               const timer = setTimeout(() => reject(new Error("the tunnel returned no tool list")), 60_000);
               server.on("connection", (socket, request) => {
-                if (request.url !== "/v1/mcp/tunnel" || request.headers["x-aliasmode-device"] !== "ci-device") return socket.close();
+                if (request.url !== "/v1/mcp/tunnel" || request.headers["x-mlionix-device"] !== "ci-device") return socket.close();
                 const send = (frame) => socket.send(JSON.stringify({ protocol: MCP_TUNNEL_PROTOCOL, sessionId: "ci", ...frame }));
                 socket.on("message", (data) => {
                   const frame = JSON.parse(data.toString());
@@ -349,17 +349,17 @@ jobs:
             const names = await tools;
             await tunnel.stop();
             server.close();
-            if (!names.includes("aliasmode_profiles_list") || !names.includes("aliasmode_browser_open")) throw new Error("the tool list is not complete");
+            if (!names.includes("mlionix_profiles_list") || !names.includes("mlionix_browser_open")) throw new Error("the tool list is not complete");
             console.log("Remote MCP tunnel listed " + names.length + " tools");
           '
 
           # Closing the window with a browser still open asks first, then closes that browser
           # and stops the sidecar.
           pgrep -f "profiles/$profile" >/dev/null
-          wmctrl -c AliasMode
+          wmctrl -c MlioNix
           dialog=""
           for attempt in $(seq 1 30); do
-            dialog="$(xdotool search --name "Close AliasMode" 2>/dev/null | head -n 1 || true)"
+            dialog="$(xdotool search --name "Close MlioNix" 2>/dev/null | head -n 1 || true)"
             [[ -n "$dialog" ]] && break
             sleep 1
           done
@@ -370,7 +370,7 @@ jobs:
           sleep 1
           xdotool key alt+y
           sleep 3
-          if xdotool search --name "Close AliasMode" >/dev/null 2>&1; then
+          if xdotool search --name "Close MlioNix" >/dev/null 2>&1; then
             # The Yes button fills the right half of the dialog's button row.
             eval "$(xdotool getwindowgeometry --shell "$dialog")"
             xdotool mousemove --window "$dialog" $((WIDTH * 3 / 4)) $((HEIGHT - 16)) click 1
@@ -389,8 +389,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          root="$HOME/.local/share/aliasmode"
-          data="$HOME/.local/share/com.aliasmode.desktop"
+          root="$HOME/.local/share/mlionix"
+          data="$HOME/.local/share/com.mlionix"
           evidence="$RUNNER_TEMP/evidence"
           sudo apt-get install -y -q webkit2gtk-driver
           # The app opens outside links with xdg-open; this one records the address instead.
@@ -405,7 +405,7 @@ jobs:
           PATH="$fake:$PATH" TAURI_WEBVIEW_AUTOMATION=true WebKitWebDriver --port=4445 > "$evidence/webdriver.log" 2>&1 &
           wd="http://127.0.0.1:4445"
           for attempt in $(seq 1 30); do curl -sf -m 60 "$wd/status" >/dev/null && break; sleep 1; done
-          session="$(jq -nc --arg app "$root/bin/aliasmode" '{capabilities: {alwaysMatch: {"webkitgtk:browserOptions": {binary: $app, args: []}}}}' \
+          session="$(jq -nc --arg app "$root/bin/mlionix" '{capabilities: {alwaysMatch: {"webkitgtk:browserOptions": {binary: $app, args: []}}}}' \
             | curl -sf -m 60 -X POST "$wd/session" -H 'content-type: application/json' -d @- | jq -er .value.sessionId)"
           element() {
             jq -nc --arg using "$1" --arg value "$2" '{using: $using, value: $value}' \
@@ -432,16 +432,16 @@ jobs:
             return 1
           }
           click "$(wait_element "css selector" 'a[href*="src=sidebar-cart"]')"
-          opened "https://nobleproxy.com/t/aliasmode?src=sidebar-cart"
+          opened "https://nobleproxy.com/t/mlionix?src=sidebar-cart"
           click "$(wait_element xpath "//button[normalize-space()='New Profile']")"
           # A new Chrome profile on Linux starts on Chromium 155, and the help text must say so.
-          wait_element "css selector" 'button[aria-label="Chrome: AliasMode Chromium"]' >/dev/null
+          wait_element "css selector" 'button[aria-label="Chrome: MlioNix Chrome"]' >/dev/null
           click "$(wait_element "css selector" 'a[href*="src=profile-dialog"]')"
-          opened "https://nobleproxy.com/t/aliasmode?src=profile-dialog"
+          opened "https://nobleproxy.com/t/mlionix?src=profile-dialog"
           import -window root "$evidence/link-new-profile.png" || true
           cat "$OPENED"
           desktop="$(jq -er .desktopPid "$data/agent-runtime.json")"
-          wmctrl -c AliasMode
+          wmctrl -c MlioNix
           for attempt in $(seq 1 60); do kill -0 "$desktop" 2>/dev/null || break; sleep 1; done
           ! kill -0 "$desktop" 2>/dev/null
           curl -sf -m 60 -X DELETE "$wd/session/$session" >/dev/null || true
@@ -450,13 +450,13 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/evidence/logs"
-          cp "$HOME/.local/share/com.aliasmode.desktop/logs/"*.log "$RUNNER_TEMP/evidence/logs/" 2>/dev/null || true
+          cp "$HOME/.local/share/com.mlionix/logs/"*.log "$RUNNER_TEMP/evidence/logs/" 2>/dev/null || true
           import -window root "$RUNNER_TEMP/evidence/final.png" || true
           cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns > "$RUNNER_TEMP/evidence/userns-restriction.txt" 2>&1 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: aliasmode-linux-evidence-${{ matrix.os }}
+          name: mlionix-linux-evidence-${{ matrix.os }}
           path: ${{ runner.temp }}/evidence
           if-no-files-found: warn
 
@@ -494,7 +494,7 @@ jobs:
           bun run desktop:prepare:linux
           bunx tauri build --bundles deb --config "$work/test-key.json"
           data="$(find src-tauri/target/release/bundle/deb -mindepth 2 -maxdepth 2 -type d -name data | head -n 1)"
-          root="$HOME/.local/share/aliasmode"
+          root="$HOME/.local/share/mlionix"
           mkdir -p "$(dirname "$root")"
           cp -a "$data/usr" "$root"
           rm -rf src-tauri/target/release/bundle/deb
@@ -516,10 +516,10 @@ jobs:
           bun run desktop:prepare:linux
           bunx tauri build --bundles deb --config "$work/test-key.json"
           data="$(find src-tauri/target/release/bundle/deb -mindepth 2 -maxdepth 2 -type d -name data | head -n 1)"
-          cp -a "$data/usr" "$work/AliasMode"
-          archive="AliasMode_${successor}_x86_64-linux.tar.gz"
-          tar --hard-dereference -czf "$work/$archive" -C "$work" AliasMode
-          rm -rf "$work/AliasMode" src-tauri/target/release/bundle/deb
+          cp -a "$data/usr" "$work/MlioNix"
+          archive="MlioNix_${successor}_x86_64-linux.tar.gz"
+          tar --hard-dereference -czf "$work/$archive" -C "$work" MlioNix
+          rm -rf "$work/MlioNix" src-tauri/target/release/bundle/deb
           TAURI_SIGNING_PRIVATE_KEY="$(cat "$work/update.key")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" bunx tauri signer sign "$work/$archive" > /dev/null
           url="https://github.com/aliasmode/aliasmode/releases/download/v$successor/$archive"
           jq -n --arg version "$successor" --arg url "$url" --arg signature "$(cat "$work/$archive.sig")" \
@@ -535,11 +535,11 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/update"
           cd "$work"
-          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=AliasMode update test CA" -keyout ca.key -out ca.pem
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=MlioNix update test CA" -keyout ca.key -out ca.pem
           openssl req -newkey rsa:2048 -nodes -subj "/CN=github.com" -keyout leaf.key -out leaf.csr
           printf 'subjectAltName=DNS:github.com,DNS:api.github.com\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > leaf.ext
           openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile leaf.ext -out leaf.pem
-          sudo cp ca.pem /usr/local/share/ca-certificates/aliasmode-update-test.crt
+          sudo cp ca.pem /usr/local/share/ca-certificates/mlionix-update-test.crt
           sudo update-ca-certificates
           jq -n --arg version "$SUCCESSOR" --arg archive "$ARCHIVE" --arg work "$work" '{
             candidateVersion: $version,
@@ -557,7 +557,7 @@ jobs:
           echo "127.0.0.1 github.com api.github.com" | sudo tee -a /etc/hosts > /dev/null
           sudo -b "$(command -v node)" "$GITHUB_WORKSPACE/scripts/windows-updater-https-fixture.mjs" "$work/fixture.json"
           for attempt in $(seq 1 30); do [[ -f fixture-state.json ]] && break; sleep 1; done
-          curl --fail --silent --show-error "https://api.github.com/repos/aliasmode/aliasmode/releases?per_page=10" | jq -e --arg tag "v$SUCCESSOR" '.[0].tag_name == $tag'
+          curl --fail --silent --show-error "https://api.github.com/repos/mlionix/mlionix/releases?per_page=10" | jq -e --arg tag "v$SUCCESSOR" '.[0].tag_name == $tag'
       - name: Update through the dashboard and verify the relaunched app
         timeout-minutes: 15
         shell: bash
@@ -566,9 +566,9 @@ jobs:
           work="$RUNNER_TEMP/update"
           evidence="$RUNNER_TEMP/update-evidence"
           mkdir -p "$evidence"
-          root="$HOME/.local/share/aliasmode"
-          helper="$root/bin/aliasmode-mcp"
-          data="$HOME/.local/share/com.aliasmode.desktop"
+          root="$HOME/.local/share/mlionix"
+          helper="$root/bin/mlionix-mcp"
+          data="$HOME/.local/share/com.mlionix"
           mkdir -p "$data"
           printf '{"version":1,"mode":"local","localAnalytics":false}\n' > "$data/config.json"
           Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp > "$evidence/xvfb.log" 2>&1 &
@@ -580,7 +580,7 @@ jobs:
           TAURI_WEBVIEW_AUTOMATION=true WebKitWebDriver --port=4445 > "$evidence/webdriver.log" 2>&1 &
           wd="http://127.0.0.1:4445"
           for attempt in $(seq 1 30); do curl -sf -m 60 "$wd/status" >/dev/null && break; sleep 1; done
-          session="$(jq -nc --arg app "$root/bin/aliasmode" '{capabilities: {alwaysMatch: {"webkitgtk:browserOptions": {binary: $app, args: []}}}}' \
+          session="$(jq -nc --arg app "$root/bin/mlionix" '{capabilities: {alwaysMatch: {"webkitgtk:browserOptions": {binary: $app, args: []}}}}' \
             | curl -sf -m 60 -X POST "$wd/session" -H 'content-type: application/json' -d @- | jq -er .value.sessionId)"
           for attempt in $(seq 1 120); do [[ -f "$data/agent-runtime.json" ]] && break; sleep 1; done
           test "$(jq -er .appVersion "$data/agent-runtime.json")" = "$CURRENT"
@@ -617,9 +617,9 @@ jobs:
           ! kill -0 "$old_pid" 2>/dev/null
           jq -e --arg from "$CURRENT" --arg to "$SUCCESSOR" '.state == "succeeded" and .sourceVersion == $from and .expectedVersion == $to' "$data/update-attempt.json"
           # The new folder replaced the old one in place, and the profile data survived.
-          "$root/bin/aliasmode-mcp" version | grep -q "\"$SUCCESSOR\""
+          "$root/bin/mlionix-mcp" version | grep -q "\"$SUCCESSOR\""
           ls -a "$(dirname "$root")" | tee "$evidence/data-home.txt"
-          ! grep -q "^\.aliasmode-" "$evidence/data-home.txt"
+          ! grep -q "^\.mlionix-" "$evidence/data-home.txt"
           "$helper" profiles list | grep -q "\"$kept\""
           sudo jq -e '.counts.installer >= 1 and .counts.rejected == 0' "$work/fixture-state.json"
       - name: Restore name resolution
@@ -629,13 +629,13 @@ jobs:
         run: |
           work="$RUNNER_TEMP/update"
           [[ -f "$work/hosts.backup" ]] && sudo cp "$work/hosts.backup" /etc/hosts
-          cp "$HOME/.local/share/com.aliasmode.desktop/update-attempt.json" "$RUNNER_TEMP/update-evidence/" 2>/dev/null || true
-          cp "$HOME/.local/share/com.aliasmode.desktop/logs/"*.log "$RUNNER_TEMP/update-evidence/" 2>/dev/null || true
+          cp "$HOME/.local/share/com.mlionix/update-attempt.json" "$RUNNER_TEMP/update-evidence/" 2>/dev/null || true
+          cp "$HOME/.local/share/com.mlionix/logs/"*.log "$RUNNER_TEMP/update-evidence/" 2>/dev/null || true
           sudo cp "$work/fixture-state.json" "$RUNNER_TEMP/update-evidence/" 2>/dev/null || true
           sudo chmod -R a+r "$RUNNER_TEMP/update-evidence" 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: aliasmode-linux-update-evidence
+          name: mlionix-linux-update-evidence
           path: ${{ runner.temp }}/update-evidence
           if-no-files-found: warn

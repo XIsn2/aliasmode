@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful Client CI run containing aliasmode-windows-candidate
+        description: Successful Client CI run containing mlionix-windows-candidate
         required: true
         type: string
 
@@ -84,14 +84,14 @@ jobs:
           "source=$($run.head_sha)" | Add-Content $env:GITHUB_OUTPUT
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-candidate
+          name: mlionix-windows-candidate
           path: candidate
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
           run-id: ${{ inputs.run_id }}
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-unsigned-synthetic-successor
+          name: mlionix-windows-unsigned-synthetic-successor
           path: unsigned-successor
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
@@ -110,8 +110,8 @@ jobs:
           $version = [string](Get-Content ".\src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json).version
           $semantic = [Management.Automation.SemanticVersion]::Parse($version)
           if ($semantic.ToString() -cne $version) { throw "candidate version is not canonical" }
-          $fullName = "AliasMode_${version}_x64-offline-setup.exe"
-          $slimName = "AliasMode_${version}_x64-setup.exe"
+          $fullName = "MlioNix_${version}_x64-offline-setup.exe"
+          $slimName = "MlioNix_${version}_x64-setup.exe"
           $payloadNames = @($fullName, $slimName, "browser.json", "SHA256SUMS.txt", "size-report.json")
           $requiredNames = @($payloadNames + "artifact-manifest.json") | Sort-Object
           $entries = @(Get-ChildItem -LiteralPath ".\candidate" -Force)
@@ -224,7 +224,7 @@ jobs:
             throw "synthetic successor version is not canonical and newer"
           }
 
-          $name = "AliasMode_${successorVersion}_x64-setup.exe"
+          $name = "MlioNix_${successorVersion}_x64-setup.exe"
           $requiredNames = @($name, "artifact-manifest.json") | Sort-Object
           $entries = @(Get-ChildItem -LiteralPath ".\unsigned-successor" -Force)
           $actualNames = @($entries | ForEach-Object Name | Sort-Object)
@@ -279,7 +279,7 @@ jobs:
       - name: Upload verified release provenance
         uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-release-provenance
+          name: mlionix-release-provenance
           path: candidate
           if-no-files-found: error
           retention-days: 7
@@ -308,7 +308,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-release-provenance
+          name: mlionix-release-provenance
           path: candidate
       - name: Verify current producer input
         shell: pwsh
@@ -318,8 +318,8 @@ jobs:
           WINDOWS_VERSION: ${{ needs.provenance.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $fullName = "AliasMode_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
-          $slimName = "AliasMode_$($env:WINDOWS_VERSION)_x64-setup.exe"
+          $fullName = "MlioNix_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
+          $slimName = "MlioNix_$($env:WINDOWS_VERSION)_x64-setup.exe"
           $arguments = @(
             ".\candidate",
             "--role", "candidate",
@@ -352,8 +352,8 @@ jobs:
           }
 
           $tag = "v$($env:WINDOWS_VERSION)"
-          $fullName = "AliasMode_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
-          $slimName = "AliasMode_$($env:WINDOWS_VERSION)_x64-setup.exe"
+          $fullName = "MlioNix_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
+          $slimName = "MlioNix_$($env:WINDOWS_VERSION)_x64-setup.exe"
           $signatureName = "$slimName.sig"
           $artifact = ".\artifacts\signed-current"
           New-Item -ItemType Directory -Force $artifact | Out-Null
@@ -420,7 +420,7 @@ jobs:
             throw "generated updater manifest is inconsistent"
           }
 
-          $bootstrapPath = Join-Path $artifact "aliasmode-agent-bootstrap.json"
+          $bootstrapPath = Join-Path $artifact "mlionix-agent-bootstrap.json"
           bun scripts/write-agent-bootstrap-manifest.ts $fullInstaller $releaseBase $bootstrapPath
           if ($LASTEXITCODE -ne 0) { throw "agent bootstrap manifest generation failed" }
           $bootstrap = Get-Content $bootstrapPath -Raw | ConvertFrom-Json
@@ -453,7 +453,7 @@ jobs:
             $slimName,
             $signatureName,
             "latest-v2.json",
-            "aliasmode-agent-bootstrap.json",
+            "mlionix-agent-bootstrap.json",
             "SHA256SUMS.txt"
           )
           $entries = @(Get-ChildItem -LiteralPath $artifact -Force)
@@ -500,7 +500,7 @@ jobs:
       - name: Upload signed current producer
         uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-signed-current
+          name: mlionix-signed-current
           path: artifacts/signed-current
           if-no-files-found: error
           retention-days: 7
@@ -530,7 +530,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-windows-unsigned-synthetic-successor
+          name: mlionix-windows-unsigned-synthetic-successor
           path: unsigned-successor
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
@@ -543,7 +543,7 @@ jobs:
           WINDOWS_SOURCE: ${{ needs.provenance.outputs.source }}
         run: |
           $ErrorActionPreference = "Stop"
-          $name = "AliasMode_$($env:SUCCESSOR_VERSION)_x64-setup.exe"
+          $name = "MlioNix_$($env:SUCCESSOR_VERSION)_x64-setup.exe"
           $requiredNames = @($name, "artifact-manifest.json") | Sort-Object
           $entries = @(Get-ChildItem -LiteralPath ".\unsigned-successor" -Force)
           $actualNames = @($entries | ForEach-Object Name | Sort-Object)
@@ -622,7 +622,7 @@ jobs:
             throw "protected Tauri updater signing secrets are unavailable"
           }
           $artifact = ".\artifacts\synthetic-successor"
-          $name = "AliasMode_$($env:SUCCESSOR_VERSION)_x64-setup.exe"
+          $name = "MlioNix_$($env:SUCCESSOR_VERSION)_x64-setup.exe"
           $installer = Join-Path $artifact $name
           try {
             bunx tauri signer sign $installer
@@ -691,7 +691,7 @@ jobs:
       - name: Upload synthetic successor producer
         uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-synthetic-successor
+          name: mlionix-synthetic-successor
           path: artifacts/synthetic-successor
           if-no-files-found: error
           retention-days: 7
@@ -711,7 +711,7 @@ jobs:
           bun-version: 1.2.21
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-release-provenance
+          name: mlionix-release-provenance
           path: candidate
       - name: Verify candidate producer
         shell: pwsh
@@ -721,8 +721,8 @@ jobs:
           WINDOWS_VERSION: ${{ needs.provenance.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $fullName = "AliasMode_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
-          $slimName = "AliasMode_$($env:WINDOWS_VERSION)_x64-setup.exe"
+          $fullName = "MlioNix_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
+          $slimName = "MlioNix_$($env:WINDOWS_VERSION)_x64-setup.exe"
           $arguments = @(
             ".\candidate",
             "--role", "candidate",
@@ -748,7 +748,7 @@ jobs:
           $diagnostics = ".\diagnostics\previous-upgrade.json"
           & .\scripts\windows-previous-upgrade-acceptance.ps1 `
             -CandidateVersion $env:WINDOWS_VERSION `
-            -FullInstallerPath ".\candidate\AliasMode_$($env:WINDOWS_VERSION)_x64-offline-setup.exe" `
+            -FullInstallerPath ".\candidate\MlioNix_$($env:WINDOWS_VERSION)_x64-offline-setup.exe" `
             -ChecksumsPath ".\candidate\SHA256SUMS.txt" `
             -Repository $env:GITHUB_REPOSITORY `
             -GitHubToken $env:GITHUB_TOKEN `
@@ -757,7 +757,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-windows-previous-upgrade-diagnostics-${{ github.run_attempt }}
+          name: mlionix-windows-previous-upgrade-diagnostics-${{ github.run_attempt }}
           path: diagnostics
           if-no-files-found: warn
           retention-days: 7
@@ -778,11 +778,11 @@ jobs:
       - run: bun install --frozen-lockfile
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-release-provenance
+          name: mlionix-release-provenance
           path: candidate
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-synthetic-successor
+          name: mlionix-synthetic-successor
           path: synthetic-successor
       - name: Verify acceptance producer artifacts
         shell: pwsh
@@ -793,8 +793,8 @@ jobs:
           WINDOWS_VERSION: ${{ needs.provenance.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $fullName = "AliasMode_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
-          $slimName = "AliasMode_$($env:WINDOWS_VERSION)_x64-setup.exe"
+          $fullName = "MlioNix_$($env:WINDOWS_VERSION)_x64-offline-setup.exe"
+          $slimName = "MlioNix_$($env:WINDOWS_VERSION)_x64-setup.exe"
           $currentArguments = @(
             ".\candidate",
             "--role", "candidate",
@@ -810,7 +810,7 @@ jobs:
           & bun scripts/windows-artifact-manifest.ts verify @currentArguments
           if ($LASTEXITCODE -ne 0) { throw "candidate producer verification failed" }
 
-          $successorName = "AliasMode_$($env:SUCCESSOR_VERSION)_x64-setup.exe"
+          $successorName = "MlioNix_$($env:SUCCESSOR_VERSION)_x64-setup.exe"
           $successorArguments = @(
             ".\synthetic-successor",
             "--role", "synthetic-successor",
@@ -831,10 +831,10 @@ jobs:
           WINDOWS_VERSION: ${{ needs.provenance.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $successorName = "AliasMode_$($env:SUCCESSOR_VERSION)_x64-setup.exe"
+          $successorName = "MlioNix_$($env:SUCCESSOR_VERSION)_x64-setup.exe"
           & .\scripts\windows-in-app-update-acceptance.ps1 `
             -SourceVersion $env:WINDOWS_VERSION `
-            -SourceInstallerPath ".\candidate\AliasMode_$($env:WINDOWS_VERSION)_x64-offline-setup.exe" `
+            -SourceInstallerPath ".\candidate\MlioNix_$($env:WINDOWS_VERSION)_x64-offline-setup.exe" `
             -SourceChecksumsPath ".\candidate\SHA256SUMS.txt" `
             -CandidateVersion $env:SUCCESSOR_VERSION `
             -CandidateInstallerPath ".\synthetic-successor\$successorName" `
@@ -845,7 +845,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: aliasmode-windows-in-app-update-diagnostics-${{ github.run_attempt }}
+          name: mlionix-windows-in-app-update-diagnostics-${{ github.run_attempt }}
           path: diagnostics
           if-no-files-found: warn
           retention-days: 7
@@ -868,7 +868,7 @@ jobs:
           bun-version: 1.2.21
       - uses: actions/download-artifact@v4
         with:
-          name: aliasmode-signed-current
+          name: mlionix-signed-current
           path: signed-current
       - name: Verify publish producer artifact
         shell: bash
@@ -878,8 +878,8 @@ jobs:
           WINDOWS_VERSION: ${{ needs.provenance.outputs.version }}
         run: |
           set -euo pipefail
-          full_name="AliasMode_${WINDOWS_VERSION}_x64-offline-setup.exe"
-          slim_name="AliasMode_${WINDOWS_VERSION}_x64-setup.exe"
+          full_name="MlioNix_${WINDOWS_VERSION}_x64-offline-setup.exe"
+          slim_name="MlioNix_${WINDOWS_VERSION}_x64-setup.exe"
           bun scripts/windows-artifact-manifest.ts verify ./signed-current \
             --role signed-current \
             --source "$WINDOWS_SOURCE" \
@@ -889,7 +889,7 @@ jobs:
             --file "$slim_name" \
             --file "$slim_name.sig" \
             --file latest-v2.json \
-            --file aliasmode-agent-bootstrap.json \
+            --file mlionix-agent-bootstrap.json \
             --file SHA256SUMS.txt
       - name: Create, verify, and publish exact release
         shell: bash
@@ -901,16 +901,16 @@ jobs:
           set -euo pipefail
           root="$GITHUB_WORKSPACE/signed-current"
           tag="v${RELEASE_VERSION}"
-          release_name="AliasMode ${RELEASE_VERSION}"
-          marker="<!-- aliasmode-release-run:${GITHUB_RUN_ID};source:${RELEASE_SOURCE} -->"
-          full_name="AliasMode_${RELEASE_VERSION}_x64-offline-setup.exe"
-          slim_name="AliasMode_${RELEASE_VERSION}_x64-setup.exe"
+          release_name="MlioNix ${RELEASE_VERSION}"
+          marker="<!-- mlionix-release-run:${GITHUB_RUN_ID};source:${RELEASE_SOURCE} -->"
+          full_name="MlioNix_${RELEASE_VERSION}_x64-offline-setup.exe"
+          slim_name="MlioNix_${RELEASE_VERSION}_x64-setup.exe"
           required=(
             "$full_name"
             "$slim_name"
             "$slim_name.sig"
             "latest-v2.json"
-            "aliasmode-agent-bootstrap.json"
+            "mlionix-agent-bootstrap.json"
             "SHA256SUMS.txt"
           )
           mapfile -t expected_names < <(printf '%s\n' "${required[@]}" | sort)

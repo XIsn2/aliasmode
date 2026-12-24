@@ -337,7 +337,7 @@ export function listChromiumKernels(
     builtin.executablePath = preferredLocal155.executablePath;
     builtin.executableSha256 = "";
     builtin.installed = true;
-    builtin.notes = "MlioNix 本机定制内核（零 AliasMode、工具栏编号与零泄露界面语言解耦）";
+    builtin.notes = "MlioNix 本机定制内核（原生品牌定制、工具栏编号与零泄露界面语言解耦）";
   } else if (existsSync(builtinExePath)) {
     builtin.installed = true;
     builtin.executablePath = builtinExePath;
@@ -389,7 +389,7 @@ export function listChromiumKernels(
         merged.executablePath = preferredLocal155.executablePath;
         merged.executableSha256 = "";
         merged.installed = true;
-        merged.notes = "MlioNix 本机定制内核（零 AliasMode、工具栏编号与零泄露界面语言解耦）";
+        merged.notes = "MlioNix 本机定制内核（原生品牌定制、工具栏编号与零泄露界面语言解耦）";
       }
       continue;
     }

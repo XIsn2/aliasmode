@@ -109,7 +109,7 @@ const targetBundlePath = canonicalPath($.NSURL.fileURLWithPath($(${JSON.stringif
 const targetExecutablePath = canonicalPath($.NSURL.fileURLWithPath($(${JSON.stringify(nativeExecutable)})));
 const applications = $.NSWorkspace.sharedWorkspace.runningApplications;
 const matches = [];
-const aliasModeCandidates = [];
+const mlionixCandidates = [];
 for (let index = 0; index < applications.count; index += 1) {
   const application = applications.objectAtIndex(index);
   const bundlePath = canonicalPath(application.bundleURL);
@@ -119,9 +119,9 @@ for (let index = 0; index < applications.count; index += 1) {
   if (bundlePath === targetBundlePath || executablePath === targetExecutablePath) {
     matches.push({ pid, name, bundlePath, executablePath });
   }
-  if (name.toLowerCase().includes("mlionix")) aliasModeCandidates.push({ pid, name, bundlePath, executablePath });
+  if (name.toLowerCase().includes("mlionix")) mlionixCandidates.push({ pid, name, bundlePath, executablePath });
 }
-if (matches.length !== 1) throw new Error("expected exactly one supplied Firefox application process; matched " + matches.length + "; MlioNix candidates " + JSON.stringify(aliasModeCandidates));
+if (matches.length !== 1) throw new Error("expected exactly one supplied Firefox application process; matched " + matches.length + "; MlioNix candidates " + JSON.stringify(mlionixCandidates));
 JSON.stringify(matches[0]);`;
 }
 
