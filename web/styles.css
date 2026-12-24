@@ -6717,7 +6717,7 @@ html.theme-animating :where(
   .profile-table td, .store-panel, .rpa-card, .chip, .badge, .status-chip,
   .proxy-cell, .name-cell .sub, .folder, .navitem, .card, .emptystate,
   .pop-item, .fingerprint-settings, .dev-hub, .ext-card, .proxy-card,
-  .service-card, .support-card, .agent-chat, .agent-composer, .rpa-shell,
+  .support-card, .agent-chat, .agent-composer, .rpa-shell,
   .sync-console
 ) {
   transition: var(--theme-transition);

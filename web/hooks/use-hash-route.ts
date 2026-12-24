@@ -8,7 +8,6 @@ export const APP_VIEWS = [
   "extensions",
   "proxies",
   "trash",
-  "services",
   "agent",
   "ai-workbench",
   "sync",

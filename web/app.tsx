@@ -5,7 +5,6 @@ import { createRoot } from "react-dom/client";
 import "./styles.css";
 import "./extensions.css";
 import "./proxies.css";
-import "./services.css";
 import "./agent.css";
 import "./rpa.css";
 import mlioMEmblem from "./mlio-m-emblem.png";
@@ -47,7 +46,6 @@ import {
 import "./pages/sync/sync-console.css";
 import { ExtensionsPage } from "./extensions.tsx";
 import { ProxiesPage } from "./proxies.tsx";
-import { ServicesPage } from "./services.tsx";
 import { ClearCacheModal, type ClearCacheProfile } from "./clear-cache-modal.tsx";
 import { CookieBotModal, type CookieBotTargetProfile } from "./cookie-bot-modal.tsx";
 import { BatchEditModals, type BatchEditModalKind } from "./batch-edit-modals.tsx";
@@ -156,7 +154,6 @@ import {
   resendCloudSignUp,
   verifyCloudSignUp,
   selectAppMode,
-  saveServicesHidden,
   fetchProfiles,
   serialLoader,
   fetchHealth,
@@ -311,7 +308,7 @@ const PAGE_SIZES = [25, 50, 100, 200, 500];
 const MIN_PAGE_SIZE = 1;
 const MAX_PAGE_SIZE = 5000;
 
-const PAGE_TITLES: Record<"profiles" | "scripts" | "rpa" | "settings" | "extensions" | "proxies" | "trash" | "services" | "agent" | "ai-workbench" | "sync", string> = {
+const PAGE_TITLES: Record<"profiles" | "scripts" | "rpa" | "settings" | "extensions" | "proxies" | "trash" | "agent" | "ai-workbench" | "sync", string> = {
   profiles: "Profile Management",
   scripts: "Scripts",
   rpa: "RPA Automation",
@@ -319,7 +316,6 @@ const PAGE_TITLES: Record<"profiles" | "scripts" | "rpa" | "settings" | "extensi
   extensions: "Extensions",
   proxies: "Proxies",
   trash: "Trash",
-  services: "Services",
   agent: "AI Assistant",
   "ai-workbench": "AI Workbench",
   sync: "Synchronizer",
@@ -348,7 +344,6 @@ type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]["id"];
 interface SettingsDraftState {
   theme: ThemeChoice;
   language: string;
-  servicesHidden: boolean;
   profileLabelMode: ProfileLabelMode;
   startupPreset: StartupPresetSettings;
   browserUiLocaleSettings: BrowserUiLocaleSettings;
@@ -2803,18 +2798,6 @@ function App() {
     writeCookieValue(PROFILE_LABEL_MODE_COOKIE, mode);
     void saveUiPreferences({ profileLabelMode: mode });
   };
-  const [servicesSettingErr, setServicesSettingErr] = useState("");
-  const showServices = async (shown: boolean) => {
-    setServicesSettingErr("");
-    setAppMode((current) => current ? { ...current, servicesHidden: !shown } : current);
-    try {
-      await saveServicesHidden(!shown);
-    } catch (error) {
-      setAppMode((current) => current ? { ...current, servicesHidden: shown } : current);
-      setServicesSettingErr(error instanceof Error ? error.message : String(error));
-    }
-  };
-
   const [startupPreset, setStartupPreset] = useState<StartupPresetSettings>(DEFAULT_STARTUP_PRESET);
   const [browserUiLocaleSettings, setBrowserUiLocaleSettings] = useState<BrowserUiLocaleSettings>(DEFAULT_BROWSER_UI_LOCALE_SETTINGS);
   const [translateSettings, setTranslateSettings] = useState<TranslateSettings>(DEFAULT_TRANSLATE_SETTINGS);
@@ -2831,7 +2814,6 @@ function App() {
     () => ({
       theme,
       language,
-      servicesHidden: appMode?.servicesHidden === true,
       profileLabelMode,
       startupPreset,
       browserUiLocaleSettings,
@@ -2843,7 +2825,7 @@ function App() {
       downloadSettings,
       cacheSettings,
     }),
-    [theme, language, appMode?.servicesHidden, profileLabelMode, startupPreset, browserUiLocaleSettings, translateSettings, accessControlPreset, simulatedPasteSettings, ipChannelSettings, webRtcSettings, downloadSettings, cacheSettings],
+    [theme, language, profileLabelMode, startupPreset, browserUiLocaleSettings, translateSettings, accessControlPreset, simulatedPasteSettings, ipChannelSettings, webRtcSettings, downloadSettings, cacheSettings],
   );
   const [settingsDraft, setSettingsDraft] = useState<SettingsDraftState>(committedSettings);
   const prevCommittedRef = useRef<SettingsDraftState>(committedSettings);
@@ -2853,7 +2835,6 @@ function App() {
     setSettingsDraft((draft) => ({
       theme: draft.theme === prev.theme ? committedSettings.theme : draft.theme,
       language: draft.language === prev.language ? committedSettings.language : draft.language,
-      servicesHidden: draft.servicesHidden === prev.servicesHidden ? committedSettings.servicesHidden : draft.servicesHidden,
       profileLabelMode: draft.profileLabelMode === prev.profileLabelMode ? committedSettings.profileLabelMode : draft.profileLabelMode,
       startupPreset: JSON.stringify(draft.startupPreset) === JSON.stringify(prev.startupPreset)
         ? committedSettings.startupPreset
@@ -2893,8 +2874,7 @@ function App() {
     () => ({
       appearance:
         settingsDraft.theme !== committedSettings.theme ||
-        settingsDraft.language !== committedSettings.language ||
-        settingsDraft.servicesHidden !== committedSettings.servicesHidden,
+        settingsDraft.language !== committedSettings.language,
       profileLabel: settingsDraft.profileLabelMode !== committedSettings.profileLabelMode,
       startup: JSON.stringify(settingsDraft.startupPreset) !== JSON.stringify(committedSettings.startupPreset),
       browserUiLocale: JSON.stringify(settingsDraft.browserUiLocaleSettings) !== JSON.stringify(committedSettings.browserUiLocaleSettings),
@@ -2933,9 +2913,6 @@ function App() {
       }
       if (settingsDraft.language !== committedSettings.language) {
         setLanguage(settingsDraft.language);
-      }
-      if (settingsDraft.servicesHidden !== committedSettings.servicesHidden) {
-        await showServices(!settingsDraft.servicesHidden);
       }
       if (settingsDraft.profileLabelMode !== committedSettings.profileLabelMode) {
         chooseProfileLabelMode(settingsDraft.profileLabelMode);
@@ -3103,7 +3080,6 @@ function App() {
   const discardAllSettings = () => {
     setSettingsDraft(committedSettings);
     directBypassDraftRef.current?.discard();
-    setServicesSettingErr("");
   };
 
   const guardedSettingsNavigate = (action: () => void) => {
@@ -5441,9 +5417,6 @@ function App() {
           >
             <Icon name="file" /><span className="navlabel">{t("Scripts")}</span>
           </button>
-          {!appMode?.servicesHidden && <button type="button" className={`navitem${view === "services" ? " active" : ""}`} onClick={() => guardedSettingsNavigate(() => setView("services"))}>
-            <Icon name="services" /><span className="navlabel">{t("Services")}</span>
-          </button>}
         </nav>
 
         <div className="sidesection">
@@ -5768,7 +5741,6 @@ function App() {
         <TrashPage key={`trash:${workspaceScope}:${appMode?.mode}:${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`}
           active={view === "trash"} onChanged={load} folderTree={folders} />
       </>}
-      <ServicesPage active={view === "services"} />
       <AiWorkbenchPage active={view === "ai-workbench"} />
       <AgentHost key={`agent:${appMode?.mode}:${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`} active={view === "agent"}
         cloudMode={isCloudMode} owner={cloudAuth?.workspace?.role === "owner"} wallet={storeSnapshot?.wallet ?? null} draft={agentDraft}
@@ -7496,15 +7468,6 @@ function App() {
                         </button>
                       ))}
                     </div>
-                    {appMode && <label className="extchk">
-                      <input
-                        type="checkbox"
-                        checked={!settingsDraft.servicesHidden}
-                        onChange={(event) => updateSettingsDraft({ servicesHidden: !event.target.checked })}
-                      />
-                      <span>{t("Show Services in the sidebar")}</span>
-                    </label>}
-                    {servicesSettingErr && <p className="modal-err" role="alert">{t(servicesSettingErr)}</p>}
                   </div>
                 </section>
               </section>

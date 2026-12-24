@@ -593,19 +593,22 @@ public class GlobalInputSyncService : IDisposable
                 // extra to spawn its authentic RPC popup before falling back to chrome.windows.create!
                 await Task.Delay(140);
                 if (!_isSyncing || _isPaused || Volatile.Read(ref _popupEpoch) != openEpoch) return;
-                if (_config.EnableClickDelay) return; // Delayed DApp click will open Slave's own notification window naturally
             }
 
-            DispatchToSlaves(isClickAction: false, async slave =>
+            if (preferBubble || !_config.EnableClickDelay)
             {
-                if (Volatile.Read(ref _popupEpoch) != openEpoch) return;
-                await _cdp.WarmUpSlaveExtensionPopupAsync(master.DebugPort, mPopHwnd, slave.DebugPort, slave.Pid, slave.Hwnd, extTarget, preferBubble);
-            });
+                DispatchToSlaves(isClickAction: false, async slave =>
+                {
+                    if (Volatile.Read(ref _popupEpoch) != openEpoch) return;
+                    await _cdp.WarmUpSlaveExtensionPopupAsync(master.DebugPort, mPopHwnd, slave.DebugPort, slave.Pid, slave.Hwnd, extTarget, preferBubble);
+                });
+            }
 
             // Settle + slow-Slave badge-1 auto-wake passes:
             // 380ms: align & lift all popups after extension-popup-watcher's 250ms recheck;
-            // 480ms & 1250ms: if any slower Slave still has no popup window but shows a pending extension badge
-            // (e.g. OKX Wallet badge "1") while Master's popup is still open, auto-open its clean notification page.
+            // 500ms -> 1.25s -> 2.25s -> 3.55s -> 5.05s: cover high-latency Slaves (e.g. tail 2 of 14 proxies)
+            // whose dApp RPC arrives later and sets extension badge "1" without spawning a visible popup window.
+            // Stops immediately as soon as all Slaves have a popup or Master's popup closes.
             _ = Task.Run(async () =>
             {
                 await Task.Delay(380);
@@ -615,7 +618,7 @@ public class GlobalInputSyncService : IDisposable
 
                 if (preferBubble) return;
 
-                foreach (int waitMs in new[] { 120, 750 })
+                foreach (int waitMs in new[] { 120, 750, 1000, 1300, 1500 })
                 {
                     await Task.Delay(waitMs);
                     if (!_isSyncing || _isPaused || !_extensionPopupMode || Volatile.Read(ref _popupEpoch) != openEpoch) return;

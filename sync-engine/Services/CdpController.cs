@@ -2266,9 +2266,8 @@ public class CdpController : IDisposable
 
         string cooldownKey = $"{slavePort}:{cleanRelPath}";
         long now = Environment.TickCount64;
-        if (_slavePopupOpenCooldown.TryGetValue(cooldownKey, out long lastAttempt) && now - lastAttempt < 320)
+        if (!onlyIfBadgePresent && _slavePopupOpenCooldown.TryGetValue(cooldownKey, out long lastAttempt) && now - lastAttempt < 320)
             return null;
-        _slavePopupOpenCooldown[cooldownKey] = now;
 
         string relUrlToOpen = ResolveSlavePopupRelativeUrl(relPathWithQuery, cleanRelPath);
 
@@ -2294,20 +2293,39 @@ public class CdpController : IDisposable
         foreach (var worker in workers)
         {
             string escapedRel = relUrlToOpen.Replace("\\", "\\\\").Replace("'", "\\'");
+            string escapedExtPrefix = $"chrome-extension://{masterExtId}/".Replace("\\", "\\\\").Replace("'", "\\'");
             string badgeGuard = onlyIfBadgePresent
                 ? @"let badge = '';
                     try {
-                        if (chrome.action && chrome.action.getBadgeText) badge = (await chrome.action.getBadgeText({})) || '';
-                        else if (chrome.browserAction && chrome.browserAction.getBadgeText) badge = await new Promise(r => chrome.browserAction.getBadgeText({}, v => r(v || '')));
+                        if (chrome.action && chrome.action.getBadgeText) {
+                            badge = (await chrome.action.getBadgeText({})) || '';
+                            if (!badge.trim() && chrome.tabs && chrome.tabs.query) {
+                                const activeTabs = await chrome.tabs.query({ active: true });
+                                for (const tab of (activeTabs || [])) {
+                                    if (typeof tab.id === 'number') {
+                                        const tb = (await chrome.action.getBadgeText({ tabId: tab.id })) || '';
+                                        if (tb.trim()) { badge = tb; break; }
+                                    }
+                                }
+                            }
+                        } else if (chrome.browserAction && chrome.browserAction.getBadgeText) {
+                            badge = await new Promise(r => chrome.browserAction.getBadgeText({}, v => r(v || '')));
+                        }
                     } catch (e) {}
                     if (!badge || !badge.trim()) return 'NO_BADGE';"
                 : "";
-            string atomicWinCheck = @"if (chrome.windows && chrome.windows.getAll) {
-                    try {
-                        const existingPopups = await chrome.windows.getAll({ windowTypes: ['popup'] });
-                        if (existingPopups && existingPopups.length > 0) return 'ALREADY_OPEN';
-                    } catch (e) {}
-                }";
+            string atomicWinCheck = $@"if (chrome.windows && chrome.windows.getAll) {{
+                    try {{
+                        const existingPopups = await chrome.windows.getAll({{ populate: true, windowTypes: ['popup'] }});
+                        const matchWin = (existingPopups || []).find(w => (w.tabs || []).some(t => ((t.url || t.pendingUrl || '') + '').toLowerCase().startsWith('{escapedExtPrefix}'.toLowerCase())));
+                        if (matchWin) {{
+                            if (matchWin.state === 'minimized' && chrome.windows.update) {{
+                                try {{ await chrome.windows.update(matchWin.id, {{ state: 'normal', focused: false }}); }} catch (e) {{}}
+                            }}
+                            return 'ALREADY_OPEN';
+                        }}
+                    }} catch (e) {{}}
+                }}";
             string js = preferBubble
                 ? $@"(async () => {{
                         if (typeof chrome !== 'undefined') {{
@@ -2339,12 +2357,13 @@ public class CdpController : IDisposable
                         return 'NONE';
                     }})()";
 
-            string outcome = await EvalOneShotPromiseAsync(worker.WebSocketDebuggerUrl, js, 800, userGesture: preferBubble);
+            string outcome = await EvalOneShotPromiseAsync(worker.WebSocketDebuggerUrl, js, 1500, userGesture: preferBubble);
             if (outcome is "BUBBLE_OK" or "BUBBLE_MV2" or "WIN_OK" or "ALREADY_OPEN")
             {
-                for (int w = 0; w < 6; w++)
+                _slavePopupOpenCooldown[cooldownKey] = Environment.TickCount64;
+                for (int w = 0; w < 8; w++)
                 {
-                    await Task.Delay(55);
+                    await Task.Delay(60);
                     var after = await GetAllTargetsAsync(slavePort);
                     var opened = FindMatchingPopupTargetOnSlave(after, slavePort, slaveMainHwnd, masterPopupTarget);
                     if (opened != null) return opened;

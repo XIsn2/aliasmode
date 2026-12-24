@@ -392,3 +392,79 @@ test("stalled plain HTTP upstream closes both client and upstream on idle timeou
   relay.close();
   up.close();
 });
+
+
+test("fast-closing HTTP 301 redirect flushes completely without ERR_EMPTY_RESPONSE", async () => {
+  const up = net.createServer((sock) => {
+    sock.once("data", () => {
+      sock.end("HTTP/1.1 301 Moved Permanently\r\nLocation: https://hub.teneo.pro/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    });
+  });
+  await new Promise<void>((r) => up.listen(0, "127.0.0.1", () => r()));
+  const upPort = (up.address() as net.AddressInfo).port;
+  const relay = await startProxyRelay({ host: "127.0.0.1", port: upPort, user: "", pass: "" });
+  try {
+    const got = await clientExchange(relay.port, "GET http://hub.teneo.pro/ HTTP/1.1\r\nHost: hub.teneo.pro\r\n\r\n");
+    expect(got).toContain("301 Moved Permanently");
+    expect(got).toContain("Location: https://hub.teneo.pro/");
+  } finally {
+    relay.close();
+    up.close();
+  }
+});
+
+test("transient CONNECT drop recovers automatically on retry", async () => {
+  let attempts = 0;
+  const up = net.createServer((sock) => {
+    attempts++;
+    if (attempts === 1) {
+      sock.destroy(); // Simulate transient proxy reset on first attempt
+      return;
+    }
+    sock.once("data", () => {
+      sock.write("HTTP/1.1 200 Connection established\r\n\r\n");
+      sock.on("data", (d) => sock.write(d));
+    });
+  });
+  await new Promise<void>((r) => up.listen(0, "127.0.0.1", () => r()));
+  const upPort = (up.address() as net.AddressInfo).port;
+  const relay = await startProxyRelay(
+    { host: "127.0.0.1", port: upPort, user: "", pass: "" },
+    { handshakeTimeoutMs: 500, maxRetries: 2 },
+  );
+  try {
+    const got = await clientExchange(
+      relay.port,
+      "CONNECT hub.teneo.pro:443 HTTP/1.1\r\nHost: hub.teneo.pro:443\r\n\r\n",
+      undefined,
+      "hello-retry",
+    );
+    expect(attempts).toBe(2);
+    expect(got).toContain("200 Connection established");
+    expect(got).toContain("hello-retry");
+  } finally {
+    relay.close();
+    up.close();
+  }
+});
+
+test("permanent upstream refusal returns HTTP 502 Bad Gateway instead of empty response", async () => {
+  const up = net.createServer((sock) => {
+    sock.once("data", () => {
+      sock.end("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n");
+    });
+  });
+  await new Promise<void>((r) => up.listen(0, "127.0.0.1", () => r()));
+  const upPort = (up.address() as net.AddressInfo).port;
+  const relay = await startProxyRelay(
+    { host: "127.0.0.1", port: upPort, user: "bad", pass: "creds" },
+    { handshakeTimeoutMs: 500, maxRetries: 2 },
+  );
+  try {
+    const got = await clientExchange(relay.port, "CONNECT hub.teneo.pro:443 HTTP/1.1\r\nHost: hub.teneo.pro:443\r\n\r\n");
+    expect(got).toContain("HTTP/1.1 502 Bad Gateway");
+  } finally {
+    relay.close();
+    up.close();
+  }
+});
