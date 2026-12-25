@@ -21,7 +21,6 @@
     "icon": ["icons/icon.ico"],
     "externalBin": ["binaries/mlionix-sidecar"],
     "resources": {
-      "resources/firefox/": "firefox/",
       "resources/playwright/": "playwright/",
       "resources/sync/": "sync/",
       "resources/software_icon.ico": "software_icon.ico"

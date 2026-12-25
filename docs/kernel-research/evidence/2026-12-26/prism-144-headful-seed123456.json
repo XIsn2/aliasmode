@@ -1,0 +1,82 @@
+﻿{
+  "secureContext": true,
+  "origin": "http://127.0.0.1:8777",
+  "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36",
+  "platform": "Win32",
+  "langs": [
+    "zh-CN",
+    "zh",
+    "en-US",
+    "en"
+  ],
+  "lang": "zh-CN",
+  "hc": 8,
+  "dm": 8,
+  "wd": false,
+  "screen": [
+    1920,
+    1080,
+    1920,
+    1032,
+    24,
+    1.3125
+  ],
+  "tz": "Asia/Shanghai",
+  "locale": "zh-CN",
+  "dnt": null,
+  "canvasPixelHash": 274491483,
+  "canvasDataUrlHash": "4114:AAAABklEQVQDABJ/70srN6wsAAAAAElFTkSuQmCC",
+  "canvasBlobHash": 3079209417,
+  "blobPixelHash": 274491483,
+  "dataUrlPixelHash": 274491483,
+  "iframeHash": 274491483,
+  "offHash": 274491483,
+  "workerHash": 274491483,
+  "glInfo": {
+    "vendor": "WebKit",
+    "renderer": "WebKit WebGL",
+    "uvendor": "Google Inc. (NVIDIA)",
+    "urenderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5080 (0x00002C02) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+  },
+  "glPixelHash": 332215628,
+  "wg": {
+    "vendor": "nvidia",
+    "architecture": "blackwell",
+    "device": "",
+    "description": ""
+  },
+  "audioHash": 953940739,
+  "voicesCount": 3,
+  "voices": [
+    "Microsoft Huihui|zh-CN",
+    "Microsoft Kangkang|zh-CN",
+    "Microsoft Yaoyao|zh-CN"
+  ],
+  "fonts": [
+    [
+      "Arial",
+      true
+    ],
+    [
+      "Times New Roman",
+      true
+    ],
+    [
+      "Courier New",
+      true
+    ],
+    [
+      "Microsoft YaHei",
+      true
+    ],
+    [
+      "SimSun",
+      true
+    ],
+    [
+      "Consolas",
+      true
+    ]
+  ],
+  "plugins": 5
+}

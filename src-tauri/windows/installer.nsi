@@ -137,6 +137,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; Installer sidebar image
 !if "${SIDEBARIMAGE}" != ""
   !define MUI_WELCOMEFINISHPAGE_BITMAP "${SIDEBARIMAGE}"
+  !define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH AspectFitHeight
 !endif
 
 ; Enable header images for installer and uninstaller pages when either image is configured.
@@ -149,6 +150,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; Installer header image
 !if "${HEADERIMAGE}" != ""
   !define MUI_HEADERIMAGE_BITMAP "${HEADERIMAGE}"
+  !define MUI_HEADERIMAGE_BITMAP_STRETCH AspectFitHeight
 !endif
 
 ; Uninstaller header image

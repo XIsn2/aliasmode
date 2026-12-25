@@ -1,0 +1,87 @@
+﻿{
+  "secureContext": true,
+  "origin": "http://127.0.0.1:8777",
+  "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+  "platform": "Win32",
+  "langs": [
+    "en-US",
+    "en"
+  ],
+  "lang": "en-US",
+  "hc": 8,
+  "dm": 32,
+  "wd": false,
+  "screen": [
+    1920,
+    1080,
+    1920,
+    1032,
+    24,
+    1
+  ],
+  "tz": "America/Los_Angeles",
+  "locale": "en-US",
+  "dnt": null,
+  "canvasPixelHash": 1565314531,
+  "canvasDataUrlHash": "3946:AAAGSURBVAMARtzlS06JP2oAAAAASUVORK5CYII=",
+  "canvasBlobHash": 957715826,
+  "blobPixelHash": 1565314531,
+  "dataUrlPixelHash": 1565314531,
+  "iframeHash": 1565314531,
+  "offHash": 1565314531,
+  "workerHash": 1565314531,
+  "glInfo": {
+    "vendor": "WebKit",
+    "renderer": "WebKit WebGL",
+    "uvendor": "Google Inc. (Intel)",
+    "urenderer": "ANGLE (Intel, Intel(R) UHD Graphics 770 (0x00004680) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+  },
+  "glPixelHash": 332215628,
+  "wg": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "device": "",
+    "description": ""
+  },
+  "audioHash": 451869603,
+  "voicesCount": 24,
+  "voices": [
+    "Microsoft David - English (United States)|en-US",
+    "Microsoft Mark - English (United States)|en-US",
+    "Microsoft Zira - English (United States)|en-US",
+    "Microsoft Daniel - Portuguese (Brazil)|pt-BR",
+    "Microsoft Maria - Portuguese (Brazil)|pt-BR",
+    "Google Deutsch|de-DE",
+    "Google US English|en-US",
+    "Google UK English Female|en-GB",
+    "Google UK English Male|en-GB",
+    "Google español|es-ES"
+  ],
+  "fonts": [
+    [
+      "Arial",
+      true
+    ],
+    [
+      "Times New Roman",
+      true
+    ],
+    [
+      "Courier New",
+      true
+    ],
+    [
+      "Microsoft YaHei",
+      true
+    ],
+    [
+      "SimSun",
+      true
+    ],
+    [
+      "Consolas",
+      true
+    ]
+  ],
+  "plugins": 5
+}

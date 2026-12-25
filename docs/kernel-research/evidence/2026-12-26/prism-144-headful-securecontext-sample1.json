@@ -1,0 +1,82 @@
+﻿{
+  "secureContext": true,
+  "origin": "http://127.0.0.1:8777",
+  "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36",
+  "platform": "Win32",
+  "langs": [
+    "zh-CN",
+    "zh",
+    "en-US",
+    "en"
+  ],
+  "lang": "zh-CN",
+  "hc": 8,
+  "dm": 8,
+  "wd": false,
+  "screen": [
+    1920,
+    1080,
+    1920,
+    1032,
+    24,
+    1.3125
+  ],
+  "tz": "Asia/Shanghai",
+  "locale": "zh-CN",
+  "dnt": null,
+  "canvasPixelHash": 2202720422,
+  "canvasDataUrlHash": "4066:AAAGSURBVAMAOaLVS/z8/AkAAAAASUVORK5CYII=",
+  "canvasBlobHash": 3228342261,
+  "blobPixelHash": 2202720422,
+  "dataUrlPixelHash": 2202720422,
+  "iframeHash": 2202720422,
+  "offHash": 2202720422,
+  "workerHash": 2202720422,
+  "glInfo": {
+    "vendor": "WebKit",
+    "renderer": "WebKit WebGL",
+    "uvendor": "Google Inc. (NVIDIA)",
+    "urenderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4090 (0x00002684) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+  },
+  "glPixelHash": 332215628,
+  "wg": {
+    "vendor": "nvidia",
+    "architecture": "ada",
+    "device": "",
+    "description": ""
+  },
+  "audioHash": 953940739,
+  "voicesCount": 3,
+  "voices": [
+    "Microsoft Huihui|zh-CN",
+    "Microsoft Kangkang|zh-CN",
+    "Microsoft Yaoyao|zh-CN"
+  ],
+  "fonts": [
+    [
+      "Arial",
+      true
+    ],
+    [
+      "Times New Roman",
+      true
+    ],
+    [
+      "Courier New",
+      true
+    ],
+    [
+      "Microsoft YaHei",
+      true
+    ],
+    [
+      "SimSun",
+      true
+    ],
+    [
+      "Consolas",
+      true
+    ]
+  ],
+  "plugins": 5
+}

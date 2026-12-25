@@ -71,6 +71,8 @@ export interface ProxySpec {
 export interface ProfileHardware {
   /** Logical processor count (navigator.hardwareConcurrency). */
   cores: number;
+  /** Device memory in GiB (navigator.deviceMemory); Chromium 155 only, optional for older profiles. */
+  deviceMemory?: number;
 }
 
 /** Per-profile media & bandwidth access controls (MoreLogin-style). */

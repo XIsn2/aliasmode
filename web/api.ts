@@ -69,17 +69,9 @@ import type {
   Supporter,
   SupportTier,
   UpdateSupportProfileRequest,
-  PublishScriptInput,
-  PublishedScript,
-  PublishedScriptSummary,
-  ScriptLanguage,
-  ScriptRecord,
-  ScriptSummary,
 } from "../contracts/cloud-v1.ts";
-import type { ScriptRun } from "../scripts.ts";
 import type { AgentBrowserUseConfig, AgentConversation, AgentConversationSummary, AgentMessage, AgentModelRoles, AgentPendingApproval, AgentReasoningEffort, AgentReasoningFormat, AgentSettingsView, AgentToolApprovalDecision } from "../agent-runner.ts";
 import type { AuthorizedChat, ChannelsSnapshot, DingTalkChannelInput, DingTalkChannelView, FeishuChannelInput, FeishuChannelView, FeishuDomain, PairingCodeView, TelegramChannelInput, TelegramChannelView, WeComChannelInput, WeComChannelView } from "../channels/types.ts";
-import type { PythonRuntimeStatus } from "../python-runtime.ts";
 import type { RuntimeDownload } from "../runtime-download.ts";
 import type { FolderInfo } from "../folders.ts";
 import {
@@ -1212,7 +1204,7 @@ export interface EditProfile {
   engine: "chromium" | "firefox";
   chromiumRuntime?: "mlionix";
   /** Hardware the profile is set to report on every computer. Absent values are chosen by the engine. */
-  hardware?: { gpu?: string; cores?: number };
+  hardware?: { gpu?: string; cores?: number; deviceMemory?: number };
   group: string;
   platform: string;
   proxyType: string;
@@ -1244,6 +1236,8 @@ export interface EditProfile {
   timezoneManual?: boolean;
   /** Processor count the profile reports, or "" when the engine chooses. */
   cores?: string;
+  /** Device memory bucket (GiB) the profile reports: "2"|"4"|"8"|"16"|"32", or "" when not pinned. */
+  deviceMemory?: string;
   ipChannel?: IpLookupChannel | "";
   webRtcMode?: WebRtcProxyMode | "";
   fingerprintSeed?: string;
@@ -1412,9 +1406,7 @@ export async function deleteGroup(name: string): Promise<any> {
   return apiJson(r, "/ui/api/groups/delete");
 }
 
-// ---- Local scripts ------------------------------------------------------------
-export type { ScriptLanguage, ScriptRecord, ScriptRun, ScriptSummary };
-
+// ---- Desktop capability ------------------------------------------------------------
 type ScriptInvoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 export function scriptsDesktopAvailable(): boolean {
@@ -1436,134 +1428,6 @@ async function scriptRequest(path: string, init: RequestInit = {}, feature = "Sc
   return body;
 }
 
-export interface ScriptLibraryInfo {
-  scripts: ScriptSummary[];
-  canPublish: boolean;
-  publicationDefaults?: { authorName: string };
-}
-
-export async function fetchScriptLibraryInfo(): Promise<ScriptLibraryInfo> {
-  const body = await scriptRequest("/ui/api/scripts");
-  if (!Array.isArray(body.scripts)) {
-    throw new Error("Scripts returned invalid data");
-  }
-  if (body.publicationDefaults !== undefined && (
-    !body.publicationDefaults || typeof body.publicationDefaults.authorName !== "string"
-  )) {
-    throw new Error("Scripts returned invalid publication defaults");
-  }
-  return {
-    scripts: body.scripts as ScriptSummary[],
-    canPublish: body.canPublish === true,
-    ...(body.publicationDefaults ? { publicationDefaults: body.publicationDefaults } : {}),
-  };
-}
-
-export async function fetchScripts(): Promise<ScriptSummary[]> {
-  return (await fetchScriptLibraryInfo()).scripts;
-}
-
-export async function fetchScript(id: string): Promise<ScriptRecord> {
-  const body = await scriptRequest(`/ui/api/scripts/${encodeURIComponent(id)}`);
-  if (!body.script || typeof body.script !== "object") throw new Error("Script returned invalid data");
-  return body.script as ScriptRecord;
-}
-
-export async function createScript(input: Pick<ScriptRecord, "name" | "description" | "language" | "source">): Promise<ScriptRecord> {
-  return (await scriptRequest("/ui/api/scripts", { method: "POST", body: JSON.stringify(input) })).script as ScriptRecord;
-}
-
-export async function updateScript(id: string, input: Pick<ScriptRecord, "name" | "description" | "language" | "source" | "revision">): Promise<ScriptRecord> {
-  const { name, description, language, source, revision: expectedRevision } = input;
-  return (await scriptRequest(`/ui/api/scripts/${encodeURIComponent(id)}`, {
-    method: "PATCH", body: JSON.stringify({ name, description, language, source, expectedRevision }),
-  })).script as ScriptRecord;
-}
-
-export async function deleteScript(id: string, expectedRevision: number): Promise<void> {
-  await scriptRequest(`/ui/api/scripts/${encodeURIComponent(id)}`, {
-    method: "DELETE", body: JSON.stringify({ expectedRevision }),
-  });
-}
-
-export async function fetchPublishedScripts(input: {
-  q?: string;
-  language?: ScriptLanguage;
-  offset?: number;
-} = {}): Promise<{ scripts: PublishedScriptSummary[]; nextOffset: number | null }> {
-  const query = new URLSearchParams();
-  if (input.q) query.set("q", input.q);
-  if (input.language) query.set("language", input.language);
-  if (input.offset) query.set("offset", String(input.offset));
-  const suffix = query.size ? `?${query}` : "";
-  const body = await scriptRequest(`/ui/api/scripts/library${suffix}`);
-  if (!Array.isArray(body.scripts) || (body.nextOffset !== null && !Number.isFinite(body.nextOffset))) {
-    throw new Error("Public library returned invalid data");
-  }
-  return { scripts: body.scripts as PublishedScriptSummary[], nextOffset: body.nextOffset };
-}
-
-export async function fetchPublishedScript(id: string): Promise<PublishedScript> {
-  const body = await scriptRequest(`/ui/api/scripts/library/${encodeURIComponent(id)}`);
-  if (!body.script || typeof body.script !== "object" || typeof body.script.source !== "string") {
-    throw new Error("Public script returned invalid data");
-  }
-  return body.script as PublishedScript;
-}
-
-export async function importPublishedScript(id: string): Promise<ScriptRecord> {
-  const body = await scriptRequest(`/ui/api/scripts/library/${encodeURIComponent(id)}/import`, { method: "POST", body: "{}" });
-  if (!body.script || typeof body.script !== "object") throw new Error("Imported script returned invalid data");
-  return body.script as ScriptRecord;
-}
-
-export async function publishScript(id: string, input: PublishScriptInput): Promise<PublishedScript> {
-  const body = await scriptRequest(`/ui/api/scripts/${encodeURIComponent(id)}/publication`, {
-    method: "PUT", body: JSON.stringify(input),
-  });
-  if (!body.script || typeof body.script !== "object") throw new Error("Published script returned invalid data");
-  return body.script as PublishedScript;
-}
-
-export async function unpublishScript(id: string): Promise<void> {
-  await scriptRequest(`/ui/api/scripts/${encodeURIComponent(id)}/publication`, { method: "DELETE", body: "{}" });
-}
-
-export async function fetchScriptRun(): Promise<ScriptRun | null> {
-  const body = await scriptRequest("/ui/api/scripts/run");
-  return body.run === null ? null : body.run as ScriptRun;
-}
-
-export async function startScriptRun(input: { scriptId: string; profileIds: string[]; inputs: object; useCredentials: boolean; concurrency?: number }): Promise<ScriptRun> {
-  return (await scriptRequest("/ui/api/scripts/run", { method: "POST", body: JSON.stringify(input) })).run as ScriptRun;
-}
-
-export async function stopScriptRun(): Promise<ScriptRun> {
-  return (await scriptRequest("/ui/api/scripts/stop", { method: "POST", body: "{}" })).run as ScriptRun;
-}
-
-function pythonRuntimeStatus(body: any): PythonRuntimeStatus | null {
-  if (body.python === null) return null;
-  if (!body.python || typeof body.python.state !== "string" || !Number.isFinite(body.python.totalBytes)) {
-    throw new Error("Python runtime returned invalid data");
-  }
-  return body.python as PythonRuntimeStatus;
-}
-
-/** The downloaded Python runtime of Python scripts; null when this app does not download one. */
-export async function fetchPythonRuntime(): Promise<PythonRuntimeStatus | null> {
-  return pythonRuntimeStatus(await scriptRequest("/ui/api/scripts/python-runtime"));
-}
-
-export async function downloadPythonRuntime(): Promise<PythonRuntimeStatus | null> {
-  return pythonRuntimeStatus(await scriptRequest("/ui/api/scripts/python-runtime", { method: "POST", body: "{}" }));
-}
-
-export async function fetchScriptLog(runId: string, offset: number): Promise<{ text: string; nextOffset: number }> {
-  const body = await scriptRequest(`/ui/api/scripts/log?runId=${encodeURIComponent(runId)}&offset=${offset}`);
-  if (typeof body.text !== "string" || !Number.isFinite(body.nextOffset)) throw new Error("Script log returned invalid data");
-  return { text: body.text, nextOffset: body.nextOffset };
-}
 
 // ---- AI agent -------------------------------------------------------------------
 export type { AgentBrowserUseConfig, AgentConversation, AgentConversationSummary, AgentMessage, AgentModelRoles, AgentPendingApproval, AgentReasoningEffort, AgentReasoningFormat, AgentSettingsView, AgentToolApprovalDecision };

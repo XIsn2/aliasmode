@@ -129,3 +129,36 @@ test("the profile edit view shows the stored graphics card and cores", async () 
   expect((await view(legacy.id)).hardware).toBeUndefined();
   store.close();
 });
+
+test("Chromium 155 emits the stored device memory and validates its range", () => {
+  const beta = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
+  const withMemory = { ...beta, hardware: { cores: 8, deviceMemory: 16 } };
+  expect(deriveFingerprintFlags(withMemory)).toContain("--fingerprint-device-memory=16");
+  // Older profiles without a stored memory keep the previous behaviour (host value).
+  expect(deriveFingerprintFlags({ ...beta, hardware: { cores: 8 } }).some((f) => f.startsWith("--fingerprint-device-memory="))).toBe(false);
+  // CloakBrowser has no such kernel flag; never emit it there.
+  const cloak = cloakProfile();
+  expect(deriveFingerprintFlags({ ...cloak, hardware: { ...cloak.hardware, deviceMemory: 8 } }).some((f) => f.startsWith("--fingerprint-device-memory="))).toBe(false);
+  // Editing the processor count keeps the stored memory.
+  const edited = editedProfileHardware(withMemory, 4);
+  expect(edited).toEqual({ cores: 4, deviceMemory: 16 });
+  // Out-of-range memory is rejected by the store validator.
+  expect(() => storeHardware({ cores: 8, deviceMemory: 0 })).toThrow("unsupported profile hardware");
+  expect(() => storeHardware({ cores: 8, deviceMemory: 12 })).toThrow("unsupported profile hardware");
+  expect(() => storeHardware({ cores: 8, deviceMemory: 64 })).toThrow("unsupported profile hardware");
+  expect(() => storeHardware({ cores: 8, deviceMemory: "8" })).toThrow("unsupported profile hardware");
+  // A stored value above this computer's memory is clamped to the largest bucket it can honour.
+  const lowMemoryHost = { ...withMemory, hardware: { cores: 8, deviceMemory: 32 } };
+  const flagsOnSmallHost = deriveFingerprintFlags(lowMemoryHost);
+  expect(flagsOnSmallHost.some((f) => f.startsWith("--fingerprint-device-memory="))).toBe(true);
+  expect(Number(flagsOnSmallHost.find((f) => f.startsWith("--fingerprint-device-memory="))!.split("=")[1])).toBeLessThanOrEqual(32);
+});
+
+function storeHardware(hardware: unknown): void {
+  const store = new ProfileStore(":memory:");
+  try {
+    store.upsertProfile({ ...buildNewProfile({ chromiumRuntime: "mlionix" }, () => false), hardware: hardware as any });
+  } finally {
+    store.close();
+  }
+}

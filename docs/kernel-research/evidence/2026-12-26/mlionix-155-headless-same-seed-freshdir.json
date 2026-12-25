@@ -1,0 +1,59 @@
+﻿{
+  "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+  "platform": "Win32",
+  "langs": [
+    "en-US",
+    "en"
+  ],
+  "lang": "en-US",
+  "hc": 8,
+  "wd": false,
+  "screen": [
+    1920,
+    1080,
+    1920,
+    1032,
+    24,
+    1
+  ],
+  "tz": "America/Los_Angeles",
+  "locale": "en-US",
+  "dnt": null,
+  "canvasDataUrlHash": "3946:AAAGSURBVAMARtzlS06JP2oAAAAASUVORK5CYII=",
+  "canvasPixelHash": 1565314531,
+  "gl": 1,
+  "glInfo": {
+    "vendor": "WebKit",
+    "renderer": "WebKit WebGL",
+    "uvendor": "Google Inc. (Intel)",
+    "urenderer": "ANGLE (Intel, Intel(R) UHD Graphics 770 (0x00004680) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+  },
+  "wg": null,
+  "audioHash": 451869603,
+  "voices": [],
+  "voicesCount": 0,
+  "rect": [
+    1886,
+    18,
+    8,
+    8
+  ],
+  "fonts": [
+    [
+      "Arial",
+      true
+    ],
+    [
+      "Times New Roman",
+      true
+    ],
+    [
+      "Courier New",
+      true
+    ],
+    [
+      "Microsoft YaHei",
+      true
+    ]
+  ]
+}

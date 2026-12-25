@@ -1,0 +1,87 @@
+﻿{
+  "secureContext": true,
+  "origin": "http://127.0.0.1:8777",
+  "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+  "platform": "Win32",
+  "langs": [
+    "zh-CN",
+    "zh"
+  ],
+  "lang": "zh-CN",
+  "hc": 8,
+  "dm": 8,
+  "wd": false,
+  "screen": [
+    1920,
+    1080,
+    1920,
+    1032,
+    24,
+    1
+  ],
+  "tz": "Asia/Shanghai",
+  "locale": "zh-CN",
+  "dnt": null,
+  "canvasPixelHash": 2372692927,
+  "canvasDataUrlHash": "3946:AAAABklEQVQDAIuV60srZpJwAAAAAElFTkSuQmCC",
+  "canvasBlobHash": 3162714510,
+  "blobPixelHash": 2372692927,
+  "dataUrlPixelHash": 2372692927,
+  "iframeHash": 2372692927,
+  "offHash": 2372692927,
+  "workerHash": 2372692927,
+  "glInfo": {
+    "vendor": "WebKit",
+    "renderer": "WebKit WebGL",
+    "uvendor": "Google Inc. (NVIDIA)",
+    "urenderer": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 (0x00001F82) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+  },
+  "glPixelHash": 332215628,
+  "wg": {
+    "vendor": "nvidia",
+    "architecture": "turing",
+    "device": "",
+    "description": ""
+  },
+  "audioHash": 597574020,
+  "voicesCount": 22,
+  "voices": [
+    "Microsoft David - English (United States)|en-US",
+    "Microsoft Mark - English (United States)|en-US",
+    "Microsoft Zira - English (United States)|en-US",
+    "Google Deutsch|de-DE",
+    "Google US English|en-US",
+    "Google UK English Female|en-GB",
+    "Google UK English Male|en-GB",
+    "Google español|es-ES",
+    "Google español de Estados Unidos|es-US",
+    "Google français|fr-FR"
+  ],
+  "fonts": [
+    [
+      "Arial",
+      true
+    ],
+    [
+      "Times New Roman",
+      true
+    ],
+    [
+      "Courier New",
+      true
+    ],
+    [
+      "Microsoft YaHei",
+      true
+    ],
+    [
+      "SimSun",
+      true
+    ],
+    [
+      "Consolas",
+      true
+    ]
+  ],
+  "plugins": 5
+}

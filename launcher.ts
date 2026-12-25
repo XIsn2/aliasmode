@@ -3009,8 +3009,11 @@ export class Launcher {
       // graphics card it drew. The count of the first open is kept, so a profile that moves to a
       // bigger computer shows the same count (a smaller one caps it), still matched to its card.
       const drawnCores = (sample as FingerprintSample | null)?.hardwareConcurrency;
+      const drawnMemory = (sample as FingerprintSample | null)?.deviceMemory;
       if (profile.chromiumRuntime && !profile.hardware && Number.isInteger(drawnCores) && drawnCores! >= 1 && drawnCores! <= 256) {
-        this.store.setHardware(profileId, { cores: drawnCores! });
+        // Keep the first open's reported memory too (navigator.deviceMemory), when the probe captured a valid value.
+        const memory = Number.isInteger(drawnMemory) && drawnMemory! >= 1 && drawnMemory! <= 32 ? drawnMemory! : undefined;
+        this.store.setHardware(profileId, memory === undefined ? { cores: drawnCores! } : { cores: drawnCores!, deviceMemory: memory });
         profile = this.store.getProfile(profileId)!;
         profileSnapshot = JSON.stringify(profile);
         // The browser already shows these cores, so the launch is recorded with them; otherwise

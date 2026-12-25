@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 
 export const APP_VIEWS = [
   "profiles",
-  "scripts",
   "rpa",
   "settings",
   "extensions",

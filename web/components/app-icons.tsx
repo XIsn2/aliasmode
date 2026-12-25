@@ -48,6 +48,7 @@ export const ICONS = {
   activity: <path d="M3 12h4l3 8 4-16 3 8h4" />,
   lock: <><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 118 0v3" /></>,
   cloud: <path d="M7.5 19a4.5 4.5 0 01-.4-9 6 6 0 0111.4 1.6A3.9 3.9 0 0117.5 19z" />,
+  globe: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a13.5 13.5 0 010 18M12 3a13.5 13.5 0 000 18" /></>,
   laptop: <><rect x="4" y="5" width="16" height="11" rx="2" /><path d="M2 20h20" /></>,
   hash: <path d="M9 4L7 20M17 4l-2 16M4 9h16M3 15h16" />,
   window: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18" /></>,

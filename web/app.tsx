@@ -71,7 +71,6 @@ import { useStoreEvents } from "./store-events.ts";
 import { TrashPage } from "./trash.tsx";
 import { parsePastedProxy, type ParsedProxyInput } from "./proxy-input.ts";
 import { parseMoreLoginProxy, type ProxyProtocolChoice } from "../morelogin-proxy.ts";
-import { ScriptRunPanel, ScriptsPage } from "./scripts.tsx";
 import { RpaPage } from "./rpa.tsx";
 import { I18nProvider, availableLanguages, languageNativeName, useTranslation } from "./i18n.tsx";
 import { localeTimezoneMismatch } from "../profile-locale.ts";
@@ -308,9 +307,8 @@ const PAGE_SIZES = [25, 50, 100, 200, 500];
 const MIN_PAGE_SIZE = 1;
 const MAX_PAGE_SIZE = 5000;
 
-const PAGE_TITLES: Record<"profiles" | "scripts" | "rpa" | "settings" | "extensions" | "proxies" | "trash" | "agent" | "ai-workbench" | "sync", string> = {
+const PAGE_TITLES: Record<"profiles" | "rpa" | "settings" | "extensions" | "proxies" | "trash" | "agent" | "ai-workbench" | "sync", string> = {
   profiles: "Profile Management",
-  scripts: "Scripts",
   rpa: "RPA Automation",
   settings: "Settings",
   extensions: "Extensions",
@@ -403,7 +401,6 @@ type BulkToolbarItemId =
   | "batchEdit"
   | "cookieBot"
   | "clearCache"
-  | "runScript"
   | "convertMobile"
   | "export"
   | "editFromFile"
@@ -415,7 +412,6 @@ const BULK_TOOLBAR_EST_WIDTHS: Record<BulkToolbarItemId, number> = {
   batchEdit: 98,
   cookieBot: 112,
   clearCache: 86,
-  runScript: 86,
   convertMobile: 112,
   export: 76,
   editFromFile: 96,
@@ -1126,6 +1122,25 @@ function App() {
   // rather than opening a dialog — Settings outgrew a modal. New profile and
   // Edit stay dialogs: short forms, and a page felt like too much ceremony.
   const { view, params: routeParams, setView } = useHashRoute("profiles");
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!workspaceMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (workspaceMenuRef.current && !workspaceMenuRef.current.contains(event.target as Node)) {
+        setWorkspaceMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setWorkspaceMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [workspaceMenuOpen]);
   const [clearCacheOpen, setClearCacheOpen] = useState(false);
   const [clearCacheProfiles, setClearCacheProfiles] = useState<ClearCacheProfile[]>([]);
   const [cookieBotOpen, setCookieBotOpen] = useState(false);
@@ -1169,8 +1184,6 @@ function App() {
       openingWindowSyncRef.current = false;
     }
   };
-  const [scriptRunOpen, setScriptRunOpen] = useState(false);
-  const [scriptRunProfiles, setScriptRunProfiles] = useState<UiProfile[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [createBatch, setCreateBatch] = useState(false);
   const [batchCount, setBatchCount] = useState("2");
@@ -3269,7 +3282,6 @@ function App() {
     if (canModify) ids.push("batchEdit");
     ids.push("cookieBot", "clearCache");
     if (canModify) {
-      ids.push("runScript");
       if (!isCloudMode && selectedMobileCount > 0) ids.push("convertMobile");
       ids.push("export", "editFromFile", "moveGroup");
       if (!isCloudMode && bulkExtensionChoices.length > 0) ids.push("extensions");
@@ -3952,6 +3964,7 @@ function App() {
           timezone: p.timezone,
           locale: p.locale ?? "",
           cores: p.cores ?? "",
+          deviceMemory: p.deviceMemory ?? "",
           fingerprintSeed: p.fingerprintSeed ?? "",
           ipChannel: p.ipChannel ?? "",
           webRtcMode: p.webRtcMode ?? "",
@@ -3959,7 +3972,7 @@ function App() {
         setEditInitialProxy({ proxy: p.proxy, proxyType: p.proxyType || "http" });
         setEditInitialFingerprint({
           resolution: p.resolution, platformOs: p.platformOs ?? "", timezone: p.timezone ?? "",
-          locale: p.locale ?? "", cores: p.cores ?? "", fingerprintSeed: p.fingerprintSeed ?? "",
+          locale: p.locale ?? "", cores: p.cores ?? "", deviceMemory: p.deviceMemory ?? "", fingerprintSeed: p.fingerprintSeed ?? "",
         });
         setEditEngine(p.engine === "firefox" ? "firefox" : "chromium");
         setEditChromiumRuntime(p.chromiumRuntime ?? "");
@@ -5410,13 +5423,6 @@ function App() {
             <Icon name="puzzle" /><span className="navlabel">{t("Manage extensions")}</span>
             {extensions.length > 0 && <span className="cnt">{extensions.length}</span>}
           </button>
-          <button
-            type="button"
-            className={`navitem${view === "scripts" ? " active" : ""}`}
-            onClick={() => guardedSettingsNavigate(() => setView("scripts"))}
-          >
-            <Icon name="file" /><span className="navlabel">{t("Scripts")}</span>
-          </button>
         </nav>
 
         <div className="sidesection">
@@ -5629,20 +5635,69 @@ function App() {
               </div>
             )}
           </div>
-          <button
-            className={`account-button${isCloudMode ? " is-cloud" : " is-local"}`}
-            type="button"
-            aria-label={t("Open Account and Settings")}
-            title={t("Account & Settings")}
-            onClick={openAccountSettings}
-          >
-            <span className="ws-status-dot" aria-hidden="true" />
-            <span className="ws-label">
-              {isCloudMode ? cloudAuth?.user?.email ?? t("Cloud account") : t("Local workspace")}
-            </span>
-            <span className="ws-mode-tag">{isCloudMode ? "CLOUD" : "LOCAL"}</span>
-            <Icon name="chevronDown" className="sm ws-chevron" />
-          </button>
+          <div className="ws-menu-wrap" ref={workspaceMenuRef}>
+            <button
+              className={`account-button${isCloudMode ? " is-cloud" : " is-local"}${workspaceMenuOpen ? " is-open" : ""}`}
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={workspaceMenuOpen}
+              aria-label={t("Open Account and Settings")}
+              onClick={() => setWorkspaceMenuOpen((open) => !open)}
+            >
+              <span className="ws-status-dot" aria-hidden="true" />
+              <span className="ws-label">
+                {isCloudMode ? cloudAuth?.user?.email ?? t("Cloud account") : t("Local workspace")}
+              </span>
+              <span className="ws-mode-tag">{isCloudMode ? "CLOUD" : "LOCAL"}</span>
+              <Icon name="chevronDown" className="sm ws-chevron" />
+            </button>
+            {workspaceMenuOpen && (
+              <div className="ws-dropdown" role="menu" aria-label={t("Local workspace")}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ws-dropdown-item"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    openAccountSettings();
+                  }}
+                >
+                  <Icon name="settings" className="sm" />
+                  <span>{t("Account & Settings")}</span>
+                </button>
+                <div className="ws-dropdown-sep" role="separator" />
+                <div className="ws-lang-header">
+                  <span className="ws-lang-title">
+                    <Icon name="globe" className="sm" />
+                    <span>{t("language.label")}</span>
+                  </span>
+                  <span className="ws-lang-current">{languageNativeName(language)}</span>
+                </div>
+                <div className="ws-lang-list" role="group" aria-label={t("language.label")}>
+                  {availableLanguages().map((lang) => {
+                    const active = lang === language;
+                    return (
+                      <button
+                        key={lang}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        className={`ws-lang-option${active ? " is-active" : ""}`}
+                        onClick={() => {
+                          setLanguage(lang);
+                          setSettingsDraft((prev) => ({ ...prev, language: lang }));
+                          setWorkspaceMenuOpen(false);
+                        }}
+                      >
+                        <span className="ws-lang-name">{languageNativeName(lang)}</span>
+                        {active && <Icon name="check" className="sm ws-lang-check" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </header>}
 
@@ -6181,17 +6236,6 @@ function App() {
                   <Icon name="clearCache" className="sm" />{t("Clear cache")}
                 </button>
               );
-            case "runScript":
-              return (
-                <button
-                  className="btn"
-                  type="button"
-                  onClick={() => {
-                    setScriptRunProfiles(profiles.filter((profile) => selected.has(profile.id)));
-                    setScriptRunOpen(true);
-                  }}
-                ><Icon name="play" className="sm" />{t("Run script")}</button>
-              );
             case "convertMobile":
               return (
                 <button className="btn warn" onClick={convertSelectedMobile}>
@@ -6328,22 +6372,6 @@ function App() {
                   onClick={() => { closeMoreMenu(); openClearCache(profiles.filter((profile) => selected.has(profile.id))); }}
                 >
                   <Icon name="clearCache" className="sm" />{t("Clear cache")}
-                </button>
-              );
-            case "runScript":
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  className="pop-item"
-                  role="menuitem"
-                  onClick={() => {
-                    closeMoreMenu();
-                    setScriptRunProfiles(profiles.filter((profile) => selected.has(profile.id)));
-                    setScriptRunOpen(true);
-                  }}
-                >
-                  <Icon name="play" className="sm" />{t("Run script")}
                 </button>
               );
             case "convertMobile":
@@ -7243,8 +7271,6 @@ function App() {
       </div>
       ) : view === "rpa" ? (
       <RpaPage key={`rpa:${workspaceScope}`} profiles={profiles} onProfilesChanged={() => void load()} />
-      ) : view === "scripts" ? (
-      <ScriptsPage onViewRun={() => setScriptRunOpen(true)} />
       ) : view === "extensions" ? (
       <ExtensionsPage
         key={`extensions:${workspaceScope}`}
@@ -9065,6 +9091,7 @@ function App() {
                     timezone={editForm.timezone ?? ""} onTimezoneChange={(value) => setEF("timezone", value)}
                     locale={editForm.locale ?? ""} onLocaleChange={(value) => setEF("locale", value)}
                     cores={editForm.cores ?? ""} onCoresChange={(value) => setEF("cores", value)}
+                    deviceMemory={editForm.deviceMemory ?? ""} onDeviceMemoryChange={editChromiumRuntime === "mlionix" ? (value) => setEF("deviceMemory", value) : undefined}
                     seed={editForm.fingerprintSeed ?? ""} onSeedChange={(value) => setEF("fingerprintSeed", value)}
                     disabled={editSaving || timezoneBusy}
                     onUndo={() => setEditForm((form) => ({ ...form, ...editInitialFingerprint }))}
@@ -9278,11 +9305,6 @@ function App() {
           </div>
         </div>
       )}
-      <ScriptRunPanel
-        open={scriptRunOpen}
-        selectedProfiles={scriptRunProfiles}
-        onClose={() => setScriptRunOpen(false)}
-      />
 
       {/* F2: Batch launch progress indicator */}
       {batchLaunchProgress && (

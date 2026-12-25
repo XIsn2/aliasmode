@@ -13,7 +13,7 @@
  *   --fingerprint-screen-width=N / --fingerprint-screen-height=N
  */
 
-import { availableParallelism } from "node:os";
+import { availableParallelism, totalmem } from "node:os";
 import type { Profile, ProfileEngine, ProfileHardware } from "./types.ts";
 import { proxyUrl } from "./proxy.ts";
 
@@ -39,6 +39,8 @@ export function seedFraction(seed: number): number {
 
 // Logical processor counts of current desktop and laptop computers; repeats set the odds.
 const CORE_COUNTS = [8, 8, 8, 12, 12, 12, 16, 16, 20, 24] as const;
+// navigator.deviceMemory only exposes these buckets (GiB); Chromium rounds anything else to one of them.
+const DEVICE_MEMORY_BUCKETS = [2, 4, 8, 16, 32] as const;
 
 /** Choose the hardware that a new CloakBrowser profile reports on every computer. */
 export function generateProfileHardware(seed: number): ProfileHardware {
@@ -49,17 +51,27 @@ export function generateProfileHardware(seed: number): ProfileHardware {
 /** Validate stored hardware. CloakBrowser profiles always carry it; Chromium 155 from its first open; Firefox only when the user sets it. */
 export function normalizeProfileHardware(value: unknown): ProfileHardware | undefined {
   if (value === undefined || value === null || value === "") return undefined;
-  const cores = typeof value === "object" && !Array.isArray(value) ? (value as { cores?: unknown }).cores : undefined;
-  if (typeof cores !== "number" || !Number.isInteger(cores) || cores < 1 || cores > 256
-    || Object.keys(value as object).length !== 1) {
+  const record = typeof value === "object" && !Array.isArray(value) ? (value as { cores?: unknown; deviceMemory?: unknown }) : undefined;
+  const cores = record?.cores;
+  if (typeof cores !== "number" || !Number.isInteger(cores) || cores < 1 || cores > 256) {
     throw new Error("unsupported profile hardware");
   }
-  return { cores };
+  const deviceMemory = record?.deviceMemory;
+  // navigator.deviceMemory only ever exposes 2, 4, 8, 16 or 32 GiB (Chromium rounds to these buckets).
+  if (deviceMemory !== undefined && (typeof deviceMemory !== "number" || !DEVICE_MEMORY_BUCKETS.includes(deviceMemory as (typeof DEVICE_MEMORY_BUCKETS)[number]))) {
+    throw new Error("unsupported profile hardware");
+  }
+  const keys = Object.keys(record!);
+  if (keys.some((key) => key !== "cores" && key !== "deviceMemory")) throw new Error("unsupported profile hardware");
+  return deviceMemory === undefined ? { cores } : { cores, deviceMemory };
 }
 
 /** The hardware after the user types a processor count, or clears it: CloakBrowser then draws its count from the seed again. */
 export function editedProfileHardware(profile: Profile, cores: number | undefined): ProfileHardware | undefined {
-  if (cores !== undefined) return { cores };
+  if (cores !== undefined) {
+    // Keep the stored device memory when only the processor count changes.
+    return profile.hardware?.deviceMemory === undefined ? { cores } : { cores, deviceMemory: profile.hardware.deviceMemory };
+  }
   return (profile.engine ?? "chromium") === "chromium" && !profile.chromiumRuntime ? generateProfileHardware(profile.fingerprintSeed) : undefined;
 }
 
@@ -243,6 +255,14 @@ export function deriveFingerprintFlags(profile: Profile, hostCores = availablePa
   // and WebGL image, so a site can link them. The noise comes from the profile seed,
   // so each profile keeps its own image on every launch.
   if (profile.chromiumRuntime) flags.push("--fingerprint-noise");
+  // MlioNix Chromium 155 reports the host memory (e.g. 32GB) unless told otherwise.
+  // Pin the stored hardware value so navigator.deviceMemory matches the persona on every computer.
+  if (profile.chromiumRuntime && profile.hardware?.deviceMemory !== undefined) {
+    // The kernel refuses a value above the host memory; clamp to the largest bucket this computer can honour.
+    const hostMemoryGb = Math.floor(totalmem() / (1024 ** 3));
+    const memory = [...DEVICE_MEMORY_BUCKETS].reverse().find((bucket) => bucket <= profile.hardware!.deviceMemory! && bucket <= hostMemoryGb);
+    if (memory !== undefined) flags.push(`--fingerprint-device-memory=${memory}`);
+  }
   return flags;
 }
 

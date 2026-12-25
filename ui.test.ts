@@ -1549,6 +1549,26 @@ test("CPU cores and the seed can be typed, and a blank count goes back to automa
   s.close();
 });
 
+test("device memory can be pinned in a bucket and cleared without losing the cores", async () => {
+  const s = store();
+  const update = (set: Record<string, unknown>) => handleUiRequest(
+    new Request("http://x/ui/api/profiles/k1d0cd11/update", { method: "POST", body: JSON.stringify({ set }) }),
+    {} as any,
+    s,
+  );
+  expect((await update({ cores: "8", deviceMemory: "16" }))!.status).toBe(200);
+  expect(s.getProfile("k1d0cd11")!.hardware).toEqual({ cores: 8, deviceMemory: 16 });
+  // Changing cores keeps the pinned memory.
+  expect((await update({ cores: "6" }))!.status).toBe(200);
+  expect(s.getProfile("k1d0cd11")!.hardware).toEqual({ cores: 6, deviceMemory: 16 });
+  // Clearing the memory keeps the cores.
+  expect((await update({ deviceMemory: "" }))!.status).toBe(200);
+  expect(s.getProfile("k1d0cd11")!.hardware).toEqual({ cores: 6 });
+  // Only the Chromium buckets are accepted.
+  expect((await update({ deviceMemory: "12" }))!.status).toBe(500);
+  s.close();
+});
+
 test("a proxy edit keeps changes saved during its timezone lookup", async () => {
   for (const launch of [false, true]) {
     const s = store();

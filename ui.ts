@@ -100,7 +100,7 @@ import {
   parseWebRtcSettings,
   type IpLookupChannel,
 } from "./settings-presets.ts";
-import { parseUpdateFile, rowsToUpdates, serializeCsv, serializeAdsTxt, serializeXlsxRows, parseStrictProxy, parseStrictResolution, parseStrictPlatformOs, parseStrictWindowAppearance, parseStrictTimezone, parseStrictCustomNo, parseStrictCores, parseStrictSeed, decodeText, parseCookieText, cookiesForEngine } from "./parse.ts";
+import { parseUpdateFile, rowsToUpdates, serializeCsv, serializeAdsTxt, serializeXlsxRows, parseStrictProxy, parseStrictResolution, parseStrictPlatformOs, parseStrictWindowAppearance, parseStrictTimezone, parseStrictCustomNo, parseStrictCores, parseStrictDeviceMemory, parseStrictSeed, decodeText, parseCookieText, cookiesForEngine } from "./parse.ts";
 import type { ProfileExport } from "./parse.ts";
 import { writeXlsx, readXlsx } from "./xlsx.ts";
 import { generateTotp } from "./totp.ts";
@@ -132,10 +132,8 @@ import { spawn as spawnChild } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { getSystemErrorLogsSnapshot, recordSystemError, resolveErrorLogDir } from "./error-log.ts";
 import { validAgentAuthorization } from "./agent-control.ts";
-import { ScriptError, prefetchPythonFor, type ScriptLibrary, type ScriptSupervisor } from "./scripts.ts";
 import { AgentError, type AgentRunner } from "./agent-runner.ts";
 import type { ChannelGateway } from "./channels/gateway.ts";
-import type { PythonRuntime } from "./python-runtime.ts";
 import { runtimeDownloads } from "./runtime-download.ts";
 import {
   WindowSyncController,
@@ -712,13 +710,15 @@ function appVersion(): Promise<string> {
  * trust boundary as the `inspect` command).
  */
 /** The hardware a profile is set to report, for display. Engines choose what is absent. */
-function storedHardware(p: Profile): { gpu?: string; cores?: number } | undefined {
+function storedHardware(p: Profile): { gpu?: string; cores?: number; deviceMemory?: number } | undefined {
   // The card the browser shows, which is Apple's for a macOS profile saved with another.
   const gpu = p.firefox ? firefoxGraphicsRenderer(p) : undefined;
   const cores = p.hardware?.cores ?? p.firefox?.config["navigator.hardwareConcurrency"];
+  const deviceMemory = p.hardware?.deviceMemory;
   const hardware = {
     ...(typeof gpu === "string" && gpu ? { gpu } : {}),
     ...(typeof cores === "number" ? { cores } : {}),
+    ...(typeof deviceMemory === "number" ? { deviceMemory } : {}),
   };
   return Object.keys(hardware).length ? hardware : undefined;
 }
@@ -746,6 +746,7 @@ function profileEditView(p: Profile) {
     locale: p.locale ?? "",
     webRtcMode: p.webRtcMode ?? "",
     cores: p.hardware ? String(p.hardware.cores) : "",
+    deviceMemory: p.hardware?.deviceMemory !== undefined ? String(p.hardware.deviceMemory) : "",
     fingerprintSeed: String(p.fingerprintSeed),
     cookieCount: p.cookies.length, seeded: p.seeded,
     mobilePersona: !!conversion,
@@ -810,6 +811,19 @@ function applyEdits(p: Profile, set: Record<string, unknown>): boolean {
     if (hardware) p.hardware = hardware;
     else delete p.hardware;
   }
+  if ("deviceMemory" in set) {
+    const deviceMemory = parseStrictDeviceMemory(set.deviceMemory);
+    if (deviceMemory === undefined) {
+      // Blank clears only the memory pin; the processor count stays as stored.
+      if (p.hardware) {
+        const { deviceMemory: _cleared, ...rest } = p.hardware;
+        if (rest.cores !== undefined) p.hardware = rest;
+      }
+    } else {
+      if (!p.hardware) throw new Error("device memory requires stored CPU cores");
+      p.hardware = { ...p.hardware, deviceMemory };
+    }
+  }
   if ("proxy" in set) {
     const nextProxy = parseStrictProxy(set.proxyType ?? p.proxy?.type ?? "http", set.proxy);
     const previousProxy = p.proxy;
@@ -855,9 +869,9 @@ function legalAcceptanceIsCurrent(legal: {
 }
 
 export interface UiRuntimeOptions {
-  scripts?: { library: ScriptLibrary; runner: ScriptSupervisor; nonce: string; python?: PythonRuntime };
   /** The in-app AI agent; desktop only, authorized like scripts. */
   agent?: AgentRunner;
+  agentNonce?: string;
   /** Messaging channel gateway (Telegram, etc.) bridged to the in-app agent. */
   channels?: ChannelGateway;
   /** Local scheduled plan scheduler and run-history service. */
@@ -953,101 +967,6 @@ export async function handleUiRequest(
   const { pathname } = new URL(req.url);
   if (!pathname.startsWith("/ui/api/")) return null;
 
-  if (pathname === "/ui/api/scripts" || pathname.startsWith("/ui/api/scripts/")) {
-    const scripts = options.scripts;
-    if (!scripts) return noStoreJson({ ok: false, error: "Scripts require the desktop app" }, 503);
-    if (!validAgentAuthorization(req.headers.get("authorization"), scripts.nonce)) {
-      return noStoreJson({ ok: false, error: "Script authorization failed" }, 401);
-    }
-    const origin = req.headers.get("origin");
-    if (origin && origin !== new URL(req.url).origin) return noStoreJson({ ok: false, error: "Cross-origin requests are forbidden" }, 403);
-    if (req.method !== "GET") {
-      const rejected = rejectUntrustedJsonMutation(req);
-      if (rejected) return rejected;
-    }
-    try {
-      if (pathname === "/ui/api/scripts/run") {
-        if (req.method === "GET") return noStoreJson({ ok: true, run: scripts.runner.status() });
-        if (req.method === "POST") return noStoreJson({ ok: true, run: scripts.runner.start(await req.json()) });
-      }
-      if (pathname === "/ui/api/scripts/stop" && req.method === "POST") {
-        return noStoreJson({ ok: true, run: await scripts.runner.stop() });
-      }
-      if (pathname === "/ui/api/scripts/python-runtime") {
-        // null: a source checkout runs Python scripts on python3 and downloads nothing.
-        if (req.method === "POST") scripts.python?.ensure().catch(() => {});
-        if (req.method === "GET" || req.method === "POST") return noStoreJson({ ok: true, python: scripts.python?.status() ?? null });
-      }
-      if (pathname === "/ui/api/scripts/log" && req.method === "GET") {
-        const params = new URL(req.url).searchParams;
-        return noStoreJson({ ok: true, ...scripts.runner.log(params.get("runId") ?? "", Number(params.get("offset") ?? 0)) });
-      }
-      if (pathname === "/ui/api/scripts/library" && req.method === "GET") {
-        const params = new URL(req.url).searchParams;
-        const language = params.get("language") || undefined;
-        if (language !== undefined && language !== "javascript" && language !== "python") throw new ScriptError("Unsupported script language");
-        return noStoreJson(await scripts.library.browse({
-          q: params.get("q") ?? undefined,
-          language: language || undefined,
-          offset: params.has("offset") ? Number(params.get("offset")) : undefined,
-        }));
-      }
-      const publicMatch = pathname.match(/^\/ui\/api\/scripts\/library\/([^/]+)(\/import)?$/);
-      if (publicMatch) {
-        const id = decodeURIComponent(publicMatch[1]!);
-        if (!publicMatch[2] && req.method === "GET") return noStoreJson({ ok: true, script: await scripts.library.viewPublished(id) });
-        if (publicMatch[2] && req.method === "POST") {
-          const script = await scripts.library.importPublished(id);
-          prefetchPythonFor(scripts.python, [script]);
-          return noStoreJson({ ok: true, script });
-        }
-      }
-      const publicationMatch = pathname.match(/^\/ui\/api\/scripts\/([^/]+)\/publication$/);
-      if (publicationMatch) {
-        const id = decodeURIComponent(publicationMatch[1]!);
-        if (req.method === "PUT") return noStoreJson({ ok: true, script: await scripts.library.publish(id, await req.json()) });
-        if (req.method === "DELETE") {
-          await scripts.library.unpublish(id);
-          return noStoreJson({ ok: true, unpublished: true });
-        }
-      }
-      // Having or adding a Python script starts the Python runtime download in the background.
-      if (pathname === "/ui/api/scripts") {
-        if (req.method === "GET") {
-          const info = await scripts.library.info();
-          prefetchPythonFor(scripts.python, info.scripts);
-          return noStoreJson({ ok: true, ...info });
-        }
-        if (req.method === "POST") {
-          const script = await scripts.library.save(await req.json());
-          prefetchPythonFor(scripts.python, [script]);
-          return noStoreJson({ ok: true, script });
-        }
-      }
-      const match = pathname.match(/^\/ui\/api\/scripts\/([^/]+)$/);
-      if (match) {
-        const id = decodeURIComponent(match[1]!);
-        if (req.method === "GET") return noStoreJson({ ok: true, script: await scripts.library.get(id) });
-        if (req.method === "PATCH") {
-          const body = await req.json();
-          const script = await scripts.library.save(body, id, body?.expectedRevision);
-          prefetchPythonFor(scripts.python, [script]);
-          return noStoreJson({ ok: true, script });
-        }
-        if (req.method === "DELETE") {
-          const body = await req.json();
-          await scripts.library.delete(id, body?.expectedRevision);
-          return noStoreJson({ ok: true });
-        }
-      }
-      return noStoreJson({ ok: false, error: "Unknown script operation" }, 404);
-    } catch (error) {
-      const status = error instanceof ScriptError || error instanceof CloudApiError ? error.status
-        : error instanceof CloudRequestError ? 502 : error instanceof SyntaxError || error instanceof URIError ? 400 : 500;
-      return noStoreJson({ ok: false, error: error instanceof SyntaxError ? "Invalid JSON request" : msg(error) }, status);
-    }
-  }
-
   if (pathname === "/ui/api/scheduled-plans" || pathname.startsWith("/ui/api/scheduled-plans/")) {
     const scheduledPlans = options.scheduledPlans;
     if (!scheduledPlans) {
@@ -1057,7 +976,7 @@ export async function handleUiRequest(
         error: "Scheduled plans are unavailable",
       }, 503);
     }
-    if (options.scripts && !validAgentAuthorization(req.headers.get("authorization"), options.scripts.nonce)) {
+    if (options.agentNonce && !validAgentAuthorization(req.headers.get("authorization"), options.agentNonce)) {
       return noStoreJson({ ok: false, error: "Agent authorization failed" }, 401);
     }
     const origin = req.headers.get("origin");
@@ -1127,7 +1046,7 @@ export async function handleUiRequest(
     const agent = options.agent;
     if (!agent) return noStoreJson({ ok: false, error: "The agent is unavailable" }, 503);
     // The desktop window holds the script capability; a source checkout has none and relies on loopback and same-origin.
-    if (options.scripts && !validAgentAuthorization(req.headers.get("authorization"), options.scripts.nonce)) {
+    if (options.agentNonce && !validAgentAuthorization(req.headers.get("authorization"), options.agentNonce)) {
       return noStoreJson({ ok: false, error: "Agent authorization failed" }, 401);
     }
     const origin = req.headers.get("origin");
@@ -2143,7 +2062,6 @@ export async function handleUiRequest(
     const exitsAccount = pathname === "/ui/api/cloud-auth/signout" ||
       pathname === "/ui/api/cloud-auth/forget";
     const finishAccountExit = exitsAccount ? options.cloudAuth.beginExit() : undefined;
-    const resumeScripts = exitsAccount ? options.scripts?.runner.pause() : undefined;
     const resumeAgent = exitsAccount ? options.agent?.pause() : undefined;
     const authTransition = exitsAccount ? undefined : await options.cloudAuth.acquireTransition();
     const transitionCurrent = () => !authTransition || options.cloudAuth!.isTransitionCurrent(authTransition);
@@ -2161,7 +2079,6 @@ export async function handleUiRequest(
         resumeLifecycle?: unknown;
         code?: unknown;
       };
-      if (exitsAccount) await options.scripts?.runner.stop();
       if (exitsAccount) await options.agent?.stopAll();
       if (pathname === "/ui/api/cloud-auth/signup") {
         if (typeof body.email !== "string" || typeof body.password !== "string") {
@@ -2412,7 +2329,6 @@ export async function handleUiRequest(
     } finally {
       authTransition?.release();
       finishAccountExit?.();
-      resumeScripts?.();
       resumeAgent?.();
     }
   }

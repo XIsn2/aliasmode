@@ -37,6 +37,8 @@ export function FingerprintSettings({
   onLocaleChange,
   cores,
   onCoresChange,
+  deviceMemory,
+  onDeviceMemoryChange,
   seed,
   onSeedChange,
   disabled = false,
@@ -55,6 +57,8 @@ export function FingerprintSettings({
   onLocaleChange?: (value: string) => void;
   cores?: string;
   onCoresChange?: (value: string) => void;
+  deviceMemory?: string;
+  onDeviceMemoryChange?: (value: string) => void;
   seed?: string;
   onSeedChange?: (value: string) => void;
   disabled?: boolean;
@@ -106,6 +110,17 @@ export function FingerprintSettings({
           <label className="fld">
             <span>{t("CPU")}</span>
             <input value={cores ?? ""} disabled={disabled} inputMode="numeric" placeholder={hardware?.cores ? t("Automatic · {n} cores", { n: hardware.cores }) : t("Automatic · e.g. 8")} onChange={(event) => onCoresChange(event.target.value)} />
+          </label>
+        )}
+        {onDeviceMemoryChange && (
+          <label className="fld">
+            <span>{t("Memory")}</span>
+            <select value={deviceMemory ?? ""} disabled={disabled} onChange={(event) => onDeviceMemoryChange(event.target.value)}>
+              <option value="">{t("Automatic")}</option>
+              {[2, 4, 8, 16, 32].map((gb) => (
+                <option key={gb} value={String(gb)}>{gb} GB</option>
+              ))}
+            </select>
           </label>
         )}
         {onSeedChange && (

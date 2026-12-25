@@ -33,12 +33,10 @@ import {
   type BrowserLifecycleContext,
 } from "./server.ts";
 import { handleUiRequest, type UiHealthMetadata } from "./ui.ts";
-import { ScriptLibrary, ScriptSupervisor, prefetchPythonFor } from "./scripts.ts";
 import { AgentRunner, InProcessToolSession, McpHelperSession, cloudChat, ownModelChat, spawnMcpHelper } from "./agent-runner.ts";
 import { ChannelGateway } from "./channels/gateway.ts";
 import { ScheduledPlanService } from "./scheduled-plans.ts";
 import { handleTrashRequest } from "./trash.ts";
-import { PythonRuntime } from "./python-runtime.ts";
 import { resolvePlaywrightRuntime } from "./playwright-runtime.ts";
 
 import { exitTimezoneForEdit, handleUserApi, profileWithEdits, type ProfileRoster } from "./adspower-users.ts";
@@ -412,24 +410,12 @@ export function serveDashboard(opts: DashboardServerOptions) {
     log,
   };
   const agentHub = agentNonce ? new AgentControlHub(agentControlDeps) : undefined;
-  const library = agentNonce && opts.paths ? new ScriptLibrary(opts.paths.root, runtimeMode === "cloud", opts.cloudConnection, opts.defaultCloudUrl) : undefined;
-  // The desktop app downloads Python for Python scripts; a source checkout uses python3.
-  const python = library && resolvePlaywrightRuntime().kind === "packaged"
-    ? new PythonRuntime(join(opts.paths!.root, "runtimes"), { log })
-    : undefined;
-  const scripts = library && agentNonce ? {
-    library, nonce: agentNonce, python,
-    runner: new ScriptSupervisor({
-      root: opts.paths!.root, library, launcher, store, admission, python,
-      remote: opts.remote, cloudBrowser: opts.cloudBrowser, cloudConnection: opts.cloudConnection, log,
-    }),
-  } : undefined;
   // The desktop app drives browsers through its packaged `mlionix-mcp` helper; a source checkout
   // runs the same MCP host inside this server.
   const playwrightRuntime = resolvePlaywrightRuntime();
   const packaged = playwrightRuntime.kind === "packaged";
   const agentControl = agentHub ?? new AgentControlHub(agentControlDeps);
-  const agent = opts.paths && (!packaged || scripts) ? new AgentRunner({
+  const agent = opts.paths && (!packaged || Boolean(agentNonce)) ? new AgentRunner({
     root: opts.paths.root,
     scope: () => runtimeMode === "cloud" ? opts.cloudConnection?.accountId() : "local",
     openTools: packaged
@@ -487,11 +473,6 @@ export function serveDashboard(opts: DashboardServerOptions) {
   }
   const scheduledPlans = new ScheduledPlanService({ store, agent, log });
   scheduledPlans.start();
-  if (library && python) {
-    python.prune();
-    // A user who already has a Python script gets the runtime before the first run.
-    void library.list().then((items) => prefetchPythonFor(python, items), () => {});
-  }
   const server = Bun.serve<AgentSocketData>({
     port,
     hostname,
@@ -520,8 +501,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
         return Response.json({ ok: false, error: "forbidden Host header" }, { status: 403 });
       }
       const reqUrl = new URL(req.url);
-      if ((reqUrl.pathname === "/ui/api/scripts" || reqUrl.pathname.startsWith("/ui/api/scripts/")
-        || reqUrl.pathname === "/ui/api/agent" || reqUrl.pathname.startsWith("/ui/api/agent/")
+      if ((reqUrl.pathname === "/ui/api/agent" || reqUrl.pathname.startsWith("/ui/api/agent/")
         || reqUrl.pathname === "/ui/api/scheduled-plans" || reqUrl.pathname.startsWith("/ui/api/scheduled-plans/")
         || reqUrl.pathname === "/ui/api/dev" || reqUrl.pathname.startsWith("/ui/api/dev/")
         || reqUrl.pathname === "/api/v1/ephemeral/profiles" || reqUrl.pathname.startsWith("/api/v1/sessions/")
@@ -597,8 +577,8 @@ export function serveDashboard(opts: DashboardServerOptions) {
               cloudAuth: opts.cloudAuth,
               mcpTunnel: opts.mcpTunnel,
               health: opts.health,
-              scripts,
               agent,
+              agentNonce,
               channels,
               scheduledPlans,
               runtimeMode: "local",
@@ -618,8 +598,8 @@ export function serveDashboard(opts: DashboardServerOptions) {
               cloudBrowser: opts.cloudBrowser,
               mcpTunnel: opts.mcpTunnel,
               health: opts.health,
-              scripts,
               agent,
+              agentNonce,
               channels,
               scheduledPlans,
               runtimeMode,
@@ -668,6 +648,6 @@ export function serveDashboard(opts: DashboardServerOptions) {
       tempStore?.checkpointWal("TRUNCATE");
       return Promise.all([Promise.resolve(originalStop(closeActiveConnections)), channels?.shutdown(), sync.dispose(), tempSync?.dispose(), ephemeralManager.shutdownAll()]).then(() => {});
     },
-    stopScripts: () => Promise.all([scripts?.runner.shutdown(), channels?.shutdown(), agent?.shutdown(), sync.dispose(), tempSync?.dispose(), ephemeralManager.shutdownAll()]).then(() => {}),
+    stopScripts: () => Promise.all([channels?.shutdown(), agent?.shutdown(), sync.dispose(), tempSync?.dispose(), ephemeralManager.shutdownAll()]).then(() => {}),
   });
 }

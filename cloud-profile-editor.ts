@@ -2,7 +2,7 @@ import { CloudApiError, type CloudClient } from "./cloud-client.ts";
 import type { PortableProfile } from "./contracts/cloud-v1.ts";
 import { convertMobilePersonaToDesktop, editedProfileHardware, isMobileUserAgent } from "./fingerprint.ts";
 import { attachTimezones, type FetchLike } from "./geoip.ts";
-import { mergeCookies, parseStrictCores, parseStrictProxy, parseStrictResolution, parseStrictPlatformOs, parseStrictSeed, parseStrictTimezone } from "./parse.ts";
+import { mergeCookies, parseStrictCores, parseStrictDeviceMemory, parseStrictProxy, parseStrictResolution, parseStrictPlatformOs, parseStrictSeed, parseStrictTimezone } from "./parse.ts";
 import { completeProfileFingerprint, setFirefoxScreen, syncFirefoxTimezone } from "./firefox-config.ts";
 import { normalizeProfileLocale } from "./profile-locale.ts";
 import { decodePortableProfile, encodePortableProfile } from "./portable-profile.ts";
@@ -143,6 +143,18 @@ export function applyProfileEdits(profile: Profile, set: Record<string, unknown>
     const hardware = editedProfileHardware(profile, parseStrictCores(set.cores));
     if (hardware) profile.hardware = hardware;
     else delete profile.hardware;
+  }
+  if ("deviceMemory" in set) {
+    const deviceMemory = parseStrictDeviceMemory(set.deviceMemory);
+    if (deviceMemory === undefined) {
+      if (profile.hardware) {
+        const { deviceMemory: _cleared, ...rest } = profile.hardware;
+        if (rest.cores !== undefined) profile.hardware = rest;
+      }
+    } else {
+      if (!profile.hardware) throw new Error("device memory requires stored CPU cores");
+      profile.hardware = { ...profile.hardware, deviceMemory };
+    }
   }
   if ("proxy" in set) {
     const nextProxy = parseStrictProxy(set.proxyType ?? profile.proxy?.type ?? "http", set.proxy);

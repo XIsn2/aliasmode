@@ -284,6 +284,15 @@ export function parseStrictCores(value: unknown): number | undefined {
   return cores;
 }
 
+/** A typed device-memory bucket (GiB); "" means automatic. Chromium only exposes 2, 4, 8, 16 or 32. */
+export function parseStrictDeviceMemory(value: unknown): number | undefined {
+  const raw = String(value ?? "").trim();
+  if (!raw) return undefined;
+  const memory = Number(raw);
+  if (![2, 4, 8, 16, 32].includes(memory)) throw new Error("invalid device memory: expected 2, 4, 8, 16 or 32 GiB");
+  return memory;
+}
+
 /** A typed fingerprint seed. */
 export function parseStrictSeed(value: unknown): number {
   const seed = Number(String(value ?? "").trim());

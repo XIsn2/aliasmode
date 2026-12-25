@@ -16,13 +16,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicI32, Ordering},
-        Arc,
+        Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
 use tauri::{
     ipc::CapabilityBuilder,
     webview::{NewWindowResponse, PageLoadEvent},
-    Manager, WebviewUrl, WebviewWindowBuilder,
+    Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_shell::ShellExt;
@@ -669,6 +670,183 @@ mod tests {
         assert_eq!(fs::read(next.join("profiles.sqlite")).unwrap(), b"db");
         assert!(legacy.join("profiles.sqlite").is_file());
     }
+
+    #[test]
+    fn persists_and_sanitizes_main_window_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let default_state = super::load_main_window_state(dir.path());
+        assert_eq!(default_state.width, 1498.0);
+        assert_eq!(default_state.height, 871.0);
+        assert!(!default_state.maximized);
+
+        let custom = super::MainWindowState {
+            width: 1280.4,
+            height: 760.6,
+            maximized: true,
+        };
+        super::save_main_window_state(dir.path(), custom);
+        let loaded = super::load_main_window_state(dir.path());
+        assert_eq!(loaded.width, 1280.0);
+        assert_eq!(loaded.height, 761.0);
+        assert!(loaded.maximized);
+
+        fs::write(
+            dir.path().join(super::MAIN_WINDOW_STATE_FILE),
+            r#"{"width": 100, "height": 99999, "maximized": false}"#,
+        )
+        .unwrap();
+        let clamped = super::load_main_window_state(dir.path());
+        assert_eq!(clamped.width, super::MIN_MAIN_WINDOW_WIDTH);
+        assert_eq!(clamped.height, super::MAX_MAIN_WINDOW_HEIGHT);
+    }
+}
+
+const DEFAULT_MAIN_WINDOW_WIDTH: f64 = 1498.0;
+const DEFAULT_MAIN_WINDOW_HEIGHT: f64 = 871.0;
+const MIN_MAIN_WINDOW_WIDTH: f64 = 960.0;
+const MIN_MAIN_WINDOW_HEIGHT: f64 = 640.0;
+const MAX_MAIN_WINDOW_WIDTH: f64 = 7680.0;
+const MAX_MAIN_WINDOW_HEIGHT: f64 = 4320.0;
+const MAIN_WINDOW_STATE_FILE: &str = "window-state.json";
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct MainWindowState {
+    width: f64,
+    height: f64,
+    #[serde(default)]
+    maximized: bool,
+}
+
+impl Default for MainWindowState {
+    fn default() -> Self {
+        Self {
+            width: DEFAULT_MAIN_WINDOW_WIDTH,
+            height: DEFAULT_MAIN_WINDOW_HEIGHT,
+            maximized: false,
+        }
+    }
+}
+
+impl MainWindowState {
+    fn sanitized(self) -> Self {
+        let width = if self.width.is_finite() {
+            self.width.round().clamp(MIN_MAIN_WINDOW_WIDTH, MAX_MAIN_WINDOW_WIDTH)
+        } else {
+            DEFAULT_MAIN_WINDOW_WIDTH
+        };
+        let height = if self.height.is_finite() {
+            self.height.round().clamp(MIN_MAIN_WINDOW_HEIGHT, MAX_MAIN_WINDOW_HEIGHT)
+        } else {
+            DEFAULT_MAIN_WINDOW_HEIGHT
+        };
+        Self {
+            width,
+            height,
+            maximized: self.maximized,
+        }
+    }
+}
+
+fn main_window_state_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(MAIN_WINDOW_STATE_FILE)
+}
+
+fn load_main_window_state(data_dir: &Path) -> MainWindowState {
+    fs::read_to_string(main_window_state_path(data_dir))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<MainWindowState>(&raw).ok())
+        .map(MainWindowState::sanitized)
+        .unwrap_or_default()
+}
+
+fn save_main_window_state(data_dir: &Path, state: MainWindowState) {
+    let clean = state.sanitized();
+    if let Ok(json) = serde_json::to_string_pretty(&clean) {
+        let _ = fs::create_dir_all(data_dir);
+        let target = main_window_state_path(data_dir);
+        let tmp = data_dir.join(format!("{MAIN_WINDOW_STATE_FILE}.tmp"));
+        if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, &target).is_ok() {
+            return;
+        }
+        let _ = fs::write(&target, &json);
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+fn update_main_window_state_from_window(
+    window: &tauri::WebviewWindow,
+    state: &mut MainWindowState,
+) -> bool {
+    if window.is_minimized().unwrap_or(false) {
+        return false;
+    }
+    let maximized = window.is_maximized().unwrap_or(false);
+    let mut changed = state.maximized != maximized;
+    state.maximized = maximized;
+    if !maximized {
+        if let Ok(size) = window.inner_size() {
+            let scale = window.scale_factor().ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
+            let logical_w = (size.width as f64 / scale).round();
+            let logical_h = (size.height as f64 / scale).round();
+            if logical_w >= MIN_MAIN_WINDOW_WIDTH && logical_h >= MIN_MAIN_WINDOW_HEIGHT {
+                let next = MainWindowState {
+                    width: logical_w,
+                    height: logical_h,
+                    maximized: false,
+                }
+                .sanitized();
+                if (state.width - next.width).abs() >= 1.0 || (state.height - next.height).abs() >= 1.0 {
+                    state.width = next.width;
+                    state.height = next.height;
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
+struct TrayMenuState {
+    show_item: Mutex<tauri::menu::MenuItem<tauri::Wry>>,
+    quit_item: Mutex<tauri::menu::MenuItem<tauri::Wry>>,
+}
+
+fn tray_labels_for_language(lang: &str) -> (&'static str, &'static str) {
+    match lang.to_ascii_lowercase().as_str() {
+        "zh-cn" | "zh" => ("显示主界面", "退出 MlioNix"),
+        "zh-tw" | "zh-hk" => ("顯示主介面", "結束 MlioNix"),
+        "ja-jp" | "ja" => ("メイン画面を表示", "MlioNix を終了"),
+        "tr-tr" | "tr" => ("Ana pencereyi göster", "MlioNix'ten çık"),
+        "vi-vn" | "vi" => ("Hiển thị cửa sổ chính", "Thoát MlioNix"),
+        "es-la" | "es" => ("Mostrar ventana principal", "Salir de MlioNix"),
+        "pt-br" | "pt" => ("Mostrar janela principal", "Sair do MlioNix"),
+        "ru-ru" | "ru" => ("Показать главное окно", "Выйти из MlioNix"),
+        "uk-ua" | "uk" => ("Показати головне вікно", "Вийти з MlioNix"),
+        _ => ("Show MlioNix", "Quit MlioNix"),
+    }
+}
+
+fn read_saved_shell_language(data_dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(data_dir.join("shell.json")).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    parsed
+        .get("language")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+#[tauri::command]
+fn set_tray_language(app: tauri::AppHandle, language: String) {
+    if let Some(tray) = app.try_state::<TrayMenuState>() {
+        let (show_label, quit_label) = tray_labels_for_language(&language);
+        if let Ok(item) = tray.show_item.lock() {
+            let _ = item.set_text(show_label);
+        }
+        if let Ok(item) = tray.quit_item.lock() {
+            let _ = item.set_text(quit_label);
+        }
+    }
 }
 
 fn migrate_legacy_data_dir(data_dir: &Path) {
@@ -811,6 +989,7 @@ pub fn run() {
             releases::check_for_updates,
             releases::last_update_result,
             releases::update_now,
+            set_tray_language,
         ])
         .setup(move |app| {
             let data_dir = app.path().app_data_dir()?;
@@ -976,11 +1155,13 @@ pub fn run() {
                 "if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {{ Object.defineProperty(window, '__MLIONIX_UI_NONCE__', {{ value: '{}', configurable: false, writable: false }}); }}",
                 ui_nonce
             );
+            let initial_window_state = load_main_window_state(&data_dir);
             let webview_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("MlioNix")
                 .visible(!background)
-                .inner_size(1664.0, 968.0)
-                .min_inner_size(960.0, 640.0)
+                .inner_size(initial_window_state.width, initial_window_state.height)
+                .min_inner_size(MIN_MAIN_WINDOW_WIDTH, MIN_MAIN_WINDOW_HEIGHT)
+                .maximized(initial_window_state.maximized)
                 .center()
                 .initialization_script(&ui_nonce_init_script)
                 .on_page_load(move |window, payload| {
@@ -1053,20 +1234,71 @@ pub fn run() {
             #[cfg(windows)]
             apply_crisp_windows_window_icon(&window);
 
+            let persisted_window_state = Arc::new(Mutex::new((initial_window_state, None::<Instant>)));
+            {
+                let state_tracker = Arc::clone(&persisted_window_state);
+                let state_window = window.clone();
+                let state_data_dir = data_dir.clone();
+                window.on_window_event(move |event| match event {
+                    WindowEvent::Resized(_) => {
+                        let to_save = if let Ok(mut guard) = state_tracker.lock() {
+                            let changed = update_main_window_state_from_window(&state_window, &mut guard.0);
+                            let now = Instant::now();
+                            let due = guard
+                                .1
+                                .map(|last| now.duration_since(last) >= Duration::from_millis(250))
+                                .unwrap_or(true);
+                            if changed && due {
+                                guard.1 = Some(now);
+                                Some(guard.0)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some(snapshot) = to_save {
+                            save_main_window_state(&state_data_dir, snapshot);
+                        }
+                    }
+                    WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+                        let snapshot = if let Ok(mut guard) = state_tracker.lock() {
+                            let _ = update_main_window_state_from_window(&state_window, &mut guard.0);
+                            guard.1 = Some(Instant::now());
+                            Some(guard.0)
+                        } else {
+                            None
+                        };
+                        if let Some(snapshot) = snapshot {
+                            save_main_window_state(&state_data_dir, snapshot);
+                        }
+                    }
+                    _ => {}
+                });
+            }
+
             let close_state = shutdown::install_close_handler(window.clone(), data_dir.clone());
             {
                 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
                 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-                let show_item = MenuItem::with_id(app, "tray_show", "显示主界面", true, None::<&str>)?;
+                let initial_tray_lang = read_saved_shell_language(&data_dir).unwrap_or_else(|| "zh-CN".to_string());
+                let (show_label, quit_label) = tray_labels_for_language(&initial_tray_lang);
+                let show_item = MenuItem::with_id(app, "tray_show", show_label, true, None::<&str>)?;
                 let sep_item = PredefinedMenuItem::separator(app)?;
-                let quit_item = MenuItem::with_id(app, "tray_quit", "退出 MlioNix", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(app, "tray_quit", quit_label, true, None::<&str>)?;
                 let tray_menu = Menu::with_items(app, &[&show_item, &sep_item, &quit_item])?;
+                app.manage(TrayMenuState {
+                    show_item: Mutex::new(show_item.clone()),
+                    quit_item: Mutex::new(quit_item.clone()),
+                });
 
                 let menu_window = window.clone();
                 let menu_sidecar = sidecar.clone();
                 let menu_origin = origin.clone();
                 let menu_close_state = Arc::clone(&close_state);
+                let menu_window_state = Arc::clone(&persisted_window_state);
+                let menu_data_dir = data_dir.clone();
 
                 let click_window = window.clone();
 
@@ -1081,6 +1313,10 @@ pub fn run() {
                             let _ = menu_window.set_focus();
                         }
                         "tray_quit" => {
+                            if let Ok(mut guard) = menu_window_state.lock() {
+                                let _ = update_main_window_state_from_window(&menu_window, &mut guard.0);
+                                save_main_window_state(&menu_data_dir, guard.0);
+                            }
                             shutdown::request_real_exit(
                                 app_handle.clone(),
                                 menu_window.clone(),

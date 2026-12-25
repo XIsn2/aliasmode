@@ -61,7 +61,6 @@ describe("Phase 3A: Hash Routing & Unified ConfirmDialog", () => {
       "agent.tsx",
       "agent-channels.tsx",
       "extensions.tsx",
-      "scripts.tsx",
       "trash.tsx",
     ];
     for (const fn of prodFiles) {

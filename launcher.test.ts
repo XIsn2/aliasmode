@@ -5496,6 +5496,33 @@ test("a Chromium 155 profile keeps the processor count of its first open", async
   store.close();
 });
 
+test("a Chromium 155 profile keeps the device memory of its first open", async () => {
+  const store = new ProfileStore(":memory:");
+  const profile = buildNewProfile({ chromiumRuntime: "mlionix" }, () => false);
+  store.upsertProfile(profile);
+  const open = async (deviceMemory: number) => {
+    const spawnedArgs: string[][] = [];
+    const launcher = newLauncher(store, fleet(), spawnedArgs, undefined, undefined, {
+      hostPlatform: "win32",
+      hostArch: "x64",
+      chromiumRuntimeRoot: "/fake/runtimes",
+      ensureMlionixChromium: async () => "/fake/runtimes/chromium-155/chrome.exe",
+      captureFingerprint: async () => ({ hardwareConcurrency: 8, deviceMemory }),
+      watchWindowFit: () => ({ stop: () => {} }),
+    });
+    await launcher.start(profile.id);
+    await launcher.stop(profile.id);
+    return spawnedArgs[0]!.filter((arg) => arg.startsWith("--fingerprint-device-memory="));
+  };
+  // The first open captures the reported memory and stores it; nothing was pinned before that.
+  expect(await open(32)).toEqual([]);
+  expect(store.getProfile(profile.id)!.hardware).toEqual({ cores: 8, deviceMemory: 32 });
+  // The next launch pins the kept value even when the host reports something else.
+  expect(await open(8)).toEqual(["--fingerprint-device-memory=32"]);
+  expect(store.getProfile(profile.id)!.hardware).toEqual({ cores: 8, deviceMemory: 32 });
+  store.close();
+});
+
 test("Chromium 155 on a scaled Windows display reports the screen in CSS pixels, as Chrome does there", async () => {
   const launch = async (
     hostPlatform: NodeJS.Platform,

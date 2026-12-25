@@ -116,6 +116,12 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       document.documentElement.lang = language;
       localStorage.setItem(LANGUAGE_KEY, language);
     } catch {}
+    try {
+      const invoke = (window as any).__TAURI_INTERNALS__?.invoke;
+      if (typeof invoke === "function") {
+        void invoke("set_tray_language", { language }).catch(() => {});
+      }
+    } catch {}
   }, [language]);
 
   const value = useMemo<TranslationContextValue>(() => ({
@@ -134,8 +140,29 @@ export function useTranslation(): TranslationContextValue {
 }
 
 /** BCP47 codes of every bundled locale, for the language setting UI. */
+const PREFERRED_LANGUAGE_ORDER = [
+  "zh-CN",
+  "zh-TW",
+  "en-US",
+  "ja-JP",
+  "tr-TR",
+  "vi-VN",
+  "es-LA",
+  "pt-BR",
+  "ru-RU",
+  "uk-UA",
+];
+
 export function availableLanguages(): string[] {
-  return Object.keys(catalogs);
+  const keys = Object.keys(catalogs);
+  return keys.sort((a, b) => {
+    const ia = PREFERRED_LANGUAGE_ORDER.indexOf(a);
+    const ib = PREFERRED_LANGUAGE_ORDER.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
 }
 
 /** The language's own native name (e.g. "Русский"), for the language picker.

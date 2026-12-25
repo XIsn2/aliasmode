@@ -9,22 +9,39 @@
 ; without /T: the helper may have started MlioNix, which is not its to stop.
 !macro NSIS_HOOK_PREINSTALL
   Push $R0
+  Push $R1
 
   nsExec::Exec 'taskkill /F /IM "mlio-sync-engine.exe"'
   Pop $R0
   nsExec::Exec 'taskkill /F /IM "mlionix-mcp.exe"'
   Pop $R0
+
+  ; Only wait if mlionix-sidecar.exe is actually running (eliminates unconditional 7s stall).
   nsExec::Exec 'taskkill /IM "mlionix-sidecar.exe"'
   Pop $R0
-  Sleep 5000
-  nsExec::Exec 'taskkill /F /T /IM "mlionix-sidecar.exe"'
-  Pop $R0
-  Sleep 2000
+  ${If} $R0 == 0
+    StrCpy $R1 0
+    ${DoWhile} $R1 < 16
+      Sleep 250
+      nsExec::Exec 'cmd /C tasklist /FI "IMAGENAME eq mlionix-sidecar.exe" | find /I "mlionix-sidecar.exe" >nul'
+      Pop $R0
+      ${If} $R0 != 0
+        ${ExitDo}
+      ${EndIf}
+      IntOp $R1 $R1 + 1
+    ${Loop}
+    ${If} $R0 == 0
+      nsExec::Exec 'taskkill /F /T /IM "mlionix-sidecar.exe"'
+      Pop $R0
+      Sleep 400
+    ${EndIf}
+  ${EndIf}
 
   ; Python scripts now download their runtime into the app data folder. Remove the copy
   ; that earlier versions installed with the app; nothing installs or uninstalls it now.
   RMDir /r "$INSTDIR\playwright\python"
 
+  Pop $R1
   Pop $R0
 !macroend
 
