@@ -33,14 +33,17 @@ describe("AI background control", () => {
       const normalArgs = launcher.buildArgs(profile!, 9222, join(dir, "u1"), [], undefined, false, false, undefined, false, false, false);
       expect(normalArgs).not.toContain("--disable-backgrounding-occluded-windows");
       expect(normalArgs).not.toContain("--disable-renderer-backgrounding");
+      expect(normalArgs).not.toContain("--mlionix-start-minimized");
 
       const bgArgs = launcher.buildArgs(profile!, 9222, join(dir, "u1"), [], undefined, false, false, undefined, false, false, true);
       expect(bgArgs).toContain("--disable-renderer-backgrounding");
       expect(bgArgs).toContain("--disable-backgrounding-occluded-windows");
+      expect(bgArgs).toContain("--mlionix-start-minimized");
 
       const headlessBgArgs = launcher.buildArgs(profile!, 9222, join(dir, "u1"), [], undefined, true, false, undefined, false, false, true);
       expect(headlessBgArgs).toContain("--disable-renderer-backgrounding");
       expect(headlessBgArgs).not.toContain("--disable-backgrounding-occluded-windows");
+      expect(headlessBgArgs).not.toContain("--mlionix-start-minimized");
 
       store.close();
     } finally {

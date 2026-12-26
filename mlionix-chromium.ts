@@ -29,7 +29,7 @@ const WINDOWS_BUILD = {
   archiveSha256: "52ab2c6a616813bd95f5473fd73c492b7ee333ae4f0e57c4a366da956b2a7b8c",
   size: 203517665,
   executable: "chrome.exe",
-  executableSha256: "0ef4de1bef7c12534031318e07ac89fa7942916a3abc89057985aafefbca619f",
+  executableSha256: "d1ed90b9381ec42060964ec0d09a5ab5f23e0bc231ce8f46bb4795144a9cd92d",
   // Pages read and draw at --force-device-scale-factor, and
   // --mlionix-window-label names the window without touching page titles.
   hostScale: true,

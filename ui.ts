@@ -1701,6 +1701,10 @@ export async function handleUiRequest(
           await launcher.bringToFront(profileId);
           return noStoreJson({ ok: true });
         }
+        if (action === "minimize") {
+          await launcher.minimizeToBackground(profileId);
+          return noStoreJson({ ok: true });
+        }
         await performLiveViewAction(launch.ws, {
           action: action as LiveViewActionInput["action"],
           x: typeof body.x === "number" ? body.x : undefined,

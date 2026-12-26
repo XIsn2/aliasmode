@@ -1920,6 +1920,9 @@ export class Launcher {
     // background screenshots and rendering; normal user launches keep native Chrome occlusion.
     if (background && !headless) {
       args.push("--disable-backgrounding-occluded-windows");
+      if (this.hostPlatform === "win32") {
+        args.push("--mlionix-start-minimized");
+      }
     }
     // Chromium builds with different signatures share one "Chromium Safe Storage" Keychain item,
     // and macOS stops the second build with a password prompt. The runtimes that the app
@@ -5038,8 +5041,27 @@ export class Launcher {
       // The desktop app raises the window by this process on Windows (see raise_window).
       return this.hostPlatform === "win32" ? { browserPid: launch.firefoxOwner.browserPid } : {};
     }
+    if (this.hostPlatform === "win32" && launch.pid > 0) {
+      const raised = await smoothRaiseWindowsByPid(launch.pid);
+      if (raised) return { browserPid: launch.pid };
+    }
     await raiseWindow(launch.ws);
     return {};
+  }
+
+  /** Smoothly minimize a running browser window back to the background without stealing focus. */
+  async minimizeToBackground(profileId: string): Promise<void> {
+    const launch = this.store.getLaunch(profileId);
+    if (!launch) throw new Error("profile is not running");
+    if (launch.engine === "firefox" && launch.firefoxOwner) return;
+    if (this.hostPlatform === "win32" && launch.pid > 0) {
+      const minimized = await smoothMinimizeWindowsByPid(launch.pid);
+      if (minimized) {
+        void cdpMinimizeAndEmulateFocus(launch.ws, { minimize: false }).catch(() => {});
+        return;
+      }
+    }
+    await cdpMinimizeAndEmulateFocus(launch.ws, { minimize: true });
   }
 
   /**
@@ -6282,7 +6304,8 @@ function raiseWindow(browserWsUrl: string): Promise<void> {
         const win = await send("Browser.getWindowForTarget", { targetId: page.targetId });
         const windowId = win?.windowId;
         if (windowId == null) throw new Error("no window to raise");
-        // Restore first if it was minimized.
+        const wasMinimized = win?.bounds?.windowState === "minimized";
+        // Restore once if it was minimized/fullscreen/etc. (avoid redundant double-bounce flicker).
         if (win?.bounds?.windowState && win.bounds.windowState !== "normal") {
           await send("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
         }
@@ -6297,10 +6320,8 @@ function raiseWindow(browserWsUrl: string): Promise<void> {
             await sleep(200);
             await send("Browser.setWindowBounds", { windowId, bounds: { width: b.width, height: b.height } });
           }
-        } else {
-          // Windows/macOS: a background app can't call SetForegroundWindow at will, but RESTORING a
-          // window FROM minimized is the OS-sanctioned exception that brings it to the front + focuses
-          // it. A quick minimize→normal cycle is the reliable raise on the operator's Windows desktop.
+        } else if (!wasMinimized) {
+          // Only bounce if the window was already normal/behind other windows (not when freshly restored).
           await send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
           await sleep(120);
           await send("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
@@ -6327,6 +6348,24 @@ type Win32User32Symbols = {
   IsIconic: (hwnd: number | bigint) => number;
   SetForegroundWindow: (hwnd: number | bigint) => number;
   BringWindowToTop: (hwnd: number | bigint) => number;
+  FindWindowExW: (
+    hWndParent: number | bigint,
+    hWndChildAfter: number | bigint,
+    lpszClass: Buffer | null,
+    lpszWindow: Buffer | null,
+  ) => number | bigint;
+  GetWindow: (hWnd: number | bigint, uCmd: number) => number | bigint;
+  ShowWindow: (hWnd: number | bigint, nCmdShow: number) => number;
+  AllowSetForegroundWindow: (dwProcessId: number) => number;
+  SetWindowPos: (
+    hWnd: number | bigint,
+    hWndInsertAfter: number | bigint,
+    X: number,
+    Y: number,
+    cx: number,
+    cy: number,
+    uFlags: number,
+  ) => number;
 };
 
 let cachedWin32User32: Win32User32Symbols | null | undefined;
@@ -6344,12 +6383,86 @@ async function loadWin32User32(): Promise<Win32User32Symbols | null> {
       IsIconic: { args: [FFIType.ptr], returns: FFIType.i32 },
       SetForegroundWindow: { args: [FFIType.ptr], returns: FFIType.i32 },
       BringWindowToTop: { args: [FFIType.ptr], returns: FFIType.i32 },
+      FindWindowExW: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.ptr },
+      GetWindow: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.ptr },
+      ShowWindow: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
+      AllowSetForegroundWindow: { args: [FFIType.u32], returns: FFIType.i32 },
+      SetWindowPos: {
+        args: [FFIType.ptr, FFIType.i64, FFIType.i32, FFIType.i32, FFIType.i32, FFIType.i32, FFIType.u32],
+        returns: FFIType.i32,
+      },
     });
     cachedWin32User32 = lib.symbols as unknown as Win32User32Symbols;
   } catch {
     cachedWin32User32 = null;
   }
   return cachedWin32User32;
+}
+
+const CHROME_WIDGET_CLASS_BUF = Buffer.from("Chrome_WidgetWin_1\0", "utf16le");
+
+async function findTopLevelChromiumWindowsWin32(browserPid: number): Promise<number[]> {
+  if (process.platform !== "win32" || browserPid <= 0) return [];
+  const user32 = await loadWin32User32();
+  if (!user32) return [];
+  const result: number[] = [];
+  const pidBuf = new Uint32Array(1);
+  try {
+    let cur = 0;
+    for (let i = 0; i < 256; i++) {
+      const hwnd = Number(user32.FindWindowExW(0, cur, CHROME_WIDGET_CLASS_BUF, null));
+      if (!hwnd) break;
+      cur = hwnd;
+      user32.GetWindowThreadProcessId(hwnd, pidBuf);
+      if ((pidBuf[0] ?? 0) !== browserPid) continue;
+      if (Number(user32.GetWindow(hwnd, 4 /* GW_OWNER */)) !== 0) continue;
+      if (user32.IsWindowVisible(hwnd) === 0) continue;
+      result.push(hwnd);
+    }
+  } catch {}
+  return result;
+}
+
+/** Single native DWM restore/raise transition without double-flash minimize/restore bounce. */
+async function smoothRaiseWindowsByPid(browserPid: number): Promise<boolean> {
+  const hwnds = await findTopLevelChromiumWindowsWin32(browserPid);
+  if (hwnds.length === 0) return false;
+  const user32 = await loadWin32User32();
+  if (!user32) return false;
+  try {
+    user32.AllowSetForegroundWindow(browserPid);
+    for (const hwnd of hwnds) {
+      if (user32.IsIconic(hwnd) !== 0) {
+        user32.ShowWindow(hwnd, 9 /* SW_RESTORE */);
+      } else {
+        user32.SetWindowPos(hwnd, -1n /* HWND_TOPMOST */, 0, 0, 0, 0, 0x0003 /* SWP_NOSIZE | SWP_NOMOVE */);
+        user32.SetWindowPos(hwnd, -2n /* HWND_NOTOPMOST */, 0, 0, 0, 0, 0x0003 /* SWP_NOSIZE | SWP_NOMOVE */);
+      }
+      user32.BringWindowToTop(hwnd);
+      user32.SetForegroundWindow(hwnd);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Single native non-activating DWM minimize transition (SW_SHOWMINNOACTIVE) with zero flash. */
+async function smoothMinimizeWindowsByPid(browserPid: number): Promise<boolean> {
+  const hwnds = await findTopLevelChromiumWindowsWin32(browserPid);
+  if (hwnds.length === 0) return false;
+  const user32 = await loadWin32User32();
+  if (!user32) return false;
+  try {
+    for (const hwnd of hwnds) {
+      if (user32.IsIconic(hwnd) === 0) {
+        user32.ShowWindow(hwnd, 7 /* SW_SHOWMINNOACTIVE */);
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function defaultCaptureForegroundWindow(): Promise<ForegroundWindowSnapshot | null> {

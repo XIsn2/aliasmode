@@ -70,7 +70,7 @@ test("installs MlioNix's own 155 build once, beside any earlier runtime", async 
   );
   expect([WINDOWS_155.archiveSha256, WINDOWS_155.executableSha256]).toEqual([
     "52ab2c6a616813bd95f5473fd73c492b7ee333ae4f0e57c4a366da956b2a7b8c",
-    "0ef4de1bef7c12534031318e07ac89fa7942916a3abc89057985aafefbca619f",
+    "d1ed90b9381ec42060964ec0d09a5ab5f23e0bc231ce8f46bb4795144a9cd92d",
   ]);
   expect(executable).toBe(join(root, "chromium-155.0.8059.85-mlionix.5", "chrome.exe"));
   expect(readdirSync(root).sort()).toEqual([...earlier, "chromium-155.0.8059.85-mlionix.5"]);

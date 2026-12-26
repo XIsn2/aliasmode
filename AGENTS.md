@@ -8,3 +8,6 @@
 2. **安装包命名铁律**
    - 每次打包生成的桌面安装程序必须命名为：`MlioNix_0.1.0-beta.75_x64-setup.exe`。
    - 严禁命名为 `MlioNix_0.1.0-beta.75_x64-offline-setup.exe`。
+
+3. **安装包覆盖铁律**
+   - 打包覆盖桌面 `MlioNix_0.1.0-beta.75_x64-setup.exe` 时，若遇到旧的 `MlioNix_0.1.0-beta.75_x64-setup` 安装窗口进程占用文件，可直接结束该安装窗口进程并完成覆盖，无需提前询问用户。

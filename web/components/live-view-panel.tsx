@@ -77,7 +77,19 @@ export function LiveViewPanel({
   const loadProfiles = useCallback(async () => {
     try {
       const list = await fetchLiveViewProfiles();
-      setProfiles(list);
+      setProfiles((prev) =>
+        prev.length === list.length &&
+        prev.every(
+          (p, i) =>
+            p.id === list[i]?.id &&
+            p.name === list[i]?.name &&
+            p.serial === list[i]?.serial &&
+            p.background === list[i]?.background &&
+            p.headless === list[i]?.headless,
+        )
+          ? prev
+          : list,
+      );
       onRunningCountChange?.(list.length);
       setSelectedId((prev) => {
         if (prev && list.some((p) => p.id === prev)) return prev;
@@ -301,6 +313,22 @@ export function LiveViewPanel({
     setSelectedId(profiles[nextIdx]!.id);
   };
 
+  const isProfileMinimized = (p: LiveViewProfile): boolean => {
+    const snap = snapshots[p.id];
+    return snap?.windowState ? snap.windowState === "minimized" : p.background;
+  };
+
+  const applyWindowStateOptimistic = (targetId: string, nextState: "normal" | "minimized") => {
+    setSnapshots((prev) => {
+      const existing = prev[targetId];
+      if (!existing) return prev;
+      return { ...prev, [targetId]: { ...existing, windowState: nextState } };
+    });
+    if (targetId === selectedId) {
+      setMeta((prev) => ({ ...prev, windowState: nextState }));
+    }
+  };
+
   const runActionFor = async (
     targetId: string,
     action: "bringToFront" | "minimize" | "reload" | "back" | "forward",
@@ -310,7 +338,14 @@ export function LiveViewPanel({
     try {
       await sendLiveViewAction(targetId, { action });
       if (action === "bringToFront" || action === "minimize") {
-        window.setTimeout(() => { void loadProfiles(); }, 300);
+        const nextState = action === "bringToFront" ? "normal" : "minimized";
+        applyWindowStateOptimistic(targetId, nextState);
+        window.setTimeout(() => {
+          void loadProfiles();
+          void fetchLiveViewSnapshot(targetId, 44)
+            .then((snap) => { if (snap.data) setSnapshots((prev) => ({ ...prev, [targetId]: snap })); })
+            .catch(() => {});
+        }, 350);
       }
       if (action === "reload" && viewMode === "grid") {
         window.setTimeout(() => {
@@ -325,6 +360,28 @@ export function LiveViewPanel({
       setActionBusy("");
     }
   };
+
+  const minimizeAllForeground = async () => {
+    const fgProfiles = profiles.filter((p) => !isProfileMinimized(p));
+    if (fgProfiles.length === 0 || actionBusy) return;
+    setActionBusy("__all__:minimize");
+    try {
+      await Promise.allSettled(
+        fgProfiles.map(async (p) => {
+          await sendLiveViewAction(p.id, { action: "minimize" });
+          applyWindowStateOptimistic(p.id, "minimized");
+        }),
+      );
+      window.setTimeout(() => { void loadProfiles(); }, 350);
+    } finally {
+      setActionBusy("");
+    }
+  };
+
+  const isFocusedMinimized = meta.windowState
+    ? meta.windowState === "minimized"
+    : (selectedProfile?.background ?? false);
+  const hasForegroundProfiles = profiles.some((p) => !isProfileMinimized(p));
 
   const onCanvasClick = async (ev: MouseEvent<HTMLCanvasElement>) => {
     if (!interactive || !selectedId) return;
@@ -492,6 +549,22 @@ export function LiveViewPanel({
         <div className="lv-header-actions">
           {viewMode === "grid" && profiles.length > 0 && (
             <>
+              {hasForegroundProfiles && (
+                <button
+                  type="button"
+                  className="lv-chip-btn is-return"
+                  disabled={!!actionBusy}
+                  onClick={() => void minimizeAllForeground()}
+                  title="把所有在前台桌面的环境窗口一键缩回后台监控墙"
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M10 2.5H6a1.5 1.5 0 0 0-1.5 1.5v2" />
+                    <path d="M2.5 8.5h11v4a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5v-4z" />
+                    <path d="M8 2.5v4.5M6.2 5.3L8 7.1l1.8-1.8" />
+                  </svg>
+                  <span>全部缩回后台</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="lv-chip-btn"
@@ -542,31 +615,35 @@ export function LiveViewPanel({
                 </svg>
                 <span>{interactive ? "直控中" : "直控"}</span>
               </button>
-              <button
-                type="button"
-                className="lv-chip-btn is-primary"
-                disabled={!!actionBusy}
-                onClick={() => void runActionFor(selectedId, "bringToFront")}
-                title="把此环境窗口置前到桌面由你接管"
-              >
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="2.5" y="4.5" width="8.5" height="9" rx="1.6" />
-                  <path d="M5.5 4.5V3.4A1.4 1.4 0 0 1 6.9 2h5.7A1.4 1.4 0 0 1 14 3.4v6.7a1.4 1.4 0 0 1-1.4 1.4H11" />
-                </svg>
-                <span>前台接管</span>
-              </button>
-              <button
-                type="button"
-                className="lv-icon-btn"
-                disabled={!!actionBusy}
-                onClick={() => void runActionFor(selectedId, "minimize")}
-                title="退回后台最小化"
-                aria-label="退回后台最小化"
-              >
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-                  <path d="M3.5 11.5h9" />
-                </svg>
-              </button>
+              {isFocusedMinimized ? (
+                <button
+                  type="button"
+                  className="lv-chip-btn is-primary"
+                  disabled={!!actionBusy}
+                  onClick={() => void runActionFor(selectedId, "bringToFront")}
+                  title="把此环境窗口置前到桌面由你接管"
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="2.5" y="4.5" width="8.5" height="9" rx="1.6" />
+                    <path d="M5.5 4.5V3.4A1.4 1.4 0 0 1 6.9 2h5.7A1.4 1.4 0 0 1 14 3.4v6.7a1.4 1.4 0 0 1-1.4 1.4H11" />
+                  </svg>
+                  <span>前台接管</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="lv-chip-btn is-return"
+                  disabled={!!actionBusy}
+                  onClick={() => void runActionFor(selectedId, "minimize")}
+                  title="把此桌面窗口最小化缩回后台监控墙"
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M2.5 8.5h11v4a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5v-4z" />
+                    <path d="M8 2.5v4.5M6.2 5.3L8 7.1l1.8-1.8" />
+                  </svg>
+                  <span>缩回监控墙</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="lv-icon-btn"
@@ -648,7 +725,7 @@ export function LiveViewPanel({
           <div className={`lv-grid ${gridColsClass}`}>
             {profiles.map((p) => {
               const snap = snapshots[p.id];
-              const isMinimized = snap?.windowState === "minimized" || p.background;
+              const isMinimized = isProfileMinimized(p);
               return (
                 <div
                   key={p.id}
@@ -679,15 +756,27 @@ export function LiveViewPanel({
                     <div className="lv-tile-hover">
                       <span className="lv-tile-zoom-pill">放大查看</span>
                       <div className="lv-tile-hover-actions" onClick={(ev) => ev.stopPropagation()}>
-                        <button
-                          type="button"
-                          className="lv-tile-act"
-                          disabled={!!actionBusy}
-                          title="把此环境置前到桌面"
-                          onClick={() => void runActionFor(p.id, "bringToFront")}
-                        >
-                          前台接管
-                        </button>
+                        {isMinimized ? (
+                          <button
+                            type="button"
+                            className="lv-tile-act"
+                            disabled={!!actionBusy}
+                            title="把此环境置前到桌面"
+                            onClick={() => void runActionFor(p.id, "bringToFront")}
+                          >
+                            前台接管
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="lv-tile-act is-return"
+                            disabled={!!actionBusy}
+                            title="把此桌面窗口最小化缩回后台监控墙"
+                            onClick={() => void runActionFor(p.id, "minimize")}
+                          >
+                            缩回后台
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="lv-tile-act"
