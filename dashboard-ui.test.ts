@@ -1,5 +1,5 @@
 ﻿import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { localeTimezoneMismatch } from "./profile-locale.ts";
 const app = [
@@ -693,31 +693,28 @@ test("header controls stay reachable and dismissable", () => {
   expect(app).toContain('aria-label={t("Open Account and Settings")}');
 });
 
-test("the dashboard typeface is bundled, never fetched at runtime", () => {
-  // MlioNix is local-first and must render correctly with no network, so the
-  // face ships with the app. A CDN @import or an https font URL is a regression.
-  expect(styles).toContain('src: url("./fonts/inter-latin.woff2") format("woff2")');
-  expect(styles).toContain('src: url("./fonts/inter-latin-ext.woff2") format("woff2")');
+test("the dashboard uses pure system font stacks with no bundled webfonts or CDN fetches", () => {
+  // MlioNix is local-first and relies solely on OS-provided fonts (Segoe UI +
+  // Microsoft YaHei UI on Windows, SF Pro + PingFang SC on macOS) — no bundled
+  // Inter files, no proprietary OS font copies, and no CDN requests.
+  expect(styles).not.toContain("@font-face");
+  expect(styles).not.toContain("inter-latin");
   expect(styles).not.toContain("fonts.googleapis.com");
   expect(styles).not.toContain("fonts.gstatic.com");
   expect(styles).not.toMatch(/@import\s+url\(/);
 
-  for (const file of ["inter-latin.woff2", "inter-latin-ext.woff2"]) {
-    const bytes = readFileSync(join(import.meta.dir, "web", "fonts", file));
-    expect(bytes.length).toBeGreaterThan(1000);
-    expect(bytes.subarray(0, 4).toString("latin1")).toBe("wOF2"); // real woff2, not an error page
-  }
+  expect(styles).toContain('--font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI"');
+  expect(styles).toContain('--mono: ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", Consolas');
+  expect(styles).toContain("font-variant-numeric: tabular-nums;");
+  expect(styles).toContain("--t-2xs: 11px;");
+  expect(styles).toContain("--t-xs: 12px;");
+  expect(styles).toContain("--t-sm: 13px;");
+  expect(styles).toContain("--t-base: 14px;");
+  expect(styles).toContain("--t-md: 16px;");
+  expect(styles).toContain("--t-lg: 22px;");
 
-  // One variable file per subset covers every weight the UI asks for.
-  expect(styles).toContain("font-weight: 100 900;");
-  expect(styles).toContain("font-display: swap;");
-  // Splitting by unicode-range keeps a latin-only roster off the larger subset.
-  expect(styles.match(/unicode-range:/g)?.length).toBe(2);
-
-  // SIL OFL requires the license to travel with the font.
-  const license = readFileSync(join(import.meta.dir, "web", "fonts", "Inter-LICENSE.txt"), "utf8");
-  expect(license).toContain("SIL OPEN FONT LICENSE");
-  expect(notice).toContain("Inter typeface");
+  expect(existsSync(join(import.meta.dir, "web", "fonts"))).toBe(false);
+  expect(notice).not.toContain("Inter typeface");
 });
 
 test("the main screen can create many profiles from one configuration", () => {

@@ -9536,7 +9536,7 @@ function App() {
               ) : (
                 <div className="fade-col">
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 550 }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 500 }}>
                       {t("Proxy info")}
                       <button
                         type="button"

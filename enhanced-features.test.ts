@@ -659,7 +659,7 @@ describe("UI Polish: Bulk Toolbar, Move-Group Inline Create/Rename, Sidebar Orde
     expect(zhSrc).toContain('"Move to Trash ({count})": "移至回收站 · {count} 个"');
     expect(cssSrc).toContain(".toolbar .iconbtn.toolbar-trash-btn");
     expect(cssSrc).toContain(".iconbtn.danger");
-    expect(cssSrc).toContain("--mono: var(--font);");
+    expect(cssSrc).toContain('--mono: ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", Consolas');
     expect(cssSrc).not.toContain("-webkit-font-smoothing: auto;");
     expect(cssSrc).not.toContain('font-family: "Microsoft YaHei UI"');
     expect(cssSrc).toContain("flex-wrap: nowrap;");

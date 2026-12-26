@@ -1018,7 +1018,7 @@ export function RpaPage({
             <div className="rpa-pane">
               <div className="rpa-pane-head">
                 <span>{t("Workflow Steps")} ({draftSteps.length})</span>
-                <span className="muted" style={{ fontWeight: 400, fontSize: "11.5px" }}>
+                <span className="muted" style={{ fontWeight: 400, fontSize: "12px" }}>
                   {insertTarget.kind === "root" ? t("Adding to root sequence") : t("Adding into selected branch/loop")}
                 </span>
               </div>
@@ -1345,7 +1345,7 @@ export function RpaPage({
                       )}
                     </>
                   ) : (
-                    <div className="muted" style={{ fontSize: "12.5px" }}>
+                    <div className="muted" style={{ fontSize: "13px" }}>
                       {t("Select a step card in the center flow to configure its parameters.")}
                     </div>
                   )
@@ -1453,7 +1453,7 @@ export function RpaPage({
                         value={draftAllowedDomainsText}
                         onChange={(e) => { setDraftAllowedDomainsText(e.target.value); setDirty(true); }}
                       />
-                      <span className="muted" style={{ fontSize: "11.5px" }}>
+                      <span className="muted" style={{ fontSize: "12px" }}>
                         {t("When non-empty, navigating or requesting outside listed domains is blocked immediately.")}
                       </span>
                     </div>

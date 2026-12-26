@@ -31,7 +31,7 @@
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
-  font-size: 13.5px;
+  font-size: var(--t-base);
   font-weight: 600;
   box-shadow: var(--sh-xs);
 }
@@ -82,7 +82,7 @@
   border-radius: var(--r-md);
   background: var(--surface);
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--t-sm);
   outline: none;
   transition: border-color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease);
 }
@@ -124,7 +124,7 @@
   gap: 10px;
   padding: 10px 14px;
   border-radius: var(--r-md);
-  font-size: 13px;
+  font-size: var(--t-sm);
   border: 1px solid var(--line);
 }
 
@@ -170,7 +170,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--t-sm);
   font-weight: 600;
   color: var(--ink);
   cursor: pointer;
@@ -186,7 +186,7 @@
   border-radius: var(--r-sm);
   background: var(--accent-soft);
   color: var(--accent-ink);
-  font-size: 12px;
+  font-size: var(--t-xs);
   font-weight: 600;
 }
 
@@ -306,8 +306,8 @@
 }
 
 .ext-card-name {
-  font-size: 14.5px;
-  font-weight: 650;
+  font-size: var(--t-base);
+  font-weight: 600;
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -316,7 +316,7 @@
 
 .ext-card-ver {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--t-2xs);
   font-weight: 500;
   color: var(--muted);
   padding: 1px 6px;
@@ -326,7 +326,7 @@
 }
 
 .ext-card-provider {
-  font-size: 12px;
+  font-size: var(--t-xs);
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -380,7 +380,7 @@
 .ext-card-desc {
   margin: 0;
   min-height: 36px;
-  font-size: 12.5px;
+  font-size: var(--t-sm);
   line-height: 1.48;
   color: var(--muted);
   display: -webkit-box;
@@ -398,7 +398,7 @@
 }
 
 .ext-card-scope {
-  font-size: 12.5px;
+  font-size: var(--t-sm);
   color: var(--muted);
   min-width: 0;
   overflow: hidden;
@@ -408,7 +408,7 @@
 
 .ext-card-scope b {
   color: var(--ink);
-  font-weight: 550;
+  font-weight: 500;
 }
 
 .ext-card-actions {
@@ -448,7 +448,7 @@
   border-radius: var(--r-sm);
   background: #2c2d31;
   color: #ffffff;
-  font-size: 12px;
+  font-size: var(--t-xs);
   font-weight: 500;
   line-height: 1.3;
   white-space: nowrap;
@@ -527,15 +527,15 @@
 
 .ext-empty h3 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 650;
+  font-size: var(--t-md);
+  font-weight: 700;
   color: var(--ink);
 }
 
 .ext-empty p {
   margin: 0;
   max-width: 380px;
-  font-size: 13px;
+  font-size: var(--t-sm);
   color: var(--muted);
   line-height: 1.55;
 }
@@ -547,15 +547,15 @@
 
 .ext-modal-lead {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--t-sm);
   color: var(--ink-soft);
   line-height: 1.55;
 }
 
 .ext-field-label {
   display: block;
-  font-size: 13px;
-  font-weight: 550;
+  font-size: var(--t-sm);
+  font-weight: 500;
   color: var(--ink-soft);
   margin-bottom: 8px;
 }
@@ -582,7 +582,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 13.5px;
+  font-size: var(--t-base);
   color: var(--ink);
   cursor: pointer;
   user-select: none;
@@ -632,7 +632,7 @@
 }
 
 .ext-guide-title {
-  font-size: 13px;
+  font-size: var(--t-sm);
   font-weight: 600;
   color: var(--ink-soft);
 }
@@ -641,7 +641,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: var(--t-sm);
   color: var(--ink);
   line-height: 1.45;
 }
@@ -649,7 +649,7 @@
 .ext-guide-link {
   color: var(--accent);
   text-decoration: none;
-  font-weight: 550;
+  font-weight: 500;
 }
 
 .ext-guide-link:hover {
@@ -665,7 +665,7 @@
   border-radius: var(--r-xs);
   background: transparent;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--t-xs);
   cursor: pointer;
 }
 
@@ -701,7 +701,7 @@
   padding: 2px 10px;
   border-radius: 6px 6px 0 0;
   background: var(--surface-hover);
-  font-size: 11px;
+  font-size: var(--t-2xs);
   font-weight: 600;
   color: var(--ink-soft);
 }
@@ -714,7 +714,7 @@
   border-radius: var(--r-pill);
   border: 1.5px solid var(--accent);
   background: var(--surface);
-  font-size: 11.5px;
+  font-size: var(--t-xs);
   color: var(--ink);
 }
 
@@ -724,7 +724,7 @@
   justify-content: center;
   gap: 6px;
   margin-top: 10px;
-  font-size: 11.5px;
+  font-size: var(--t-xs);
   color: var(--ink);
 }
 
@@ -734,7 +734,7 @@
   border: 1px solid var(--line-strong);
   background: var(--surface);
   box-shadow: 0 1px 0 var(--line-strong);
-  font-size: 11.5px;
+  font-size: var(--t-xs);
   font-weight: 600;
 }
 
@@ -775,7 +775,7 @@
   padding: 6px 10px;
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
-  font-size: 12.5px;
+  font-size: var(--t-sm);
 }
 
 /* Scope selector list */
@@ -808,8 +808,8 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
-  font-weight: 550;
+  font-size: var(--t-sm);
+  font-weight: 500;
   color: var(--ink);
   cursor: pointer;
 }
@@ -819,7 +819,7 @@
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--t-xs);
   font-weight: 600;
   cursor: pointer;
   transition: background .12s ease, border-color .12s ease;
@@ -846,8 +846,8 @@
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--muted);
-  font-size: 12.5px;
-  font-weight: 550;
+  font-size: var(--t-sm);
+  font-weight: 500;
   cursor: pointer;
   transition: color .12s ease, border-color .12s ease;
 }
@@ -857,7 +857,7 @@
 .ext-scope-tab.active {
   color: var(--accent);
   border-bottom-color: var(--accent);
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .ext-scope-search {
@@ -875,7 +875,7 @@
   padding: 0 9px;
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
-  font-size: 12.5px;
+  font-size: var(--t-sm);
   outline: none;
 }
 
@@ -885,15 +885,15 @@
   border-radius: var(--r-pill);
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 11px;
+  font-size: var(--t-2xs);
   font-weight: 600;
   white-space: nowrap;
 }
 
 .ext-scope-range-feedback {
   padding: 5px 10px;
-  font-size: 11.5px;
-  font-weight: 550;
+  font-size: var(--t-xs);
+  font-weight: 500;
   color: #059669;
   background: rgba(16, 185, 129, .08);
   border-bottom: 1px solid var(--line-soft);
@@ -905,7 +905,7 @@
   border-radius: var(--r-xs);
   background: #f1f4f9;
   color: #5b6475;
-  font-size: 11px;
+  font-size: var(--t-2xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -917,7 +917,7 @@
 .ext-scope-empty-tip {
   padding: 18px 12px;
   text-align: center;
-  font-size: 12.5px;
+  font-size: var(--t-sm);
   color: var(--muted);
 }
 
@@ -940,7 +940,7 @@
   gap: 8px;
   padding: 6px 8px;
   border-radius: var(--r-xs);
-  font-size: 13px;
+  font-size: var(--t-sm);
   color: var(--ink);
   cursor: pointer;
 }
@@ -952,14 +952,14 @@
 .ext-scope-item small {
   margin-left: auto;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--t-xs);
 }
 
 .ext-upgrade-meta {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 13.5px;
+  font-size: var(--t-base);
   color: var(--ink);
 }
 
@@ -967,9 +967,9 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--t-sm);
 }
 
 .ext-upgrade-ver-row strong {
-  font-weight: 650;
+  font-weight: 700;
 }
