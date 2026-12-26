@@ -318,6 +318,8 @@ export interface LaunchInfo {
   persona?: LaunchPersona;
   /** Explicit mode for this launch generation. Missing only on legacy rows. */
   headless?: boolean;
+  /** True when launched in headful background mode (AI/MCP silent control). */
+  background?: boolean;
   /** Search bootstrap attempted before this browser generation was spawned. */
   searchBootstrapRevision?: number;
   /** Linux-only ownership proof for a dedicated browser process group. */

@@ -1483,7 +1483,7 @@ export async function fetchAgentUsage(): Promise<AiUsageResponse | null> {
 }
 
 export async function saveAgentSettings(input: {
-  source: "mlionix" | "own";
+  source?: "mlionix" | "own";
   baseUrl?: string;
   model?: string;
   reasoningEffort?: AgentReasoningEffort | "";
@@ -1492,8 +1492,30 @@ export async function saveAgentSettings(input: {
   modelRoles?: AgentModelRoles;
   browserUseConfig?: AgentBrowserUseConfig;
   requireToolApproval?: boolean;
+  backgroundSession?: boolean;
 }): Promise<AgentSettingsView> {
   return (await agentRequest("/ui/api/agent/settings", { method: "POST", body: JSON.stringify(input) })).settings;
+}
+
+export interface AgentPersonaFiles {
+  identity: string;
+  soul: string;
+  identityCustomized: boolean;
+  soulCustomized: boolean;
+  defaultIdentity: string;
+  defaultSoul: string;
+}
+
+export async function fetchAgentPersona(): Promise<AgentPersonaFiles> {
+  return (await agentRequest("/ui/api/agent/persona")).persona;
+}
+
+export async function saveAgentPersona(input: { identity?: string; soul?: string }): Promise<AgentPersonaFiles> {
+  return (await agentRequest("/ui/api/agent/persona", { method: "POST", body: JSON.stringify(input) })).persona;
+}
+
+export async function resetAgentPersona(target: "identity" | "soul" | "both"): Promise<AgentPersonaFiles> {
+  return (await agentRequest("/ui/api/agent/persona", { method: "POST", body: JSON.stringify({ reset: target }) })).persona;
 }
 
 export async function startAgentConversation(prompt: string, images?: string[]): Promise<AgentConversation> {
@@ -1945,3 +1967,49 @@ export * from "./api/rpa.ts";
 export * from "./api/ephemeral.ts";
 export * from "./api/dev.ts";
 export * from "./api/scheduled-plans.ts";
+
+
+export interface LiveViewProfile {
+  id: string;
+  name: string;
+  serial: number;
+  background: boolean;
+  headless: boolean;
+}
+
+export async function fetchLiveViewProfiles(): Promise<LiveViewProfile[]> {
+  const res = await fetch("/ui/api/live-view/profiles", { cache: "no-store" });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body.ok === false) throw new Error(body.error || `HTTP ${res.status}`);
+  return Array.isArray(body.profiles) ? body.profiles : [];
+}
+
+export function liveViewStreamUrl(
+  profileId: string,
+  opts?: { quality?: number; maxWidth?: number; maxHeight?: number },
+): string {
+  const q = new URLSearchParams({ profileId });
+  if (opts?.quality) q.set("quality", String(opts.quality));
+  if (opts?.maxWidth) q.set("maxWidth", String(opts.maxWidth));
+  if (opts?.maxHeight) q.set("maxHeight", String(opts.maxHeight));
+  return `/ui/api/live-view/stream?${q.toString()}`;
+}
+
+export async function sendLiveViewAction(
+  profileId: string,
+  input: {
+    action: "bringToFront" | "minimize" | "click" | "wheel" | "navigate" | "back" | "forward" | "reload";
+    x?: number;
+    y?: number;
+    deltaY?: number;
+    url?: string;
+  },
+): Promise<void> {
+  const res = await fetch("/ui/api/live-view/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ profileId, ...input }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body.ok === false) throw new Error(body.error || `HTTP ${res.status}`);
+}

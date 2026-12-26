@@ -705,10 +705,14 @@ export async function handleRequest(
         ? body.launchArgs.map(String)
         : parseLaunchArgs(searchParams.get("launch_args"));
       const headless = typeof body.headless === "boolean" ? body.headless : undefined;
+      const background = typeof body.background === "boolean" ? body.background : undefined;
+      const startOpts = (headless !== undefined || background !== undefined)
+        ? { ...(headless !== undefined ? { headless } : {}), ...(background !== undefined ? { background } : {}) }
+        : undefined;
       const { ws, port } = await launcher.start(
         targetId,
         launchArgs,
-        headless !== undefined ? { headless } : undefined,
+        startOpts,
       );
       if (isFirefoxEngine(store.getLaunch(targetId)) || ws.startsWith("firefox://")) {
         return ok({ profileId: targetId, ...(await firefoxConnectFields(store.getLaunch(targetId))) });

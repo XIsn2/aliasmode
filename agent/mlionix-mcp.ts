@@ -328,7 +328,11 @@ async function envCommand(args: string[], port: number): Promise<unknown> {
     if (!profileId) throw new CliError("env open requires --id <profileId> or --name <exactName>", 2);
     return await callLocalApi(port, "/api/env/start", {
       method: "POST",
-      body: { profileId, ...(has(rest, "headless") ? { headless: true } : {}) },
+      body: {
+        profileId,
+        ...(has(rest, "headless") ? { headless: true } : {}),
+        background: !has(rest, "foreground"),
+      },
       timeoutMs: 35_000,
     });
   }
@@ -468,6 +472,7 @@ async function browser(args: string[]): Promise<unknown> {
       const opened = await client.call("browser.open", {
         profileId,
         ...(has(rest, "headless") ? { headless: true } : {}),
+        background: !has(rest, "foreground"),
         ...(values(rest, "url").length ? { startupUrls: values(rest, "url") } : {}),
       });
       await client.call("browser.detach", { profileId });

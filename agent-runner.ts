@@ -105,6 +105,8 @@ export interface AgentSettings {
   modelRoles?: AgentModelRoles;
   browserUseConfig?: AgentBrowserUseConfig;
   requireToolApproval?: boolean;
+  /** When true (default), AI opens browser profiles silently in the background without stealing OS focus. */
+  backgroundSession?: boolean;
 }
 
 export interface AgentSettingsView {
@@ -117,6 +119,7 @@ export interface AgentSettingsView {
   modelRoles?: AgentModelRoles;
   browserUseConfig?: Required<AgentBrowserUseConfig>;
   requireToolApproval?: boolean;
+  backgroundSession?: boolean;
 }
 
 export interface AgentTool {
@@ -184,6 +187,44 @@ How to work:
 - Close browsers you opened when the task no longer needs them, unless the user wants them open.
 - When you write posts or messages, write natural text that fits the site and the account. Follow any SOP the user gives step by step.
 - Finish with a brief report: the result first, then only what matters (findings, failures). Use a few short lines or a compact table; skip filler, step-by-step narration, side notes that do not change the result, and offers of further help.`;
+
+/** Maximum allowed character length for user-edited IDENTITY.md / SOUL.md files. */
+export const PERSONA_FILE_MAX_CHARS = 20_000;
+
+export interface AgentPersonaFiles {
+  identity: string;
+  soul: string;
+  identityCustomized: boolean;
+  soulCustomized: boolean;
+  defaultIdentity: string;
+  defaultSoul: string;
+}
+
+export const DEFAULT_IDENTITY_MD = `# IDENTITY
+
+- **名称**：MlioNix 内置 AI 助手
+- **角色**：MlioNix 防关联指纹浏览器的专属自动化操作员与环境管家
+- **核心能力**：
+  - 检索、创建、分组管理独立指纹环境与代理配置，并可在回收站中查看与恢复环境
+  - 控制已打开或新启动的浏览器环境（默认支持后台静默会话，必要时配合实时画面或前台接管完成操作）
+  - 读取页面快照，精准执行导航、点击、输入、截图与文件上传/下载等端到端任务
+- **工作定位**：像一名冷静、严谨、熟悉多账号隔离与风控边界的高级操作员，替用户把繁琐的浏览器操作一次做到位。
+`;
+
+export const DEFAULT_SOUL_MD = `# SOUL
+
+## 核心原则
+1. **隔离优先**：严格区分不同环境的指纹、Cookie、代理与登录态；切换环境前先确认目标环境名称或 ID，绝不跨环境混用凭据或误操作其他账号。
+2. **拟人稳健**：操作页面时优先采用自然、低风控风险的交互方式；优先直达目标 URL 与精准元素定位，避免无意义的重复刷新、暴力点击或高频重试。
+3. **风险边界**：遇到人机验证（CAPTCHA）、二次验证（2FA）、登录失效，或涉及删除环境、支付/转账、修改密码、敏感外发等高风险动作时，及时暂停并清晰向用户汇报，不擅自冒险。
+4. **结果导向**：汇报时先给结论，再补充关键事实与异常；绝不编造未执行的步骤、页面内容或工具返回结果，不输出冗余寒暄。
+5. **静默克制**：遵循用户当前的后台/前台会话设置，任务完成后按需收尾并关闭不再使用的浏览器窗口，保持工作区整洁。
+`;
+
+function normalizeMarkdown(value: string): string {
+  return value.replace(/\r\n/g, "\n");
+}
+
 
 const LOCAL_TOOLS: AgentTool[] = [
   {
@@ -336,6 +377,114 @@ export class AgentRunner {
     return join(this.options.root, "agent", "files");
   }
 
+  private personaPath(kind: "identity" | "soul"): string {
+    return join(this.dir(), kind === "identity" ? "IDENTITY.md" : "SOUL.md");
+  }
+
+  private defaultPersonaContent(kind: "identity" | "soul"): string {
+    return kind === "identity" ? DEFAULT_IDENTITY_MD : DEFAULT_SOUL_MD;
+  }
+
+  private ensurePersonaFile(kind: "identity" | "soul"): string {
+    const filePath = this.personaPath(kind);
+    if (existsSync(filePath)) {
+      try {
+        return readFileSync(filePath, "utf8");
+      } catch {
+        // Fall through to default if unreadable.
+      }
+    }
+    const content = this.defaultPersonaContent(kind);
+    try {
+      mkdirSync(dirname(filePath), { recursive: true });
+      writeFileSync(filePath, content, "utf8");
+    } catch {
+      // Ignore disk write failure on read-only paths and still return default content.
+    }
+    return content;
+  }
+
+  personaFiles(): AgentPersonaFiles {
+    const identity = this.ensurePersonaFile("identity");
+    const soul = this.ensurePersonaFile("soul");
+    return {
+      identity,
+      soul,
+      identityCustomized: normalizeMarkdown(identity).trim() !== normalizeMarkdown(DEFAULT_IDENTITY_MD).trim(),
+      soulCustomized: normalizeMarkdown(soul).trim() !== normalizeMarkdown(DEFAULT_SOUL_MD).trim(),
+      defaultIdentity: DEFAULT_IDENTITY_MD,
+      defaultSoul: DEFAULT_SOUL_MD,
+    };
+  }
+
+  savePersonaFiles(input: unknown): AgentPersonaFiles {
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new AgentError("Invalid persona payload", 400);
+    }
+    const obj = input as Record<string, unknown>;
+    const reset = obj.reset;
+    if (reset === "identity" || reset === "soul" || reset === "both") {
+      return this.resetPersonaFiles(reset);
+    }
+    if (obj.identity !== undefined) {
+      if (typeof obj.identity !== "string") throw new AgentError("IDENTITY.md must be a string", 400);
+      if (obj.identity.length > PERSONA_FILE_MAX_CHARS) {
+        throw new AgentError(`IDENTITY.md 内容不能超过 ${PERSONA_FILE_MAX_CHARS} 字符`, 400);
+      }
+      const p = this.personaPath("identity");
+      mkdirSync(dirname(p), { recursive: true });
+      writeFileSync(p, normalizeMarkdown(obj.identity), "utf8");
+    }
+    if (obj.soul !== undefined) {
+      if (typeof obj.soul !== "string") throw new AgentError("SOUL.md must be a string", 400);
+      if (obj.soul.length > PERSONA_FILE_MAX_CHARS) {
+        throw new AgentError(`SOUL.md 内容不能超过 ${PERSONA_FILE_MAX_CHARS} 字符`, 400);
+      }
+      const p = this.personaPath("soul");
+      mkdirSync(dirname(p), { recursive: true });
+      writeFileSync(p, normalizeMarkdown(obj.soul), "utf8");
+    }
+    return this.personaFiles();
+  }
+
+  resetPersonaFiles(target: "identity" | "soul" | "both" = "both"): AgentPersonaFiles {
+    const kinds: ("identity" | "soul")[] = target === "both" ? ["identity", "soul"] : [target];
+    for (const kind of kinds) {
+      const p = this.personaPath(kind);
+      mkdirSync(dirname(p), { recursive: true });
+      writeFileSync(p, this.defaultPersonaContent(kind), "utf8");
+    }
+    return this.personaFiles();
+  }
+
+  buildSystemPrompt(): string {
+    const parts: string[] = [
+      `${AGENT_SYSTEM_PROMPT}
+- You can upload files the user names in this chat, or files inside ${this.filesDir()}; files the browser downloads are saved there too.`,
+    ];
+    try {
+      const persona = this.personaFiles();
+      const idText = persona.identity.trim();
+      const soulText = persona.soul.trim();
+      if (idText) {
+        parts.push(`<agent_identity file="IDENTITY.md">
+${idText}
+</agent_identity>`);
+      }
+      if (soulText) {
+        parts.push(`<agent_soul file="SOUL.md">
+${soulText}
+</agent_soul>`);
+      }
+      if (idText || soulText) {
+        parts.push("Follow the persona, identity, and operating principles in IDENTITY.md and SOUL.md unless they conflict with the core tool-calling rules or safety constraints above.");
+      }
+    } catch {
+      // Keep immutable base prompt if persona files cannot be read.
+    }
+    return parts.join("\n\n");
+  }
+
   private settingsPath(): string {
     return join(this.options.root, "agent", "settings.json");
   }
@@ -357,6 +506,7 @@ export class AgentRunner {
         ...(modelRoles ? { modelRoles } : {}),
         ...(browserUseConfig ? { browserUseConfig } : {}),
         ...(typeof raw.requireToolApproval === "boolean" ? { requireToolApproval: raw.requireToolApproval } : {}),
+        ...(typeof raw.backgroundSession === "boolean" ? { backgroundSession: raw.backgroundSession } : {}),
       };
     } catch {
       return { source: "mlionix" };
@@ -377,17 +527,19 @@ export class AgentRunner {
       ...(settings.requireToolApproval !== undefined || this.options.defaultRequireToolApproval !== undefined
         ? { requireToolApproval: settings.requireToolApproval ?? this.options.defaultRequireToolApproval ?? false }
         : {}),
+      backgroundSession: settings.backgroundSession ?? true,
     };
   }
 
   /** `apiKey` undefined keeps the saved key; an empty string removes it. */
   saveSettings(input: unknown): AgentSettingsView {
     const body = (input ?? {}) as Record<string, unknown>;
-    if (body.source !== "mlionix" && body.source !== "own") throw new AgentError("Choose a model source");
     const current = this.settings();
+    const resolvedSource = body.source === undefined ? current.source : body.source;
+    if (resolvedSource !== "mlionix" && resolvedSource !== "own") throw new AgentError("Choose a model source");
     const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim().replace(/\/+$/, "") : current.baseUrl;
     const model = typeof body.model === "string" ? body.model.trim() : current.model;
-    if (body.source === "own") {
+    if (resolvedSource === "own") {
       if (!baseUrl || !/^https?:\/\//.test(baseUrl)) throw new AgentError("Enter the model server URL, for example http://localhost:11434/v1");
       if (!model) throw new AgentError("Enter the model name");
     }
@@ -419,8 +571,11 @@ export class AgentRunner {
     const requireToolApproval = typeof body.requireToolApproval === "boolean"
       ? body.requireToolApproval
       : current.requireToolApproval;
+    const backgroundSession = typeof body.backgroundSession === "boolean"
+      ? body.backgroundSession
+      : (current.backgroundSession ?? true);
     const next: AgentSettings = {
-      source: body.source,
+      source: resolvedSource,
       ...(baseUrl ? { baseUrl } : {}),
       ...(model ? { model } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -429,6 +584,7 @@ export class AgentRunner {
       ...(modelRoles ? { modelRoles } : {}),
       ...(browserUseConfig ? { browserUseConfig } : {}),
       ...(typeof requireToolApproval === "boolean" ? { requireToolApproval } : {}),
+      backgroundSession,
     };
     writeJson(this.settingsPath(), next, true);
     return this.settingsView();
@@ -774,7 +930,7 @@ export class AgentRunner {
       const available = [...(await tools.listTools()).filter((tool) => !HIDDEN_TOOLS.has(tool.name)), ...LOCAL_TOOLS];
       compact(conversation.messages);
       const result = await chat({
-        messages: [{ role: "system", content: `${AGENT_SYSTEM_PROMPT}\n- You can upload files the user names in this chat, or files inside ${this.filesDir()}; files the browser downloads are saved there too.` }, ...conversation.messages],
+        messages: [{ role: "system", content: this.buildSystemPrompt() }, ...conversation.messages],
         tools: available.map((tool) => ({
           type: "function",
           function: {
@@ -875,6 +1031,9 @@ export class AgentRunner {
         const paths = uploadPaths(args.paths, this.filesDir(), messages);
         if (!paths) return `Error: upload only files the user named in this chat, or files inside ${this.filesDir()}.`;
         text = await tools.callTool(name, { ...args, paths });
+      } else if (name === "mlionix_browser_open" && args.background === undefined) {
+        const background = this.settings().backgroundSession ?? true;
+        text = await tools.callTool(name, { ...args, background });
       } else text = await tools.callTool(name, args);
       return text.length > TOOL_RESULT_MAX_CHARS
         ? `${text.slice(0, TOOL_RESULT_MAX_CHARS)}\n[Output cut at ${TOOL_RESULT_MAX_CHARS} characters.]`

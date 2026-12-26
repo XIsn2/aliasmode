@@ -6,6 +6,8 @@ import { Markdown } from "./markdown.tsx";
 import { WalletPanel, formatUsd } from "./store.tsx";
 import { ScheduledPlansPanel } from "./scheduled-plans-panel.tsx";
 import { confirmDialog } from "./components/confirm-dialog.tsx";
+import { LiveViewPanel } from "./components/live-view-panel.tsx";
+import { AgentPersonaModal } from "./components/agent-persona-modal.tsx";
 import { getHashParam, setHashParams } from "./hooks/use-hash-route.ts";
 import "./dev-hub.css";
 import {
@@ -1114,6 +1116,11 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
 }) {
   const { t, language } = useTranslation();
   const [modelOpen, setModelOpen] = useState(false);
+  const [liveViewOpen, setLiveViewOpen] = useState(false);
+  const [personaOpen, setPersonaOpen] = useState(false);
+  const [personaCustomized, setPersonaCustomized] = useState(false);
+  const [liveRunningCount, setLiveRunningCount] = useState(0);
+  const [bgSaving, setBgSaving] = useState(false);
   const [away, setAway] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
@@ -1200,6 +1207,28 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   const turns = agentTurns(conversation?.messages ?? [], conversation?.toolDurations);
   if (running && turns.at(-1)?.role !== "agent") turns.push({ role: "agent", steps: [], texts: [] });
 
+  const backgroundSession = settings?.backgroundSession ?? true;
+  const toggleBackgroundSession = async () => {
+    if (bgSaving) return;
+    const next = !backgroundSession;
+    const prevSettings = settings;
+    if (prevSettings) {
+      agent.setSettings({ ...prevSettings, backgroundSession: next });
+    }
+    setBgSaving(true);
+    try {
+      const saved = await saveAgentSettings({
+        source: prevSettings?.source ?? "mlionix",
+        backgroundSession: next,
+      });
+      agent.setSettings(saved);
+    } catch {
+      if (prevSettings) agent.setSettings(prevSettings);
+    } finally {
+      setBgSaving(false);
+    }
+  };
+
   const model = <ModelMenu settings={settings} open={modelOpen} up onToggle={setModelOpen}
     onSaved={(next) => { agent.setSettings(next); void agent.loadUsage(); }} />;
   const fundsLink = canTopUp && <button type="button" className="agent-link" onClick={onAddFunds}>{t("Add funds")}</button>;
@@ -1222,6 +1251,18 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   </div>;
 
   return <div className={`agent-chat${compact ? " compact" : ""}`}>
+
+    <AgentPersonaModal
+      open={personaOpen}
+      onClose={() => setPersonaOpen(false)}
+      onStatusChange={setPersonaCustomized}
+    />
+    <LiveViewPanel
+      open={liveViewOpen}
+      compact={compact}
+      onClose={() => setLiveViewOpen(false)}
+      onRunningCountChange={setLiveRunningCount}
+    />
 
     <div className="agent-scroll" ref={scrollRef} onScroll={onScroll}>
       <div className={`agent-column${empty ? " empty" : ""}`}>
@@ -1331,6 +1372,51 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
               disabled={busy || agent.images.length >= 4}
               onClick={() => fileInputRef.current?.click()}><Glyph name="image" /></button>
             {model}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={backgroundSession}
+              className={`agent-bg-switch${backgroundSession ? " is-on" : ""}${bgSaving ? " is-busy" : ""}`}
+              title={backgroundSession
+                ? "AI后台会话已开启：AI 打开的环境窗口将在后台静默运行，不抢占桌面焦点"
+                : "AI后台会话已关闭：AI 打开的环境窗口将在桌面正常前台显示"}
+              onClick={() => void toggleBackgroundSession()}
+            >
+              <span className="agent-bg-switch-label">AI后台会话</span>
+              <span className="agent-bg-track" aria-hidden="true">
+                <span className="agent-bg-thumb" />
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`agent-lv-btn${liveViewOpen ? " is-active" : ""}`}
+              title="查看 AI 或运行中环境的实时画面（Live View）"
+              onClick={() => setLiveViewOpen((v) => !v)}
+            >
+              {liveRunningCount > 0 ? (
+                <span className="agent-lv-dot" aria-hidden="true" />
+              ) : (
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="2" y="3" width="12" height="8.5" rx="1.6" />
+                  <path d="M5.5 13.5h5M8 11.5v2" />
+                </svg>
+              )}
+              <span>实时画面</span>
+              {liveRunningCount > 0 && <span className="agent-lv-count">{liveRunningCount}</span>}
+            </button>
+            <button
+              type="button"
+              className={`agent-persona-btn${personaOpen ? " is-active" : ""}`}
+              title="自定义 AI 身份（IDENTITY.md）与行为准则（SOUL.md）"
+              onClick={() => setPersonaOpen(true)}
+            >
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M8 2l1.5 3.3L12.8 6.8 9.5 8.3 8 11.6 6.5 8.3 3.2 6.8 6.5 5.3 8 2z" />
+                <path d="M12.6 11.2l.6 1.2 1.2.6-1.2.6-.6 1.2-.6-1.2-1.2-.6 1.2-.6.6-1.2z" />
+              </svg>
+              <span>人设</span>
+              {personaCustomized && <span className="agent-persona-dot" aria-hidden="true" />}
+            </button>
           </div>
           <div className="agent-composer-right">
             {running

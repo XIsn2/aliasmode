@@ -945,7 +945,7 @@ async function navigatePages(context, urls, replacePages = false, tabsInOneWindo
     }
   });
   for (const error of await Promise.all(loads)) if (error) firstError ??= error;
-  if (tabs.some(Boolean)) await (blank ?? pages[0])?.bringToFront?.().catch(() => {});
+  if (tabs.some(Boolean) && !options?.background) await (blank ?? pages[0])?.bringToFront?.().catch(() => {});
   if (firstError) throw firstError;
 }
 
@@ -1239,7 +1239,7 @@ export async function operatePersistentContext(browser, context, operation, payl
       try { return typeof page.url === "function" && page.url() === payload.url; } catch { return false; }
     });
     if (!payload.temporary && existing) {
-      if (payload.active === true && typeof existing.bringToFront === "function") {
+      if (!payload.background && payload.active === true && typeof existing.bringToFront === "function") {
         await existing.bringToFront().catch(() => {});
       }
       return { createdPageTargetIds: [] };
@@ -1250,13 +1250,24 @@ export async function operatePersistentContext(browser, context, operation, payl
         return u && u !== "about:blank";
       } catch { return false; }
     }) ?? context.pages()[0];
+    if (payload.background && !payload.temporary && typeof browser.newBrowserCDPSession === "function") {
+      try {
+        const cdp = await browser.newBrowserCDPSession();
+        try {
+          await cdp.send("Target.createTarget", { url: payload.url, background: true });
+        } finally {
+          await cdp.detach().catch(() => {});
+        }
+        return { createdPageTargetIds: [] };
+      } catch {}
+    }
     const page = await context.newPage();
     try { await page.goto(payload.url, { waitUntil: "domcontentloaded", timeout: 15_000 }); } catch {}
     if (payload.temporary) {
       await page.close().catch(() => {});
-    } else if (payload.active === false && previousPage && previousPage !== page) {
+    } else if (!payload.background && payload.active === false && previousPage && previousPage !== page) {
       await previousPage.bringToFront?.().catch(() => {});
-    } else if (payload.active === true) {
+    } else if (!payload.background && payload.active === true) {
       await page.bringToFront?.().catch(() => {});
     }
     return { createdPageTargetIds: [] };
@@ -1458,7 +1469,7 @@ async function operate(chromium, operation, payload) {
         try { return typeof page.url === "function" && page.url() === payload.url; } catch { return false; }
       });
       if (!payload.temporary && existing) {
-        if (payload.active === true && typeof existing.bringToFront === "function") {
+        if (!payload.background && payload.active === true && typeof existing.bringToFront === "function") {
           await existing.bringToFront().catch(() => {});
         }
         return { createdPageTargetIds: [] };
@@ -1516,12 +1527,16 @@ async function operate(chromium, operation, payload) {
           }
           // Open detection card, then focus either it or the user's restored/target page.
           if (canCreate) {
-            const page = await context.newPage();
-            await page.goto(payload.url, { waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
-            if (payload.active === false && previousPage && previousPage !== page) {
-              await previousPage.bringToFront?.().catch(() => {});
-            } else if (payload.active === true) {
-              await page.bringToFront?.().catch(() => {});
+            if (payload.background) {
+              await targetCdp.send("Target.createTarget", { url: payload.url, background: true }).catch(() => {});
+            } else {
+              const page = await context.newPage();
+              await page.goto(payload.url, { waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+              if (payload.active === false && previousPage && previousPage !== page) {
+                await previousPage.bringToFront?.().catch(() => {});
+              } else if (payload.active === true) {
+                await page.bringToFront?.().catch(() => {});
+              }
             }
           }
         }

@@ -12,6 +12,7 @@
 import { BrowserLaunchError, defaultSetCookies, launchIdentityChanged, type Launcher } from "./launcher.ts";
 import { CookieBotController, CookieBotError, type CookieBotConfigInput, type CookieBotStartInput } from "./cookie-bot.ts";
 import { RpaController, RpaError } from "./rpa-engine.ts";
+import { performLiveViewAction, runLiveViewSession, type LiveViewActionInput } from "./live-view.ts";
 import { ScheduledPlanError, ScheduledPlanService } from "./scheduled-plans.ts";
 import type { RpaStartRunInput } from "./rpa-types.ts";
 import { SecretBroker, SecretBrokerError } from "./secret-broker.ts";
@@ -1151,6 +1152,12 @@ export async function handleUiRequest(
       if (pathname === "/ui/api/agent/settings" && req.method === "POST") {
         return noStoreJson({ ok: true, settings: agent.saveSettings(await req.json()) });
       }
+      if (pathname === "/ui/api/agent/persona" && req.method === "GET") {
+        return noStoreJson({ ok: true, persona: agent.personaFiles() });
+      }
+      if (pathname === "/ui/api/agent/persona" && req.method === "POST") {
+        return noStoreJson({ ok: true, persona: agent.savePersonaFiles(await req.json()) });
+      }
       if (pathname === "/ui/api/agent/channels" || pathname.startsWith("/ui/api/agent/channels/")) {
         const channels = options.channels;
         if (!channels) return noStoreJson({ ok: false, error: "Messaging channels are unavailable" }, 503);
@@ -1565,6 +1572,130 @@ export async function handleUiRequest(
       const status = error instanceof WindowSyncError ? error.status : 500;
       return noStoreJson({ ok: false, error: msg(error) }, status);
     }
+  }
+
+
+  if (pathname === "/ui/api/live-view" || pathname.startsWith("/ui/api/live-view/")) {
+    if (pathname === "/ui/api/live-view/profiles" && req.method === "GET") {
+      const profiles = store.listProfiles();
+      const running: Array<{
+        id: string;
+        name: string;
+        serial: number;
+        background: boolean;
+        headless: boolean;
+      }> = [];
+      for (const prof of profiles) {
+        const launch = store.getLaunch(prof.id);
+        if (!launch || !launch.ws || launch.ws.startsWith("firefox://")) continue;
+        const active = await launcher.certifiedActive(prof.id).catch(() => false);
+        if (!active) continue;
+        running.push({
+          id: prof.id,
+          name: prof.name || prof.id,
+          serial: store.getSerial(prof.id) ?? 0,
+          background: Boolean(launch.background),
+          headless: Boolean(launch.headless),
+        });
+      }
+      return noStoreJson({ ok: true, profiles: running });
+    }
+
+    if (pathname === "/ui/api/live-view/stream" && req.method === "GET") {
+      const params = new URL(req.url).searchParams;
+      const profileId = (params.get("profileId") ?? "").trim();
+      if (!profileId) return noStoreJson({ ok: false, error: "profileId is required" }, 400);
+      const launch = store.getLaunch(profileId);
+      if (!launch || !launch.ws || launch.ws.startsWith("firefox://")) {
+        return noStoreJson({ ok: false, error: "Chromium profile is not running" }, 404);
+      }
+      const quality = Number(params.get("quality") ?? 75);
+      const maxWidth = Number(params.get("maxWidth") ?? 1280);
+      const maxHeight = Number(params.get("maxHeight") ?? 800);
+      const encoder = new TextEncoder();
+      const ac = new AbortController();
+      req.signal.addEventListener("abort", () => ac.abort(), { once: true });
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          let closed = false;
+          const emit = (event: string, data: unknown) => {
+            if (closed) return;
+            try {
+              controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+            } catch {
+              closed = true;
+              ac.abort();
+            }
+          };
+          const keepAlive = setInterval(() => {
+            if (closed) return;
+            try { controller.enqueue(encoder.encode(": ping\n\n")); } catch { closed = true; ac.abort(); }
+          }, 15_000);
+
+          void runLiveViewSession(launch.ws, {
+            quality: Number.isFinite(quality) ? quality : 75,
+            maxWidth: Number.isFinite(maxWidth) ? maxWidth : 1280,
+            maxHeight: Number.isFinite(maxHeight) ? maxHeight : 800,
+            signal: ac.signal,
+            onFrame: (frame) => emit("frame", frame),
+            onMeta: (meta) => emit("meta", meta),
+            onStatus: (status) => emit("status", status),
+          }).finally(() => {
+            clearInterval(keepAlive);
+            if (!closed) {
+              closed = true;
+              try { controller.close(); } catch {}
+            }
+          });
+        },
+        cancel() {
+          ac.abort();
+        },
+      });
+
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-store, no-cache",
+          Connection: "keep-alive",
+        },
+      });
+    }
+
+    if (pathname === "/ui/api/live-view/action" && req.method === "POST") {
+      const origin = req.headers.get("origin");
+      if (origin && origin !== new URL(req.url).origin) {
+        return noStoreJson({ ok: false, error: "cross-origin requests are forbidden" }, 403);
+      }
+      let body: Record<string, unknown>;
+      try { body = (await req.json()) as Record<string, unknown>; } catch (e) { return noStoreJson({ ok: false, error: msg(e) }, 400); }
+      const profileId = typeof body.profileId === "string" ? body.profileId.trim() : "";
+      const action = typeof body.action === "string" ? body.action.trim() : "";
+      if (!profileId || !action) return noStoreJson({ ok: false, error: "profileId and action are required" }, 400);
+      const launch = store.getLaunch(profileId);
+      if (!launch || !launch.ws || launch.ws.startsWith("firefox://")) {
+        return noStoreJson({ ok: false, error: "Chromium profile is not running" }, 404);
+      }
+      try {
+        if (action === "bringToFront") {
+          await launcher.bringToFront(profileId);
+          return noStoreJson({ ok: true });
+        }
+        await performLiveViewAction(launch.ws, {
+          action: action as LiveViewActionInput["action"],
+          x: typeof body.x === "number" ? body.x : undefined,
+          y: typeof body.y === "number" ? body.y : undefined,
+          deltaY: typeof body.deltaY === "number" ? body.deltaY : undefined,
+          url: typeof body.url === "string" ? body.url : undefined,
+        });
+        return noStoreJson({ ok: true });
+      } catch (e) {
+        return noStoreJson({ ok: false, error: msg(e) }, 500);
+      }
+    }
+
+    return noStoreJson({ ok: false, error: `unknown live-view route: ${pathname}` }, 404);
   }
 
   if (pathname === "/ui/api/cookie-bot" || pathname.startsWith("/ui/api/cookie-bot/")) {

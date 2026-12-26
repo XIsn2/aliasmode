@@ -290,6 +290,7 @@ const ALIAS_TOOLS = [
       properties: {
         profileId: PROFILE_ID,
         headless: { type: "boolean", default: false },
+        background: { type: "boolean", default: true },
         startupUrls: {
           type: "array",
           items: { type: "string", pattern: "^https?://" },
@@ -526,6 +527,7 @@ export async function createMlioNixMcp(options = {}) {
       running: true,
       port: status.port,
       headless: status.headless,
+      background: status.background ?? false,
     };
   };
 
@@ -664,6 +666,7 @@ export async function createMlioNixMcp(options = {}) {
         const opened = await runtime.call("browser.open", {
           profileId: args.profileId,
           ...(args.headless !== undefined ? { headless: args.headless } : {}),
+          background: args.background !== undefined ? args.background : true,
           ...(args.startupUrls ? { startupUrls: args.startupUrls } : {}),
         });
         if (opened.ownedByConnection) ownedProfileIds.add(args.profileId);
@@ -673,7 +676,7 @@ export async function createMlioNixMcp(options = {}) {
               running: true,
               ...(opened.engine === "firefox"
                 ? { engine: "firefox", capabilities: opened.capabilities, headless: opened.headless }
-                : { ws: opened.ws, port: opened.port, headless: opened.headless }),
+                : { ws: opened.ws, port: opened.port, headless: opened.headless, background: opened.background }),
             });
           } catch (error) {
             if (opened.ownedByConnection) {

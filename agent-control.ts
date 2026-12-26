@@ -603,6 +603,10 @@ export class AgentControlSession {
       if (typeof params.headless !== "boolean") throw agentError("invalid_request", "headless must be boolean");
       options.headless = params.headless;
     }
+    if (params.background !== undefined) {
+      if (typeof params.background !== "boolean") throw agentError("invalid_request", "background must be boolean");
+      options.background = params.background;
+    }
     const startupUrls = params.startupUrls === undefined
       ? []
       : Array.isArray(params.startupUrls) && params.startupUrls.every((value) => typeof value === "string" && /^https?:\/\//.test(value))
@@ -618,7 +622,7 @@ export class AgentControlSession {
           if (options.headless !== undefined && existing.headless !== options.headless) {
             throw new BrowserLaunchError("mode_conflict");
           }
-          return { ws: existing.ws, port: existing.debugPort, alreadyOpen, headless: existing.headless ?? false };
+          return { ws: existing.ws, port: existing.debugPort, alreadyOpen, headless: existing.headless ?? false, background: existing.background ?? false };
         }
 
         if (this.deps.cloudBrowser) {
@@ -626,14 +630,14 @@ export class AgentControlSession {
           if (!result.ok || !result.ws || !result.port) {
             throw agentError("open_failed", result.error ?? "Cloud browser open failed");
           }
-          return { ws: result.ws, port: result.port, alreadyOpen: false, headless: options.headless ?? false };
+          return { ws: result.ws, port: result.port, alreadyOpen: false, headless: options.headless ?? false, background: Boolean(options.background && !options.headless) };
         }
         if (this.deps.remote) {
           const result = await this.deps.remote.open(profileId, startupUrls, false, options);
           if (!result.ok || !result.ws || !result.port) {
             throw agentError("open_failed", result.error ?? "remote browser open failed");
           }
-          return { ws: result.ws, port: result.port, alreadyOpen: false, headless: options.headless ?? false };
+          return { ws: result.ws, port: result.port, alreadyOpen: false, headless: options.headless ?? false, background: Boolean(options.background && !options.headless) };
         }
         const result = await this.deps.launcher.start(profileId, startupUrls, options);
         const launch = this.deps.store.getLaunch(profileId);
@@ -644,6 +648,7 @@ export class AgentControlSession {
           // user's, unless this connection opened it; this connection must not close the user's.
           alreadyOpen: !!result.reattached && !this.openedByConnection.has(profileId),
           headless: launch?.headless ?? options.headless ?? false,
+          background: launch?.background ?? Boolean(options.background && !options.headless),
         };
       },
     );
@@ -662,6 +667,7 @@ export class AgentControlSession {
         ? firefoxPublicFields()
         : { ws: opened.ws, port: opened.port }),
       headless: opened.headless,
+      background: opened.background,
       alreadyOpen: opened.alreadyOpen,
       ownedByConnection: !opened.alreadyOpen,
     };
@@ -685,8 +691,8 @@ export class AgentControlSession {
       state: running ? "running" : launch ? "uncertain" : "closed",
       ...(running && launch ? (
         isFirefoxEngine(launch)
-          ? { ...firefoxPublicFields(), headless: launch.headless ?? false }
-          : { ws: launch.ws, port: launch.debugPort, headless: launch.headless ?? false }
+          ? { ...firefoxPublicFields(), headless: launch.headless ?? false, background: launch.background ?? false }
+          : { ws: launch.ws, port: launch.debugPort, headless: launch.headless ?? false, background: launch.background ?? false }
       ) : {}),
       ownedByConnection: this.openedByConnection.has(profileId),
       attachedExisting: this.attachedExisting.has(profileId),

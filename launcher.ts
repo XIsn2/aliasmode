@@ -794,7 +794,11 @@ export interface LauncherOptions {
   /** Pre-launch proxy connectivity check when "不打开检测页" is active. */
   checkProxy?: (proxy: ProxySpec) => Promise<ProxyCheckResult>;
   /** Open the per-profile detection/identity card tab. */
-  openProfileCardTab?: (ws: string, url: string, opts?: { active?: boolean }) => Promise<void>;
+  openProfileCardTab?: (ws: string, url: string, opts?: { active?: boolean; background?: boolean }) => Promise<void>;
+  /** Capture the current OS foreground window/PID before spawning a background browser. Injectable for tests. */
+  captureForegroundWindow?: () => Promise<ForegroundWindowSnapshot | null> | ForegroundWindowSnapshot | null;
+  /** Minimize/hide a headful background browser and gently restore the previous foreground window. Injectable for tests. */
+  keepBackgroundSilent?: (params: KeepBackgroundSilentParams) => Promise<void> | void;
   /**
    * Read the live fingerprint from a launched browser. Injectable for tests;
    * defaults to the real CDP probe. Never allowed to fail a launch.
@@ -832,8 +836,23 @@ export interface LauncherOptions {
   log?: (msg: string) => void;
 }
 
+export interface ForegroundWindowSnapshot {
+  pid: number;
+  hwnd?: number;
+}
+
+export interface KeepBackgroundSilentParams {
+  ws: string;
+  pid: number;
+  prevForeground: ForegroundWindowSnapshot | null;
+  platform: NodeJS.Platform;
+  log?: (msg: string) => void;
+}
+
 export interface BrowserOpenOptions {
   headless?: boolean;
+  /** Headful AI/MCP session: keep the OS window out of the foreground (minimized on Windows, hidden on macOS). */
+  background?: boolean;
 }
 
 export interface LaunchStartOptions extends BrowserOpenOptions {
@@ -1152,7 +1171,9 @@ export class Launcher {
   private extensionSourceStore?: ProfileStore;
   private browserCloseFn: (ws: string, timeoutMs: number) => Promise<boolean>;
   private checkProxyFn?: (proxy: ProxySpec) => Promise<ProxyCheckResult>;
-  private openProfileCardTabFn?: (ws: string, url: string, opts?: { active?: boolean }) => Promise<void>;
+  private openProfileCardTabFn?: (ws: string, url: string, opts?: { active?: boolean; background?: boolean }) => Promise<void>;
+  private captureForegroundWindowFn?: () => Promise<ForegroundWindowSnapshot | null> | ForegroundWindowSnapshot | null;
+  private keepBackgroundSilentFn?: (params: KeepBackgroundSilentParams) => Promise<void> | void;
   private gracefulStopMs: number;
   private cdpReadyTimeoutMs: number;
   private readonly startPool: AsyncSemaphore;
@@ -1280,6 +1301,8 @@ export class Launcher {
     this.watchExtensionPopupsFn = this.unsafeDisableIdentityGates ? undefined : watchExtensionPopups;
     this.applyTaskbarIconFn = opts.applyTaskbarIcon ?? (this.unsafeDisableIdentityGates ? undefined : applyWindowsTaskbarIcon);
     this.watchWindowBoundsFn = opts.watchWindowBounds ?? (this.unsafeDisableIdentityGates ? undefined : watchBrowserWindowBounds);
+    this.captureForegroundWindowFn = opts.captureForegroundWindow ?? (this.unsafeDisableIdentityGates ? undefined : defaultCaptureForegroundWindow);
+    this.keepBackgroundSilentFn = opts.keepBackgroundSilent ?? (this.unsafeDisableIdentityGates ? undefined : defaultKeepBackgroundSilent);
     this.killPidFn = opts.killPid ?? killByPid;
     this.killProcessGroupFn = opts.killProcessGroup ?? killProcessGroup;
     this.readProcessSnapshotFn = opts.readProcessSnapshot
@@ -1845,6 +1868,7 @@ export class Launcher {
     webRtcIp?: string,
     keepAlive = false,
     preserveBackgroundPriority = false,
+    background = false,
   ): string[] {
     const { chromeArgs } = splitLaunchUrls(launchArgs);
     const forwardedArgs = validateForwardedLaunchArgs(chromeArgs);
@@ -1889,8 +1913,13 @@ export class Launcher {
     ];
     // Preserve renderer priority only when backgrounding would stall unattended automation,
     // headless sessions, keep-alive windows, or minimized auto-login session launches.
-    if (headless || keepAlive || preserveBackgroundPriority || forwardedArgs.length > 0) {
+    if (headless || keepAlive || preserveBackgroundPriority || background || forwardedArgs.length > 0) {
       args.push("--disable-renderer-backgrounding");
+    }
+    // Only headful AI background sessions: keep occluded-window compositor alive for reliable
+    // background screenshots and rendering; normal user launches keep native Chrome occlusion.
+    if (background && !headless) {
+      args.push("--disable-backgrounding-occluded-windows");
     }
     // Chromium builds with different signatures share one "Chromium Safe Storage" Keychain item,
     // and macOS stops the second build with a password prompt. The runtimes that the app
@@ -2835,9 +2864,11 @@ export class Launcher {
         profile = this.requireUnchangedProfile(profileId, profileSnapshot, "proxy relay startup");
       }
       const buildArgsStartPerf = performance.now();
+      const background = Boolean(opts.background && !headless);
       const args = this.buildArgs(
         profile, port, userDataDir, chromeArgs, relayPort, headless, restoreLastSession, webRtcIp, opts.keepAliveWithoutWindows,
         SESSION_LAUNCH || !!pendingSession,
+        background,
       );
       this.timingRecorder.record({
         profileId,
@@ -2886,6 +2917,7 @@ export class Launcher {
         personaDigest,
         persona,
         headless,
+        background,
         searchBootstrapRevision,
       };
       const initialSavedBounds = !headless ? this.resolveSavedWindowBounds(profile, userDataDir) : null;
@@ -2896,13 +2928,25 @@ export class Launcher {
       if (this.shouldEnableAutofill(profile)) {
         this.autofill?.install(provisionalLaunch);
       }
+      let prevForeground: ForegroundWindowSnapshot | null = null;
+      if (background && this.captureForegroundWindowFn) {
+        try {
+          prevForeground = await Promise.resolve(this.captureForegroundWindowFn());
+        } catch {
+          prevForeground = null;
+        }
+      }
       spawnAttempted = true;
+      const spawnEnv = profile.chromiumRuntime
+        ? { ...MLIONIX_CHROMIUM_ENV, ...(fontconfigFile ? { FONTCONFIG_FILE: fontconfigFile } : {}) }
+        : undefined;
       try {
-        proc = this.spawnFn(
-          spawnVerifiedBinary.path,
-          args,
-          profile.chromiumRuntime ? { ...MLIONIX_CHROMIUM_ENV, ...(fontconfigFile ? { FONTCONFIG_FILE: fontconfigFile } : {}) } : undefined,
-        );
+        if (background && this.hostPlatform === "win32" && this.spawnFn === defaultSpawn) {
+          proc = (await spawnMinimizedWindows(spawnVerifiedBinary.path, args, spawnEnv))
+            ?? this.spawnFn(spawnVerifiedBinary.path, args, spawnEnv);
+        } else {
+          proc = this.spawnFn(spawnVerifiedBinary.path, args, spawnEnv);
+        }
       } catch {
         throw new BrowserLaunchError("process_spawn");
       }
@@ -2944,6 +2988,15 @@ export class Launcher {
             width: pScreenEarly.screenWidth,
             height: pScreenEarly.screenHeight,
           }).catch(() => {});
+        }
+        if (background && this.keepBackgroundSilentFn) {
+          void Promise.resolve(this.keepBackgroundSilentFn({
+            ws,
+            pid: proc.pid,
+            prevForeground,
+            platform: this.hostPlatform,
+            log: (m) => this.log(`${profileId}: ${m}`),
+          })).catch(() => {});
         }
         if (this.watchExtensionPopupsFn) {
           this.startExtensionPopupWatcher(profile, ws);
@@ -3165,7 +3218,8 @@ export class Launcher {
         if (shouldOpenOrFocusCard && (!pendingSession || SESSION_LAUNCH)) {
           try {
             await this.openProfileCardTabFn(ws, profileCardUrl(profileId), {
-              active: startupPreset.stayOnDetectionPage,
+              active: background ? false : startupPreset.stayOnDetectionPage,
+              background,
             });
           } catch (err) {
             this.log(`profile card tab failed for ${profileId} (continuing): ${err instanceof Error ? err.message : err}`);
@@ -3218,6 +3272,7 @@ export class Launcher {
         personaDigest,
         persona,
         headless,
+        background,
         searchBootstrapRevision,
         processGroupId: proc.processGroupId,
         rootStartTime: proc.rootStartTime,
@@ -6253,6 +6308,222 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+type Win32User32Symbols = {
+  GetForegroundWindow: () => number | bigint;
+  GetWindowThreadProcessId: (hwnd: number | bigint, pidOut: Uint32Array) => number;
+  IsWindow: (hwnd: number | bigint) => number;
+  IsWindowVisible: (hwnd: number | bigint) => number;
+  IsIconic: (hwnd: number | bigint) => number;
+  SetForegroundWindow: (hwnd: number | bigint) => number;
+  BringWindowToTop: (hwnd: number | bigint) => number;
+};
+
+let cachedWin32User32: Win32User32Symbols | null | undefined;
+
+async function loadWin32User32(): Promise<Win32User32Symbols | null> {
+  if (process.platform !== "win32") return null;
+  if (cachedWin32User32 !== undefined) return cachedWin32User32;
+  try {
+    const { dlopen, FFIType } = await import("bun:ffi");
+    const lib = dlopen("user32.dll", {
+      GetForegroundWindow: { args: [], returns: FFIType.ptr },
+      GetWindowThreadProcessId: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.u32 },
+      IsWindow: { args: [FFIType.ptr], returns: FFIType.i32 },
+      IsWindowVisible: { args: [FFIType.ptr], returns: FFIType.i32 },
+      IsIconic: { args: [FFIType.ptr], returns: FFIType.i32 },
+      SetForegroundWindow: { args: [FFIType.ptr], returns: FFIType.i32 },
+      BringWindowToTop: { args: [FFIType.ptr], returns: FFIType.i32 },
+    });
+    cachedWin32User32 = lib.symbols as unknown as Win32User32Symbols;
+  } catch {
+    cachedWin32User32 = null;
+  }
+  return cachedWin32User32;
+}
+
+async function defaultCaptureForegroundWindow(): Promise<ForegroundWindowSnapshot | null> {
+  if (process.platform === "win32") {
+    const user32 = await loadWin32User32();
+    if (!user32) return null;
+    try {
+      const hwnd = Number(user32.GetForegroundWindow());
+      if (!hwnd) return null;
+      const pidBuf = new Uint32Array(1);
+      user32.GetWindowThreadProcessId(hwnd, pidBuf);
+      const pid = pidBuf[0] ?? 0;
+      return pid > 0 ? { pid, hwnd } : null;
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform === "darwin") {
+    try {
+      const proc = Bun.spawn(
+        ["osascript", "-l", "JavaScript", "-e", 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier'],
+        { stdout: "pipe", stderr: "ignore" },
+      );
+      const out = (await new Response(proc.stdout).text()).trim();
+      const pid = Number.parseInt(out, 10);
+      return Number.isFinite(pid) && pid > 0 ? { pid } : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Minimize a headful Chromium window over raw CDP and enable Blink focus emulation on its
+ * active page target so document.hasFocus() and rAF keep working without activating the OS window.
+ */
+async function cdpMinimizeAndEmulateFocus(
+  browserWsUrl: string,
+  opts: { minimize: boolean; timeoutMs?: number },
+): Promise<boolean> {
+  const timeoutMs = opts.timeoutMs ?? 4000;
+  return await new Promise<boolean>((resolve) => {
+    const ws = new WebSocket(browserWsUrl);
+    let nextId = 1;
+    const pending = new Map<number, { res: (v: any) => void; rej: (e: Error) => void }>();
+    const send = (method: string, params?: unknown, sessionId?: string) =>
+      new Promise<any>((res, rej) => {
+        const id = nextId++;
+        pending.set(id, { res, rej });
+        const payload: Record<string, unknown> = { id, method, params: params ?? {} };
+        if (sessionId) payload.sessionId = sessionId;
+        ws.send(JSON.stringify(payload));
+      });
+    let finished = false;
+    const done = (ok: boolean) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      try { ws.close(); } catch {}
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    ws.onerror = () => done(false);
+    ws.onmessage = (ev) => {
+      let msg: any;
+      try { msg = JSON.parse(typeof ev.data === "string" ? ev.data : ""); } catch { return; }
+      if (msg && msg.id && pending.has(msg.id)) {
+        const { res, rej } = pending.get(msg.id)!;
+        pending.delete(msg.id);
+        if (msg.error) rej(new Error(msg.error.message || "CDP error")); else res(msg.result);
+      }
+    };
+    ws.onopen = async () => {
+      try {
+        let page: any = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const { targetInfos } = await send("Target.getTargets");
+          const list = Array.isArray(targetInfos) ? targetInfos : [];
+          page = list.find((t: any) => t.type === "page") ?? list[0] ?? null;
+          if (page?.targetId) break;
+          await sleep(120);
+        }
+        if (!page?.targetId) return done(false);
+        if (opts.minimize) {
+          const win = await send("Browser.getWindowForTarget", { targetId: page.targetId });
+          if (win?.windowId != null && win?.bounds?.windowState !== "minimized") {
+            await send("Browser.setWindowBounds", {
+              windowId: win.windowId,
+              bounds: { windowState: "minimized" },
+            });
+          }
+        }
+        // Enable Blink focus emulation without calling Target.activateTarget.
+        try {
+          const attached = await send("Target.attachToTarget", { targetId: page.targetId, flatten: true });
+          if (attached?.sessionId) {
+            await send("Emulation.setFocusEmulationEnabled", { enabled: true }, attached.sessionId).catch(() => {});
+          }
+        } catch {}
+        done(true);
+      } catch {
+        done(false);
+      }
+    };
+  });
+}
+
+async function restoreForegroundWindowIfStillBrowser(
+  prev: ForegroundWindowSnapshot | null,
+  browserPid: number,
+  platform: NodeJS.Platform,
+): Promise<void> {
+  if (!prev || prev.pid <= 0 || browserPid <= 0 || prev.pid === browserPid) return;
+  if (platform === "win32" && prev.hwnd) {
+    const user32 = await loadWin32User32();
+    if (!user32) return;
+    try {
+      const curHwnd = Number(user32.GetForegroundWindow());
+      if (!curHwnd) return;
+      const curPidBuf = new Uint32Array(1);
+      user32.GetWindowThreadProcessId(curHwnd, curPidBuf);
+      // Gentle guard: ONLY return focus if the newly launched browser actually stole it.
+      // Never yank focus back if the user already switched to another application, and never inject ALT keys.
+      if ((curPidBuf[0] ?? 0) !== browserPid) return;
+      if (!user32.IsWindow(prev.hwnd) || !user32.IsWindowVisible(prev.hwnd) || user32.IsIconic(prev.hwnd)) return;
+      user32.BringWindowToTop(prev.hwnd);
+      user32.SetForegroundWindow(prev.hwnd);
+    } catch {}
+    return;
+  }
+  if (platform === "darwin") {
+    try {
+      const check = Bun.spawn(
+        [
+          "osascript", "-l", "JavaScript", "-e",
+          `ObjC.import("AppKit"); const cur = $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier; if (cur === ${browserPid}) { const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${prev.pid}); if (app) app.activateWithOptions(2); }`,
+        ],
+        { stdout: "ignore", stderr: "ignore" },
+      );
+      await check.exited;
+    } catch {}
+  }
+}
+
+async function hideMacOsApp(browserPid: number): Promise<void> {
+  if (process.platform !== "darwin" || browserPid <= 0) return;
+  try {
+    const proc = Bun.spawn(
+      [
+        "osascript", "-l", "JavaScript", "-e",
+        `ObjC.import("AppKit"); const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${browserPid}); if (app) app.hide;`,
+      ],
+      { stdout: "ignore", stderr: "ignore" },
+    );
+    await proc.exited;
+  } catch {}
+}
+
+async function defaultKeepBackgroundSilent(params: KeepBackgroundSilentParams): Promise<void> {
+  const { ws, pid, prevForeground, platform, log } = params;
+  if (platform === "darwin") {
+    // macOS: hide the app rather than minimizing to Dock (Dock miniaturize pauses ui::Compositor).
+    await hideMacOsApp(pid);
+    await cdpMinimizeAndEmulateFocus(ws, { minimize: false });
+    await restoreForegroundWindowIfStillBrowser(prevForeground, pid, platform);
+    await sleep(200);
+    await hideMacOsApp(pid);
+    await restoreForegroundWindowIfStillBrowser(prevForeground, pid, platform);
+    log?.("background headful window hidden (macOS)");
+    return;
+  }
+  // Windows / Linux: minimize via CDP + enable Blink focus emulation, then gently return focus
+  // ONLY if the newly spawned browser is still the active foreground window (no ALT key injection).
+  const ok = await cdpMinimizeAndEmulateFocus(ws, { minimize: true });
+  await restoreForegroundWindowIfStillBrowser(prevForeground, pid, platform);
+  await sleep(250);
+  if (!ok) {
+    await cdpMinimizeAndEmulateFocus(ws, { minimize: true });
+  }
+  await restoreForegroundWindowIfStillBrowser(prevForeground, pid, platform);
+  log?.("background headful window minimized");
+}
+
+
 const IS_WINDOWS = process.platform === "win32";
 
 /** Signal-0 process liveness without sending a terminating signal. */
@@ -7083,6 +7354,140 @@ async function killProcessGroup(processGroupId: number): Promise<void> {
   await signalUnixTarget(-processGroupId);
 }
 
+
+type Win32Kernel32SpawnSymbols = {
+  CreateProcessW: (
+    lpApplicationName: Buffer | null,
+    lpCommandLine: Buffer,
+    lpProcessAttributes: number | null,
+    lpThreadAttributes: number | null,
+    bInheritHandles: number,
+    dwCreationFlags: number,
+    lpEnvironment: Buffer | null,
+    lpCurrentDirectory: Buffer | null,
+    lpStartupInfo: Buffer,
+    lpProcessInformation: Buffer,
+  ) => number;
+  CloseHandle: (hObject: number | bigint) => number;
+};
+
+let cachedWin32Kernel32Spawn: Win32Kernel32SpawnSymbols | null | undefined;
+
+async function loadWin32Kernel32Spawn(): Promise<Win32Kernel32SpawnSymbols | null> {
+  if (process.platform !== "win32") return null;
+  if (cachedWin32Kernel32Spawn !== undefined) return cachedWin32Kernel32Spawn;
+  try {
+    const { dlopen, FFIType } = await import("bun:ffi");
+    const lib = dlopen("kernel32.dll", {
+      CreateProcessW: {
+        args: [
+          FFIType.ptr, // lpApplicationName
+          FFIType.ptr, // lpCommandLine
+          FFIType.ptr, // lpProcessAttributes
+          FFIType.ptr, // lpThreadAttributes
+          FFIType.i32, // bInheritHandles
+          FFIType.u32, // dwCreationFlags
+          FFIType.ptr, // lpEnvironment
+          FFIType.ptr, // lpCurrentDirectory
+          FFIType.ptr, // lpStartupInfo
+          FFIType.ptr, // lpProcessInformation
+        ],
+        returns: FFIType.i32,
+      },
+      CloseHandle: { args: [FFIType.ptr], returns: FFIType.i32 },
+    });
+    cachedWin32Kernel32Spawn = lib.symbols as unknown as Win32Kernel32SpawnSymbols;
+  } catch {
+    cachedWin32Kernel32Spawn = null;
+  }
+  return cachedWin32Kernel32Spawn;
+}
+
+function encodeUtf16Z(str: string): Buffer {
+  return Buffer.from(`${str}\0`, "utf16le");
+}
+
+function buildWindowsUnicodeEnvBlock(extraEnv?: Record<string, string | undefined>): Buffer | null {
+  if (!extraEnv) return null;
+  const merged: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined) merged[k] = v;
+  }
+  for (const [k, v] of Object.entries(extraEnv)) {
+    if (v === undefined) delete merged[k];
+    else merged[k] = v;
+  }
+  const entries = Object.entries(merged)
+    .sort(([a], [b]) => a.toUpperCase().localeCompare(b.toUpperCase()))
+    .map(([k, v]) => `${k}=${v}`);
+  return Buffer.from(`${entries.join("\0")}\0\0`, "utf16le");
+}
+
+/**
+ * Zero-flash Windows background spawn: calls CreateProcessW with STARTF_USESHOWWINDOW (0x1)
+ * and wShowWindow = SW_SHOWMINNOACTIVE (7) so Chromium's very first window is created minimized
+ * and inactive from frame 0, eliminating the ~1-frame desktop flash before CDP connects.
+ * Returns null if FFI or CreateProcessW fails so the caller falls back cleanly to defaultSpawn.
+ */
+async function spawnMinimizedWindows(
+  binary: string,
+  args: string[],
+  env?: Record<string, string | undefined>,
+): Promise<SpawnedProcess | null> {
+  if (process.platform !== "win32") return null;
+  const k32 = await loadWin32Kernel32Spawn();
+  if (!k32) return null;
+  try {
+    const cmdLine = [binary, ...args].map(quoteWindowsCommandArg).join(" ");
+    const cmdBuf = encodeUtf16Z(cmdLine);
+    const appBuf = encodeUtf16Z(binary);
+    const envBuf = buildWindowsUnicodeEnvBlock(env);
+
+    // STARTUPINFOW on x64 Windows (104 bytes):
+    // cb=104 @ 0, dwFlags=STARTF_USESHOWWINDOW(0x1) @ 60, wShowWindow=SW_SHOWMINNOACTIVE(7) @ 64
+    const si = Buffer.alloc(104);
+    si.writeUInt32LE(104, 0);
+    si.writeUInt32LE(0x00000001, 60); // STARTF_USESHOWWINDOW
+    si.writeUInt16LE(7, 64);          // SW_SHOWMINNOACTIVE
+
+    // PROCESS_INFORMATION on x64 Windows (24 bytes):
+    // hProcess @ 0 (8B), hThread @ 8 (8B), dwProcessId @ 16 (4B), dwThreadId @ 20 (4B)
+    const pi = Buffer.alloc(24);
+    const CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+    const flags = envBuf ? CREATE_UNICODE_ENVIRONMENT : 0;
+
+    const ok = k32.CreateProcessW(
+      appBuf,
+      cmdBuf,
+      null,
+      null,
+      0,
+      flags,
+      envBuf,
+      null,
+      si,
+      pi,
+    );
+    if (!ok) return null;
+
+    const hProcess = pi.readBigUInt64LE(0);
+    const hThread = pi.readBigUInt64LE(8);
+    const pid = pi.readUInt32LE(16);
+    if (hThread) { try { k32.CloseHandle(hThread); } catch {} }
+    if (hProcess) { try { k32.CloseHandle(hProcess); } catch {} }
+    if (!pid) return null;
+
+    return {
+      pid,
+      kill: () => {
+        try { process.kill(pid); } catch {}
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const defaultSpawn: SpawnFn = (binary, args, env) => {
   const detached = process.platform === "linux";
   const proc = Bun.spawn([binary, ...args], { stdout: "ignore", stderr: "ignore", detached, ...(env ? { env: { ...process.env, ...env } } : {}) });
@@ -7197,11 +7602,12 @@ function profileCardUrl(profileId: string): string {
 /**
  * Open the profile identity card (AdsPower-style landing page) in a NEW tab. Best-effort.
  */
-async function defaultOpenProfileCardTab(ws: string, url: string, opts?: { active?: boolean }): Promise<void> {
+async function defaultOpenProfileCardTab(ws: string, url: string, opts?: { active?: boolean; background?: boolean }): Promise<void> {
   await runPlaywrightWorker("profile-card", {
     endpoint: ws,
     url,
     ...(opts?.active !== undefined ? { active: opts.active } : {}),
+    ...(opts?.background ? { background: true } : {}),
     connectTimeoutMs: 10_000,
   });
 }
