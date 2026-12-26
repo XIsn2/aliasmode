@@ -9,7 +9,7 @@ import {
 } from "../api.ts";
 
 type PersonaTab = "identity" | "soul";
-type ViewMode = "edit" | "preview";
+type ViewMode = "edit" | "split" | "preview";
 
 const MAX_CHARS = 20_000;
 
@@ -35,27 +35,40 @@ export function AgentPersonaModal({
   onStatusChange?: (customized: boolean) => void;
 }) {
   const [tab, setTab] = useState<PersonaTab>("identity");
-  const [mode, setMode] = useState<ViewMode>("edit");
+  const [mode, setMode] = useState<ViewMode>(() =>
+    typeof window !== "undefined" && window.innerWidth >= 900 ? "split" : "edit",
+  );
   const [data, setData] = useState<AgentPersonaFiles | null>(null);
   const [identityDraft, setIdentityDraft] = useState("");
   const [soulDraft, setSoulDraft] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg);
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
-    noticeTimer.current = setTimeout(() => setNotice(null), 2600);
+    noticeTimer.current = setTimeout(() => setNotice(null), 2800);
   }, []);
 
   useEffect(() => {
     return () => {
       if (noticeTimer.current) clearTimeout(noticeTimer.current);
+      if (resetTimer.current) clearTimeout(resetTimer.current);
     };
   }, []);
+
+  useEffect(() => {
+    setConfirmReset(false);
+    if (resetTimer.current) {
+      clearTimeout(resetTimer.current);
+      resetTimer.current = null;
+    }
+  }, [tab, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -89,9 +102,11 @@ export function AgentPersonaModal({
   const activeValue = tab === "identity" ? identityDraft : soulDraft;
   const setActiveValue = tab === "identity" ? setIdentityDraft : setSoulDraft;
   const activeCustomized = tab === "identity" ? data?.identityCustomized : data?.soulCustomized;
+  const activeDirty = tab === "identity" ? identityDirty : soulDirty;
   const activeCharCount = activeValue.length;
   const activeTokens = estimateTokens(activeValue);
   const overLimit = identityDraft.length > MAX_CHARS || soulDraft.length > MAX_CHARS;
+  const canResetActive = Boolean(activeCustomized || activeDirty);
 
   const handleSave = useCallback(async () => {
     if (!data || saving || overLimit || !hasDirty) return;
@@ -114,8 +129,22 @@ export function AgentPersonaModal({
     }
   }, [data, saving, overLimit, hasDirty, identityDirty, soulDirty, identityDraft, soulDraft, onStatusChange, flashNotice]);
 
-  const handleResetActive = useCallback(async () => {
-    if (saving) return;
+  const handleResetClick = useCallback(async () => {
+    if (saving || !canResetActive) return;
+    if (!confirmReset) {
+      setConfirmReset(true);
+      if (resetTimer.current) clearTimeout(resetTimer.current);
+      resetTimer.current = setTimeout(() => {
+        setConfirmReset(false);
+        resetTimer.current = null;
+      }, 3400);
+      return;
+    }
+    setConfirmReset(false);
+    if (resetTimer.current) {
+      clearTimeout(resetTimer.current);
+      resetTimer.current = null;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -130,7 +159,7 @@ export function AgentPersonaModal({
     } finally {
       setSaving(false);
     }
-  }, [saving, tab, onStatusChange, flashNotice]);
+  }, [saving, canResetActive, confirmReset, tab, onStatusChange, flashNotice]);
 
   useEffect(() => {
     if (!open) return;
@@ -163,6 +192,8 @@ export function AgentPersonaModal({
 
   if (!open) return null;
 
+  const activeFileName = tab === "identity" ? "IDENTITY.md" : "SOUL.md";
+
   return createPortal(
     <div
       className="persona-backdrop"
@@ -173,54 +204,66 @@ export function AgentPersonaModal({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="persona-modal">
+      <div className={`persona-modal${mode === "split" ? " is-wide" : ""}`}>
         <div className="persona-head">
           <div className="persona-head-title">
             <span className="persona-head-icon" aria-hidden="true">
-              <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M9 2.2l1.75 3.85 3.85 1.75-3.85 1.75L9 13.4l-1.75-3.85L3.4 7.8l3.85-1.75L9 2.2z" />
                 <path d="M14.2 12.6l.7 1.5 1.5.7-1.5.7-.7 1.5-.7-1.5-1.5-.7 1.5-.7.7-1.5z" />
               </svg>
             </span>
-            <div>
+            <div className="persona-head-copy">
               <h3>AI 身份与灵魂配置</h3>
-              <p>自定义 IDENTITY.md 与 SOUL.md；底层工具调用与安全护栏始终由系统保护</p>
+              <p>自定义 IDENTITY.md 与 SOUL.md，底层工具调用与安全护栏始终由系统保护</p>
             </div>
           </div>
-          <button type="button" className="persona-close" aria-label="关闭" onClick={onClose}>
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-              <path d="M4 4l8 8M12 4l-8 8" />
-            </svg>
-          </button>
+          <div className="persona-head-right">
+            <span className="persona-kbd-hint" title="快捷保存">
+              <kbd>Ctrl</kbd>+<kbd>S</kbd> 保存
+            </span>
+            <button type="button" className="persona-close" aria-label="关闭" onClick={onClose}>
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+                <path d="M4 4l8 8M12 4l-8 8" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         <div className="persona-toolbar">
-          <div className="persona-tabs" role="tablist">
+          <div className="persona-file-cards" role="tablist" aria-label="配置文件切换">
             <button
               type="button"
               role="tab"
               aria-selected={tab === "identity"}
-              className={`persona-tab${tab === "identity" ? " is-active" : ""}`}
+              className={`persona-file-card${tab === "identity" ? " is-active" : ""}`}
               onClick={() => setTab("identity")}
             >
-              <span className="persona-tab-name">IDENTITY.md</span>
-              <span className={`persona-pill${data?.identityCustomized ? " is-custom" : ""}`}>
-                {data?.identityCustomized ? "已自定义" : "默认"}
-              </span>
-              {identityDirty && <span className="persona-dirty-dot" title="有未保存更改" />}
+              <div className="persona-file-card-top">
+                <span className="persona-tab-name">IDENTITY.md</span>
+                <span className={`persona-pill${data?.identityCustomized ? " is-custom" : ""}`}>
+                  {data?.identityCustomized ? "已自定义" : "默认"}
+                </span>
+                {identityDirty && <span className="persona-dirty-badge">未保存</span>}
+              </div>
+              <span className="persona-file-card-desc">角色身份、专业定位与 MlioNix 能力边界</span>
             </button>
+
             <button
               type="button"
               role="tab"
               aria-selected={tab === "soul"}
-              className={`persona-tab${tab === "soul" ? " is-active" : ""}`}
+              className={`persona-file-card${tab === "soul" ? " is-active" : ""}`}
               onClick={() => setTab("soul")}
             >
-              <span className="persona-tab-name">SOUL.md</span>
-              <span className={`persona-pill${data?.soulCustomized ? " is-custom" : ""}`}>
-                {data?.soulCustomized ? "已自定义" : "默认"}
-              </span>
-              {soulDirty && <span className="persona-dirty-dot" title="有未保存更改" />}
+              <div className="persona-file-card-top">
+                <span className="persona-tab-name">SOUL.md</span>
+                <span className={`persona-pill${data?.soulCustomized ? " is-custom" : ""}`}>
+                  {data?.soulCustomized ? "已自定义" : "默认"}
+                </span>
+                {soulDirty && <span className="persona-dirty-badge">未保存</span>}
+              </div>
+              <span className="persona-file-card-desc">多账号隔离意识、拟人操作与风控底线</span>
             </button>
           </div>
 
@@ -234,6 +277,13 @@ export function AgentPersonaModal({
             </button>
             <button
               type="button"
+              className={`persona-mode-btn${mode === "split" ? " is-active" : ""}`}
+              onClick={() => setMode("split")}
+            >
+              双栏对照
+            </button>
+            <button
+              type="button"
               className={`persona-mode-btn${mode === "preview" ? " is-active" : ""}`}
               onClick={() => setMode("preview")}
             >
@@ -242,36 +292,70 @@ export function AgentPersonaModal({
           </div>
         </div>
 
-        <div className="persona-hint-strip">
-          {tab === "identity" ? (
-            <span><strong>IDENTITY.md</strong> 定义 AI 的角色身份、MlioNix 专属能力边界与专业定位。</span>
-          ) : (
-            <span><strong>SOUL.md</strong> 定义 AI 的多账号隔离意识、拟人操作原则、风控暂停阈值与汇报风格。</span>
-          )}
-        </div>
-
         <div className="persona-body">
           {loading ? (
             <div className="persona-loading">
               <div className="lv-shimmer-ring" />
               <span>正在加载配置文件…</span>
             </div>
+          ) : mode === "split" ? (
+            <div className="persona-split-grid">
+              <div className="persona-pane">
+                <div className="persona-pane-bar">
+                  <span className="persona-pane-title">{activeFileName} · Markdown 源码</span>
+                  <span className="persona-pane-sub">Tab 插入两空格</span>
+                </div>
+                <textarea
+                  className="persona-editor"
+                  value={activeValue}
+                  spellCheck={false}
+                  placeholder={tab === "identity" ? "输入 IDENTITY.md 内容（支持 Markdown）…" : "输入 SOUL.md 内容（支持 Markdown）…"}
+                  onChange={(event) => setActiveValue(event.target.value)}
+                  onKeyDown={onEditorKeyDown}
+                />
+              </div>
+              <div className="persona-pane">
+                <div className="persona-pane-bar">
+                  <span className="persona-pane-title">实时渲染预览</span>
+                  <span className="persona-pane-sub">最终注入系统提示词</span>
+                </div>
+                <div className="persona-preview">
+                  {activeValue.trim() ? (
+                    <Markdown text={activeValue} />
+                  ) : (
+                    <p className="persona-preview-empty">当前文件为空（不会向系统提示词追加此层内容）</p>
+                  )}
+                </div>
+              </div>
+            </div>
           ) : mode === "edit" ? (
-            <textarea
-              className="persona-editor"
-              value={activeValue}
-              spellCheck={false}
-              placeholder={tab === "identity" ? "输入 IDENTITY.md 内容（支持 Markdown）…" : "输入 SOUL.md 内容（支持 Markdown）…"}
-              onChange={(event) => setActiveValue(event.target.value)}
-              onKeyDown={onEditorKeyDown}
-            />
+            <div className="persona-pane">
+              <div className="persona-pane-bar">
+                <span className="persona-pane-title">{activeFileName} · Markdown 源码</span>
+                <span className="persona-pane-sub">Tab 插入两空格</span>
+              </div>
+              <textarea
+                className="persona-editor"
+                value={activeValue}
+                spellCheck={false}
+                placeholder={tab === "identity" ? "输入 IDENTITY.md 内容（支持 Markdown）…" : "输入 SOUL.md 内容（支持 Markdown）…"}
+                onChange={(event) => setActiveValue(event.target.value)}
+                onKeyDown={onEditorKeyDown}
+              />
+            </div>
           ) : (
-            <div className="persona-preview">
-              {activeValue.trim() ? (
-                <Markdown text={activeValue} />
-              ) : (
-                <p className="persona-preview-empty">当前文件为空（不会向系统提示词追加此层内容）</p>
-              )}
+            <div className="persona-pane">
+              <div className="persona-pane-bar">
+                <span className="persona-pane-title">{activeFileName} · 实时渲染预览</span>
+                <span className="persona-pane-sub">最终注入系统提示词</span>
+              </div>
+              <div className="persona-preview">
+                {activeValue.trim() ? (
+                  <Markdown text={activeValue} />
+                ) : (
+                  <p className="persona-preview-empty">当前文件为空（不会向系统提示词追加此层内容）</p>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -280,26 +364,20 @@ export function AgentPersonaModal({
 
         <div className="persona-foot">
           <div className="persona-stats">
-            <span className={activeCharCount > MAX_CHARS ? "is-over" : ""}>
+            <span className={`persona-stat-chip${activeCharCount > MAX_CHARS ? " is-over" : ""}`}>
               {activeCharCount.toLocaleString()} / {MAX_CHARS.toLocaleString()} 字符
             </span>
-            <span className="persona-stat-sep">·</span>
-            <span>约 {activeTokens.toLocaleString()} tokens</span>
-            {notice && (
-              <>
-                <span className="persona-stat-sep">·</span>
-                <span className="persona-notice">{notice}</span>
-              </>
-            )}
+            <span className="persona-stat-chip">约 {activeTokens.toLocaleString()} tokens</span>
+            {notice && <span className="persona-notice">{notice}</span>}
           </div>
           <div className="persona-actions">
             <button
               type="button"
-              className="btn ghost sm"
-              disabled={saving || loading || (!activeCustomized && !(tab === "identity" ? identityDirty : soulDirty))}
-              onClick={() => void handleResetActive()}
+              className={`persona-btn-reset${confirmReset ? " is-confirm" : ""}`}
+              disabled={saving || loading || !canResetActive}
+              onClick={() => void handleResetClick()}
             >
-              恢复默认
+              {confirmReset ? `再次点击确认恢复 ${activeFileName}` : "恢复默认"}
             </button>
             <button type="button" className="btn ghost sm" onClick={onClose}>
               关闭
@@ -310,7 +388,7 @@ export function AgentPersonaModal({
               disabled={saving || loading || !hasDirty || overLimit}
               onClick={() => void handleSave()}
             >
-              {saving ? "保存中…" : "保存配置"}
+              {saving ? "保存中…" : hasDirty ? "保存配置" : "已保存"}
             </button>
           </div>
         </div>

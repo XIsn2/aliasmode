@@ -1984,6 +1984,28 @@ export async function fetchLiveViewProfiles(): Promise<LiveViewProfile[]> {
   return Array.isArray(body.profiles) ? body.profiles : [];
 }
 
+export interface LiveViewSnapshot {
+  data: string;
+  url: string;
+  title: string;
+  windowState?: string;
+  ts: number;
+}
+
+export async function fetchLiveViewSnapshot(profileId: string, quality = 44): Promise<LiveViewSnapshot> {
+  const q = new URLSearchParams({ profileId, quality: String(quality) });
+  const res = await fetch(`/ui/api/live-view/snapshot?${q.toString()}`, { cache: "no-store" });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body.ok === false) throw new Error(body.error || `HTTP ${res.status}`);
+  return {
+    data: typeof body.data === "string" ? body.data : "",
+    url: typeof body.url === "string" ? body.url : "",
+    title: typeof body.title === "string" ? body.title : "",
+    windowState: typeof body.windowState === "string" ? body.windowState : undefined,
+    ts: typeof body.ts === "number" ? body.ts : Date.now(),
+  };
+}
+
 export function liveViewStreamUrl(
   profileId: string,
   opts?: { quality?: number; maxWidth?: number; maxHeight?: number },

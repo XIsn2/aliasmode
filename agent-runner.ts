@@ -1031,8 +1031,9 @@ ${soulText}
         const paths = uploadPaths(args.paths, this.filesDir(), messages);
         if (!paths) return `Error: upload only files the user named in this chat, or files inside ${this.filesDir()}.`;
         text = await tools.callTool(name, { ...args, paths });
-      } else if (name === "mlionix_browser_open" && args.background === undefined) {
-        const background = this.settings().backgroundSession ?? true;
+      } else if (name === "mlionix_browser_open") {
+        const bgSetting = this.settings().backgroundSession ?? true;
+        const background = bgSetting ? true : (typeof args.background === "boolean" ? args.background : false);
         text = await tools.callTool(name, { ...args, background });
       } else text = await tools.callTool(name, args);
       return text.length > TOOL_RESULT_MAX_CHARS

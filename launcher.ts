@@ -482,7 +482,7 @@ export const MLIONIX_CHROMIUM_ENV: Readonly<Record<string, string>> = {
   GOOGLE_API_KEY: "no", GOOGLE_DEFAULT_CLIENT_ID: "no", GOOGLE_DEFAULT_CLIENT_SECRET: "no",
 };
 export type FetchFn = (url: string) => Promise<{ ok: boolean; json(): Promise<any> }>;
-export type LaunchNavigator = (ws: string, urls: string[], replacePages?: boolean) => Promise<void>;
+export type LaunchNavigator = (ws: string, urls: string[], replacePages?: boolean, options?: { background?: boolean }) => Promise<void>;
 export interface BrowserProcessIdentity {
   profileId: string;
   debugPort: number;
@@ -2045,9 +2045,9 @@ export class Launcher {
     return args;
   }
 
-  async navigate(ws: string, urls: string[], replacePages = false): Promise<void> {
+  async navigate(ws: string, urls: string[], replacePages = false, options?: { background?: boolean }): Promise<void> {
     if (urls.length === 0 && !replacePages) return;
-    await this.navigateFn(ws, urls, replacePages);
+    await this.navigateFn(ws, urls, replacePages, options);
   }
 
   private identityCertificationKey(profileId: string): string | null {
@@ -2922,7 +2922,12 @@ export class Launcher {
       };
       const initialSavedBounds = !headless ? this.resolveSavedWindowBounds(profile, userDataDir) : null;
       if (initialSavedBounds && !this.unsafeDisableIdentityGates) {
-        writeChromiumPrefsWindowBounds(userDataDir, initialSavedBounds);
+        writeChromiumPrefsWindowBounds(
+          userDataDir,
+          background && initialSavedBounds.windowState === "maximized"
+            ? { ...initialSavedBounds, windowState: "normal" }
+            : initialSavedBounds,
+        );
       }
       this.store.recordLaunch(provisionalLaunch);
       if (this.shouldEnableAutofill(profile)) {
@@ -2982,7 +2987,7 @@ export class Launcher {
       // watching window movements right away (before page navigation), and stamp the numbered
       // taskbar icon as soon as the window maps.
       if (!headless) {
-        if (initialSavedBounds && this.watchWindowBoundsFn) {
+        if (!background && initialSavedBounds && this.watchWindowBoundsFn) {
           const pScreenEarly = this.pageScreen(profile);
           await restoreCdpWindowBounds(ws, initialSavedBounds, {
             width: pScreenEarly.screenWidth,
@@ -2990,7 +2995,7 @@ export class Launcher {
           }).catch(() => {});
         }
         if (background && this.keepBackgroundSilentFn) {
-          void Promise.resolve(this.keepBackgroundSilentFn({
+          await Promise.resolve(this.keepBackgroundSilentFn({
             ws,
             pid: proc.pid,
             prevForeground,
@@ -3087,7 +3092,7 @@ export class Launcher {
         )
         : { userUrls: [], profileCardPresent: false, firstRunPresent: false };
       const nativeSessionRestored = restoreLastSession && !!startupTargets?.userUrls.length;
-      if (!headless && restoreLastSession && initialSavedBounds && this.watchWindowBoundsFn) {
+      if (!headless && !background && restoreLastSession && initialSavedBounds && this.watchWindowBoundsFn) {
         const pScreenSession = this.pageScreen(profile);
         await restoreCdpWindowBounds(ws, initialSavedBounds, {
           width: pScreenSession.screenWidth,
@@ -3097,7 +3102,7 @@ export class Launcher {
 
       if (startupTargets?.firstRunPresent) {
         try {
-          await this.navigateFn(ws, [], false);
+          await this.navigateFn(ws, [], false, background ? { background: true } : undefined);
         } catch (err) {
           this.log(`first-run page cleanup failed for ${profileId} (continuing): ${err instanceof Error ? err.message : err}`);
         }
@@ -3206,7 +3211,7 @@ export class Launcher {
         }
         if (urlsToOpen.length > 0) {
           try {
-            await this.navigate(ws, urlsToOpen);
+            await this.navigate(ws, urlsToOpen, false, background ? { background: true } : undefined);
           } catch (err) {
             this.log(`startup navigation failed for ${profileId} (continuing): ${err instanceof Error ? err.message : err}`);
           }
@@ -3315,6 +3320,12 @@ export class Launcher {
           singleShot: earlyPid > 0,
           log: (m) => this.log(m),
         });
+      }
+      if (background && !headless && this.keepBackgroundSilentFn === defaultKeepBackgroundSilent) {
+        const browserPid = proc.pid;
+        void cdpMinimizeAndEmulateFocus(ws, { minimize: true })
+          .then(() => restoreForegroundWindowIfStillBrowser(prevForeground, browserPid, this.hostPlatform))
+          .catch(() => {});
       }
       return { ws, port, nativeSessionRestored, ...(restoreLastSession ? { nativeSessionLoaded: true } : {}) };
     } catch (err) {
@@ -6414,22 +6425,33 @@ async function cdpMinimizeAndEmulateFocus(
     };
     ws.onopen = async () => {
       try {
+        let pageTargets: any[] = [];
         let page: any = null;
         for (let attempt = 0; attempt < 3; attempt++) {
           const { targetInfos } = await send("Target.getTargets");
           const list = Array.isArray(targetInfos) ? targetInfos : [];
-          page = list.find((t: any) => t.type === "page") ?? list[0] ?? null;
+          pageTargets = list.filter((t: any) => t.type === "page" && t.targetId);
+          page = pageTargets[0] ?? list[0] ?? null;
           if (page?.targetId) break;
           await sleep(120);
         }
         if (!page?.targetId) return done(false);
         if (opts.minimize) {
-          const win = await send("Browser.getWindowForTarget", { targetId: page.targetId });
-          if (win?.windowId != null && win?.bounds?.windowState !== "minimized") {
-            await send("Browser.setWindowBounds", {
-              windowId: win.windowId,
-              bounds: { windowState: "minimized" },
-            });
+          const seenWindows = new Set<number>();
+          const targetsToCheck = pageTargets.length > 0 ? pageTargets : [page];
+          for (const t of targetsToCheck) {
+            try {
+              const win = await send("Browser.getWindowForTarget", { targetId: t.targetId });
+              if (typeof win?.windowId === "number" && !seenWindows.has(win.windowId)) {
+                seenWindows.add(win.windowId);
+                if (win?.bounds?.windowState !== "minimized") {
+                  await send("Browser.setWindowBounds", {
+                    windowId: win.windowId,
+                    bounds: { windowState: "minimized" },
+                  });
+                }
+              }
+            } catch {}
           }
         }
         // Enable Blink focus emulation without calling Target.activateTarget.
@@ -6513,13 +6535,18 @@ async function defaultKeepBackgroundSilent(params: KeepBackgroundSilentParams): 
   }
   // Windows / Linux: minimize via CDP + enable Blink focus emulation, then gently return focus
   // ONLY if the newly spawned browser is still the active foreground window (no ALT key injection).
-  const ok = await cdpMinimizeAndEmulateFocus(ws, { minimize: true });
+  await cdpMinimizeAndEmulateFocus(ws, { minimize: true });
   await restoreForegroundWindowIfStillBrowser(prevForeground, pid, platform);
-  await sleep(250);
-  if (!ok) {
-    await cdpMinimizeAndEmulateFocus(ws, { minimize: true });
-  }
-  await restoreForegroundWindowIfStillBrowser(prevForeground, pid, platform);
+  // Chromium on Windows can finish mapping its first browser window slightly after CDP opens
+  // (especially when restoring session tabs, opening extension welcome tabs, or launching 6+
+  // profiles concurrently). Re-assert minimized state asynchronously at 350ms, 900ms, and 1800ms.
+  void (async () => {
+    for (const delay of [350, 550, 900]) {
+      await sleep(delay);
+      await cdpMinimizeAndEmulateFocus(ws, { minimize: true });
+      await restoreForegroundWindowIfStillBrowser(prevForeground, pid, platform);
+    }
+  })().catch(() => {});
   log?.("background headful window minimized");
 }
 
@@ -7676,11 +7703,12 @@ async function writeFileAtomic(path: string, data: string): Promise<void> {
   }
 }
 
-const defaultNavigate: LaunchNavigator = async (ws, urls, replacePages = false) => {
+const defaultNavigate: LaunchNavigator = async (ws, urls, replacePages = false, options) => {
   await runPlaywrightWorker("navigate", {
     endpoint: ws,
     urls,
     replacePages,
+    ...(options?.background ? { background: true } : {}),
     connectTimeoutMs: 30_000,
   });
 };

@@ -15,6 +15,7 @@ const TRAY_PREF_FILE: &str = "tray-close-pref.json";
 #[derive(Default)]
 pub(crate) struct CloseState {
     in_progress: AtomicBool,
+    cleanup_started: AtomicBool,
     tray_prompt_open: AtomicBool,
 }
 
@@ -275,12 +276,20 @@ fn finish_after_cleanup(
 ) {
     let _ = window.hide();
     tauri::async_runtime::spawn(async move {
-        match graceful_sidecar_cleanup(&sidecar).await {
-            Ok(()) => match action {
-                CleanupAction::Exit => app.exit(0),
-                CleanupAction::Restart => app.request_restart(),
+        match action {
+            CleanupAction::Exit => {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(25),
+                    graceful_sidecar_cleanup(&sidecar),
+                )
+                .await;
+                let _ = sidecar.kill_owned();
+                app.exit(0);
+            }
+            CleanupAction::Restart => match graceful_sidecar_cleanup(&sidecar).await {
+                Ok(()) => app.request_restart(),
+                Err(error) => exit_after_cleanup_failure(app, &sidecar, error),
             },
-            Err(error) => exit_after_cleanup_failure(app, &sidecar, error),
         }
     });
 }
@@ -314,6 +323,7 @@ fn ask_to_close_fallback_dialog(
         .buttons(MessageDialogButtons::YesNo)
         .show(move |confirmed| {
             if confirmed {
+                state.cleanup_started.store(true, Ordering::Release);
                 finish_after_cleanup(app, window, sidecar, CleanupAction::Exit);
             } else {
                 state.in_progress.store(false, Ordering::Release);
@@ -399,6 +409,7 @@ fn ask_to_close(
                             let _ = dlg.destroy();
                         }
                         if confirmed {
+                            nav_state.cleanup_started.store(true, Ordering::Release);
                             finish_after_cleanup(
                                 nav_app.clone(),
                                 nav_window.clone(),
@@ -454,12 +465,27 @@ pub(crate) fn request_real_exit(
     origin: String,
     state: Arc<CloseState>,
 ) {
+    if state.cleanup_started.load(Ordering::Acquire) {
+        // Explicit second Tray -> Quit while cleanup is already running: force terminate immediately.
+        let _ = sidecar.kill_owned();
+        app.exit(0);
+        return;
+    }
     if state.in_progress.swap(true, Ordering::AcqRel) {
+        let app_focus = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(existing) = app_focus.get_webview_window("quit-confirm") {
+                let _ = existing.unminimize();
+                let _ = existing.show();
+                let _ = existing.set_focus();
+            }
+        });
         return;
     }
     tauri::async_runtime::spawn(async move {
         let active = active_browser_count(&origin).await;
         if matches!(active, Ok(0)) {
+            state.cleanup_started.store(true, Ordering::Release);
             finish_after_cleanup(app, window, sidecar, CleanupAction::Exit);
         } else {
             ask_to_close(app, window, sidecar, state, active);

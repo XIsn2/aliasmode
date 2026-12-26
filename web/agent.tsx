@@ -561,10 +561,30 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
   const [historyCollapsed, setHistoryCollapsed] = useState<boolean>(() => {
     try { return window.localStorage.getItem("mlionix.agent.historyCollapsed") === "1"; } catch { return false; }
   });
+  const historyBeforeLiveRef = useRef<boolean | null>(null);
+  const [liveViewOpen, setLiveViewOpen] = useState(false);
+  const [liveRunningCount, setLiveRunningCount] = useState(0);
+  const [bgSaving, setBgSaving] = useState(false);
   const toggleHistoryCollapsed = () => {
+    historyBeforeLiveRef.current = null;
     setHistoryCollapsed((prev) => {
       const next = !prev;
       try { window.localStorage.setItem("mlionix.agent.historyCollapsed", next ? "1" : "0"); } catch {}
+      return next;
+    });
+  };
+  const setLiveView = (nextOrUpdater: boolean | ((prev: boolean) => boolean)) => {
+    setLiveViewOpen((prev) => {
+      const next = typeof nextOrUpdater === "function" ? nextOrUpdater(prev) : nextOrUpdater;
+      if (active) {
+        if (next && !prev) {
+          historyBeforeLiveRef.current = historyCollapsed;
+          if (!historyCollapsed) setHistoryCollapsed(true);
+        } else if (!next && prev && historyBeforeLiveRef.current !== null) {
+          setHistoryCollapsed(historyBeforeLiveRef.current);
+          historyBeforeLiveRef.current = null;
+        }
+      }
       return next;
     });
   };
@@ -654,6 +674,10 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
   }, [resizingPanel]);
 
   const panelWidth = clampPanelWidth(storedPanelWidth, viewport.w);
+  const drawerLiveSplit = !active && liveViewOpen && viewport.w >= 760;
+  const effectivePanelWidth = drawerLiveSplit
+    ? Math.min(Math.max(740, viewport.w - 32), Math.max(panelWidth + 560, 980))
+    : panelWidth;
 
   const onPanelResizeDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.pointerType === "mouse" && event.button !== 0) return;
@@ -691,7 +715,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
     setStoredPanelWidth(reset);
     savePanelWidth(reset);
   };
-  const panelLeft = viewport.w - panelWidth;
+  const panelLeft = viewport.w - effectivePanelWidth;
   const originX = Math.round(launcherX + LAUNCHER_SIZE / 2 - panelLeft);
   const originY = Math.round(launcherY + LAUNCHER_SIZE / 2);
 
@@ -825,9 +849,80 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
     setDragPos(null);
   };
 
+  const backgroundSession = agent.settings?.backgroundSession ?? true;
+  const toggleBackgroundSession = async () => {
+    if (bgSaving) return;
+    const next = !backgroundSession;
+    const prevSettings = agent.settings;
+    if (prevSettings) {
+      agent.setSettings({ ...prevSettings, backgroundSession: next });
+    }
+    setBgSaving(true);
+    try {
+      const saved = await saveAgentSettings({
+        source: prevSettings?.source ?? "mlionix",
+        backgroundSession: next,
+      });
+      agent.setSettings(saved);
+    } catch {
+      if (prevSettings) agent.setSettings(prevSettings);
+    } finally {
+      setBgSaving(false);
+    }
+  };
+
+  const renderBgSwitch = (short = false) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={backgroundSession}
+      className={`agent-bg-switch${short ? " is-compact" : ""}${backgroundSession ? " is-on" : ""}${bgSaving ? " is-busy" : ""}`}
+      title={backgroundSession
+        ? "AI后台会话已开启：AI 打开的环境窗口将在后台静默运行，不抢占桌面焦点"
+        : "AI后台会话已关闭：AI 打开的环境窗口将在桌面正常前台显示"}
+      onClick={() => void toggleBackgroundSession()}
+    >
+      <span className="agent-bg-switch-label">{short ? "后台" : "AI后台会话"}</span>
+      <span className="agent-bg-track" aria-hidden="true">
+        <span className="agent-bg-thumb" />
+      </span>
+    </button>
+  );
+
+  const renderLiveBtn = (short = false) => (
+    <button
+      type="button"
+      className={`agent-lv-btn${short ? " is-compact" : ""}${liveViewOpen ? " is-active" : ""}${liveRunningCount > 0 ? " has-live" : ""}`}
+      title={liveViewOpen ? "收起实时画面" : "展开实时画面（Live View）"}
+      onClick={() => setLiveView((v) => !v)}
+    >
+      {liveRunningCount > 0 ? (
+        <span className="agent-lv-dot" aria-hidden="true" />
+      ) : (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2" y="3" width="12" height="8.5" rx="1.6" />
+          <path d="M5.5 13.5h5M8 11.5v2" />
+        </svg>
+      )}
+      <span>{short ? "画面" : "实时画面"}</span>
+      {liveRunningCount > 0 && <span className="agent-lv-count">{liveRunningCount}</span>}
+    </button>
+  );
+
   const openWallet = () => { setWalletOpen(true); void onReloadWallet(); };
-  const chat = (compact: boolean) => <AgentChat agent={agent} compact={compact} cloudMode={cloudMode} canTopUp={owner && !!wallet}
-    onAddFunds={openWallet} onUseCloud={onUseCloud} />;
+  const chat = (compact: boolean) => <AgentChat
+    agent={agent}
+    compact={compact}
+    cloudMode={cloudMode}
+    canTopUp={owner && !!wallet}
+    liveViewOpen={liveViewOpen}
+    onSetLiveViewOpen={setLiveView}
+    liveRunningCount={liveRunningCount}
+    onRunningCountChange={setLiveRunningCount}
+    backgroundSession={backgroundSession}
+    onAddFunds={openWallet}
+    onUseCloud={onUseCloud}
+  />;
 
   const activeTitle = chatSubView === "plans"
     ? t("Scheduled plans")
@@ -897,7 +992,15 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
             )}
             <span className="agent-main-title">{activeTitle}</span>
           </div>
-          <div className="agent-main-bar-right">{activeCost}</div>
+          <div className="agent-main-bar-right">
+            {activeCost}
+            {chatSubView === "chat" && (
+              <div className="agent-bar-controls">
+                {renderBgSwitch(false)}
+                {renderLiveBtn(false)}
+              </div>
+            )}
+          </div>
         </header>
         <div className="agent-main-body">
           {chatSubView === "plans"
@@ -1019,8 +1122,8 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
       {!agent.anyRunning && hasUnreadReply && <span className="agent-launcher-unread" aria-hidden="true" />}
     </button>}
 
-    {!active && hasOpenedPanel && <aside className={`agent-panel${panelOpen ? " is-open" : " is-minimized"}${resizingPanel ? " is-resizing" : ""}`}
-      style={{ width: `${panelWidth}px`, "--agent-origin-x": `${originX}px`, "--agent-origin-y": `${originY}px` } as CSSProperties}
+    {!active && hasOpenedPanel && <aside className={`agent-panel${panelOpen ? " is-open" : " is-minimized"}${resizingPanel ? " is-resizing" : ""}${drawerLiveSplit ? " is-live-split" : ""}`}
+      style={{ width: `${effectivePanelWidth}px`, "--agent-origin-x": `${originX}px`, "--agent-origin-y": `${originY}px` } as CSSProperties}
       role="dialog" aria-label={t("Agent")}
       aria-hidden={!panelOpen} tabIndex={panelOpen ? undefined : -1}
       onKeyDown={(event) => {
@@ -1040,10 +1143,16 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
       />
       <header className="agent-panel-head">
         <ChatSwitcher agent={agent} />
-        <button type="button" className="agent-iconbtn" title={t("New chat")} aria-label={t("New chat")} onClick={() => agent.newChat()}><Glyph name="compose" /></button>
-        <button type="button" className="agent-iconbtn" title={t("Open full screen")} aria-label={t("Open full screen")}
-          onClick={() => { cancelOpenRaf(); setPanelOpen(false); onOpenPage(); }}><Glyph name="expand" /></button>
-        <button type="button" className="agent-iconbtn" title={t("Minimize")} aria-label={t("Minimize")} onClick={minimizePanel}><Glyph name="minimize" /></button>
+        <div className="agent-panel-head-tools">
+          {renderBgSwitch(!drawerLiveSplit)}
+          {renderLiveBtn(!drawerLiveSplit)}
+        </div>
+        <div className="agent-panel-head-actions">
+          <button type="button" className="agent-iconbtn" title={t("New chat")} aria-label={t("New chat")} onClick={() => agent.newChat()}><Glyph name="compose" /></button>
+          <button type="button" className="agent-iconbtn" title={t("Open full screen")} aria-label={t("Open full screen")}
+            onClick={() => { cancelOpenRaf(); setPanelOpen(false); onOpenPage(); }}><Glyph name="expand" /></button>
+          <button type="button" className="agent-iconbtn" title={t("Minimize")} aria-label={t("Minimize")} onClick={minimizePanel}><Glyph name="minimize" /></button>
+        </div>
       </header>
       {chat(true)}
     </aside>}
@@ -1106,21 +1215,47 @@ function ChatSwitcher({ agent }: { agent: Agent }) {
   </div>;
 }
 
-function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud }: {
+function AgentChat({
+  agent,
+  compact,
+  cloudMode,
+  canTopUp,
+  liveViewOpen,
+  onSetLiveViewOpen,
+  liveRunningCount,
+  onRunningCountChange,
+  backgroundSession,
+  onAddFunds,
+  onUseCloud,
+}: {
   agent: Agent;
   compact: boolean;
   cloudMode: boolean;
   canTopUp: boolean;
+  liveViewOpen: boolean;
+  onSetLiveViewOpen: (next: boolean | ((prev: boolean) => boolean)) => void;
+  liveRunningCount: number;
+  onRunningCountChange: (count: number) => void;
+  backgroundSession: boolean;
   onAddFunds: () => void;
   onUseCloud: () => void;
 }) {
   const { t, language } = useTranslation();
   const [modelOpen, setModelOpen] = useState(false);
-  const [liveViewOpen, setLiveViewOpen] = useState(false);
   const [personaOpen, setPersonaOpen] = useState(false);
   const [personaCustomized, setPersonaCustomized] = useState(false);
-  const [liveRunningCount, setLiveRunningCount] = useState(0);
-  const [bgSaving, setBgSaving] = useState(false);
+  const [dismissedBannerConv, setDismissedBannerConv] = useState<string | null>(null);
+  const [liveSplitPct, setLiveSplitPct] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem("mlionix.agent.liveSplitPct"));
+      return Number.isFinite(saved) && saved >= 32 && saved <= 72 ? saved : 55;
+    } catch {
+      return 55;
+    }
+  });
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const splitDragRef = useRef<{ pointerId: number } | null>(null);
   const [away, setAway] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
@@ -1129,6 +1264,37 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
   const { settings, conversation, usage, busy, running } = agent;
+
+  const onSplitPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.preventDefault();
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
+    splitDragRef.current = { pointerId: event.pointerId };
+    setDraggingSplit(true);
+  };
+  const onSplitPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!splitDragRef.current || splitDragRef.current.pointerId !== event.pointerId) return;
+    const box = splitContainerRef.current?.getBoundingClientRect();
+    if (!box || box.width <= 0) return;
+    const rightPct = ((box.right - event.clientX) / box.width) * 100;
+    const clamped = Math.max(32, Math.min(72, Math.round(rightPct * 10) / 10));
+    setLiveSplitPct(clamped);
+  };
+  const finishSplitDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!splitDragRef.current || splitDragRef.current.pointerId !== event.pointerId) return;
+    splitDragRef.current = null;
+    setDraggingSplit(false);
+    try {
+      window.localStorage.setItem("mlionix.agent.liveSplitPct", String(liveSplitPct));
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {}
+  };
+  const resetSplitRatio = () => {
+    setLiveSplitPct(55);
+    try { window.localStorage.setItem("mlionix.agent.liveSplitPct", "55"); } catch {}
+  };
 
   const toBottom = (smooth = false) => {
     const box = scrollRef.current;
@@ -1207,27 +1373,13 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   const turns = agentTurns(conversation?.messages ?? [], conversation?.toolDurations);
   if (running && turns.at(-1)?.role !== "agent") turns.push({ role: "agent", steps: [], texts: [] });
 
-  const backgroundSession = settings?.backgroundSession ?? true;
-  const toggleBackgroundSession = async () => {
-    if (bgSaving) return;
-    const next = !backgroundSession;
-    const prevSettings = settings;
-    if (prevSettings) {
-      agent.setSettings({ ...prevSettings, backgroundSession: next });
-    }
-    setBgSaving(true);
-    try {
-      const saved = await saveAgentSettings({
-        source: prevSettings?.source ?? "mlionix",
-        backgroundSession: next,
-      });
-      agent.setSettings(saved);
-    } catch {
-      if (prevSettings) agent.setSettings(prevSettings);
-    } finally {
-      setBgSaving(false);
-    }
-  };
+  const convKey = agent.selectedId ?? "__new__";
+  const showSmartLiveBanner =
+    !liveViewOpen &&
+    liveRunningCount > 0 &&
+    running &&
+    backgroundSession &&
+    dismissedBannerConv !== convKey;
 
   const model = <ModelMenu settings={settings} open={modelOpen} up onToggle={setModelOpen}
     onSaved={(next) => { agent.setSettings(next); void agent.loadUsage(); }} />;
@@ -1250,21 +1402,61 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
     </div>
   </div>;
 
-  return <div className={`agent-chat${compact ? " compact" : ""}`}>
+  const livePanelNode = (
+    <LiveViewPanel
+      open={liveViewOpen}
+      compact={compact}
+      variant="split"
+      onClose={() => onSetLiveViewOpen(false)}
+      onRunningCountChange={onRunningCountChange}
+    />
+  );
+
+  return <div
+    ref={splitContainerRef}
+    className={`agent-chat${compact ? " compact" : ""}${liveViewOpen ? " has-live-split" : ""}${draggingSplit ? " is-dragging-split" : ""}`}
+  >
 
     <AgentPersonaModal
       open={personaOpen}
       onClose={() => setPersonaOpen(false)}
       onStatusChange={setPersonaCustomized}
     />
-    <LiveViewPanel
-      open={liveViewOpen}
-      compact={compact}
-      onClose={() => setLiveViewOpen(false)}
-      onRunningCountChange={setLiveRunningCount}
-    />
 
-    <div className="agent-scroll" ref={scrollRef} onScroll={onScroll}>
+    {compact && liveViewOpen && (
+      <div className="agent-live-pane is-drawer-left">
+        {livePanelNode}
+      </div>
+    )}
+    {!liveViewOpen && livePanelNode}
+
+    <div className="agent-chat-pane">
+      {showSmartLiveBanner && (
+        <div className="agent-live-banner" role="status">
+          <span className="agent-lv-dot" aria-hidden="true" />
+          <span className="agent-live-banner-text">
+            AI 正在后台运行浏览器环境（{liveRunningCount} 个）
+          </span>
+          <button
+            type="button"
+            className="agent-live-banner-open"
+            onClick={() => onSetLiveViewOpen(true)}
+          >
+            展开实时画面
+          </button>
+          <button
+            type="button"
+            className="agent-live-banner-dismiss"
+            aria-label="忽略提示"
+            title="本次对话不再提示"
+            onClick={() => setDismissedBannerConv(convKey)}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      <div className="agent-scroll" ref={scrollRef} onScroll={onScroll}>
       <div className={`agent-column${empty ? " empty" : ""}`}>
         {empty ? <div className="agent-empty">
           <span className="agent-empty-mark"><RobotAvatarSvg idleAnim /></span>
@@ -1374,38 +1566,6 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
             {model}
             <button
               type="button"
-              role="switch"
-              aria-checked={backgroundSession}
-              className={`agent-bg-switch${backgroundSession ? " is-on" : ""}${bgSaving ? " is-busy" : ""}`}
-              title={backgroundSession
-                ? "AI后台会话已开启：AI 打开的环境窗口将在后台静默运行，不抢占桌面焦点"
-                : "AI后台会话已关闭：AI 打开的环境窗口将在桌面正常前台显示"}
-              onClick={() => void toggleBackgroundSession()}
-            >
-              <span className="agent-bg-switch-label">AI后台会话</span>
-              <span className="agent-bg-track" aria-hidden="true">
-                <span className="agent-bg-thumb" />
-              </span>
-            </button>
-            <button
-              type="button"
-              className={`agent-lv-btn${liveViewOpen ? " is-active" : ""}`}
-              title="查看 AI 或运行中环境的实时画面（Live View）"
-              onClick={() => setLiveViewOpen((v) => !v)}
-            >
-              {liveRunningCount > 0 ? (
-                <span className="agent-lv-dot" aria-hidden="true" />
-              ) : (
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="2" y="3" width="12" height="8.5" rx="1.6" />
-                  <path d="M5.5 13.5h5M8 11.5v2" />
-                </svg>
-              )}
-              <span>实时画面</span>
-              {liveRunningCount > 0 && <span className="agent-lv-count">{liveRunningCount}</span>}
-            </button>
-            <button
-              type="button"
               className={`agent-persona-btn${personaOpen ? " is-active" : ""}`}
               title="自定义 AI 身份（IDENTITY.md）与行为准则（SOUL.md）"
               onClick={() => setPersonaOpen(true)}
@@ -1430,6 +1590,27 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
         <div className="agent-footnote-row">{credits}{compact && cost}</div>
       </div>}
     </div>
+    </div>
+
+    {!compact && liveViewOpen && (
+      <>
+        <div
+          className="agent-live-splitter"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调节实时画面宽度"
+          title="拖动调节比例 · 双击重置"
+          onPointerDown={onSplitPointerDown}
+          onPointerMove={onSplitPointerMove}
+          onPointerUp={finishSplitDrag}
+          onPointerCancel={finishSplitDrag}
+          onDoubleClick={resetSplitRatio}
+        />
+        <div className="agent-live-pane is-full-right" style={{ flexBasis: `${liveSplitPct}%` }}>
+          {livePanelNode}
+        </div>
+      </>
+    )}
   </div>;
 }
 
@@ -1455,7 +1636,7 @@ function ToolSteps({ steps, live }: { steps: AgentStep[]; live: boolean }) {
   const described = steps.map((step) => describeStep(step, t));
   const labels = [...new Set(described.map((step) => step.label))];
   const icons = [...new Set(described.map((step) => step.icon))].slice(0, 3);
-  return <div className={`agent-tools${open ? " open" : ""}`}>
+  return <div className={`agent-tools${open ? " open" : ""}${live ? " is-live" : ""}`}>
     <button type="button" className="agent-tools-sum" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
       <span className="agent-tools-icons" aria-hidden="true">{icons.map((icon) => <span key={icon}><Glyph name={icon} /></span>)}</span>
       <span className="agent-tools-count">{steps.length === 1 ? t("Used 1 tool") : t("Used {count} tools", { count: steps.length })}</span>

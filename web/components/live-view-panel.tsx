@@ -2,14 +2,17 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent, type WheelEv
 import { createPortal } from "react-dom";
 import {
   fetchLiveViewProfiles,
+  fetchLiveViewSnapshot,
   liveViewStreamUrl,
   sendLiveViewAction,
   type LiveViewProfile,
+  type LiveViewSnapshot,
 } from "../api.ts";
 
 interface LiveViewPanelProps {
   open: boolean;
   compact?: boolean;
+  variant?: "dock" | "split";
   onClose: () => void;
   onRunningCountChange?: (count: number) => void;
 }
@@ -24,9 +27,30 @@ interface FramePayload {
   mode: "screencast" | "snapshot";
 }
 
-export function LiveViewPanel({ open, compact = false, onClose, onRunningCountChange }: LiveViewPanelProps) {
+function formatHost(url: string): string {
+  if (!url) return "加载中…";
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.hostname.replace(/^www\./, "");
+    }
+    return url;
+  } catch {
+    return url;
+  }
+}
+
+export function LiveViewPanel({
+  open,
+  compact = false,
+  variant = "split",
+  onClose,
+  onRunningCountChange,
+}: LiveViewPanelProps) {
   const [profiles, setProfiles] = useState<LiveViewProfile[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
+  const [viewMode, setViewMode] = useState<"grid" | "focus">("grid");
+  const [pickerOpen, setPickerOpen] = useState<boolean>(false);
   const [theater, setTheater] = useState<boolean>(false);
   const [quality, setQuality] = useState<"smooth" | "hd">("smooth");
   const [interactive, setInteractive] = useState<boolean>(false);
@@ -38,11 +62,16 @@ export function LiveViewPanel({ open, compact = false, onClose, onRunningCountCh
   const [hasFrame, setHasFrame] = useState<boolean>(false);
   const [actionBusy, setActionBusy] = useState<string>("");
   const [copiedUrl, setCopiedUrl] = useState<boolean>(false);
+  const [snapshots, setSnapshots] = useState<Record<string, LiveViewSnapshot>>({});
+  const [gridRefreshing, setGridRefreshing] = useState<boolean>(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pickerRef = useRef<HTMLDivElement | null>(null);
   const frameTimesRef = useRef<number[]>([]);
   const wheelThrottleRef = useRef<number>(0);
   const clickRippleRef = useRef<{ x: number; y: number; id: number } | null>(null);
+  const prevOpenRef = useRef<boolean>(false);
+  const userChoseModeRef = useRef<boolean>(false);
   const [ripple, setRipple] = useState<{ x: number; y: number; id: number } | null>(null);
 
   const loadProfiles = useCallback(async () => {
@@ -55,6 +84,12 @@ export function LiveViewPanel({ open, compact = false, onClose, onRunningCountCh
         const bgFirst = list.find((p) => p.background) ?? list[0];
         return bgFirst?.id ?? "";
       });
+      if (!userChoseModeRef.current) {
+        if (list.length >= 2) setViewMode("grid");
+        else if (list.length === 1) setViewMode("focus");
+      } else if (list.length === 1) {
+        setViewMode("focus");
+      }
     } catch {
       // ignore transient poll error
     }
@@ -62,9 +97,32 @@ export function LiveViewPanel({ open, compact = false, onClose, onRunningCountCh
 
   useEffect(() => {
     void loadProfiles();
-    const timer = window.setInterval(() => { void loadProfiles(); }, open ? 2500 : 6000);
+    const timer = window.setInterval(() => { void loadProfiles(); }, open ? 2500 : 5000);
     return () => window.clearInterval(timer);
   }, [open, loadProfiles]);
+
+  // Reset auto mode selection each time the panel is freshly opened
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      userChoseModeRef.current = false;
+      setPickerOpen(false);
+      if (profiles.length >= 2) setViewMode("grid");
+      else if (profiles.length === 1) setViewMode("focus");
+    }
+    prevOpenRef.current = open;
+  }, [open, profiles.length]);
+
+  // Close profile dropdown on outside click
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onDown = (ev: globalThis.MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(ev.target as Node)) {
+        setPickerOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [pickerOpen]);
 
   useEffect(() => {
     if (!theater) return;
@@ -78,8 +136,54 @@ export function LiveViewPanel({ open, compact = false, onClose, onRunningCountCh
     return () => window.removeEventListener("keydown", onKey);
   }, [theater]);
 
+  // Lightweight 2s thumbnail polling for Multi-Profile Grid View (concurrency capped at 3)
+  const refreshGridSnapshots = useCallback(async (targetProfiles: LiveViewProfile[], showSpinner = false) => {
+    if (targetProfiles.length === 0) return;
+    if (showSpinner) setGridRefreshing(true);
+    const queue = [...targetProfiles];
+    const concurrency = Math.min(3, queue.length);
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (queue.length > 0) {
+        const prof = queue.shift();
+        if (!prof) break;
+        try {
+          const snap = await fetchLiveViewSnapshot(prof.id, 44);
+          if (snap.data) {
+            setSnapshots((prev) => ({ ...prev, [prof.id]: snap }));
+          }
+        } catch {
+          // ignore transient capture error
+        }
+      }
+    });
+    await Promise.all(workers);
+    if (showSpinner) setGridRefreshing(false);
+  }, []);
+
   useEffect(() => {
-    if (!open || !selectedId || paused) {
+    if (!open || viewMode !== "grid" || paused || profiles.length === 0) return;
+    let alive = true;
+    let inFlight = false;
+    const tick = async () => {
+      if (!alive || inFlight) return;
+      inFlight = true;
+      try {
+        await refreshGridSnapshots(profiles, false);
+      } finally {
+        inFlight = false;
+      }
+    };
+    void tick();
+    const timer = window.setInterval(() => { void tick(); }, 2000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [open, viewMode, paused, profiles, refreshGridSnapshots]);
+
+  // Single-profile high-FPS SSE screencast in Focus mode
+  useEffect(() => {
+    if (!open || viewMode !== "focus" || !selectedId || paused) {
       setStreamState("idle");
       setFps(0);
       return;
@@ -91,9 +195,9 @@ export function LiveViewPanel({ open, compact = false, onClose, onRunningCountCh
     frameTimesRef.current = [];
 
     const url = liveViewStreamUrl(selectedId, {
-      quality: quality === "hd" ? 86 : 68,
-      maxWidth: theater ? 1440 : 1080,
-      maxHeight: theater ? 900 : 680,
+      quality: quality === "hd" ? 86 : 70,
+      maxWidth: theater ? 1600 : variant === "split" ? 1360 : 1080,
+      maxHeight: theater ? 1000 : variant === "split" ? 860 : 680,
     });
     const es = new EventSource(url);
     let disposed = false;
@@ -170,19 +274,50 @@ export function LiveViewPanel({ open, compact = false, onClose, onRunningCountCh
       pendingImg = null;
       es.close();
     };
-  }, [open, selectedId, quality, theater, paused]);
+  }, [open, viewMode, selectedId, quality, theater, paused, variant]);
 
   if (!open) return null;
 
-  const selectedProfile = profiles.find((p) => p.id === selectedId) ?? null;
+  const selectedIndex = profiles.findIndex((p) => p.id === selectedId);
+  const selectedProfile = selectedIndex >= 0 ? profiles[selectedIndex]! : null;
 
-  const runAction = async (action: "bringToFront" | "minimize" | "reload" | "back" | "forward") => {
-    if (!selectedId || actionBusy) return;
-    setActionBusy(action);
+  const openFocusFor = (profileId: string) => {
+    userChoseModeRef.current = true;
+    setSelectedId(profileId);
+    setViewMode("focus");
+    setPickerOpen(false);
+  };
+
+  const openGrid = () => {
+    userChoseModeRef.current = true;
+    setPickerOpen(false);
+    setViewMode("grid");
+  };
+
+  const stepProfile = (delta: -1 | 1) => {
+    if (profiles.length < 2) return;
+    const base = selectedIndex >= 0 ? selectedIndex : 0;
+    const nextIdx = (base + delta + profiles.length) % profiles.length;
+    setSelectedId(profiles[nextIdx]!.id);
+  };
+
+  const runActionFor = async (
+    targetId: string,
+    action: "bringToFront" | "minimize" | "reload" | "back" | "forward",
+  ) => {
+    if (!targetId || actionBusy) return;
+    setActionBusy(`${targetId}:${action}`);
     try {
-      await sendLiveViewAction(selectedId, { action });
+      await sendLiveViewAction(targetId, { action });
       if (action === "bringToFront" || action === "minimize") {
         window.setTimeout(() => { void loadProfiles(); }, 300);
+      }
+      if (action === "reload" && viewMode === "grid") {
+        window.setTimeout(() => {
+          void fetchLiveViewSnapshot(targetId, 44)
+            .then((snap) => { if (snap.data) setSnapshots((prev) => ({ ...prev, [targetId]: snap })); })
+            .catch(() => {});
+        }, 650);
       }
     } catch {
       // ignore
@@ -231,45 +366,158 @@ export function LiveViewPanel({ open, compact = false, onClose, onRunningCountCh
     }).catch(() => {});
   };
 
+  const gridColsClass =
+    profiles.length <= 1
+      ? "cols-1"
+      : profiles.length <= 4
+        ? "cols-2"
+        : "cols-3";
+
   const body = (
-    <div className={`lv-shell${theater ? " is-theater" : ""}${compact && !theater ? " is-compact" : ""}`}>
+    <div
+      className={`lv-shell${theater ? " is-theater" : ""}${variant === "split" && !theater ? " is-split" : ""}${compact && !theater ? " is-compact" : ""}`}
+    >
       <div className="lv-header">
         <div className="lv-header-left">
-          <span className={`lv-status-pill is-${streamState}`}>
-            <span className="lv-status-dot" aria-hidden="true" />
-            <span>
-              {streamState === "live"
-                ? `LIVE${fps > 0 ? ` · ${fps}fps` : ""}`
-                : streamState === "connecting"
-                  ? "连接中…"
-                  : paused
-                    ? "已暂停"
-                    : "待机"}
-            </span>
-          </span>
-          {profiles.length > 0 && (
-            <div className="lv-profile-tabs" role="tablist" aria-label="运行中的环境">
-              {profiles.map((p) => (
+          {viewMode === "grid" ? (
+            <>
+              <span className={`lv-status-pill ${paused ? "is-idle" : "is-live"}`}>
+                <span className="lv-status-dot" aria-hidden="true" />
+                <span>{paused ? "已暂停" : `监控墙 · ${profiles.length} 个环境`}</span>
+              </span>
+              <span className="lv-grid-tip">点击任意缩略图放大实控</span>
+            </>
+          ) : (
+            <>
+              {profiles.length >= 2 && (
                 <button
-                  key={p.id}
                   type="button"
-                  role="tab"
-                  aria-selected={p.id === selectedId}
-                  className={`lv-profile-tab${p.id === selectedId ? " is-active" : ""}`}
-                  onClick={() => setSelectedId(p.id)}
-                  title={`${p.name} (#${p.serial})${p.background ? " · 后台静默" : " · 前台"}`}
+                  className="lv-back-grid-btn"
+                  onClick={openGrid}
+                  title="返回多宫格缩略图墙"
                 >
-                  <span className="lv-profile-serial">#{p.serial}</span>
-                  <span className="lv-profile-name">{p.name}</span>
-                  {p.background && <span className="lv-bg-tag">后台</span>}
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="2" y="2" width="4.8" height="4.8" rx="1" />
+                    <rect x="9.2" y="2" width="4.8" height="4.8" rx="1" />
+                    <rect x="2" y="9.2" width="4.8" height="4.8" rx="1" />
+                    <rect x="9.2" y="9.2" width="4.8" height="4.8" rx="1" />
+                  </svg>
+                  <span>全部 ({profiles.length})</span>
                 </button>
-              ))}
-            </div>
+              )}
+
+              {selectedProfile && (
+                <div className="lv-switcher" ref={pickerRef}>
+                  {profiles.length >= 2 && (
+                    <button
+                      type="button"
+                      className="lv-switch-arrow"
+                      onClick={() => stepProfile(-1)}
+                      title="上一个环境"
+                      aria-label="上一个环境"
+                    >‹</button>
+                  )}
+                  <button
+                    type="button"
+                    className={`lv-switch-trigger${pickerOpen ? " is-open" : ""}`}
+                    onClick={() => profiles.length >= 2 && setPickerOpen((v) => !v)}
+                    title={`${selectedProfile.name} (#${selectedProfile.serial})`}
+                  >
+                    <span className="lv-profile-serial">#{selectedProfile.serial}</span>
+                    <span className="lv-profile-name">{selectedProfile.name}</span>
+                    {selectedProfile.background && <span className="lv-bg-tag">后台</span>}
+                    {profiles.length >= 2 && <span className="lv-switch-caret" aria-hidden="true">▾</span>}
+                  </button>
+                  {profiles.length >= 2 && (
+                    <button
+                      type="button"
+                      className="lv-switch-arrow"
+                      onClick={() => stepProfile(1)}
+                      title="下一个环境"
+                      aria-label="下一个环境"
+                    >›</button>
+                  )}
+
+                  {pickerOpen && profiles.length >= 2 && (
+                    <div className="lv-switcher-pop" role="listbox" aria-label="切换运行中的环境">
+                      <div className="lv-switcher-pop-head">
+                        <span>运行中的环境 ({profiles.length})</span>
+                        <button type="button" onClick={openGrid}>宫格总览</button>
+                      </div>
+                      <div className="lv-switcher-pop-list">
+                        {profiles.map((p) => {
+                          const snap = snapshots[p.id];
+                          const activeItem = p.id === selectedId;
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              role="option"
+                              aria-selected={activeItem}
+                              className={`lv-switcher-item${activeItem ? " is-active" : ""}`}
+                              onClick={() => openFocusFor(p.id)}
+                            >
+                              <span className="lv-switcher-item-serial">#{p.serial}</span>
+                              <span className="lv-switcher-item-info">
+                                <strong>{p.name}</strong>
+                                {snap?.url && <span>{formatHost(snap.url)}</span>}
+                              </span>
+                              {p.background && <span className="lv-bg-tag">后台</span>}
+                              {activeItem && <span className="lv-switcher-check">✓</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <span className={`lv-status-pill is-${streamState}`}>
+                <span className="lv-status-dot" aria-hidden="true" />
+                <span>
+                  {streamState === "live"
+                    ? `LIVE${fps > 0 ? ` · ${fps}fps` : ""}`
+                    : streamState === "connecting"
+                      ? "连接中…"
+                      : paused
+                        ? "已暂停"
+                        : "待机"}
+                </span>
+              </span>
+            </>
           )}
         </div>
 
         <div className="lv-header-actions">
-          {selectedId && (
+          {viewMode === "grid" && profiles.length > 0 && (
+            <>
+              <button
+                type="button"
+                className="lv-chip-btn"
+                disabled={gridRefreshing}
+                onClick={() => void refreshGridSnapshots(profiles, true)}
+                title="立即刷新所有缩略图"
+              >
+                <span>{gridRefreshing ? "刷新中…" : "↻ 刷新全部"}</span>
+              </button>
+              <button
+                type="button"
+                className="lv-icon-btn"
+                onClick={() => setPaused((v) => !v)}
+                title={paused ? "恢复自动刷新" : "暂停自动刷新"}
+                aria-label={paused ? "恢复自动刷新" : "暂停自动刷新"}
+              >
+                {paused ? (
+                  <svg viewBox="0 0 16 16" fill="currentColor"><path d="M5 3.2l8 4.8-8 4.8V3.2z" /></svg>
+                ) : (
+                  <svg viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.8" /><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.8" /></svg>
+                )}
+              </button>
+            </>
+          )}
+
+          {viewMode === "focus" && selectedId && (
             <>
               <div className="lv-segmented" role="group" aria-label="画质">
                 <button
@@ -298,7 +546,7 @@ export function LiveViewPanel({ open, compact = false, onClose, onRunningCountCh
                 type="button"
                 className="lv-chip-btn is-primary"
                 disabled={!!actionBusy}
-                onClick={() => void runAction("bringToFront")}
+                onClick={() => void runActionFor(selectedId, "bringToFront")}
                 title="把此环境窗口置前到桌面由你接管"
               >
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -311,7 +559,7 @@ export function LiveViewPanel({ open, compact = false, onClose, onRunningCountCh
                 type="button"
                 className="lv-icon-btn"
                 disabled={!!actionBusy}
-                onClick={() => void runAction("minimize")}
+                onClick={() => void runActionFor(selectedId, "minimize")}
                 title="退回后台最小化"
                 aria-label="退回后台最小化"
               >
@@ -334,6 +582,7 @@ export function LiveViewPanel({ open, compact = false, onClose, onRunningCountCh
               </button>
             </>
           )}
+
           <button
             type="button"
             className="lv-icon-btn"
@@ -355,8 +604,8 @@ export function LiveViewPanel({ open, compact = false, onClose, onRunningCountCh
             type="button"
             className="lv-icon-btn"
             onClick={() => { setTheater(false); onClose(); }}
-            title="关闭实时画面"
-            aria-label="关闭实时画面"
+            title="收起实时画面"
+            aria-label="收起实时画面"
           >
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
               <path d="M4 4l8 8M12 4l-8 8" />
@@ -365,25 +614,25 @@ export function LiveViewPanel({ open, compact = false, onClose, onRunningCountCh
         </div>
       </div>
 
-      {selectedId && (
+      {viewMode === "focus" && selectedId && (
         <div className="lv-urlbar">
           <div className="lv-nav-btns">
-            <button type="button" className="lv-nav-btn" onClick={() => void runAction("back")} title="后退">‹</button>
-            <button type="button" className="lv-nav-btn" onClick={() => void runAction("forward")} title="前进">›</button>
-            <button type="button" className="lv-nav-btn" onClick={() => void runAction("reload")} title="刷新页面">↻</button>
+            <button type="button" className="lv-nav-btn" onClick={() => void runActionFor(selectedId, "back")} title="后退">‹</button>
+            <button type="button" className="lv-nav-btn" onClick={() => void runActionFor(selectedId, "forward")} title="前进">›</button>
+            <button type="button" className="lv-nav-btn" onClick={() => void runActionFor(selectedId, "reload")} title="刷新页面">↻</button>
           </div>
           <button type="button" className="lv-url-pill" onClick={copyCurrentUrl} title={meta.url || "当前页面地址"}>
             <span className="lv-url-text">{copiedUrl ? "已复制链接 ✓" : (meta.url || meta.title || "正在读取页面地址…")}</span>
           </button>
           {meta.windowState && (
-            <span className="lv-winstate-tag">
-              {meta.windowState === "minimized" ? "后台最小化" : meta.windowState === "normal" ? "桌面窗口" : meta.windowState}
+            <span className={`lv-winstate-tag${meta.windowState === "minimized" ? " is-bg" : ""}`}>
+              {meta.windowState === "minimized" ? "后台静默" : meta.windowState === "normal" ? "桌面窗口" : meta.windowState}
             </span>
           )}
         </div>
       )}
 
-      <div className={`lv-stage${interactive ? " is-interactive" : ""}`}>
+      <div className={`lv-stage${viewMode === "grid" ? " is-grid" : ""}${interactive && viewMode === "focus" ? " is-interactive" : ""}`}>
         {profiles.length === 0 ? (
           <div className="lv-empty">
             <div className="lv-empty-orb" aria-hidden="true">
@@ -394,6 +643,76 @@ export function LiveViewPanel({ open, compact = false, onClose, onRunningCountCh
             </div>
             <strong>当前暂无运行中的浏览器环境</strong>
             <span>当 AI 或你打开任意 Chromium 环境后，此处会自动接入实时画面。</span>
+          </div>
+        ) : viewMode === "grid" ? (
+          <div className={`lv-grid ${gridColsClass}`}>
+            {profiles.map((p) => {
+              const snap = snapshots[p.id];
+              const isMinimized = snap?.windowState === "minimized" || p.background;
+              return (
+                <div
+                  key={p.id}
+                  className={`lv-tile${p.id === selectedId ? " is-selected" : ""}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => openFocusFor(p.id)}
+                  onKeyDown={(ev) => {
+                    if (ev.key === "Enter" || ev.key === " ") {
+                      ev.preventDefault();
+                      openFocusFor(p.id);
+                    }
+                  }}
+                >
+                  <div className="lv-tile-screen">
+                    {snap?.data ? (
+                      <img
+                        src={`data:image/jpeg;base64,${snap.data}`}
+                        alt={`${p.name} (#${p.serial})`}
+                        draggable={false}
+                      />
+                    ) : (
+                      <div className="lv-tile-placeholder">
+                        <span className="lv-shimmer-ring" aria-hidden="true" />
+                        <span>正在获取画面…</span>
+                      </div>
+                    )}
+                    <div className="lv-tile-hover">
+                      <span className="lv-tile-zoom-pill">放大查看</span>
+                      <div className="lv-tile-hover-actions" onClick={(ev) => ev.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="lv-tile-act"
+                          disabled={!!actionBusy}
+                          title="把此环境置前到桌面"
+                          onClick={() => void runActionFor(p.id, "bringToFront")}
+                        >
+                          前台接管
+                        </button>
+                        <button
+                          type="button"
+                          className="lv-tile-act"
+                          disabled={!!actionBusy}
+                          title="刷新此环境页面"
+                          onClick={() => void runActionFor(p.id, "reload")}
+                        >
+                          ↻
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="lv-tile-meta">
+                    <span className="lv-tile-serial">#{p.serial}</span>
+                    <span className="lv-tile-name" title={p.name}>{p.name}</span>
+                    <span className={`lv-tile-state${isMinimized ? " is-bg" : ""}`}>
+                      {isMinimized ? "后台" : "前台"}
+                    </span>
+                    <span className="lv-tile-host" title={snap?.url || ""}>
+                      {formatHost(snap?.url || "")}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         ) : (
           <>

@@ -12,7 +12,7 @@
 import { BrowserLaunchError, defaultSetCookies, launchIdentityChanged, type Launcher } from "./launcher.ts";
 import { CookieBotController, CookieBotError, type CookieBotConfigInput, type CookieBotStartInput } from "./cookie-bot.ts";
 import { RpaController, RpaError } from "./rpa-engine.ts";
-import { performLiveViewAction, runLiveViewSession, type LiveViewActionInput } from "./live-view.ts";
+import { captureLiveViewSnapshot, performLiveViewAction, runLiveViewSession, type LiveViewActionInput } from "./live-view.ts";
 import { ScheduledPlanError, ScheduledPlanService } from "./scheduled-plans.ts";
 import type { RpaStartRunInput } from "./rpa-types.ts";
 import { SecretBroker, SecretBrokerError } from "./secret-broker.ts";
@@ -1599,6 +1599,25 @@ export async function handleUiRequest(
         });
       }
       return noStoreJson({ ok: true, profiles: running });
+    }
+
+    if (pathname === "/ui/api/live-view/snapshot" && req.method === "GET") {
+      const params = new URL(req.url).searchParams;
+      const profileId = (params.get("profileId") ?? "").trim();
+      if (!profileId) return noStoreJson({ ok: false, error: "profileId is required" }, 400);
+      const launch = store.getLaunch(profileId);
+      if (!launch || !launch.ws || launch.ws.startsWith("firefox://")) {
+        return noStoreJson({ ok: false, error: "Chromium profile is not running" }, 404);
+      }
+      const quality = Number(params.get("quality") ?? 44);
+      try {
+        const snap = await captureLiveViewSnapshot(launch.ws, {
+          quality: Number.isFinite(quality) ? quality : 44,
+        });
+        return noStoreJson({ ok: true, ...snap });
+      } catch (e) {
+        return noStoreJson({ ok: false, error: msg(e) }, 500);
+      }
     }
 
     if (pathname === "/ui/api/live-view/stream" && req.method === "GET") {

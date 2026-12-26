@@ -201,7 +201,20 @@ async function beforeDeadline<T>(pending: Promise<T>, deadline: number): Promise
 
 async function stopServers(servers: ManagedServer[]): Promise<void> {
   const results = await Promise.allSettled(
-    servers.map((server) => Promise.resolve().then(() => server.stop(false))),
+    servers.map(async (server) => {
+      let forced = false;
+      const forceTimer = setTimeout(() => {
+        forced = true;
+        try { void server.stop(true); } catch {}
+      }, 1_500);
+      try {
+        await Promise.resolve().then(() => server.stop(false));
+      } catch (err) {
+        if (!forced) throw err;
+      } finally {
+        clearTimeout(forceTimer);
+      }
+    }),
   );
   const failure = results.find((result) => result.status === "rejected");
   if (failure?.status === "rejected") throw failure.reason;

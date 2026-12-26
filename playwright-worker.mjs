@@ -876,7 +876,7 @@ async function openTabBeside(context, page) {
   }
 }
 
-async function navigatePages(context, urls, replacePages = false, tabsInOneWindow = false) {
+async function navigatePages(context, urls, replacePages = false, tabsInOneWindow = false, options = {}) {
   const targets = (Array.isArray(urls) ? urls : []).map(canonicalUserPageUrl).filter(Boolean);
   const existing = [...context.pages()];
   // Only Firefox opens the tabs in one window.
@@ -1052,7 +1052,7 @@ export async function restoreSession(browser, context, payload, options = {}) {
   }
   await sessionStep("cookie_clear", () => context.clearCookies());
   if (cookies.length) await sessionStep("cookie_add", () => context.addCookies(cookies));
-  await sessionStep("navigation", () => navigatePages(context, payload.urls, !!payload.replacePages, !!options.nativeStorage));
+  await sessionStep("navigation", () => navigatePages(context, payload.urls, !!payload.replacePages, !!options.nativeStorage, options));
   return null;
 }
 
@@ -1231,7 +1231,7 @@ export async function operatePersistentContext(browser, context, operation, payl
   }
   if (operation === "cookie-harvest") return context.cookies(Array.isArray(payload.urls) && payload.urls.length ? payload.urls : SESSION_URLS);
   if (operation === "navigate") {
-    await navigatePages(context, payload.urls, !!payload.replacePages, true);
+    await navigatePages(context, payload.urls, !!payload.replacePages, true, { background: !!payload.background });
     return null;
   }
   if (operation === "profile-card") {
@@ -1461,7 +1461,7 @@ async function operate(chromium, operation, payload) {
     }
     if (operation === "cookie-harvest") return context.cookies(Array.isArray(payload.urls) && payload.urls.length ? payload.urls : SESSION_URLS);
     if (operation === "navigate") {
-      await navigatePages(context, payload.urls, !!payload.replacePages);
+      await navigatePages(context, payload.urls, !!payload.replacePages, false, { background: !!payload.background });
       return null;
     }
     if (operation === "profile-card") {

@@ -344,6 +344,50 @@ export async function runLiveViewSession(browserWsUrl: string, opts: LiveViewStr
   }
 }
 
+export interface LiveViewSnapshot {
+  data: string; // base64 JPEG
+  url: string;
+  title: string;
+  windowState?: string;
+  ts: number;
+}
+
+/**
+ * Captures a single lightweight JPEG thumbnail from a running Chromium profile over raw CDP
+ * without activating or stealing OS focus (safe for 6-20+ concurrent grid tiles).
+ */
+export async function captureLiveViewSnapshot(
+  browserWsUrl: string,
+  opts?: { quality?: number },
+): Promise<LiveViewSnapshot> {
+  const quality = Math.max(25, Math.min(80, Math.round(opts?.quality ?? 44)));
+  const cdp = await openRawCdp(browserWsUrl, 4500);
+  try {
+    const target = await pickPrimaryPageTarget(cdp);
+    if (!target) throw new Error("No active page target found");
+    let windowState: string | undefined;
+    try {
+      const win = await cdp.send("Browser.getWindowForTarget", { targetId: target.targetId });
+      windowState = win?.bounds?.windowState;
+    } catch {}
+    const attached = await cdp.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+    const sid = attached?.sessionId;
+    if (!sid) throw new Error("Failed to attach to page target");
+    await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, sid).catch(() => {});
+    const res = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality }, sid);
+    const data = typeof res?.data === "string" ? res.data : "";
+    return {
+      data,
+      url: target.url,
+      title: target.title,
+      windowState,
+      ts: Date.now(),
+    };
+  } finally {
+    cdp.close();
+  }
+}
+
 /**
  * Performs a lightweight raw-CDP interactive action (click, wheel, navigate, back/forward/reload, minimize)
  * directly from the Live View Studio without stealing OS focus.
