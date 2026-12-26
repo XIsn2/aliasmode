@@ -1883,7 +1883,9 @@ export class Launcher {
       // and across thousands of Cloud profiles that reached 166 GB on one operator's
       // machine. Cookies/site data are separate stores; this only trims asset caching.
       `--disk-cache-size=${20 * 1024 * 1024}`,
-      ...deriveFingerprintFlags(screen),
+      ...deriveFingerprintFlags(screen, undefined, {
+        excludeLoopbackPorts: [port],
+      }),
     ];
     // Preserve renderer priority only when backgrounding would stall unattended automation,
     // headless sessions, keep-alive windows, or minimized auto-login session launches.
@@ -5595,6 +5597,28 @@ export class Launcher {
           if (!curPop || curPop.maximized === true || curPopW < 340 || curPopW > 420) {
             parsed.browser.window_placement_popup = buildSeededPopupPlacement(parsed.browser.window_placement);
             dirtyPrefs = true;
+          }
+          // Apply P2 privacy controls (DNT + Geolocation content setting) to Default/Preferences.
+          const pc = this.store.getProfile(profileId)?.privacyControls;
+          if (pc) {
+            if (typeof pc.doNotTrack === "boolean" && parsed.enable_do_not_track !== pc.doNotTrack) {
+              parsed.enable_do_not_track = pc.doNotTrack;
+              dirtyPrefs = true;
+            }
+            if (pc.geolocationMode) {
+              if (!parsed.profile || typeof parsed.profile !== "object") parsed.profile = {};
+              if (!parsed.profile.default_content_setting_values || typeof parsed.profile.default_content_setting_values !== "object") {
+                parsed.profile.default_content_setting_values = {};
+              }
+              const geoVal = pc.geolocationMode === "block" ? 2 : undefined;
+              if (geoVal === 2 && parsed.profile.default_content_setting_values.geolocation !== 2) {
+                parsed.profile.default_content_setting_values.geolocation = 2;
+                dirtyPrefs = true;
+              } else if (geoVal === undefined && parsed.profile.default_content_setting_values.geolocation === 2) {
+                delete parsed.profile.default_content_setting_values.geolocation;
+                dirtyPrefs = true;
+              }
+            }
           }
         }
         if (dirtyPrefs) {

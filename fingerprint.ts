@@ -14,7 +14,7 @@
  */
 
 import { availableParallelism, totalmem } from "node:os";
-import type { Profile, ProfileEngine, ProfileHardware } from "./types.ts";
+import type { Profile, ProfileEngine, ProfileHardware, ProfilePrivacyControls } from "./types.ts";
 import { proxyUrl } from "./proxy.ts";
 
 /** FNV-1a 32-bit hash → positive integer. Stable across runs and platforms. */
@@ -221,7 +221,117 @@ export function convertMobilePersonaToDesktop(profile: Profile): MobilePersonaCo
  * kernel version because its APIs, renderer, codecs and network behavior do
  * not change with that cosmetic flag.
  */
-export function deriveFingerprintFlags(profile: Profile, hostCores = availableParallelism()): string[] {
+export const DEFAULT_CLOSED_LOOPBACK_PORTS = "22,135,139,445,1433,3306,3389,5432,5900,6379,9222,27017";
+
+/** Returns true when a Chromium version string is >= 159 (supports geolocation & closed-loopback-ports flags). */
+export function isChromium159OrNewer(chromiumVersion?: string | null): boolean {
+  if (!chromiumVersion) return false;
+  const m = /^(\d+)/.exec(chromiumVersion.trim());
+  return m ? Number(m[1]) >= 159 : false;
+}
+
+/** Strict allowlist validator for `--cipher-suite-blacklist`: comma-separated 4-hex-digit suites like `0x0001,0x0002`. */
+export function sanitizeTlsCipherBlacklist(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  const tokens = raw.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+  if (tokens.length === 0) return null;
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const tok of tokens) {
+    if (!/^0x[0-9a-fA-F]{4}$/.test(tok)) return null;
+    const norm = "0x" + tok.slice(2).toLowerCase();
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      cleaned.push(norm);
+    }
+  }
+  return cleaned.length > 0 ? cleaned.join(",") : null;
+}
+
+/**
+ * Validates comma-separated port numbers / ranges (`1..65535`) for `--mlionix-closed-loopback-ports`
+ * and automatically splits/excludes `excludePorts` (such as MlioNix's own CDP debug port and local
+ * proxy relay port) so port-scan protection never blocks MlioNix itself.
+ */
+export function sanitizeClosedLoopbackPorts(
+  raw: string | null | undefined,
+  excludePorts: number[] = [],
+): string | null {
+  const input = (raw && raw.trim()) ? raw.trim() : DEFAULT_CLOSED_LOOPBACK_PORTS;
+  const exclude = new Set(excludePorts.filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535));
+  const ranges: Array<[number, number]> = [];
+  for (const part of input.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean)) {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(part);
+    if (!m) return null;
+    const a = Number(m[1]);
+    const b = m[2] !== undefined ? Number(m[2]) : a;
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a < 1 || b > 65535 || a > b) return null;
+    ranges.push([a, b]);
+  }
+  if (ranges.length === 0) return null;
+  const out: string[] = [];
+  for (const [start, end] of ranges) {
+    const splits = [...exclude].filter((p) => p >= start && p <= end).sort((x, y) => x - y);
+    if (splits.length === 0) {
+      out.push(start === end ? String(start) : `${start}-${end}`);
+      continue;
+    }
+    let cur = start;
+    for (const ex of splits) {
+      if (cur <= ex - 1) out.push(cur === ex - 1 ? String(cur) : `${cur}-${ex - 1}`);
+      cur = ex + 1;
+    }
+    if (cur <= end) out.push(cur === end ? String(cur) : `${cur}-${end}`);
+  }
+  return out.length > 0 ? out.join(",") : null;
+}
+
+/** Formats `--fingerprint-geolocation=lat,lon,acc` if coordinates are valid. */
+export function formatGeolocationFlag(geo: ProfilePrivacyControls["geolocation"]): string | null {
+  if (!geo || typeof geo.lat !== "number" || typeof geo.lon !== "number") return null;
+  if (!Number.isFinite(geo.lat) || !Number.isFinite(geo.lon)) return null;
+  if (geo.lat < -90 || geo.lat > 90 || geo.lon < -180 || geo.lon > 180) return null;
+  const acc = typeof geo.accuracy === "number" && Number.isFinite(geo.accuracy) && geo.accuracy > 0
+    ? Math.min(100_000, Math.round(geo.accuracy))
+    : 50;
+  return `--fingerprint-geolocation=${geo.lat.toFixed(6)},${geo.lon.toFixed(6)},${acc}`;
+}
+
+export function normalizePrivacyControls(raw: unknown): ProfilePrivacyControls | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: ProfilePrivacyControls = {};
+  if (typeof obj.doNotTrack === "boolean") out.doNotTrack = obj.doNotTrack;
+  if (typeof obj.tlsCipherBlacklist === "string") {
+    const clean = sanitizeTlsCipherBlacklist(obj.tlsCipherBlacklist);
+    if (clean) out.tlsCipherBlacklist = clean;
+  }
+  if (obj.geolocationMode === "prompt" || obj.geolocationMode === "block" || obj.geolocationMode === "allow") {
+    out.geolocationMode = obj.geolocationMode;
+  }
+  if (obj.geolocation && typeof obj.geolocation === "object" && !Array.isArray(obj.geolocation)) {
+    const g = obj.geolocation as Record<string, unknown>;
+    if (
+      typeof g.lat === "number" && Number.isFinite(g.lat) && g.lat >= -90 && g.lat <= 90 &&
+      typeof g.lon === "number" && Number.isFinite(g.lon) && g.lon >= -180 && g.lon <= 180
+    ) {
+      const acc = typeof g.accuracy === "number" && Number.isFinite(g.accuracy) && g.accuracy > 0 ? Math.round(g.accuracy) : undefined;
+      out.geolocation = acc !== undefined ? { lat: g.lat, lon: g.lon, accuracy: acc } : { lat: g.lat, lon: g.lon };
+    }
+  }
+  if (typeof obj.portScanProtection === "boolean") out.portScanProtection = obj.portScanProtection;
+  if (typeof obj.closedLoopbackPorts === "string" && obj.closedLoopbackPorts.trim()) {
+    const cleanPorts = sanitizeClosedLoopbackPorts(obj.closedLoopbackPorts);
+    if (cleanPorts) out.closedLoopbackPorts = cleanPorts;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function deriveFingerprintFlags(
+  profile: Profile,
+  hostCores = availableParallelism(),
+  opts?: { excludeLoopbackPorts?: number[] },
+): string[] {
   const flags = [
     `--fingerprint=${profile.fingerprintSeed}`,
     `--fingerprint-screen-width=${profile.screenWidth}`,
@@ -262,6 +372,21 @@ export function deriveFingerprintFlags(profile: Profile, hostCores = availablePa
     const hostMemoryGb = Math.floor(totalmem() / (1024 ** 3));
     const memory = [...DEVICE_MEMORY_BUCKETS].reverse().find((bucket) => bucket <= profile.hardware!.deviceMemory! && bucket <= hostMemoryGb);
     if (memory !== undefined) flags.push(`--fingerprint-device-memory=${memory}`);
+  }
+  const pc = profile.privacyControls;
+  if (pc) {
+    const ciphers = sanitizeTlsCipherBlacklist(pc.tlsCipherBlacklist);
+    if (ciphers) flags.push(`--cipher-suite-blacklist=${ciphers}`);
+    if (profile.chromiumRuntime && isChromium159OrNewer(profile.chromiumVersion)) {
+      if (pc.geolocationMode !== "block") {
+        const geoFlag = formatGeolocationFlag(pc.geolocation);
+        if (geoFlag) flags.push(geoFlag);
+      }
+      if (pc.portScanProtection) {
+        const closedPorts = sanitizeClosedLoopbackPorts(pc.closedLoopbackPorts, opts?.excludeLoopbackPorts ?? []);
+        if (closedPorts) flags.push(`--mlionix-closed-loopback-ports=${closedPorts}`);
+      }
+    }
   }
   return flags;
 }

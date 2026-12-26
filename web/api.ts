@@ -1238,6 +1238,12 @@ export interface EditProfile {
   cores?: string;
   /** Device memory bucket (GiB) the profile reports: "2"|"4"|"8"|"16"|"32", or "" when not pinned. */
   deviceMemory?: string;
+  doNotTrack?: string;
+  tlsCipherBlacklist?: string;
+  geolocationMode?: string;
+  geolocationCoords?: string;
+  portScanProtection?: string;
+  closedLoopbackPorts?: string;
   ipChannel?: IpLookupChannel | "";
   webRtcMode?: WebRtcProxyMode | "";
   fingerprintSeed?: string;

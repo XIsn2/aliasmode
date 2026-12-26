@@ -350,6 +350,7 @@ export class ProfileStore {
         platform_os TEXT NOT NULL DEFAULT '',
         window_appearance TEXT NOT NULL DEFAULT '',
         webrtc_mode TEXT NOT NULL DEFAULT '',
+        privacy_controls_json TEXT NOT NULL DEFAULT '',
         fp_observed_json TEXT NOT NULL DEFAULT '',
         fp_expected_json TEXT NOT NULL DEFAULT '',
         fp_verdict_json TEXT NOT NULL DEFAULT '',
@@ -560,6 +561,7 @@ export class ProfileStore {
       "platform_os TEXT NOT NULL DEFAULT ''",
       "window_appearance TEXT NOT NULL DEFAULT ''",
       "webrtc_mode TEXT NOT NULL DEFAULT ''",
+      "privacy_controls_json TEXT NOT NULL DEFAULT ''",
       "locale TEXT NOT NULL DEFAULT ''",
       "fp_observed_json TEXT NOT NULL DEFAULT ''",
       "fp_expected_json TEXT NOT NULL DEFAULT ''",
@@ -856,12 +858,12 @@ export class ProfileStore {
       .query(
         `INSERT INTO profiles
            (id, engine, chromium_runtime, chromium_version, hardware_json, firefox_config_json, acc_id, name, "group", platform, username, password, email, email_password, twofa, proxy_json, proxy_error, extensions_json, tags_json, notes, custom_no, ua, timezone, timezone_manual, locale, locale_manual, startup_mode, startup_urls_json, access_control_json,
-            screen_width, screen_height, fingerprint_seed, platform_os, window_appearance, webrtc_mode, fp_observed_json, fp_expected_json, fp_verdict_json, cookies_json, seeded, created_at)
+            screen_width, screen_height, fingerprint_seed, platform_os, window_appearance, webrtc_mode, privacy_controls_json, fp_observed_json, fp_expected_json, fp_verdict_json, cookies_json, seeded, created_at)
          -- fp_verdict_json is literal '': a verdict is a COMPUTED fact, written
          -- only by saveObservedFingerprint from a real measurement. If a caller
          -- could supply one, an import could hand itself a "verified" badge and
          -- the badge would mean nothing.
-         VALUES ($id,$engine,$chromiumRuntime,$chromiumVersion,$hardware,$firefox,$acc,$name,$group,$platform,$user,$pass,$email,$emailPass,$twofa,$proxy,$proxyError,$ext,$tags,$notes,$customNo,$ua,$tz,$tzManual,$locale,$localeManual,$startupMode,$startupUrls,$accessControl,$w,$h,$seed,$platformOs,$windowAppearance,$webRtcMode,$fpObserved,$fpExpected,'',$cookies,$seeded,$created)
+         VALUES ($id,$engine,$chromiumRuntime,$chromiumVersion,$hardware,$firefox,$acc,$name,$group,$platform,$user,$pass,$email,$emailPass,$twofa,$proxy,$proxyError,$ext,$tags,$notes,$customNo,$ua,$tz,$tzManual,$locale,$localeManual,$startupMode,$startupUrls,$accessControl,$w,$h,$seed,$platformOs,$windowAppearance,$webRtcMode,$privacyControls,$fpObserved,$fpExpected,'',$cookies,$seeded,$created)
          ON CONFLICT(id) DO UPDATE SET
            engine=$engine, chromium_version=$chromiumVersion, firefox_config_json=$firefox, hardware_json=$hardware, timezone_manual=$tzManual,
            locale_manual=$localeManual, startup_mode=$startupMode, startup_urls_json=$startupUrls, access_control_json=$accessControl,
@@ -894,7 +896,7 @@ export class ProfileStore {
              ELSE ''
            END,
            screen_width=$w, screen_height=$h, locale=$locale,
-           fingerprint_seed=$seed, platform_os=$platformOs, window_appearance=$windowAppearance, webrtc_mode=$webRtcMode,
+           fingerprint_seed=$seed, platform_os=$platformOs, window_appearance=$windowAppearance, webrtc_mode=$webRtcMode, privacy_controls_json=$privacyControls,
            -- An ordinary profile edit carries no capture. Preserving the stored
            -- one keeps a rename from erasing a measurement that is still true.
            fp_observed_json = CASE WHEN $fpObserved <> '' THEN $fpObserved ELSE fp_observed_json END,
@@ -946,6 +948,7 @@ export class ProfileStore {
         $platformOs: p.platformOs ?? "",
         $windowAppearance: p.windowAppearance ?? "",
         $webRtcMode: p.webRtcMode ?? "",
+        $privacyControls: p.privacyControls ? JSON.stringify(p.privacyControls) : "",
         $fpObserved: p.fpObserved ? JSON.stringify(p.fpObserved) : "",
         $fpExpected: p.fpExpected ? JSON.stringify(p.fpExpected) : "",
         $cookies: JSON.stringify(p.cookies),
@@ -2704,6 +2707,7 @@ function rowToProfile(row: any): Profile {
     ...(row.webrtc_mode === "proxy_ip" || row.webrtc_mode === "disable_non_proxied_udp_only"
       ? { webRtcMode: row.webrtc_mode }
       : {}),
+    ...optionalJson<NonNullable<Profile["privacyControls"]>>("privacyControls", row.privacy_controls_json),
     ...optionalJson<ObservedFingerprint>("fpObserved", row.fp_observed_json),
     ...optionalJson<ObservedFingerprint>("fpExpected", row.fp_expected_json),
     ...optionalJson<FingerprintVerdict>("fpVerdict", row.fp_verdict_json),

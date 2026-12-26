@@ -959,7 +959,7 @@ public sealed class SidecarHost : ISyncBarHost, IDisposable
 
                 case "fullscreen":
                     _app.Dispatcher.BeginInvoke(() => _masterResizeWatcher.Stop());
-                    LayoutEngine.TileFullScreen(items, Config, floatingBarHwnd: barHwnd);
+                    LayoutEngine.TileFullScreen(items, Config, floatingBarHwnd: barHwnd, targetDisplays: ResolveTargetDisplays());
                     break;
 
                 case "avoidregion":

@@ -1,6 +1,6 @@
 /** Best-effort import- and launch-time timezone enrichment and shared SOCKS5 tunneling. */
 
-import { connect as netConnect, type Socket } from "node:net";
+import { connect as netConnect, isIP, type Socket } from "node:net";
 import { startProxyRelay, type ProxyRelay } from "./proxy-relay.ts";
 import type { ProxySpec } from "./types.ts";
 import { localeForCountry, localeForTimezone } from "./profile-locale.ts";
@@ -61,6 +61,54 @@ function readExactly(socket: Socket, length: number, timeoutMs: number): Promise
 }
 
 /** Open an RFC 1928/1929 TCP tunnel, keeping DNS resolution at the proxy. */
+function parseIpv6Bytes(raw: string): Buffer | null {
+  const clean = raw.replace(/^\[|\]$/g, "").split("%")[0]!;
+  const halves = clean.split("::");
+  if (halves.length > 2) return null;
+  const parsePart = (part: string): number[] | null => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i]!;
+      if (tok.includes(".") && i === tokens.length - 1) {
+        const octets = tok.split(".").map((n) => Number(n));
+        if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+        out.push((octets[0]! << 8) | octets[1]!, (octets[2]! << 8) | octets[3]!);
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(tok)) return null;
+        out.push(parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+  const left = parsePart(halves[0]!);
+  const right = halves.length === 2 ? parsePart(halves[1]!) : [];
+  if (!left || !right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 ? missing !== 0 : missing < 0) return null;
+  const groups = [...left, ...new Array<number>(missing).fill(0), ...right];
+  const buf = Buffer.alloc(16);
+  for (let i = 0; i < 8; i++) buf.writeUInt16BE(groups[i]!, i * 2);
+  return buf;
+}
+
+function encodeSocks5Address(host: string): Buffer {
+  const clean = host.replace(/^\[|\]$/g, "");
+  const ipKind = isIP(clean);
+  if (ipKind === 4) {
+    const octets = clean.split(".").map((n) => Number(n));
+    return Buffer.from([1, octets[0]!, octets[1]!, octets[2]!, octets[3]!]);
+  }
+  if (ipKind === 6) {
+    const bytes = parseIpv6Bytes(clean);
+    if (bytes) return Buffer.concat([Buffer.from([4]), bytes]);
+  }
+  const domain = Buffer.from(clean, "ascii");
+  if (!domain.length || domain.length > 255) throw new Error("invalid SOCKS5 destination hostname");
+  return Buffer.concat([Buffer.from([3, domain.length]), domain]);
+}
+
 export async function openSocks5Tunnel(
   proxy: ProxySpec,
   host: string,
@@ -99,11 +147,10 @@ export async function openSocks5Tunnel(
       throw new Error(`SOCKS5 proxy selected unsupported authentication method ${greeting[1]}`);
     }
 
-    const domain = Buffer.from(host, "ascii");
-    if (!domain.length || domain.length > 255) throw new Error("invalid SOCKS5 destination hostname");
+    const addrPacket = encodeSocks5Address(host);
     socket.write(Buffer.concat([
-      Buffer.from([5, 1, 0, 3, domain.length]),
-      domain,
+      Buffer.from([5, 1, 0]),
+      addrPacket,
       Buffer.from([(port >> 8) & 0xff, port & 0xff]),
     ]));
     const reply = await readExactly(socket, 4, timeoutMs);

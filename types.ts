@@ -75,6 +75,27 @@ export interface ProfileHardware {
   deviceMemory?: number;
 }
 
+export interface ProfileGeolocation {
+  lat: number;
+  lon: number;
+  accuracy?: number;
+}
+
+export interface ProfilePrivacyControls {
+  /** Write Chromium `enable_do_not_track` preference (DNT header + navigator.doNotTrack). */
+  doNotTrack?: boolean;
+  /** Comma-separated 16-bit hex TLS cipher suites passed to `--cipher-suite-blacklist`. */
+  tlsCipherBlacklist?: string;
+  /** Geolocation permission/override policy: prompt (default), block, or allow (passes coords on 159+). */
+  geolocationMode?: "prompt" | "block" | "allow";
+  /** Optional explicit/proxy coordinates passed via `--fingerprint-geolocation=lat,lon,acc` on Chromium 159+. */
+  geolocation?: ProfileGeolocation | null;
+  /** Block page-initiated scans of listed loopback ports via `--mlionix-closed-loopback-ports` on Chromium 159+. */
+  portScanProtection?: boolean;
+  /** Custom comma-separated loopback ports/ranges (e.g. "22,3389,5900,6379"); defaults to common scan ports when enabled. */
+  closedLoopbackPorts?: string;
+}
+
 /** Per-profile media & bandwidth access controls (MoreLogin-style). */
 export interface ProfileAccessControl {
   /** Mute browser audio output (--mute-audio / Firefox media.volume_scale=0). */
@@ -163,6 +184,8 @@ export interface Profile {
   localeManual?: boolean;
   /** Startup page behavior: "last" (continue last session) or "urls" (open configured startupUrls). */
   startupMode?: "last" | "urls";
+  /** Optional P2/P3 privacy & network kernel controls (DNT, TLS ciphers, Geolocation, 159+ port scan protection). */
+  privacyControls?: ProfilePrivacyControls;
   /** Explicit URLs to open on browser launch when startupMode === "urls". */
   startupUrls?: string[];
   /**

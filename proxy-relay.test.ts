@@ -468,3 +468,155 @@ test("permanent upstream refusal returns HTTP 502 Bad Gateway instead of empty r
     up.close();
   }
 });
+
+function listenTcp(server: net.Server): Promise<{ server: net.Server; port: number }> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({ server, port: typeof addr === "object" && addr ? addr.port : 0 });
+    });
+  });
+}
+
+test("HTTP CONNECT retries transient 503/429 gateway responses and succeeds", async () => {
+  const target = await listenTcp(net.createServer((socket) => {
+    socket.once("data", (d) => socket.end(`ok:${d.toString()}`));
+  }));
+  let attempts = 0;
+  const flakyHttpProxy = await listenTcp(net.createServer((sock) => {
+    let buf: Buffer = Buffer.alloc(0);
+    const onData = (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk]);
+      const end = buf.indexOf("\r\n\r\n");
+      if (end === -1) return;
+      sock.removeListener("data", onData);
+      attempts++;
+      if (attempts === 1) {
+        sock.end("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      if (attempts === 2) {
+        sock.end("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      const upstream = net.connect({ host: "127.0.0.1", port: target.port }, () => {
+        sock.write("HTTP/1.1 200 Connection established\r\n\r\n");
+        sock.pipe(upstream);
+        upstream.pipe(sock);
+      });
+    };
+    sock.on("data", onData);
+  }));
+  const relay = await startProxyRelay(
+    { host: "127.0.0.1", port: flakyHttpProxy.port, user: "u", pass: "p" },
+    { handshakeTimeoutMs: 500, maxRetries: 3 },
+  );
+  try {
+    const sock = net.connect({ host: "127.0.0.1", port: relay.port });
+    const response = await new Promise<string>((resolve, reject) => {
+      let headDone = false;
+      let raw = "";
+      sock.on("error", reject);
+      sock.on("data", (chunk: Buffer) => {
+        raw += chunk.toString("latin1");
+        if (!headDone && raw.includes("\r\n\r\n")) {
+          headDone = true;
+          sock.write("hello");
+        }
+      });
+      sock.on("end", () => resolve(raw));
+      sock.write(`CONNECT 127.0.0.1:${target.port} HTTP/1.1\r\nHost: 127.0.0.1:${target.port}\r\n\r\n`);
+    });
+    expect(attempts).toBe(3);
+    expect(response).toContain("200 Connection established");
+    expect(response).toContain("ok:hello");
+  } finally {
+    relay.close();
+    flakyHttpProxy.server.close();
+    target.server.close();
+  }
+});
+
+test("SOCKS5 CONNECT retries transient status 1, uses ATYP=1 for IPv4, and does not retry status 2", async () => {
+  const target = await listenTcp(net.createServer((socket) => {
+    socket.once("data", (d) => socket.end(`socks:${d.toString()}`));
+  }));
+  let attempts = 0;
+  const seenAtypes: number[] = [];
+  let mode: "flaky-status-1" | "ruleset-status-2" = "flaky-status-1";
+  const socksServer = await listenTcp(net.createServer((sock) => {
+    let stage = 0;
+    let buf: Buffer = Buffer.alloc(0);
+    sock.on("data", (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (stage === 0 && buf.length >= 3) {
+        buf = buf.subarray(3);
+        stage = 1;
+        sock.write(Buffer.from([5, 0]));
+      }
+      if (stage === 1 && buf.length >= 4) {
+        const atyp = buf[3]!;
+        const needed = atyp === 1 ? 10 : atyp === 3 ? 4 + 1 + (buf[4] ?? 0) + 2 : 22;
+        if (buf.length < needed) return;
+        seenAtypes.push(atyp);
+        attempts++;
+        stage = 2;
+        if (mode === "ruleset-status-2") {
+          sock.end(Buffer.from([5, 2, 0, 1, 0, 0, 0, 0, 0, 0]));
+          return;
+        }
+        if (attempts === 1) {
+          sock.end(Buffer.from([5, 1, 0, 1, 0, 0, 0, 0, 0, 0]));
+          return;
+        }
+        const upstream = net.connect({ host: "127.0.0.1", port: target.port }, () => {
+          sock.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
+          sock.pipe(upstream);
+          upstream.pipe(sock);
+        });
+      }
+    });
+  }));
+  const relay = await startProxyRelay(
+    { type: "socks5", host: "127.0.0.1", port: socksServer.port, user: "", pass: "" },
+    { handshakeTimeoutMs: 500, maxRetries: 3 },
+  );
+  try {
+    const okResp = await new Promise<string>((resolve, reject) => {
+      const sock = net.connect({ host: "127.0.0.1", port: relay.port });
+      let headDone = false;
+      let raw = "";
+      sock.on("error", reject);
+      sock.on("data", (chunk: Buffer) => {
+        raw += chunk.toString("latin1");
+        if (!headDone && raw.includes("\r\n\r\n")) {
+          headDone = true;
+          sock.write("ping");
+        }
+      });
+      sock.on("end", () => resolve(raw));
+      sock.write(`CONNECT 127.0.0.1:${target.port} HTTP/1.1\r\nHost: 127.0.0.1:${target.port}\r\n\r\n`);
+    });
+    expect(attempts).toBe(2);
+    expect(seenAtypes).toEqual([1, 1]);
+    expect(okResp).toContain("socks:ping");
+
+    mode = "ruleset-status-2";
+    attempts = 0;
+    const deniedResp = await new Promise<string>((resolve, reject) => {
+      const sock = net.connect({ host: "127.0.0.1", port: relay.port });
+      let raw = "";
+      sock.on("error", reject);
+      sock.on("data", (chunk: Buffer) => { raw += chunk.toString("latin1"); });
+      sock.on("end", () => resolve(raw));
+      sock.write(`CONNECT 127.0.0.1:${target.port} HTTP/1.1\r\nHost: 127.0.0.1:${target.port}\r\n\r\n`);
+    });
+    expect(attempts).toBe(1);
+    expect(deniedResp).toContain("HTTP/1.1 502 Bad Gateway");
+  } finally {
+    relay.close();
+    socksServer.server.close();
+    target.server.close();
+  }
+});

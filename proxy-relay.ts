@@ -54,7 +54,7 @@ const MAX_HEAD = 64 * 1024; // cap a request/response head so a never-terminatin
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 20_000;
 const DEFAULT_TUNNEL_IDLE_TIMEOUT_MS = 300_000;
 const DEFAULT_PLAIN_HTTP_IDLE_TIMEOUT_MS = 60_000;
-const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_MAX_RETRIES = 3;
 const TUNNEL_KEEPALIVE_MS = 30_000;
 const IDEMPOTENT_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -113,11 +113,27 @@ function isTimeoutError(err: unknown): boolean {
   return code === "ETIMEDOUT" || /timed?\s*out/i.test(msg);
 }
 
+const RETRYABLE_HTTP_CONNECT_STATUS = new Set([408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
+// RFC 1928 transient SOCKS5 reply codes: 1=general failure, 3=network unreachable,
+// 4=host unreachable, 5=connection refused, 6=TTL expired. (Never retry 2=ruleset, 7=unsupported cmd, 8=bad atyp.)
+const RETRYABLE_SOCKS5_STATUS = new Set([1, 3, 4, 5, 6]);
+
 function isRetryableUpstreamError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  // Never retry authentication, policy, or protocol refusals.
-  if (/authentication failed|rejected all authentication|refused required|invalid|refused CONNECT/i.test(msg)) {
+  // Never retry authentication or invalid-input refusals.
+  if (/authentication failed|rejected all authentication|refused required|invalid/i.test(msg)) {
     return false;
+  }
+  const httpRefusal = msg.match(/upstream refused CONNECT .+?:\s*HTTP\/\d(?:\.\d)?\s+(\d{3})\b/i);
+  if (httpRefusal) {
+    return RETRYABLE_HTTP_CONNECT_STATUS.has(Number(httpRefusal[1]));
+  }
+  if (/refused CONNECT/i.test(msg)) {
+    return false;
+  }
+  const socksStatus = msg.match(/SOCKS5 CONNECT failed with status (\d+)/i);
+  if (socksStatus) {
+    return RETRYABLE_SOCKS5_STATUS.has(Number(socksStatus[1]));
   }
   const code = String((err as { code?: unknown } | null)?.code ?? "");
   if (["ECONNRESET", "ETIMEDOUT", "EPIPE", "ECONNREFUSED", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH"].includes(code)) {
@@ -127,8 +143,15 @@ function isRetryableUpstreamError(err: unknown): boolean {
 }
 
 function retryDelayMs(attempt: number, handshakeTimeoutMs: number): number {
-  const base = 250 * attempt;
-  return Math.min(base, Math.max(20, Math.floor(handshakeTimeoutMs / 4)));
+  // Exponential backoff with jitter so multi-profile bursts do not collide on retry.
+  const ranges: ReadonlyArray<[number, number]> = [
+    [200, 450],
+    [500, 950],
+    [1000, 1600],
+  ];
+  const [minMs, maxMs] = ranges[Math.min(Math.max(0, attempt - 1), ranges.length - 1)]!;
+  const jittered = minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
+  return Math.min(jittered, Math.max(20, Math.floor(handshakeTimeoutMs / 4)));
 }
 
 function sleep(ms: number): Promise<void> {

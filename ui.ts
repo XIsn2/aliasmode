@@ -85,6 +85,7 @@ import {
 let lastNetworkCheckResult: NetworkCheckResult | undefined;
 
 import { localeForCountry, localeForTimezone, normalizeProfileLocale } from "./profile-locale.ts";
+import { normalizePrivacyControls, sanitizeClosedLoopbackPorts, sanitizeTlsCipherBlacklist } from "./fingerprint.ts";
 import {
   accessControlFromPreset,
   normalizeIpLookupChannel,
@@ -747,6 +748,14 @@ function profileEditView(p: Profile) {
     webRtcMode: p.webRtcMode ?? "",
     cores: p.hardware ? String(p.hardware.cores) : "",
     deviceMemory: p.hardware?.deviceMemory !== undefined ? String(p.hardware.deviceMemory) : "",
+    doNotTrack: p.privacyControls?.doNotTrack === true ? "on" : "",
+    tlsCipherBlacklist: p.privacyControls?.tlsCipherBlacklist ?? "",
+    geolocationMode: p.privacyControls?.geolocationMode ?? "",
+    geolocationCoords: p.privacyControls?.geolocation
+      ? `${p.privacyControls.geolocation.lat},${p.privacyControls.geolocation.lon}`
+      : "",
+    portScanProtection: p.privacyControls?.portScanProtection === true ? "on" : "",
+    closedLoopbackPorts: p.privacyControls?.closedLoopbackPorts ?? "",
     fingerprintSeed: String(p.fingerprintSeed),
     cookieCount: p.cookies.length, seeded: p.seeded,
     mobilePersona: !!conversion,
@@ -849,6 +858,75 @@ function applyEdits(p: Profile, set: Record<string, unknown>): boolean {
     const mode = normalizeWebRtcProxyMode(set.webRtcMode);
     if (mode) p.webRtcMode = mode;
     else delete p.webRtcMode;
+  }
+  if (
+    "doNotTrack" in set ||
+    "tlsCipherBlacklist" in set ||
+    "geolocationMode" in set ||
+    "geolocationCoords" in set ||
+    "portScanProtection" in set ||
+    "closedLoopbackPorts" in set
+  ) {
+    const next = { ...(p.privacyControls ?? {}) };
+    if ("doNotTrack" in set) {
+      const v = String(set.doNotTrack ?? "").trim().toLowerCase();
+      if (v === "on" || v === "true" || v === "1") next.doNotTrack = true;
+      else if (v === "off" || v === "false" || v === "0") next.doNotTrack = false;
+      else delete next.doNotTrack;
+    }
+    if ("tlsCipherBlacklist" in set) {
+      const raw = String(set.tlsCipherBlacklist ?? "").trim();
+      if (!raw) {
+        delete next.tlsCipherBlacklist;
+      } else {
+        const clean = sanitizeTlsCipherBlacklist(raw);
+        if (!clean) throw new Error("TLS cipher blacklist must be comma-separated 4-digit hex IDs like 0x0001,0x0002");
+        next.tlsCipherBlacklist = clean;
+      }
+    }
+    if ("geolocationMode" in set) {
+      const m = String(set.geolocationMode ?? "").trim().toLowerCase();
+      if (m === "prompt" || m === "block" || m === "allow") next.geolocationMode = m;
+      else delete next.geolocationMode;
+    }
+    if ("geolocationCoords" in set) {
+      const raw = String(set.geolocationCoords ?? "").trim();
+      if (!raw) {
+        delete next.geolocation;
+      } else {
+        const parts = raw.split(",").map((s) => s.trim());
+        const lat = Number(parts[0]);
+        const lon = Number(parts[1]);
+        const acc = parts[2] !== undefined && parts[2] !== "" ? Number(parts[2]) : undefined;
+        if (
+          parts.length < 2 || parts.length > 3 ||
+          !Number.isFinite(lat) || lat < -90 || lat > 90 ||
+          !Number.isFinite(lon) || lon < -180 || lon > 180 ||
+          (acc !== undefined && (!Number.isFinite(acc) || acc <= 0))
+        ) {
+          throw new Error("Geolocation coordinates must be lat,lon[,accuracy] (e.g. 35.6762,139.6503)");
+        }
+        next.geolocation = acc !== undefined ? { lat, lon, accuracy: Math.round(acc) } : { lat, lon };
+      }
+    }
+    if ("portScanProtection" in set) {
+      const v = String(set.portScanProtection ?? "").trim().toLowerCase();
+      if (v === "on" || v === "true" || v === "1") next.portScanProtection = true;
+      else delete next.portScanProtection;
+    }
+    if ("closedLoopbackPorts" in set) {
+      const raw = String(set.closedLoopbackPorts ?? "").trim();
+      if (!raw) {
+        delete next.closedLoopbackPorts;
+      } else {
+        const clean = sanitizeClosedLoopbackPorts(raw);
+        if (!clean) throw new Error("Closed loopback ports must be port numbers or ranges like 22,3389,5900-5910");
+        next.closedLoopbackPorts = clean;
+      }
+    }
+    const normalized = normalizePrivacyControls(next);
+    if (normalized) p.privacyControls = normalized;
+    else delete p.privacyControls;
   }
   if ("notes" in set) {
     const notes = String(set.notes ?? "").trim();

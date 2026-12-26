@@ -3965,6 +3965,12 @@ function App() {
           locale: p.locale ?? "",
           cores: p.cores ?? "",
           deviceMemory: p.deviceMemory ?? "",
+          doNotTrack: p.doNotTrack ?? "",
+          tlsCipherBlacklist: p.tlsCipherBlacklist ?? "",
+          geolocationMode: p.geolocationMode ?? "",
+          geolocationCoords: p.geolocationCoords ?? "",
+          portScanProtection: p.portScanProtection ?? "",
+          closedLoopbackPorts: p.closedLoopbackPorts ?? "",
           fingerprintSeed: p.fingerprintSeed ?? "",
           ipChannel: p.ipChannel ?? "",
           webRtcMode: p.webRtcMode ?? "",
@@ -3972,7 +3978,11 @@ function App() {
         setEditInitialProxy({ proxy: p.proxy, proxyType: p.proxyType || "http" });
         setEditInitialFingerprint({
           resolution: p.resolution, platformOs: p.platformOs ?? "", timezone: p.timezone ?? "",
-          locale: p.locale ?? "", cores: p.cores ?? "", deviceMemory: p.deviceMemory ?? "", fingerprintSeed: p.fingerprintSeed ?? "",
+          locale: p.locale ?? "", cores: p.cores ?? "", deviceMemory: p.deviceMemory ?? "",
+          doNotTrack: p.doNotTrack ?? "", tlsCipherBlacklist: p.tlsCipherBlacklist ?? "",
+          geolocationMode: p.geolocationMode ?? "", geolocationCoords: p.geolocationCoords ?? "",
+          portScanProtection: p.portScanProtection ?? "", closedLoopbackPorts: p.closedLoopbackPorts ?? "",
+          fingerprintSeed: p.fingerprintSeed ?? "",
         });
         setEditEngine(p.engine === "firefox" ? "firefox" : "chromium");
         setEditChromiumRuntime(p.chromiumRuntime ?? "");
@@ -9092,6 +9102,12 @@ function App() {
                     locale={editForm.locale ?? ""} onLocaleChange={(value) => setEF("locale", value)}
                     cores={editForm.cores ?? ""} onCoresChange={(value) => setEF("cores", value)}
                     deviceMemory={editForm.deviceMemory ?? ""} onDeviceMemoryChange={editChromiumRuntime === "mlionix" ? (value) => setEF("deviceMemory", value) : undefined}
+                    doNotTrack={editForm.doNotTrack ?? ""} onDoNotTrackChange={editEngine === "chromium" ? (value) => setEF("doNotTrack", value) : undefined}
+                    tlsCipherBlacklist={editForm.tlsCipherBlacklist ?? ""} onTlsCipherBlacklistChange={editEngine === "chromium" ? (value) => setEF("tlsCipherBlacklist", value) : undefined}
+                    geolocationMode={editForm.geolocationMode ?? ""} onGeolocationModeChange={editEngine === "chromium" ? (value) => setEF("geolocationMode", value) : undefined}
+                    geolocationCoords={editForm.geolocationCoords ?? ""} onGeolocationCoordsChange={editChromiumRuntime === "mlionix" ? (value) => setEF("geolocationCoords", value) : undefined}
+                    portScanProtection={editForm.portScanProtection ?? ""} onPortScanProtectionChange={editChromiumRuntime === "mlionix" ? (value) => setEF("portScanProtection", value) : undefined}
+                    closedLoopbackPorts={editForm.closedLoopbackPorts ?? ""} onClosedLoopbackPortsChange={editChromiumRuntime === "mlionix" ? (value) => setEF("closedLoopbackPorts", value) : undefined}
                     seed={editForm.fingerprintSeed ?? ""} onSeedChange={(value) => setEF("fingerprintSeed", value)}
                     disabled={editSaving || timezoneBusy}
                     onUndo={() => setEditForm((form) => ({ ...form, ...editInitialFingerprint }))}

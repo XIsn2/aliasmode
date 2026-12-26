@@ -1438,6 +1438,20 @@ public static class LayoutEngine
 
         if (Volatile.Read(ref _layoutGeneration) != gen) return;
 
+        // Post-layout settle & verification pass:
+        // On the first tile pass (especially when windows were minimized, maximized, snapped,
+        // newly launched, or moved across monitors with different DPI scales), Chromium/DWM can
+        // asynchronously adjust the window rect (via SW_RESTORE, SetWindowPlacement workspace
+        // scaling, WM_DPICHANGED, or stale pre-restore DWM frame padding), leaving one or more
+        // windows slightly smaller than their target cell. Re-checking actual visible frame bounds
+        // after a brief settle and correcting ONLY drifted windows eliminates first-pass gaps
+        // without causing flicker on already-accurate windows.
+        if (stagger)
+        {
+            VerifyAndCorrectPlacements(execOrder, gen);
+            if (Volatile.Read(ref _layoutGeneration) != gen) return;
+        }
+
         IntPtr focusTarget = WindowTracker.FindTopSecondaryPopupWindow(master.Pid, master.Hwnd);
         ForceForegroundWindow(focusTarget != IntPtr.Zero ? focusTarget : master.Hwnd);
 
@@ -1446,6 +1460,69 @@ public static class LayoutEngine
             Win32.SetWindowPos(floatingBarHwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0,
                 Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
         }
+    }
+
+    private static bool IsVisibleFrameWithinTolerance(System.Drawing.Rectangle actual, System.Drawing.Rectangle target, int tolerancePx = 2)
+    {
+        return Math.Abs(actual.Left - target.Left) <= tolerancePx
+            && Math.Abs(actual.Top - target.Top) <= tolerancePx
+            && Math.Abs(actual.Width - target.Width) <= tolerancePx
+            && Math.Abs(actual.Height - target.Height) <= tolerancePx;
+    }
+
+    private static void VerifyAndCorrectPlacements(
+        IReadOnlyList<(ProfileItem Item, System.Drawing.Rectangle Rect)> execOrder,
+        int gen)
+    {
+        // Up to 2 quick settle-and-correct passes (120ms, then 100ms only if pass 1 corrected anything).
+        // Pass 1 catches minimized/maximized restore & cross-DPI WM_DPICHANGED drift.
+        // Pass 2 catches any window whose fresh DWM extended frame bounds only settled after pass 1.
+        int[] delaysMs = { 120, 100 };
+        for (int pass = 0; pass < delaysMs.Length; pass++)
+        {
+            Thread.Sleep(delaysMs[pass]);
+            if (Volatile.Read(ref _layoutGeneration) != gen) return;
+
+            bool anyCorrected = false;
+            for (int i = 0; i < execOrder.Count; i++)
+            {
+                if (Volatile.Read(ref _layoutGeneration) != gen) return;
+                var (item, targetRect) = execOrder[i];
+                IntPtr hwnd = item.Hwnd;
+                if (hwnd == IntPtr.Zero || !Win32.IsWindow(hwnd)) continue;
+
+                bool wasRestored = false;
+                if (Win32.IsIconic(hwnd) || Win32.IsZoomed(hwnd))
+                {
+                    Win32.ShowWindow(hwnd, Win32.SW_RESTORE);
+                    wasRestored = true;
+                }
+
+                if (!wasRestored && TryGetVisibleFrameRect(hwnd, out var actual)
+                    && IsVisibleFrameWithinTolerance(actual, targetRect, tolerancePx: 2))
+                {
+                    continue;
+                }
+
+                ApplyExactWindowRect(hwnd, targetRect);
+                anyCorrected = true;
+            }
+
+            if (!anyCorrected) break;
+        }
+    }
+
+    private static void ApplyExactWindowRect(IntPtr hwnd, System.Drawing.Rectangle targetRect)
+    {
+        double dpiScale = Math.Max(1.0, Win32.GetDpiForWindow(hwnd) / 96.0);
+        var (padLeft, padTop, padRight, padBottom) = GetDwmFramePadding(hwnd, dpiScale);
+        int outerX = targetRect.Left - padLeft;
+        int outerY = targetRect.Top - padTop;
+        int outerW = targetRect.Width + padLeft + padRight;
+        int outerH = targetRect.Height + padTop + padBottom;
+
+        Win32.SetWindowPos(hwnd, IntPtr.Zero, outerX, outerY, outerW, outerH,
+            Win32.SWP_NOACTIVATE | Win32.SWP_NOZORDER | Win32.SWP_SHOWWINDOW);
     }
 
     private static void PlaceSingleWindow(ProfileItem item, System.Drawing.Rectangle targetRect, bool isMaster)
@@ -1484,19 +1561,29 @@ public static class LayoutEngine
             else
             {
                 Win32.ShowWindow(hwnd, Win32.SW_RESTORE);
-                Win32.SetWindowPos(hwnd, IntPtr.Zero, outerX, outerY, outerW, outerH,
-                    Win32.SWP_NOACTIVATE | Win32.SWP_NOZORDER | Win32.SWP_SHOWWINDOW);
             }
 
-            Win32.SetWindowPos(hwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0,
-                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+            // Re-read DPI & DWM padding after restore and apply exact physical bounds
+            // so SetWindowPlacement workspace-coordinate or DPI-scaling quirks never leave a smaller window.
+            dpiScale = Math.Max(1.0, Win32.GetDpiForWindow(hwnd) / 96.0);
+            (padLeft, padTop, padRight, padBottom) = GetDwmFramePadding(hwnd, dpiScale);
+            outerX = targetRect.Left - padLeft;
+            outerY = targetRect.Top - padTop;
+            outerW = targetRect.Width + padLeft + padRight;
+            outerH = targetRect.Height + padTop + padBottom;
+
+            Win32.SetWindowPos(hwnd, Win32.HWND_TOPMOST, outerX, outerY, outerW, outerH,
+                Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
             Win32.SetWindowPos(hwnd, Win32.HWND_NOTOPMOST, 0, 0, 0, 0,
                 Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
         }
         else
         {
             if (Win32.IsZoomed(hwnd))
+            {
                 Win32.ShowWindow(hwnd, Win32.SW_RESTORE);
+                dpiScale = Math.Max(1.0, Win32.GetDpiForWindow(hwnd) / 96.0);
+            }
 
             var (padLeft, padTop, padRight, padBottom) = GetDwmFramePadding(hwnd, dpiScale);
             int outerX = targetRect.Left - padLeft;

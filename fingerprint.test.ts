@@ -187,3 +187,42 @@ test("with neither, no platform flag is emitted", () => {
 test("hostPlatformOs reports one of the three CloakBrowser understands", () => {
   expect(["windows", "macos", "linux"]).toContain(hostPlatformOs());
 });
+
+test("P2 privacyControls emit TLS ciphers, 159+ geolocation, and port-scan protection excluding own ports", () => {
+  const flags159 = deriveFingerprintFlags(
+    profile({
+      chromiumRuntime: "mlionix",
+      chromiumVersion: "159.0.8154.34-mlionix.1",
+      privacyControls: {
+        doNotTrack: true,
+        tlsCipherBlacklist: "0x0001, 0x0002",
+        geolocationMode: "allow",
+        geolocation: { lat: 35.6762, lon: 139.6503, accuracy: 40 },
+        portScanProtection: true,
+        closedLoopbackPorts: "22,9330-9335,3389",
+      },
+    }),
+    8,
+    { excludeLoopbackPorts: [9333] },
+  );
+  expect(flags159).toContain("--cipher-suite-blacklist=0x0001,0x0002");
+  expect(flags159).toContain("--fingerprint-geolocation=35.676200,139.650300,40");
+  expect(flags159).toContain("--mlionix-closed-loopback-ports=22,9330-9332,9334-9335,3389");
+
+  // Chromium 155 must NOT receive 159-only geolocation or closed-loopback-ports flags
+  const flags155 = deriveFingerprintFlags(
+    profile({
+      chromiumRuntime: "mlionix",
+      chromiumVersion: "155.0.8059.85-mlionix.5",
+      privacyControls: {
+        tlsCipherBlacklist: "0x0001",
+        geolocationMode: "allow",
+        geolocation: { lat: 35.6762, lon: 139.6503 },
+        portScanProtection: true,
+      },
+    }),
+  );
+  expect(flags155).toContain("--cipher-suite-blacklist=0x0001");
+  expect(flags155.some((f) => f.startsWith("--fingerprint-geolocation="))).toBe(false);
+  expect(flags155.some((f) => f.startsWith("--mlionix-closed-loopback-ports="))).toBe(false);
+});

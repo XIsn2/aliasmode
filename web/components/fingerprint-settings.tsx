@@ -39,6 +39,18 @@ export function FingerprintSettings({
   onCoresChange,
   deviceMemory,
   onDeviceMemoryChange,
+  doNotTrack,
+  onDoNotTrackChange,
+  tlsCipherBlacklist,
+  onTlsCipherBlacklistChange,
+  geolocationMode,
+  onGeolocationModeChange,
+  geolocationCoords,
+  onGeolocationCoordsChange,
+  portScanProtection,
+  onPortScanProtectionChange,
+  closedLoopbackPorts,
+  onClosedLoopbackPortsChange,
   seed,
   onSeedChange,
   disabled = false,
@@ -59,6 +71,18 @@ export function FingerprintSettings({
   onCoresChange?: (value: string) => void;
   deviceMemory?: string;
   onDeviceMemoryChange?: (value: string) => void;
+  doNotTrack?: string;
+  onDoNotTrackChange?: (value: string) => void;
+  tlsCipherBlacklist?: string;
+  onTlsCipherBlacklistChange?: (value: string) => void;
+  geolocationMode?: string;
+  onGeolocationModeChange?: (value: string) => void;
+  geolocationCoords?: string;
+  onGeolocationCoordsChange?: (value: string) => void;
+  portScanProtection?: string;
+  onPortScanProtectionChange?: (value: string) => void;
+  closedLoopbackPorts?: string;
+  onClosedLoopbackPortsChange?: (value: string) => void;
   seed?: string;
   onSeedChange?: (value: string) => void;
   disabled?: boolean;
@@ -121,6 +145,52 @@ export function FingerprintSettings({
                 <option key={gb} value={String(gb)}>{gb} GB</option>
               ))}
             </select>
+          </label>
+        )}
+        {onDoNotTrackChange && (
+          <label className="fld">
+            <span>Do Not Track (DNT)</span>
+            <select value={doNotTrack ?? ""} disabled={disabled} onChange={(event) => onDoNotTrackChange(event.target.value)}>
+              <option value="">{t("Automatic")} (Off)</option>
+              <option value="on">On (DNT: 1)</option>
+            </select>
+          </label>
+        )}
+        {onGeolocationModeChange && (
+          <label className="fld">
+            <span>Geolocation</span>
+            <select value={geolocationMode ?? ""} disabled={disabled} onChange={(event) => onGeolocationModeChange(event.target.value)}>
+              <option value="">Prompt (Default)</option>
+              <option value="block">Block</option>
+              <option value="allow">Custom Coords (159+)</option>
+            </select>
+          </label>
+        )}
+        {onGeolocationCoordsChange && geolocationMode !== "block" && (
+          <label className="fld">
+            <span>Geolocation Coords (159+)</span>
+            <input value={geolocationCoords ?? ""} disabled={disabled} placeholder="e.g. 35.6762,139.6503" onChange={(event) => onGeolocationCoordsChange(event.target.value)} />
+          </label>
+        )}
+        {onTlsCipherBlacklistChange && (
+          <label className="fld">
+            <span>TLS Cipher Blacklist</span>
+            <input value={tlsCipherBlacklist ?? ""} disabled={disabled} placeholder="Default · e.g. 0x0001,0x0002" onChange={(event) => onTlsCipherBlacklistChange(event.target.value)} />
+          </label>
+        )}
+        {onPortScanProtectionChange && (
+          <label className="fld">
+            <span>Port Scan Protection (159+)</span>
+            <select value={portScanProtection ?? ""} disabled={disabled} onChange={(event) => onPortScanProtectionChange(event.target.value)}>
+              <option value="">Off (Default)</option>
+              <option value="on">On (Block common loopback ports)</option>
+            </select>
+          </label>
+        )}
+        {onClosedLoopbackPortsChange && portScanProtection === "on" && (
+          <label className="fld">
+            <span>Closed Loopback Ports</span>
+            <input value={closedLoopbackPorts ?? ""} disabled={disabled} placeholder="Default · 22,135,139,445,3306,3389,5900,6379" onChange={(event) => onClosedLoopbackPortsChange(event.target.value)} />
           </label>
         )}
         {onSeedChange && (
