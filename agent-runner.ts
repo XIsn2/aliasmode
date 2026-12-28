@@ -5,6 +5,31 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { CloudApiError } from "./cloud-client.ts";
+import {
+  AgentSwarmScheduler,
+  DEFAULT_MAX_CONCURRENCY,
+  MAX_CONCURRENCY,
+  MAX_STORED_BATCHES_PER_CONV,
+  MIN_CONCURRENCY,
+  parseMaxConcurrency,
+  type AgentBatchItem,
+  type AgentBatchItemStatus,
+  type AgentBatchRun,
+  type AgentBatchStatus,
+  type AgentBatchStep,
+} from "./agent-swarm-scheduler.ts";
+
+export {
+  DEFAULT_MAX_CONCURRENCY,
+  MAX_CONCURRENCY,
+  MIN_CONCURRENCY,
+  parseMaxConcurrency,
+  type AgentBatchItem,
+  type AgentBatchItemStatus,
+  type AgentBatchRun,
+  type AgentBatchStatus,
+  type AgentBatchStep,
+};
 
 /** OpenAI chat-completions message, the format DeepSeek, OpenRouter, Ollama and LM Studio all accept. */
 export interface AgentMessage {
@@ -60,6 +85,8 @@ export interface AgentConversation {
   failureCount?: number;
   /** Per-tool-call execution latency in milliseconds, keyed by tool_call_id. */
   toolDurations?: Record<string, number>;
+  /** Multi-agent parallel batch executions dispatched from this conversation. */
+  batches?: AgentBatchRun[];
   messages: AgentMessage[];
 }
 
@@ -107,6 +134,10 @@ export interface AgentSettings {
   requireToolApproval?: boolean;
   /** When true (default), AI opens browser profiles silently in the background without stealing OS focus. */
   backgroundSession?: boolean;
+  /** Maximum parallel worker agents for batch multi-profile tasks (1..15, default 1). */
+  maxConcurrency?: number;
+  /** When true, keep browser windows open after each worker finishes (default false = auto-close). */
+  keepBrowserOpenAfterBatch?: boolean;
 }
 
 export interface AgentSettingsView {
@@ -120,6 +151,8 @@ export interface AgentSettingsView {
   browserUseConfig?: Required<AgentBrowserUseConfig>;
   requireToolApproval?: boolean;
   backgroundSession?: boolean;
+  maxConcurrency?: number;
+  keepBrowserOpenAfterBatch?: boolean;
 }
 
 export interface AgentTool {
@@ -184,6 +217,7 @@ How to work:
 - Use browser_take_screenshot when the user asks to capture or send a screenshot of the page (prefer a relative filename so it saves in the files folder).
 - Use mlionix_profiles_list to find profiles by name, group, or proxy. When you create profiles that reuse proxies from other profiles, copy those proxy settings.
 - Deleting a profile moves it to Trash. You can list Trash and restore profiles from it. You cannot empty Trash; only the user can.
+- Multi-agent parallel execution: when a task targets 2 or more browser profiles (or when the user asks for N threads / parallel / batch execution), FIRST resolve the target profileIds (using mlionix_profiles_list if needed), then call mlionix_dispatch_batch ONCE with profileIds (and profiles with id/no/name for display labels), a clear self-contained taskPrompt for each worker, and optional concurrency if the user specified a thread count. Do NOT open and process multiple profiles serially one by one. After mlionix_dispatch_batch returns, summarize the results concisely (succeeded, needs_human, failed) in a compact table.
 - Close browsers you opened when the task no longer needs them, unless the user wants them open.
 - When you write posts or messages, write natural text that fits the site and the account. Follow any SOP the user gives step by step.
 - Finish with a brief report: the result first, then only what matters (findings, failures). Use a few short lines or a compact table; skip filler, step-by-step narration, side notes that do not change the result, and offers of further help.`;
@@ -242,6 +276,36 @@ const LOCAL_TOOLS: AgentTool[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "mlionix_dispatch_batch",
+    description: "Run a task concurrently across multiple browser profiles using isolated parallel worker agents (one MCP session per worker slot). Use this whenever a task involves 2 or more profiles.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        profileIds: { type: "array", items: { type: "string" }, minItems: 1, description: "Target profile IDs to run in parallel." },
+        profiles: {
+          type: "array",
+          description: "Optional metadata for display labels in the progress card.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              no: { type: "string" },
+              name: { type: "string" },
+            },
+            required: ["id"],
+          },
+        },
+        taskPrompt: { type: "string", description: "Self-contained instructions that each worker executes on its single assigned profile." },
+        concurrency: { type: "integer", minimum: MIN_CONCURRENCY, maximum: MAX_CONCURRENCY, description: "Optional thread count override (1..15). Omit to use the user's configured default." },
+        keepOpenAfterDone: { type: "boolean", description: "Optional override to keep browser windows open after each worker finishes. Omit to use user setting." },
+        maxRetries: { type: "integer", minimum: 0, maximum: 3, description: "Automatic retries per failed profile (default 1)." },
+        maxStepsPerWorker: { type: "integer", minimum: 5, maximum: 60, description: "Max tool-loop steps per worker attempt (default 25)." },
+      },
+      required: ["profileIds", "taskPrompt"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 export interface AgentRunnerOptions {
@@ -261,6 +325,10 @@ export interface AgentRunnerOptions {
   approvalTimeoutMs?: number;
   /** Optional audit callback for high-risk tool approval decisions. */
   onAudit?: (event: { action: string; resource: string; status: "ok" | "denied" | "error"; detail: Record<string, unknown> }) => void;
+  /** Optional stagger delay (ms) between parallel worker browser launches. Default 350ms. */
+  batchStaggerLaunchMs?: number;
+  /** Optional base backoff delay (ms) on 429 rate limits in parallel workers. Default 1000ms. */
+  batchRateLimitBaseDelayMs?: number;
 }
 
 const DEFAULT_BROWSER_USE_CONFIG: Required<AgentBrowserUseConfig> = {
@@ -358,8 +426,83 @@ export class AgentRunner {
   }>();
   private readonly sessionAllowedTools = new Map<string, Set<string>>();
   private readonly streamListeners = new Map<string, Set<(conversation: AgentConversation) => void>>();
+  private readonly scheduler: AgentSwarmScheduler;
 
-  constructor(private readonly options: AgentRunnerOptions) {}
+  constructor(private readonly options: AgentRunnerOptions) {
+    this.scheduler = new AgentSwarmScheduler({
+      openTools: (filesDir) => this.options.openTools(filesDir),
+      createWorkerChat: () => this.chat("executor"),
+      getBackgroundSession: () => this.settings().backgroundSession ?? true,
+      getFilesDir: () => this.filesDir(),
+      isToolDeniedInWorker: (conversationId, toolName) => {
+        const settings = this.settings();
+        const requireApproval = settings.requireToolApproval ?? this.options.defaultRequireToolApproval ?? false;
+        if (!requireApproval) return null;
+        if (this.sessionAllowedTools.get(conversationId)?.has(toolName)) return null;
+        return classifyHighRiskTool(toolName);
+      },
+      onBatchUpdate: (batch) => this.upsertBatch(batch),
+      log: options.log,
+      staggerLaunchMs: options.batchStaggerLaunchMs,
+      rateLimitBaseDelayMs: options.batchRateLimitBaseDelayMs,
+    });
+  }
+
+  private upsertBatch(batch: AgentBatchRun): void {
+    try {
+      const conv = this.read(batch.conversationId);
+      const existing = Array.isArray(conv.batches) ? [...conv.batches] : [];
+      const idx = existing.findIndex((b) => b.id === batch.id);
+      if (idx >= 0) {
+        existing[idx] = batch;
+      } else {
+        existing.push(batch);
+        if (existing.length > MAX_STORED_BATCHES_PER_CONV) {
+          existing.splice(0, existing.length - MAX_STORED_BATCHES_PER_CONV);
+        }
+      }
+      conv.batches = existing;
+      this.save(conv);
+    } catch (err) {
+      this.options.log?.(`failed to persist batch update ${batch.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private ensureBatchHydrated(conversationId: string, batchId: string): AgentConversation {
+    const conv = this.read(conversationId);
+    const persisted = conv.batches?.find((b) => b.id === batchId);
+    if (!persisted) throw new AgentError("Unknown batch run", 404);
+    this.scheduler.hydrateBatch(persisted);
+    return conv;
+  }
+
+  pauseBatch(conversationId: string, batchId: string): AgentConversation {
+    this.ensureBatchHydrated(conversationId, batchId);
+    const updated = this.scheduler.pause(batchId);
+    if (updated) this.upsertBatch(updated);
+    return this.read(conversationId);
+  }
+
+  resumeBatch(conversationId: string, batchId: string): AgentConversation {
+    this.ensureBatchHydrated(conversationId, batchId);
+    const updated = this.scheduler.resume(batchId);
+    if (updated) this.upsertBatch(updated);
+    return this.read(conversationId);
+  }
+
+  cancelBatch(conversationId: string, batchId: string): AgentConversation {
+    this.ensureBatchHydrated(conversationId, batchId);
+    const updated = this.scheduler.cancel(batchId);
+    if (updated) this.upsertBatch(updated);
+    return this.read(conversationId);
+  }
+
+  retryFailedBatch(conversationId: string, batchId: string): AgentConversation {
+    this.ensureBatchHydrated(conversationId, batchId);
+    const updated = this.scheduler.retryFailed(batchId);
+    if (updated) this.upsertBatch(updated);
+    return this.read(conversationId);
+  }
 
   private dir(): string {
     const scope = this.options.scope();
@@ -507,6 +650,8 @@ ${soulText}
         ...(browserUseConfig ? { browserUseConfig } : {}),
         ...(typeof raw.requireToolApproval === "boolean" ? { requireToolApproval: raw.requireToolApproval } : {}),
         ...(typeof raw.backgroundSession === "boolean" ? { backgroundSession: raw.backgroundSession } : {}),
+        ...(raw.maxConcurrency !== undefined ? { maxConcurrency: parseMaxConcurrency(raw.maxConcurrency) } : {}),
+        ...(typeof raw.keepBrowserOpenAfterBatch === "boolean" ? { keepBrowserOpenAfterBatch: raw.keepBrowserOpenAfterBatch } : {}),
       };
     } catch {
       return { source: "mlionix" };
@@ -528,6 +673,8 @@ ${soulText}
         ? { requireToolApproval: settings.requireToolApproval ?? this.options.defaultRequireToolApproval ?? false }
         : {}),
       backgroundSession: settings.backgroundSession ?? true,
+      maxConcurrency: parseMaxConcurrency(settings.maxConcurrency),
+      keepBrowserOpenAfterBatch: settings.keepBrowserOpenAfterBatch ?? false,
     };
   }
 
@@ -574,6 +721,12 @@ ${soulText}
     const backgroundSession = typeof body.backgroundSession === "boolean"
       ? body.backgroundSession
       : (current.backgroundSession ?? true);
+    const maxConcurrency = body.maxConcurrency !== undefined
+      ? parseMaxConcurrency(body.maxConcurrency, parseMaxConcurrency(current.maxConcurrency))
+      : parseMaxConcurrency(current.maxConcurrency);
+    const keepBrowserOpenAfterBatch = typeof body.keepBrowserOpenAfterBatch === "boolean"
+      ? body.keepBrowserOpenAfterBatch
+      : (current.keepBrowserOpenAfterBatch ?? false);
     const next: AgentSettings = {
       source: resolvedSource,
       ...(baseUrl ? { baseUrl } : {}),
@@ -585,6 +738,8 @@ ${soulText}
       ...(browserUseConfig ? { browserUseConfig } : {}),
       ...(typeof requireToolApproval === "boolean" ? { requireToolApproval } : {}),
       backgroundSession,
+      maxConcurrency,
+      keepBrowserOpenAfterBatch,
     };
     writeJson(this.settingsPath(), next, true);
     return this.settingsView();
@@ -800,6 +955,7 @@ ${soulText}
 
   async stop(id: string): Promise<AgentConversation> {
     this.cancelPendingApprovalsFor(id);
+    this.scheduler.cancelByConversation(id);
     const active = this.active.get(id);
     if (active) {
       active.controller.abort();
@@ -818,7 +974,10 @@ ${soulText}
   /** Stops every run, for an account change or app exit. */
   async stopAll(): Promise<void> {
     for (const active of this.active.values()) active.controller.abort();
-    await Promise.all([...this.active.values()].map((active) => active.done));
+    await Promise.all([
+      ...[...this.active.values()].map((active) => active.done),
+      this.scheduler.shutdown(),
+    ]);
     for (const id of [...this.helpers.keys()]) this.closeHelper(id);
   }
 
@@ -859,13 +1018,14 @@ ${soulText}
     return structuredClone(conversation);
   }
 
-  private chat(): AgentChat {
+  private chat(role: "main" | "executor" = "main"): AgentChat {
     const settings = this.settings();
     if (settings.source === "own") {
       if (!settings.baseUrl || !settings.model || !this.options.ownChat) throw new AgentError("Set up your own model in Agent settings");
+      const executorOverride = role === "executor" ? settings.modelRoles?.executor?.trim() : "";
       return this.options.ownChat({
         baseUrl: settings.baseUrl,
-        model: settings.model,
+        model: executorOverride || settings.model,
         ...(settings.reasoningEffort ? { reasoningEffort: settings.reasoningEffort } : {}),
         ...(settings.reasoningFormat ? { reasoningFormat: settings.reasoningFormat } : {}),
         apiKey: settings.apiKey,
@@ -987,7 +1147,7 @@ ${soulText}
                 : "User denied high-risk tool execution.",
             });
           } else {
-            content = await this.callTool(tools, call.function.name, call.function.arguments, conversation.messages);
+            content = await this.callTool(tools, call.function.name, call.function.arguments, conversation.messages, conversation, signal);
           }
         }
         const durationMs = Math.max(0, Date.now() - startedAt);
@@ -1012,7 +1172,14 @@ ${soulText}
     }
   }
 
-  private async callTool(tools: AgentToolSession, name: string, rawArgs: string | undefined, messages: AgentMessage[]): Promise<string> {
+  private async callTool(
+    tools: AgentToolSession,
+    name: string,
+    rawArgs: string | undefined,
+    messages: AgentMessage[],
+    conversation?: AgentConversation,
+    signal?: AbortSignal,
+  ): Promise<string> {
     let args: Record<string, unknown>;
     try {
       const parsed = JSON.parse(rawArgs || "{}");
@@ -1027,6 +1194,71 @@ ${soulText}
       else if (name === "mlionix_trash_restore") {
         const ids = Array.isArray(args.profileIds) ? args.profileIds.filter((id): id is string => typeof id === "string") : [];
         text = JSON.stringify(await this.options.trash("restore", ids));
+      } else if (name === "mlionix_dispatch_batch") {
+        if (!conversation) return "Error: batch dispatch requires an active conversation.";
+        const rawIds = Array.isArray(args.profileIds) ? args.profileIds.filter((id): id is string => typeof id === "string" && !!id.trim()) : [];
+        const metaMap = new Map<string, { id: string; no?: string; name?: string }>();
+        if (Array.isArray(args.profiles)) {
+          for (const entry of args.profiles) {
+            if (!entry || typeof entry !== "object") continue;
+            const rec = entry as Record<string, unknown>;
+            const id = typeof rec.id === "string" ? rec.id.trim() : "";
+            if (!id) continue;
+            metaMap.set(id, {
+              id,
+              ...(typeof rec.no === "string" || typeof rec.no === "number" ? { no: String(rec.no) } : {}),
+              ...(typeof rec.name === "string" && rec.name.trim() ? { name: rec.name.trim() } : {}),
+            });
+          }
+        }
+        const taskPrompt = typeof args.taskPrompt === "string" ? args.taskPrompt.trim() : "";
+        if (!rawIds.length || !taskPrompt) {
+          return "Error: mlionix_dispatch_batch requires non-empty profileIds and taskPrompt.";
+        }
+        const settings = this.settings();
+        const concurrency = args.concurrency !== undefined
+          ? parseMaxConcurrency(args.concurrency, parseMaxConcurrency(settings.maxConcurrency))
+          : parseMaxConcurrency(settings.maxConcurrency);
+        const keepOpenAfterDone = typeof args.keepOpenAfterDone === "boolean"
+          ? args.keepOpenAfterDone
+          : (settings.keepBrowserOpenAfterBatch ?? false);
+        const batch = await this.scheduler.dispatch({
+          conversationId: conversation.id,
+          profiles: rawIds.map((id) => metaMap.get(id.trim()) ?? { id: id.trim() }),
+          taskPrompt,
+          concurrency,
+          keepOpenAfterDone,
+          ...(typeof args.maxRetries === "number" ? { maxRetries: args.maxRetries } : {}),
+          ...(typeof args.maxStepsPerWorker === "number" ? { maxStepsPerWorker: args.maxStepsPerWorker } : {}),
+          parentSignal: signal,
+        });
+        // Keep the in-memory conversation object in sync with batches persisted by upsertBatch().
+        const fresh = this.read(conversation.id);
+        conversation.batches = fresh.batches;
+        const counts = {
+          total: batch.items.length,
+          succeeded: batch.items.filter((i) => i.status === "succeeded").length,
+          needsHuman: batch.items.filter((i) => i.status === "needs_human").length,
+          failed: batch.items.filter((i) => i.status === "failed").length,
+          cancelled: batch.items.filter((i) => i.status === "cancelled").length,
+        };
+        text = JSON.stringify({
+          batchId: batch.id,
+          status: batch.status,
+          concurrency: batch.concurrency,
+          keepOpenAfterDone: batch.keepOpenAfterDone,
+          counts,
+          items: batch.items.map((item) => ({
+            profileId: item.profileId,
+            ...(item.profileNo ? { profileNo: item.profileNo } : {}),
+            ...(item.profileName ? { profileName: item.profileName } : {}),
+            status: item.status,
+            attempts: item.attempt,
+            durationMs: item.durationMs ?? 0,
+            ...(item.summary ? { summary: item.summary.slice(0, 300) } : {}),
+            ...(item.error ? { error: item.error.slice(0, 300) } : {}),
+          })),
+        });
       } else if (name === "browser_file_upload" && args.paths !== undefined) {
         const paths = uploadPaths(args.paths, this.filesDir(), messages);
         if (!paths) return `Error: upload only files the user named in this chat, or files inside ${this.filesDir()}.`;

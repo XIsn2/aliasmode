@@ -13,6 +13,8 @@ interface LiveViewPanelProps {
   open: boolean;
   compact?: boolean;
   variant?: "dock" | "split";
+  focusProfileId?: string;
+  focusRequestKey?: number;
   onClose: () => void;
   onRunningCountChange?: (count: number) => void;
 }
@@ -44,6 +46,8 @@ export function LiveViewPanel({
   open,
   compact = false,
   variant = "split",
+  focusProfileId,
+  focusRequestKey,
   onClose,
   onRunningCountChange,
 }: LiveViewPanelProps) {
@@ -72,6 +76,8 @@ export function LiveViewPanel({
   const clickRippleRef = useRef<{ x: number; y: number; id: number } | null>(null);
   const prevOpenRef = useRef<boolean>(false);
   const userChoseModeRef = useRef<boolean>(false);
+  const gridAbortRef = useRef<AbortController | null>(null);
+  const gridInFlightRef = useRef<boolean>(false);
   const [ripple, setRipple] = useState<{ x: number; y: number; id: number } | null>(null);
 
   const loadProfiles = useCallback(async () => {
@@ -124,6 +130,15 @@ export function LiveViewPanel({
     prevOpenRef.current = open;
   }, [open, profiles.length]);
 
+  // Allow external callers (e.g. AgentBatchCard) to jump directly to a specific profile in focus view
+  useEffect(() => {
+    if (!focusProfileId || !focusRequestKey) return;
+    userChoseModeRef.current = true;
+    setSelectedId(focusProfileId);
+    setViewMode("focus");
+    setPickerOpen(false);
+  }, [focusProfileId, focusRequestKey]);
+
   // Close profile dropdown on outside click
   useEffect(() => {
     if (!pickerOpen) return;
@@ -148,47 +163,57 @@ export function LiveViewPanel({
     return () => window.removeEventListener("keydown", onKey);
   }, [theater]);
 
-  // Lightweight 2s thumbnail polling for Multi-Profile Grid View (concurrency capped at 3)
+  // Lightweight 2.5s thumbnail polling for Multi-Profile Grid View (concurrency capped at 2
+  // so WebView2's 6-connection HTTP/1.1 pool stays responsive for roster & agent requests).
   const refreshGridSnapshots = useCallback(async (targetProfiles: LiveViewProfile[], showSpinner = false) => {
     if (targetProfiles.length === 0) return;
-    if (showSpinner) setGridRefreshing(true);
+    if (!showSpinner && gridInFlightRef.current) return;
+    if (showSpinner) {
+      gridAbortRef.current?.abort();
+      setGridRefreshing(true);
+    }
+    const ac = new AbortController();
+    gridAbortRef.current = ac;
+    gridInFlightRef.current = true;
     const queue = [...targetProfiles];
-    const concurrency = Math.min(3, queue.length);
-    const workers = Array.from({ length: concurrency }, async () => {
-      while (queue.length > 0) {
-        const prof = queue.shift();
-        if (!prof) break;
-        try {
-          const snap = await fetchLiveViewSnapshot(prof.id, 44);
-          if (snap.data) {
-            setSnapshots((prev) => ({ ...prev, [prof.id]: snap }));
+    const concurrency = Math.min(2, queue.length);
+    try {
+      const workers = Array.from({ length: concurrency }, async () => {
+        while (queue.length > 0 && !ac.signal.aborted) {
+          const prof = queue.shift();
+          if (!prof) break;
+          try {
+            const snap = await fetchLiveViewSnapshot(prof.id, 44, ac.signal);
+            if (!ac.signal.aborted && snap.data) {
+              setSnapshots((prev) => ({ ...prev, [prof.id]: snap }));
+            }
+          } catch {
+            // ignore transient capture/abort error
           }
-        } catch {
-          // ignore transient capture error
         }
+      });
+      await Promise.all(workers);
+    } finally {
+      if (gridAbortRef.current === ac) {
+        gridAbortRef.current = null;
+        gridInFlightRef.current = false;
       }
-    });
-    await Promise.all(workers);
-    if (showSpinner) setGridRefreshing(false);
+      if (showSpinner) setGridRefreshing(false);
+    }
   }, []);
 
   useEffect(() => {
     if (!open || viewMode !== "grid" || paused || profiles.length === 0) return;
     let alive = true;
-    let inFlight = false;
     const tick = async () => {
-      if (!alive || inFlight) return;
-      inFlight = true;
-      try {
-        await refreshGridSnapshots(profiles, false);
-      } finally {
-        inFlight = false;
-      }
+      if (!alive) return;
+      await refreshGridSnapshots(profiles, false);
     };
     void tick();
-    const timer = window.setInterval(() => { void tick(); }, 2000);
+    const timer = window.setInterval(() => { void tick(); }, 2500);
     return () => {
       alive = false;
+      gridAbortRef.current?.abort();
       window.clearInterval(timer);
     };
   }, [open, viewMode, paused, profiles, refreshGridSnapshots]);

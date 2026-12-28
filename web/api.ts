@@ -70,7 +70,23 @@ import type {
   SupportTier,
   UpdateSupportProfileRequest,
 } from "../contracts/cloud-v1.ts";
-import type { AgentBrowserUseConfig, AgentConversation, AgentConversationSummary, AgentMessage, AgentModelRoles, AgentPendingApproval, AgentReasoningEffort, AgentReasoningFormat, AgentSettingsView, AgentToolApprovalDecision } from "../agent-runner.ts";
+import type {
+  AgentBatchItem,
+  AgentBatchItemStatus,
+  AgentBatchRun,
+  AgentBatchStatus,
+  AgentBatchStep,
+  AgentBrowserUseConfig,
+  AgentConversation,
+  AgentConversationSummary,
+  AgentMessage,
+  AgentModelRoles,
+  AgentPendingApproval,
+  AgentReasoningEffort,
+  AgentReasoningFormat,
+  AgentSettingsView,
+  AgentToolApprovalDecision,
+} from "../agent-runner.ts";
 import type { AuthorizedChat, ChannelsSnapshot, DingTalkChannelInput, DingTalkChannelView, FeishuChannelInput, FeishuChannelView, FeishuDomain, PairingCodeView, TelegramChannelInput, TelegramChannelView, WeComChannelInput, WeComChannelView } from "../channels/types.ts";
 import type { RuntimeDownload } from "../runtime-download.ts";
 import type { FolderInfo } from "../folders.ts";
@@ -82,6 +98,7 @@ import {
   parseAccessControlPreset,
   parseBrowserUiLocaleSettings,
   parseCacheManagementSettings,
+  parseExtensionShareSettings,
   parseDownloadSettings,
   parseIpChannelSettings,
   parseSimulatedPasteSettings,
@@ -91,6 +108,7 @@ import {
   type AccessControlPresetSettings,
   type BrowserUiLocaleSettings,
   type CacheManagementSettings,
+  type ExtensionShareSettings,
   type DownloadSettings,
   type IpChannelSettings,
   type IpLookupChannel,
@@ -717,7 +735,7 @@ export async function fetchProfiles(): Promise<UiRoster> {
   const path = "/ui/api/profiles";
   const init: RequestInit | undefined =
     typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-      ? { signal: AbortSignal.timeout(10_000) }
+      ? { signal: AbortSignal.timeout(20_000) }
       : undefined;
   const r = await fetch(path, init);
   const body = await apiJson(r, path);
@@ -1436,7 +1454,23 @@ async function scriptRequest(path: string, init: RequestInit = {}, feature = "Sc
 
 
 // ---- AI agent -------------------------------------------------------------------
-export type { AgentBrowserUseConfig, AgentConversation, AgentConversationSummary, AgentMessage, AgentModelRoles, AgentPendingApproval, AgentReasoningEffort, AgentReasoningFormat, AgentSettingsView, AgentToolApprovalDecision };
+export type {
+  AgentBatchItem,
+  AgentBatchItemStatus,
+  AgentBatchRun,
+  AgentBatchStatus,
+  AgentBatchStep,
+  AgentBrowserUseConfig,
+  AgentConversation,
+  AgentConversationSummary,
+  AgentMessage,
+  AgentModelRoles,
+  AgentPendingApproval,
+  AgentReasoningEffort,
+  AgentReasoningFormat,
+  AgentSettingsView,
+  AgentToolApprovalDecision,
+};
 
 /** The desktop window sends its script capability; the dashboard in a browser (source checkout) needs none. */
 export async function agentRequest(path: string, init: RequestInit = {}): Promise<any> {
@@ -1493,6 +1527,8 @@ export async function saveAgentSettings(input: {
   browserUseConfig?: AgentBrowserUseConfig;
   requireToolApproval?: boolean;
   backgroundSession?: boolean;
+  maxConcurrency?: number;
+  keepBrowserOpenAfterBatch?: boolean;
 }): Promise<AgentSettingsView> {
   return (await agentRequest("/ui/api/agent/settings", { method: "POST", body: JSON.stringify(input) })).settings;
 }
@@ -1554,6 +1590,17 @@ export async function respondAgentToolApproval(
 
 export async function attachAgentConversation(conversationId: string): Promise<AgentConversation> {
   return (await agentRequest(`/ui/api/agent/streams/attach?conversationId=${encodeURIComponent(conversationId)}`)).conversation;
+}
+
+export async function controlAgentBatch(
+  batchId: string,
+  action: "pause" | "resume" | "cancel" | "retry-failed",
+  conversationId: string,
+): Promise<AgentConversation> {
+  return (await agentRequest(`/ui/api/agent/batches/${encodeURIComponent(batchId)}/${action}`, {
+    method: "POST",
+    body: JSON.stringify({ conversationId }),
+  })).conversation;
 }
 
 export async function stopAgentConversation(id: string): Promise<AgentConversation> {
@@ -1765,6 +1812,7 @@ export async function fetchUiPreferences(): Promise<{
   webRtcSettings?: WebRtcSettings;
   downloadSettings?: DownloadSettings;
   cacheSettings?: CacheManagementSettings;
+  extensionShareSettings?: ExtensionShareSettings;
 }> {
   const path = "/ui/api/ui-preferences";
   const body = await apiJson(await fetch(path, { cache: "no-store" }), path);
@@ -1785,6 +1833,7 @@ export async function fetchUiPreferences(): Promise<{
     ...(body.webRtcSettings ? { webRtcSettings: parseWebRtcSettings(body.webRtcSettings) } : {}),
     ...(body.downloadSettings ? { downloadSettings: parseDownloadSettings(body.downloadSettings) } : {}),
     ...(body.cacheSettings ? { cacheSettings: parseCacheManagementSettings(body.cacheSettings) } : {}),
+    ...(body.extensionShareSettings ? { extensionShareSettings: parseExtensionShareSettings(body.extensionShareSettings) } : {}),
   };
 }
 
@@ -1804,6 +1853,7 @@ export async function saveUiPreferences(prefs: {
   webRtcSettings?: WebRtcSettings;
   downloadSettings?: DownloadSettings;
   cacheSettings?: CacheManagementSettings;
+  extensionShareSettings?: ExtensionShareSettings;
 }): Promise<boolean> {
   try {
     const res = await fetch("/ui/api/ui-preferences", {
@@ -1817,11 +1867,52 @@ export async function saveUiPreferences(prefs: {
   }
 }
 
-export async function cleanCacheNow(): Promise<{
+export interface CacheSizeResponse {
+  ok: boolean;
+  totalBytes?: number;
+  totalMb?: number;
+  runningCount?: number;
+  dataRoot?: string;
+  error?: string;
+}
+
+export async function fetchCacheSize(): Promise<CacheSizeResponse> {
+  const path = "/ui/api/cache/size";
+  return apiJson(await fetch(path, { cache: "no-store" }), path);
+}
+
+export interface ChangeCacheDirResponse {
+  ok: boolean;
+  changed?: boolean;
+  previousDir?: string;
+  currentDir?: string;
+  oldDirBackup?: string;
+  restartRequired?: boolean;
+  runningCount?: number;
+  cacheSettings?: CacheManagementSettings;
+  error?: string;
+}
+
+export async function changeCacheDir(cacheDir: string): Promise<ChangeCacheDirResponse> {
+  const path = "/ui/api/cache/change-dir";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cacheDir }),
+    }),
+    path,
+  );
+}
+
+export async function cleanCacheNow(opts?: { closeRunning?: boolean }): Promise<{
   ok: boolean;
   cleanedProfiles?: number;
   skippedRunning?: number;
   freedBytes?: number;
+  totalBytes?: number;
+  totalMb?: number;
+  runningCount?: number;
   error?: string;
 }> {
   const path = "/ui/api/cache/clean-now";
@@ -1829,19 +1920,35 @@ export async function cleanCacheNow(): Promise<{
     await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: "{}",
+      body: JSON.stringify(opts ?? {}),
     }),
     path,
   );
 }
 
-export async function repairCacheData(): Promise<{
+export interface RepairCacheItem {
+  oldName: string;
+  newName?: string;
+  backupName?: string;
+  status: "succeeded" | "failed";
+  error?: string;
+}
+
+export interface RepairCacheResponse {
   ok: boolean;
   inspected?: number;
   repaired?: number;
   skippedRunning?: number;
+  totalFound?: number;
+  succeeded?: number;
+  failed?: number;
+  items?: RepairCacheItem[];
+  message?: string;
+  runningCount?: number;
   error?: string;
-}> {
+}
+
+export async function repairCacheData(): Promise<RepairCacheResponse> {
   const path = "/ui/api/cache/repair-data";
   return apiJson(
     await fetch(path, {
@@ -1978,7 +2085,11 @@ export interface LiveViewProfile {
 }
 
 export async function fetchLiveViewProfiles(): Promise<LiveViewProfile[]> {
-  const res = await fetch("/ui/api/live-view/profiles", { cache: "no-store" });
+  const signal =
+    typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(5_000)
+      : undefined;
+  const res = await fetch("/ui/api/live-view/profiles", { cache: "no-store", ...(signal ? { signal } : {}) });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || body.ok === false) throw new Error(body.error || `HTTP ${res.status}`);
   return Array.isArray(body.profiles) ? body.profiles : [];
@@ -1992,9 +2103,24 @@ export interface LiveViewSnapshot {
   ts: number;
 }
 
-export async function fetchLiveViewSnapshot(profileId: string, quality = 44): Promise<LiveViewSnapshot> {
+export async function fetchLiveViewSnapshot(
+  profileId: string,
+  quality = 44,
+  signal?: AbortSignal,
+): Promise<LiveViewSnapshot> {
   const q = new URLSearchParams({ profileId, quality: String(quality) });
-  const res = await fetch(`/ui/api/live-view/snapshot?${q.toString()}`, { cache: "no-store" });
+  const timeoutSignal =
+    typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(4_500)
+      : undefined;
+  const combinedSignal =
+    signal && timeoutSignal && typeof AbortSignal.any === "function"
+      ? AbortSignal.any([signal, timeoutSignal])
+      : signal ?? timeoutSignal;
+  const res = await fetch(`/ui/api/live-view/snapshot?${q.toString()}`, {
+    cache: "no-store",
+    ...(combinedSignal ? { signal: combinedSignal } : {}),
+  });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || body.ok === false) throw new Error(body.error || `HTTP ${res.status}`);
   return {

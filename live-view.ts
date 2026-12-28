@@ -34,7 +34,7 @@ export interface LiveViewActionInput {
 }
 
 interface CdpHandle {
-  send: (method: string, params?: Record<string, unknown>, sessionId?: string) => Promise<any>;
+  send: (method: string, params?: Record<string, unknown>, sessionId?: string, commandTimeoutMs?: number) => Promise<any>;
   on: (event: string, fn: (params: any, sessionId?: string) => void) => void;
   close: () => void;
 }
@@ -45,14 +45,15 @@ function openRawCdp(browserWsUrl: string, timeoutMs = 6000): Promise<CdpHandle> 
     let nextId = 1;
     let opened = false;
     let closed = false;
-    const pending = new Map<number, { res: (v: any) => void; rej: (e: Error) => void }>();
+    const pending = new Map<number, { res: (v: any) => void; rej: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
     const listeners = new Map<string, Set<(params: any, sessionId?: string) => void>>();
 
     const cleanup = (err?: Error) => {
       if (closed) return;
       closed = true;
       clearTimeout(openTimer);
-      for (const { rej } of pending.values()) {
+      for (const { rej, timer } of pending.values()) {
+        clearTimeout(timer);
         rej(err ?? new Error("CDP closed"));
       }
       pending.clear();
@@ -86,6 +87,7 @@ function openRawCdp(browserWsUrl: string, timeoutMs = 6000): Promise<CdpHandle> 
       if (typeof msg.id === "number" && pending.has(msg.id)) {
         const entry = pending.get(msg.id)!;
         pending.delete(msg.id);
+        clearTimeout(entry.timer);
         if (msg.error) entry.rej(new Error(msg.error.message || "CDP error"));
         else entry.res(msg.result);
         return;
@@ -104,16 +106,23 @@ function openRawCdp(browserWsUrl: string, timeoutMs = 6000): Promise<CdpHandle> 
       opened = true;
       clearTimeout(openTimer);
       resolve({
-        send(method: string, params?: Record<string, unknown>, sessionId?: string) {
+        send(method: string, params?: Record<string, unknown>, sessionId?: string, commandTimeoutMs = 5000) {
           if (closed) return Promise.reject(new Error("CDP closed"));
           return new Promise((res, rej) => {
             const id = nextId++;
-            pending.set(id, { res, rej });
+            const timer = setTimeout(() => {
+              if (!pending.has(id)) return;
+              pending.delete(id);
+              rej(new Error(`CDP ${method} timed out after ${commandTimeoutMs}ms`));
+            }, Math.max(200, commandTimeoutMs));
+            if (typeof timer === "object" && "unref" in timer) timer.unref();
+            pending.set(id, { res, rej, timer });
             const payload: Record<string, unknown> = { id, method, params: params ?? {} };
             if (sessionId) payload.sessionId = sessionId;
             try {
               ws.send(JSON.stringify(payload));
             } catch (e) {
+              clearTimeout(timer);
               pending.delete(id);
               rej(e instanceof Error ? e : new Error(String(e)));
             }
@@ -358,23 +367,29 @@ export interface LiveViewSnapshot {
  */
 export async function captureLiveViewSnapshot(
   browserWsUrl: string,
-  opts?: { quality?: number },
+  opts?: { quality?: number; signal?: AbortSignal },
 ): Promise<LiveViewSnapshot> {
+  if (opts?.signal?.aborted) {
+    throw new Error("Snapshot request aborted");
+  }
   const quality = Math.max(25, Math.min(80, Math.round(opts?.quality ?? 44)));
-  const cdp = await openRawCdp(browserWsUrl, 4500);
+  const cdp = await openRawCdp(browserWsUrl, 2500);
+  const onAbort = () => cdp.close();
+  opts?.signal?.addEventListener("abort", onAbort, { once: true });
   try {
+    if (opts?.signal?.aborted) throw new Error("Snapshot request aborted");
     const target = await pickPrimaryPageTarget(cdp);
     if (!target) throw new Error("No active page target found");
     let windowState: string | undefined;
     try {
-      const win = await cdp.send("Browser.getWindowForTarget", { targetId: target.targetId });
+      const win = await cdp.send("Browser.getWindowForTarget", { targetId: target.targetId }, undefined, 2000);
       windowState = win?.bounds?.windowState;
     } catch {}
-    const attached = await cdp.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+    const attached = await cdp.send("Target.attachToTarget", { targetId: target.targetId, flatten: true }, undefined, 2000);
     const sid = attached?.sessionId;
     if (!sid) throw new Error("Failed to attach to page target");
-    await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, sid).catch(() => {});
-    const res = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality }, sid);
+    await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, sid, 2000).catch(() => {});
+    const res = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality }, sid, 3000);
     const data = typeof res?.data === "string" ? res.data : "";
     return {
       data,
@@ -384,6 +399,7 @@ export async function captureLiveViewSnapshot(
       ts: Date.now(),
     };
   } finally {
+    opts?.signal?.removeEventListener("abort", onAbort);
     cdp.close();
   }
 }

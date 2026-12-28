@@ -7675,3 +7675,187 @@ html.theme-animating :where(
   flex-shrink: 0;
   color: var(--accent, #2563eb);
 }
+
+
+/* ===== Cache Management Modals & Extension Share Settings ===== */
+.cache-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1250;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(6, 10, 20, 0.58);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.cache-modal-card {
+  width: min(560px, 94vw);
+  border-radius: 16px;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.22));
+  background: var(--surface, #ffffff);
+  color: var(--text, #0f172a);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+.cache-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border, rgba(148, 163, 184, 0.16));
+}
+.cache-modal-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+.cache-modal-x {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-2, #64748b);
+  font-size: 18px;
+  cursor: pointer;
+}
+.cache-modal-x:hover {
+  background: rgba(148, 163, 184, 0.14);
+}
+.cache-modal-body {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.cache-modal-lead,
+.cache-modal-desc,
+.cache-modal-danger-note {
+  margin: 0;
+}
+.cache-modal-desc {
+  color: var(--text-2, #64748b);
+  font-size: 12.5px;
+}
+.cache-modal-danger-note {
+  color: #ef4444;
+  font-weight: 500;
+}
+.cache-modal-path-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2, rgba(148, 163, 184, 0.1));
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.18));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cache-modal-path-label {
+  font-size: 11.5px;
+  color: var(--text-2, #64748b);
+}
+.cache-modal-path-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+.cache-modal-warn {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  font-size: 12.5px;
+}
+.cache-modal-warn p {
+  margin: 0 0 6px;
+}
+.cache-modal-link-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent, #2563eb);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.cache-modal-metric {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid rgba(59, 130, 246, 0.2);
+  font-size: 13.5px;
+}
+.cache-modal-metric strong {
+  color: var(--accent, #2563eb);
+  font-size: 15px;
+}
+.cache-repair-summary {
+  display: flex;
+  gap: 20px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface-2, rgba(148, 163, 184, 0.1));
+}
+.cache-repair-summary .is-ok {
+  color: #10b981;
+}
+.cache-repair-summary .is-fail {
+  color: #ef4444;
+}
+.cache-repair-list {
+  max-height: 180px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cache-repair-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.08);
+  font-size: 12px;
+}
+.cache-repair-row code {
+  font-weight: 600;
+}
+.cache-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--border, rgba(148, 163, 184, 0.16));
+}
+.settings-ext-share-notes {
+  margin-bottom: 12px;
+  font-size: 12.5px;
+  color: var(--text-2, #64748b);
+  line-height: 1.55;
+}
+.settings-ext-share-notes p {
+  margin: 0 0 2px;
+}
+.settings-ext-share-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+}
+.settings-ext-share-row.is-sub {
+  padding-left: 22px;
+}
+.settings-ext-share-row.is-disabled {
+  opacity: 0.55;
+}
+.settings-ext-share-tip {
+  font-size: 11.5px;
+  color: var(--text-2, #64748b);
+}

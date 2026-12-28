@@ -235,7 +235,16 @@ describe("AgentRunner", () => {
     const { agent, root } = runner(async () => ({ message: { role: "assistant", content: "ok" } }));
     expect(() => agent.saveSettings({ source: "own", baseUrl: "localhost:11434", model: "qwen" })).toThrow("model server URL");
     const view = agent.saveSettings({ source: "own", baseUrl: "http://localhost:11434/v1/", model: "qwen3", apiKey: "secret" });
-    expect(view).toEqual({ source: "own", baseUrl: "http://localhost:11434/v1", model: "qwen3", reasoningFormat: "auto", hasKey: true });
+    expect(view).toEqual({
+      source: "own",
+      baseUrl: "http://localhost:11434/v1",
+      model: "qwen3",
+      reasoningFormat: "auto",
+      hasKey: true,
+      backgroundSession: true,
+      maxConcurrency: 1,
+      keepBrowserOpenAfterBatch: false,
+    });
     expect(JSON.stringify(view)).not.toContain("secret");
     if (process.platform !== "win32") expect(statSync(join(root, "agent", "settings.json")).mode & 0o777).toBe(0o600);
     expect(agent.saveSettings({ source: "mlionix" }).hasKey).toBe(true);

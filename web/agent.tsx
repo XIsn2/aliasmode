@@ -8,9 +8,11 @@ import { ScheduledPlansPanel } from "./scheduled-plans-panel.tsx";
 import { confirmDialog } from "./components/confirm-dialog.tsx";
 import { LiveViewPanel } from "./components/live-view-panel.tsx";
 import { AgentPersonaModal } from "./components/agent-persona-modal.tsx";
+import { AgentBatchCard } from "./components/agent-batch-card.tsx";
 import { getHashParam, setHashParams } from "./hooks/use-hash-route.ts";
 import "./dev-hub.css";
 import {
+  controlAgentBatch,
   deleteAgentConversation,
   fetchAgent,
   fetchAgentConversation,
@@ -20,6 +22,7 @@ import {
   respondAgentToolApproval,
   resumeAgentConversation,
   saveAgentSettings,
+  sendLiveViewAction,
   testAgentConnection,
   sendAgentMessage,
   startAgentConversation,
@@ -81,9 +84,9 @@ function saveLauncherSnapPos(pos: LauncherSnapPos): void {
 }
 
 let agentAudioCtx: AudioContext | null = null;
-const PANEL_WIDTH_KEY = "mlionix.agentPanelWidth.v1";
-const PANEL_WIDTH_DEFAULT = 420;
-const PANEL_WIDTH_MIN = 340;
+const PANEL_WIDTH_KEY = "mlionix.agentPanelWidth.v2";
+const PANEL_WIDTH_DEFAULT = 540;
+const PANEL_WIDTH_MIN = 440;
 const PANEL_WIDTH_MAX_RATIO = 0.85;
 
 function clampPanelWidth(w: number, viewportWidth: number): number {
@@ -493,7 +496,7 @@ function useAgentController(visible: boolean) {
   }, [visible, conversations, open]);
   const running = conversation?.status === "running";
   return {
-    settings, setSettings, conversations, selectedId, conversation, usage, loadUsage, composer, setComposer, images, setImages, busy, error,
+    settings, setSettings, conversations, selectedId, conversation, setConversation, usage, loadUsage, composer, setComposer, images, setImages, busy, error, setError,
     focusKey, focus, running, anyRunning, open, newChat,
     remove: async (id: string, question: string) => {
       if (!(await confirmDialog(question))) return;
@@ -1242,6 +1245,15 @@ function AgentChat({
 }) {
   const { t, language } = useTranslation();
   const [modelOpen, setModelOpen] = useState(false);
+  const [concurrencyOpen, setConcurrencyOpen] = useState(false);
+  const [draftConcurrency, setDraftConcurrency] = useState<number>(() => Math.min(15, Math.max(1, agent.settings?.maxConcurrency ?? 1)));
+  const [concSavedTag, setConcSavedTag] = useState(false);
+  const concSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const concSavedHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [batchActionBusy, setBatchActionBusy] = useState<string | null>(null);
+  const [focusProfileId, setFocusProfileId] = useState<string>("");
+  const [focusRequestKey, setFocusRequestKey] = useState<number>(0);
+  const concurrencyWrapRef = useDismiss<HTMLDivElement>(concurrencyOpen, () => setConcurrencyOpen(false));
   const [personaOpen, setPersonaOpen] = useState(false);
   const [personaCustomized, setPersonaCustomized] = useState(false);
   const [dismissedBannerConv, setDismissedBannerConv] = useState<string | null>(null);
@@ -1402,11 +1414,89 @@ function AgentChat({
     </div>
   </div>;
 
+  const maxConcurrency = Math.min(15, Math.max(1, Math.round(settings?.maxConcurrency ?? 1)));
+  const keepOpenAfterBatch = settings?.keepBrowserOpenAfterBatch ?? false;
+
+  useEffect(() => {
+    setDraftConcurrency(maxConcurrency);
+  }, [maxConcurrency]);
+
+  useEffect(() => () => {
+    if (concSaveTimerRef.current) clearTimeout(concSaveTimerRef.current);
+    if (concSavedHideTimerRef.current) clearTimeout(concSavedHideTimerRef.current);
+  }, []);
+
+  const persistBatchSettings = async (nextConcurrency: number, nextKeepOpen: boolean) => {
+    const prev = agent.settings;
+    const clamped = Math.min(15, Math.max(1, Math.round(nextConcurrency)));
+    if (prev) {
+      agent.setSettings({ ...prev, maxConcurrency: clamped, keepBrowserOpenAfterBatch: nextKeepOpen });
+    }
+    try {
+      const saved = await saveAgentSettings({
+        source: prev?.source ?? "mlionix",
+        maxConcurrency: clamped,
+        keepBrowserOpenAfterBatch: nextKeepOpen,
+      });
+      agent.setSettings(saved);
+      setConcSavedTag(true);
+      if (concSavedHideTimerRef.current) clearTimeout(concSavedHideTimerRef.current);
+      concSavedHideTimerRef.current = setTimeout(() => setConcSavedTag(false), 1200);
+    } catch {
+      if (prev) agent.setSettings(prev);
+    }
+  };
+
+  const scheduleConcurrencyChange = (nextVal: number) => {
+    const clamped = Math.min(15, Math.max(1, Math.round(nextVal)));
+    setDraftConcurrency(clamped);
+    setConcSavedTag(false);
+    if (concSaveTimerRef.current) clearTimeout(concSaveTimerRef.current);
+    concSaveTimerRef.current = setTimeout(() => {
+      concSaveTimerRef.current = null;
+      void persistBatchSettings(clamped, keepOpenAfterBatch);
+    }, 200);
+  };
+
+  const onConcurrencyWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const delta = event.deltaY < 0 ? 1 : event.deltaY > 0 ? -1 : 0;
+    if (delta === 0) return;
+    const next = Math.min(15, Math.max(1, draftConcurrency + delta));
+    if (next !== draftConcurrency) scheduleConcurrencyChange(next);
+  };
+
+  const handleBatchControl = async (batchId: string, action: "pause" | "resume" | "cancel" | "retry-failed") => {
+    if (!conversation?.id || batchActionBusy) return;
+    setBatchActionBusy(`${batchId}:${action}`);
+    try {
+      const updated = await controlAgentBatch(batchId, action, conversation.id);
+      agent.setConversation(updated);
+    } catch (err) {
+      agent.setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBatchActionBusy(null);
+    }
+  };
+
+  const handleInspectBatchProfile = (profileId: string) => {
+    setFocusProfileId(profileId);
+    setFocusRequestKey((k) => k + 1);
+    onSetLiveViewOpen(true);
+  };
+
+  const handleRaiseBatchProfile = (profileId: string) => {
+    void sendLiveViewAction(profileId, { action: "bringToFront" }).catch(() => {});
+  };
+
   const livePanelNode = (
     <LiveViewPanel
       open={liveViewOpen}
       compact={compact}
       variant="split"
+      focusProfileId={focusProfileId}
+      focusRequestKey={focusRequestKey}
       onClose={() => onSetLiveViewOpen(false)}
       onRunningCountChange={onRunningCountChange}
     />
@@ -1479,6 +1569,23 @@ function AgentChat({
                 {turn.text && <span>{turn.text}</span>}
               </div></div>
             : <AgentReply key={index} turn={turn} live={running && index === turns.length - 1} />)}
+          {conversation?.batches && conversation.batches.length > 0 && (
+            <div className="agent-batch-list">
+              {conversation.batches.map((batch) => (
+                <AgentBatchCard
+                  key={batch.id}
+                  batch={batch}
+                  busy={batchActionBusy !== null && batchActionBusy.startsWith(`${batch.id}:`)}
+                  onPause={() => void handleBatchControl(batch.id, "pause")}
+                  onResume={() => void handleBatchControl(batch.id, "resume")}
+                  onCancel={() => void handleBatchControl(batch.id, "cancel")}
+                  onRetryFailed={() => void handleBatchControl(batch.id, "retry-failed")}
+                  onInspectProfile={handleInspectBatchProfile}
+                  onRaiseProfile={handleRaiseBatchProfile}
+                />
+              ))}
+            </div>
+          )}
           {conversation && ((conversation.promptTokens ?? 0) + (conversation.completionTokens ?? 0) > 0 || conversation.billedMicro > 0 || Object.keys(conversation.toolDurations ?? {}).length > 0) && (() => {
             const totalTokens = (conversation.promptTokens ?? 0) + (conversation.completionTokens ?? 0);
             const totalToolMs = Object.values(conversation.toolDurations ?? {}).reduce((a, b) => a + b, 0);
@@ -1564,6 +1671,90 @@ function AgentChat({
               disabled={busy || agent.images.length >= 4}
               onClick={() => fileInputRef.current?.click()}><Glyph name="image" /></button>
             {model}
+            <div className="agent-concurrency-wrap" ref={concurrencyWrapRef}>
+              <button
+                type="button"
+                className={`agent-concurrency-btn${concurrencyOpen ? " is-active" : ""}${draftConcurrency > 10 ? " is-high" : ""}`}
+                title="设置多 Agent 并发线程数与完结关窗策略（支持滑块拖拽与滚轮调节）"
+                onClick={() => setConcurrencyOpen((v) => !v)}
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M2.5 4h5M10.5 4h3M2.5 8h2M7.5 8h6M2.5 12h6M11.5 12h2" />
+                  <circle cx="9" cy="4" r="1.4" />
+                  <circle cx="6" cy="8" r="1.4" />
+                  <circle cx="10" cy="12" r="1.4" />
+                </svg>
+                <span>{draftConcurrency} 线程</span>
+              </button>
+              {concurrencyOpen && (
+                <div
+                  className="agent-concurrency-pop"
+                  role="dialog"
+                  aria-label="并发线程数设置"
+                  onWheel={onConcurrencyWheel}
+                >
+                  <div className="agent-conc-head">
+                    <div className="agent-conc-head-left">
+                      <span className="agent-conc-title">并发线程</span>
+                      <span className={`agent-conc-badge${draftConcurrency === 1 ? "" : draftConcurrency > 10 ? " is-high" : " is-multi"}`}>
+                        {draftConcurrency === 1 ? "单线程" : draftConcurrency > 10 ? "高负载" : "多线程"}
+                      </span>
+                    </div>
+                    <div className="agent-conc-head-right">
+                      {concSavedTag && <span className="agent-conc-saved">已保存</span>}
+                      <span className="agent-conc-val">{draftConcurrency}</span>
+                    </div>
+                  </div>
+                  <div
+                    className="agent-conc-slider-wrap"
+                    style={{ "--pct": `${((draftConcurrency - 1) / 14) * 100}%` } as CSSProperties}
+                  >
+                    <input
+                      type="range"
+                      className="agent-conc-slider"
+                      min={1}
+                      max={15}
+                      step={1}
+                      value={draftConcurrency}
+                      aria-label="并发线程数滑块"
+                      onChange={(e) => scheduleConcurrencyChange(Number(e.target.value))}
+                    />
+                    <div className="agent-conc-ticks">
+                      {[1, 5, 10, 15].map((tick) => (
+                        <button
+                          key={tick}
+                          type="button"
+                          className={`agent-conc-tick${draftConcurrency === tick ? " is-on" : ""}`}
+                          style={{ left: `${((tick - 1) / 14) * 100}%` }}
+                          onClick={() => scheduleConcurrencyChange(tick)}
+                        >
+                          {tick}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="agent-conc-hint">拖拽滑块或滚动滚轮微调 · 1–15 线程</div>
+                  {draftConcurrency > 10 && (
+                    <div className="agent-conc-warn">
+                      并发 &gt; 10 线程将占用较多内存，建议 32GB+ 内存开启
+                    </div>
+                  )}
+                  <div className="agent-conc-divider" />
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={!keepOpenAfterBatch}
+                    className={`agent-conc-toggle-row${!keepOpenAfterBatch ? " is-on" : ""}`}
+                    onClick={() => void persistBatchSettings(draftConcurrency, !keepOpenAfterBatch)}
+                  >
+                    <span>完结自动关闭窗口</span>
+                    <span className="agent-conc-switch-track" aria-hidden="true">
+                      <span className="agent-conc-switch-thumb" />
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
             <button
               type="button"
               className={`agent-persona-btn${personaOpen ? " is-active" : ""}`}
@@ -1571,8 +1762,9 @@ function AgentChat({
               onClick={() => setPersonaOpen(true)}
             >
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M8 2l1.5 3.3L12.8 6.8 9.5 8.3 8 11.6 6.5 8.3 3.2 6.8 6.5 5.3 8 2z" />
-                <path d="M12.6 11.2l.6 1.2 1.2.6-1.2.6-.6 1.2-.6-1.2-1.2-.6 1.2-.6.6-1.2z" />
+                <circle cx="8" cy="5.6" r="2.6" />
+                <path d="M3 13.2c.6-2.4 2.5-3.8 5-3.8s4.4 1.4 5 3.8" />
+                <rect x="1.5" y="1.5" width="13" height="13" rx="3.2" strokeOpacity="0.45" />
               </svg>
               <span>人设</span>
               {personaCustomized && <span className="agent-persona-dot" aria-hidden="true" />}
@@ -1760,7 +1952,6 @@ function ModelMenu({ settings, open, up, onToggle, onSaved }: {
   return <div className="agent-model" ref={ref}>
     <button type="button" className="agent-model-chip" aria-haspopup="menu" aria-expanded={open} title={title} disabled={!settings}
       onClick={() => { setQuickErr(null); onToggle(!open); }}>
-      <Glyph name="sparkle" className="sm" />
       <span className="agent-model-chip-name">{label}</span>
       {effort && effortMeta && <span className="agent-model-chip-effort">· {effortMeta.short}</span>}
       <Glyph name="chevronDown" className="sm agent-model-chip-chev" />
@@ -2170,7 +2361,7 @@ function AgentSettingsPanel({ settings, initialSource, onSaved, onClose }: {
             <label className="fld"><span>连续失败熔断</span><input className="input" type="number" min={1} max={20} value={maxFailures} onChange={(e) => setMaxFailures(Number(e.target.value) || 5)} /></label>
           </div>
           <label className="fld"><span>规划模型角色（可选）</span><input className="input" value={plannerModel} placeholder="留空默认复用主模型" onChange={(e) => setPlannerModel(e.target.value)} /></label>
-          <label className="fld"><span>执行模型角色（可选）</span><input className="input" value={executorModel} placeholder="留空默认复用主模型" onChange={(e) => setExecutorModel(e.target.value)} /></label>
+          <label className="fld"><span>执行模型角色（可选 · 多 Agent 并发 Worker 专用）</span><input className="input" value={executorModel} placeholder="留空默认跟随主模型（可填更快速/省钱模型）" onChange={(e) => setExecutorModel(e.target.value)} /></label>
         </div>
       </details>
 

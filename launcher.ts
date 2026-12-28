@@ -64,6 +64,8 @@ import {
   parseAccessControlPreset,
   parseBrowserUiLocaleSettings,
   parseCacheManagementSettings,
+  parseExtensionShareSettings,
+  type ExtensionShareSettings,
   parseDownloadSettings,
   parseSimulatedPasteSettings,
   parseStartupPreset,
@@ -424,6 +426,68 @@ class LaunchRefusal extends Error {
 }
 
 /** Closed, public-safe browser launch failure. Never attach a raw cause. */
+export const CACHE_DIR_MAX_LENGTH = 184;
+export const EXTENSION_SHARE_MIN_CHROME_MAJOR = 132;
+
+export class CacheOperationError extends Error {
+  constructor(
+    message: string,
+    readonly status: number = 400,
+    readonly runningCount?: number,
+  ) {
+    super(message);
+    this.name = "CacheOperationError";
+  }
+}
+
+export interface CacheDirChangeResult {
+  changed: boolean;
+  previousDir: string;
+  currentDir: string;
+  oldDirBackup?: string;
+  restartRequired: boolean;
+}
+
+export interface RepairDirectoryItem {
+  oldName: string;
+  newName?: string;
+  backupName?: string;
+  status: "succeeded" | "failed";
+  error?: string;
+}
+
+export interface RepairProfileDirectoriesResult {
+  inspected: number;
+  repaired: number;
+  skippedRunning: number;
+  totalFound: number;
+  succeeded: number;
+  failed: number;
+  items: RepairDirectoryItem[];
+  message?: string;
+}
+
+export function formatBackupTimestamp(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+
+export function parseChromiumMajorVersion(raw?: string | null): number | null {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const direct = trimmed.match(/^(\d{2,3})(?:\.|$)/);
+  if (direct) return Number(direct[1]);
+  const ua = trimmed.match(/Chrome\/(\d{2,3})\./i);
+  if (ua) return Number(ua[1]);
+  return null;
+}
+
+export function checkExtensionShareEligible(chromeMajor: number | null, enabled: boolean, engine: string = "chromium"): boolean {
+  if (!enabled || engine === "firefox") return false;
+  return chromeMajor !== null && chromeMajor >= EXTENSION_SHARE_MIN_CHROME_MAJOR;
+}
+
 export class BrowserLaunchError extends Error {
   override readonly name = "BrowserLaunchError";
 
@@ -1151,6 +1215,7 @@ export class Launcher {
   }
   /** Shared in-memory direct bypass rule engine consulted by every profile's local proxy relay. */
   readonly directBypass: DirectBypassManager;
+  private readonly sharedExtensionPathMap = new Map<string, string>();
   private applyTaskbarIconFn?: TaskbarIconApplier;
   private watchWindowBoundsFn?: typeof watchBrowserWindowBounds;
   private windowBoundsWatchers = new Map<string, { stop(): void }>();
@@ -1425,6 +1490,143 @@ export class Launcher {
     mkdirSync(target, { recursive: true });
     this.dataRoot = target;
     return target;
+  }
+
+  listRunningProfileIds(): string[] {
+    return this.store.listLaunches().map((l) => l.profileId);
+  }
+
+  async stopAllRunningBrowsers(): Promise<{ stopped: number; failed: number }> {
+    const running = this.listRunningProfileIds();
+    if (running.length === 0) return { stopped: 0, failed: 0 };
+    const settled = await Promise.allSettled(running.map((id) => this.stop(id)));
+    let stopped = 0;
+    let failed = 0;
+    for (const item of settled) {
+      if (item.status === "fulfilled" && item.value) stopped++;
+      else failed++;
+    }
+    return { stopped, failed };
+  }
+
+  async getCacheTotalBytes(): Promise<{ totalBytes: number; totalMb: number; runningCount: number; dataRoot: string }> {
+    const root = resolve(this.dataRoot);
+    const totalBytes = existsSync(root) ? await directoryBytes(root) : 0;
+    return {
+      totalBytes,
+      totalMb: Math.floor(totalBytes / 1_048_576),
+      runningCount: this.listRunningProfileIds().length,
+      dataRoot: root,
+    };
+  }
+
+  changeDataRootWithBackup(nextDir: string): CacheDirChangeResult {
+    const running = this.listRunningProfileIds();
+    if (running.length > 0) {
+      throw new CacheOperationError("存在已打开的环境，请关闭后重试", 409, running.length);
+    }
+    const trimmed = nextDir.trim();
+    if (!trimmed) {
+      throw new CacheOperationError("缓存目录不能为空", 400);
+    }
+    if (trimmed.length > CACHE_DIR_MAX_LENGTH) {
+      throw new CacheOperationError(`路径长度超过 ${CACHE_DIR_MAX_LENGTH} 个字符，请重新选择更短的目录`, 400);
+    }
+    const target = resolve(trimmed);
+    const previous = resolve(this.dataRoot);
+    const same = process.platform === "win32"
+      ? target.toLowerCase() === previous.toLowerCase()
+      : target === previous;
+    if (same) {
+      return { changed: false, previousDir: previous, currentDir: previous, restartRequired: false };
+    }
+    const prevPrefix = previous.endsWith(sep) ? previous : previous + sep;
+    const isNested = process.platform === "win32"
+      ? target.toLowerCase().startsWith(prevPrefix.toLowerCase())
+      : target.startsWith(prevPrefix);
+    if (isNested) {
+      throw new CacheOperationError("新缓存目录不能位于原缓存目录内部，请选择其他路径", 400);
+    }
+    // Verify write permission on new directory before touching the old directory
+    try {
+      mkdirSync(target, { recursive: true });
+      const probe = join(target, `.mlionix-write-probe-${Date.now()}`);
+      writeFileSync(probe, "ok", "utf8");
+      rmSync(probe, { force: true });
+    } catch (error) {
+      const msgText = error instanceof Error ? error.message : String(error);
+      if (/EACCES|EPERM|permission denied|not permitted|read-only/i.test(msgText)) {
+        throw new CacheOperationError("此路径无写入权限，请选择其他路径", 403);
+      }
+      throw new CacheOperationError(`无法创建或写入目标目录：${msgText}`, 400);
+    }
+
+    let oldDirBackup: string | undefined;
+    if (existsSync(previous)) {
+      const stamp = formatBackupTimestamp();
+      let candidate = `${previous}.${stamp}`;
+      if (existsSync(candidate)) candidate = `${previous}.${Date.now()}`;
+      try {
+        renameSync(previous, candidate);
+        oldDirBackup = candidate;
+      } catch (error) {
+        const msgText = error instanceof Error ? error.message : String(error);
+        if (/EACCES|EPERM|EBUSY|permission denied|not permitted/i.test(msgText)) {
+          throw new CacheOperationError("旧缓存目录正在被占用或无权限重命名备份，请关闭占用程序后重试", 409);
+        }
+        throw new CacheOperationError(`备份旧缓存目录失败：${msgText}`, 500);
+      }
+    }
+
+    this.dataRoot = target;
+    return {
+      changed: true,
+      previousDir: previous,
+      currentDir: target,
+      ...(oldDirBackup ? { oldDirBackup } : {}),
+      restartRequired: true,
+    };
+  }
+
+  resolveExtensionShareSettings(): ExtensionShareSettings {
+    return parseExtensionShareSettings(this.store.getUiPreference("extensionShareSettings"));
+  }
+
+  resolveChromiumMajorVersion(profile: Profile): number | null {
+    if (profile.engine === "firefox") return null;
+    const fromProfile = parseChromiumMajorVersion(profile.chromiumVersion);
+    if (fromProfile !== null) return fromProfile;
+    const fromUa = parseChromiumMajorVersion(profile.ua);
+    if (fromUa !== null) return fromUa;
+    if (profile.chromiumRuntime) return 155;
+    return null;
+  }
+
+  isExtensionShareActive(profile: Profile, settings?: ExtensionShareSettings): boolean {
+    const cfg = settings ?? this.resolveExtensionShareSettings();
+    const major = this.resolveChromiumMajorVersion(profile);
+    return checkExtensionShareEligible(major, cfg.enabled, profile.engine);
+  }
+
+  private verifySharedExtensionSecurity(extId: string, loadDir: string): void {
+    const manifestPath = join(loadDir, "manifest.json");
+    if (!existsSync(manifestPath)) {
+      throw new Error(`扩展共享安全校验失败：${extId} 缺少 manifest.json`);
+    }
+    let raw: string;
+    try {
+      raw = readFileSync(manifestPath, "utf8");
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (typeof parsed.manifest_version !== "number") {
+        throw new Error("manifest_version 缺失或无效");
+      }
+    } catch (error) {
+      throw new Error(
+        `扩展共享安全校验失败（${extId}）：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const sha256 = createHash("sha256").update(raw).digest("hex").slice(0, 12);
+    this.log(`extension-share secureCheck ok: ${extId} manifest sha256=${sha256}`);
   }
 
   /**
@@ -1996,11 +2198,29 @@ export class Launcher {
     // skip any that are not installed on this device. --disable-extensions-except
     // keeps the set to the built-in helper and assigned extensions. (Proxy auth uses the relay.)
     const resolved = this.resolveExtensionsForLaunch(profile);
+    const extShareSettings = this.resolveExtensionShareSettings();
+    const extShareActive = this.isExtensionShareActive(profile, extShareSettings);
     const extDirs: string[] = [];
     const missingExtensionIds = [...resolved.missingIds];
     for (const extension of resolved.loadable) {
       if (isFirefoxAddonId(extension.id)) continue;
-      extDirs.push(extension.loadDir);
+      if (extShareActive) {
+        const cacheKey = `${extension.id}@${extension.version ?? "default"}`;
+        if (extShareSettings.secureCheck) {
+          this.verifySharedExtensionSecurity(extension.id, extension.loadDir);
+        }
+        const cachedDir = this.sharedExtensionPathMap.get(cacheKey);
+        const dirToLoad = cachedDir && existsSync(cachedDir) ? cachedDir : extension.loadDir;
+        this.sharedExtensionPathMap.set(cacheKey, dirToLoad);
+        extDirs.push(dirToLoad);
+      } else {
+        extDirs.push(extension.loadDir);
+      }
+    }
+    if (extShareActive && extDirs.length > 0) {
+      this.log(
+        `profile ${profile.id}: extension share active (Chrome >= ${EXTENSION_SHARE_MIN_CHROME_MAJOR}, secureCheck=${extShareSettings.secureCheck}, count=${extDirs.length})`,
+      );
     }
     if (missingExtensionIds.length) {
       const plural = missingExtensionIds.length > 1;
@@ -5380,51 +5600,123 @@ export class Launcher {
     return { cleanedProfiles, skippedRunning, freedBytes };
   }
 
-  async repairProfileDirectories(): Promise<{
-    inspected: number;
-    repaired: number;
-    skippedRunning: number;
-  }> {
-    let inspected = 0;
-    let repaired = 0;
-    let skippedRunning = 0;
-    const simulatedPaste = this.resolveSimulatedPasteSettings();
-    const hasDownloadPref = this.store.getUiPreference("downloadSettings") !== null;
-    const downloadPrompt = hasDownloadPref
-      ? parseDownloadSettings(this.store.getUiPreference("downloadSettings")).askBeforeDownload
-      : undefined;
-
-    for (const profile of this.store.listProfiles()) {
-      if (this.store.getLaunch(profile.id)) {
-        skippedRunning++;
-        continue;
-      }
-      const base = this.containedUserDataDir(profile.id, "repairProfileDirectories");
-      if (!base || !existsSync(base)) continue;
-      inspected++;
-      let touched = false;
-      try {
-        await this.repairCorruptPrefs(profile.id);
-        await this.clearStaleProfileState(profile.id, false);
-        touched = true;
-        if (profile.engine !== "firefox") {
-          syncAccessControlExtension(base, profile.accessControl, {
-            keepLoaded: false,
-            simulatedPaste,
-          });
-          if (downloadPrompt !== undefined || profile.proxy) {
-            await this.persistLaunchPreferences(profile.id, {
-              webRtcProxy: !!profile.proxy,
-              ...(downloadPrompt !== undefined ? { downloadPromptForDownload: downloadPrompt } : {}),
-            });
-          }
-        }
-      } catch (error) {
-        this.log(`repair ${profile.id} warning: ${error instanceof Error ? error.message : error}`);
-      }
-      if (touched) repaired++;
+  async repairProfileDirectories(): Promise<RepairProfileDirectoriesResult> {
+    const running = this.listRunningProfileIds();
+    if (running.length > 0) {
+      throw new CacheOperationError("存在已打开的环境，请关闭后重试", 409, running.length);
     }
-    return { inspected, repaired, skippedRunning };
+    const root = resolve(this.dataRoot);
+    if (!existsSync(root)) {
+      return {
+        inspected: 0,
+        repaired: 0,
+        skippedRunning: 0,
+        totalFound: 0,
+        succeeded: 0,
+        failed: 0,
+        items: [],
+        message: "未识别到旧版本的缓存数据",
+      };
+    }
+
+    const entries = readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory());
+    const legacyPattern = /^(Chromium|Firefox|chrome|firefox)_(.+)$/;
+    const legacyDirs = entries
+      .map((d) => {
+        const m = d.name.match(legacyPattern);
+        return m ? { oldName: d.name, prefix: m[1]!, oldId: m[2]! } : null;
+      })
+      .filter((x): x is { oldName: string; prefix: string; oldId: string } => x !== null);
+
+    if (legacyDirs.length === 0) {
+      return {
+        inspected: 0,
+        repaired: 0,
+        skippedRunning: 0,
+        totalFound: 0,
+        succeeded: 0,
+        failed: 0,
+        items: [],
+        message: "未识别到旧版本的缓存数据",
+      };
+    }
+
+    const profiles = this.store.listProfiles();
+    const profileById = new Map<string, Profile>();
+    const profileByLowerId = new Map<string, Profile>();
+    for (const p of profiles) {
+      profileById.set(p.id, p);
+      profileByLowerId.set(p.id.toLowerCase(), p);
+    }
+
+    const settled = await Promise.allSettled(
+      legacyDirs.map(async ({ oldName, oldId }): Promise<RepairDirectoryItem> => {
+        const matched = profileById.get(oldId) ?? profileByLowerId.get(oldId.toLowerCase());
+        if (!matched) {
+          return {
+            oldName,
+            status: "failed",
+            error: `未找到与旧目录 ID（${oldId}）匹配的本地环境`,
+          };
+        }
+        const targetName = matched.id;
+        const srcPath = join(root, oldName);
+        const dstPath = join(root, targetName);
+        let backupName: string | undefined;
+        try {
+          if (existsSync(dstPath)) {
+            const stamp = formatBackupTimestamp();
+            let candidateName = `${targetName}_${stamp}`;
+            if (existsSync(join(root, candidateName))) {
+              candidateName = `${targetName}_${Date.now()}`;
+            }
+            renameSync(dstPath, join(root, candidateName));
+            backupName = candidateName;
+          }
+          renameSync(srcPath, dstPath);
+          // Best-effort health check on migrated profile directory
+          try {
+            await this.repairCorruptPrefs(matched.id);
+            await this.clearStaleProfileState(matched.id, false);
+          } catch {}
+          return {
+            oldName,
+            newName: targetName,
+            ...(backupName ? { backupName } : {}),
+            status: "succeeded",
+          };
+        } catch (error) {
+          return {
+            oldName,
+            newName: targetName,
+            status: "failed",
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }),
+    );
+
+    const items: RepairDirectoryItem[] = settled.map((res, idx) =>
+      res.status === "fulfilled"
+        ? res.value
+        : {
+            oldName: legacyDirs[idx]!.oldName,
+            status: "failed",
+            error: res.reason instanceof Error ? res.reason.message : String(res.reason),
+          },
+    );
+    const succeeded = items.filter((i) => i.status === "succeeded").length;
+    const failed = items.length - succeeded;
+    return {
+      inspected: items.length,
+      repaired: succeeded,
+      skippedRunning: 0,
+      totalFound: items.length,
+      succeeded,
+      failed,
+      items,
+      ...(failed === 0 ? { message: "数据修复成功，请前往环境管理使用" } : {}),
+    };
   }
 
   private async persistLaunchPreferences(

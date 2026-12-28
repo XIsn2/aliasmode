@@ -9,7 +9,7 @@
  * cookie values, or proxy credentials. Same rule the `inspect` command follows.
  */
 
-import { BrowserLaunchError, defaultSetCookies, launchIdentityChanged, type Launcher } from "./launcher.ts";
+import { BrowserLaunchError, CacheOperationError, defaultSetCookies, launchIdentityChanged, type Launcher } from "./launcher.ts";
 import { CookieBotController, CookieBotError, type CookieBotConfigInput, type CookieBotStartInput } from "./cookie-bot.ts";
 import { RpaController, RpaError } from "./rpa-engine.ts";
 import { captureLiveViewSnapshot, performLiveViewAction, runLiveViewSession, type LiveViewActionInput } from "./live-view.ts";
@@ -94,6 +94,7 @@ import {
   parseAccessControlPreset,
   parseBrowserUiLocaleSettings,
   parseCacheManagementSettings,
+  parseExtensionShareSettings,
   parseDownloadSettings,
   parseIpChannelSettings,
   parseSimulatedPasteSettings,
@@ -1382,6 +1383,22 @@ export async function handleUiRequest(
       if (pathname === "/ui/api/agent/conversations" && req.method === "POST") {
         const body = await req.json(); return noStoreJson({ ok: true, conversation: agent.start(body?.prompt, body?.images) });
       }
+      const batchMatch = pathname.match(/^\/ui\/api\/agent\/batches\/([^/]+)\/(pause|resume|cancel|retry-failed)$/);
+      if (batchMatch && req.method === "POST") {
+        const batchId = decodeURIComponent(batchMatch[1]!);
+        const batchAction = batchMatch[2]!;
+        const body = (await req.json().catch(() => ({}))) as { conversationId?: string };
+        const conversationId = String(body?.conversationId ?? "").trim();
+        if (!conversationId) return noStoreJson({ ok: false, error: "conversationId is required" }, 400);
+        const conversation = batchAction === "pause"
+          ? agent.pauseBatch(conversationId, batchId)
+          : batchAction === "resume"
+            ? agent.resumeBatch(conversationId, batchId)
+            : batchAction === "cancel"
+              ? agent.cancelBatch(conversationId, batchId)
+              : agent.retryFailedBatch(conversationId, batchId);
+        return noStoreJson({ ok: true, conversation });
+      }
       const match = pathname.match(/^\/ui\/api\/agent\/conversations\/([^/]+)(?:\/(messages|resume|stop))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]!);
@@ -1577,27 +1594,25 @@ export async function handleUiRequest(
 
   if (pathname === "/ui/api/live-view" || pathname.startsWith("/ui/api/live-view/")) {
     if (pathname === "/ui/api/live-view/profiles" && req.method === "GET") {
-      const profiles = store.listProfiles();
-      const running: Array<{
-        id: string;
-        name: string;
-        serial: number;
-        background: boolean;
-        headless: boolean;
-      }> = [];
-      for (const prof of profiles) {
+      const candidates = store.listProfiles().flatMap((prof) => {
         const launch = store.getLaunch(prof.id);
-        if (!launch || !launch.ws || launch.ws.startsWith("firefox://")) continue;
-        const active = await launcher.certifiedActive(prof.id).catch(() => false);
-        if (!active) continue;
-        running.push({
-          id: prof.id,
-          name: prof.name || prof.id,
-          serial: store.getSerial(prof.id) ?? 0,
-          background: Boolean(launch.background),
-          headless: Boolean(launch.headless),
-        });
-      }
+        if (!launch || !launch.ws || launch.ws.startsWith("firefox://")) return [];
+        return [{ prof, launch }];
+      });
+      const checked = await Promise.all(
+        candidates.map(async ({ prof, launch }) => {
+          const active = await launcher.certifiedActive(prof.id).catch(() => false);
+          if (!active) return null;
+          return {
+            id: prof.id,
+            name: prof.name || prof.id,
+            serial: store.getSerial(prof.id) ?? 0,
+            background: Boolean(launch.background),
+            headless: Boolean(launch.headless),
+          };
+        }),
+      );
+      const running = checked.filter((item): item is NonNullable<typeof item> => item !== null);
       return noStoreJson({ ok: true, profiles: running });
     }
 
@@ -1613,6 +1628,7 @@ export async function handleUiRequest(
       try {
         const snap = await captureLiveViewSnapshot(launch.ws, {
           quality: Number.isFinite(quality) ? quality : 44,
+          signal: req.signal,
         });
         return noStoreJson({ ok: true, ...snap });
       } catch (e) {
@@ -2088,12 +2104,54 @@ export async function handleUiRequest(
     }
   }
 
+  if (pathname === "/ui/api/cache/size" && req.method === "GET") {
+    try {
+      const stats = await launcher.getCacheTotalBytes();
+      return noStoreJson({ ok: true, ...stats });
+    } catch (error) {
+      recordSystemError("ui.cacheSize", error);
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
+  if (pathname === "/ui/api/cache/change-dir" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json().catch(() => ({}))) as { cacheDir?: unknown };
+      const requestedDir = typeof body.cacheDir === "string" ? body.cacheDir : "";
+      const currentPrefs = parseCacheManagementSettings(store.getUiPreference("cacheSettings"), launcher.getDataRoot());
+      const result = launcher.changeDataRootWithBackup(requestedDir);
+      const persistedCache = { ...currentPrefs, cacheDir: result.currentDir };
+      if (result.changed) {
+        store.setUiPreference("cacheSettings", JSON.stringify(persistedCache));
+      }
+      return noStoreJson({ ok: true, ...result, cacheSettings: persistedCache });
+    } catch (error) {
+      if (error instanceof CacheOperationError) {
+        return noStoreJson({ ok: false, error: error.message, ...(error.runningCount !== undefined ? { runningCount: error.runningCount } : {}) }, error.status);
+      }
+      recordSystemError("ui.cacheChangeDir", error);
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
   if (pathname === "/ui/api/cache/clean-now" && req.method === "POST") {
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) return rejected;
     try {
+      const body = (await req.json().catch(() => ({}))) as { closeRunning?: unknown };
+      const running = launcher.listRunningProfileIds();
+      if (running.length > 0 && body.closeRunning !== true) {
+        return noStoreJson({ ok: false, error: "存在已打开的环境，请关闭后重试", runningCount: running.length }, 409);
+      }
+      if (body.closeRunning === true && running.length > 0) {
+        await launcher.stopAllRunningBrowsers();
+        await new Promise((r) => setTimeout(r, 500));
+      }
       const result = await launcher.cleanAllClosedCaches();
-      return noStoreJson({ ok: true, ...result });
+      const sizeAfter = await launcher.getCacheTotalBytes();
+      return noStoreJson({ ok: true, ...result, ...sizeAfter });
     } catch (error) {
       recordSystemError("ui.cacheCleanNow", error);
       return noStoreJson({ ok: false, error: msg(error) }, 500);
@@ -2107,6 +2165,9 @@ export async function handleUiRequest(
       const result = await launcher.repairProfileDirectories();
       return noStoreJson({ ok: true, ...result });
     } catch (error) {
+      if (error instanceof CacheOperationError) {
+        return noStoreJson({ ok: false, error: error.message, ...(error.runningCount !== undefined ? { runningCount: error.runningCount } : {}) }, error.status);
+      }
       recordSystemError("ui.cacheRepairData", error);
       return noStoreJson({ ok: false, error: msg(error) }, 500);
     }
@@ -2808,6 +2869,7 @@ export async function handleUiRequest(
     const webRtcSettings = parseWebRtcSettings(store.getUiPreference("webRtcSettings"));
     const downloadSettings = parseDownloadSettings(store.getUiPreference("downloadSettings"));
     const cacheSettings = parseCacheManagementSettings(store.getUiPreference("cacheSettings"), launcher.getDataRoot());
+    const extensionShareSettings = parseExtensionShareSettings(store.getUiPreference("extensionShareSettings"));
     let columnWidths: Record<string, number> | undefined;
     if (columnWidthsRaw) {
       try {
@@ -2848,6 +2910,7 @@ export async function handleUiRequest(
       webRtcSettings,
       downloadSettings,
       cacheSettings,
+      extensionShareSettings,
     });
   }
 
@@ -2871,6 +2934,7 @@ export async function handleUiRequest(
         webRtcSettings?: unknown;
         downloadSettings?: unknown;
         cacheSettings?: unknown;
+        extensionShareSettings?: unknown;
       };
       if (body.launchInterval !== undefined) {
         const val = Number(body.launchInterval);
@@ -2942,20 +3006,34 @@ export async function handleUiRequest(
       if (body.downloadSettings !== undefined && typeof body.downloadSettings === "object" && body.downloadSettings !== null) {
         store.setUiPreference("downloadSettings", JSON.stringify(parseDownloadSettings(body.downloadSettings)));
       }
+      let cacheDirChange: { changed: boolean; oldDirBackup?: string; restartRequired: boolean } | undefined;
       if (body.cacheSettings !== undefined && typeof body.cacheSettings === "object" && body.cacheSettings !== null) {
-        const parsedCache = parseCacheManagementSettings(body.cacheSettings, launcher.getDefaultDataRoot());
-        const resolvedDir = launcher.setDataRoot(parsedCache.cacheDir);
-        const persistedCache = { ...parsedCache, cacheDir: resolvedDir };
+        const parsedCache = parseCacheManagementSettings(body.cacheSettings, launcher.getDataRoot());
+        const changeRes = launcher.changeDataRootWithBackup(parsedCache.cacheDir);
+        const persistedCache = { ...parsedCache, cacheDir: changeRes.currentDir };
         store.setUiPreference("cacheSettings", JSON.stringify(persistedCache));
+        if (changeRes.changed) {
+          cacheDirChange = {
+            changed: true,
+            ...(changeRes.oldDirBackup ? { oldDirBackup: changeRes.oldDirBackup } : {}),
+            restartRequired: changeRes.restartRequired,
+          };
+        }
         if (persistedCache.autoCleanEnabled) {
           void launcher.cleanAllClosedCaches({ olderThanDays: persistedCache.autoCleanDays }).catch(() => {});
         }
       }
+      if (body.extensionShareSettings !== undefined && typeof body.extensionShareSettings === "object" && body.extensionShareSettings !== null) {
+        store.setUiPreference("extensionShareSettings", JSON.stringify(parseExtensionShareSettings(body.extensionShareSettings)));
+      }
       if (hotSyncAc) {
         await launcher.applyHotMediaControl(nextAcForHot);
       }
-      return noStoreJson({ ok: true });
+      return noStoreJson({ ok: true, ...(cacheDirChange ? { cacheDirChange } : {}) });
     } catch (error) {
+      if (error instanceof CacheOperationError) {
+        return noStoreJson({ ok: false, error: error.message, ...(error.runningCount !== undefined ? { runningCount: error.runningCount } : {}) }, error.status);
+      }
       return noStoreJson({ ok: false, error: msg(error) }, 400);
     }
   }

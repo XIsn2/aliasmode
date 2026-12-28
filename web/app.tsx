@@ -13,6 +13,7 @@ import { AgentHost } from "./agent.tsx";
 import { AiWorkbenchPage } from "./dev-hub.tsx";
 import { useHashRoute } from "./hooks/use-hash-route.ts";
 import { ConfirmDialogHost, alertDialog, confirmDialog } from "./components/confirm-dialog.tsx";
+import { CacheDirConfirmModal, CleanCacheConfirmModal, RepairResultModal } from "./components/cache-modals.tsx";
 import { SyncConsolePage } from "./pages/sync/sync-console.tsx";
 import { MoreLoginProxyStatusSvg, CountryFlagBadge, normalizeCountryCode } from "./components/country-flag.tsx";
 import {
@@ -85,6 +86,7 @@ import {
   DEFAULT_ACCESS_CONTROL_PRESET,
   DEFAULT_BROWSER_UI_LOCALE_SETTINGS,
   DEFAULT_CACHE_MANAGEMENT_SETTINGS,
+  DEFAULT_EXTENSION_SHARE_SETTINGS,
   DEFAULT_DOWNLOAD_SETTINGS,
   DEFAULT_IP_CHANNEL_SETTINGS,
   DEFAULT_SIMULATED_PASTE_SETTINGS,
@@ -95,6 +97,7 @@ import {
   parseAccessControlPreset,
   parseBrowserUiLocaleSettings,
   parseCacheManagementSettings,
+  parseExtensionShareSettings,
   parseDownloadSettings,
   parseIpChannelSettings,
   parseSimulatedPasteSettings,
@@ -104,6 +107,7 @@ import {
   type AccessControlPresetSettings,
   type BrowserUiLocaleSettings,
   type CacheManagementSettings,
+  type ExtensionShareSettings,
   type DownloadSettings,
   type IpChannelSettings,
   type IpLookupChannel,
@@ -204,7 +208,10 @@ import {
   checkProfileProxy,
   fetchUiPreferences,
   saveUiPreferences,
+  changeCacheDir,
   cleanCacheNow,
+  fetchCacheSize,
+  type RepairCacheResponse,
   repairCacheData,
   openCacheFolder,
   pickCacheFolderFallback,
@@ -331,6 +338,7 @@ const SETTINGS_SECTIONS = [
   { id: "settings-ip-channel", label: "IP lookup channel" },
   { id: "settings-download-behavior", label: "Profile file save location" },
   { id: "settings-cache-management", label: "Cache management" },
+  { id: "settings-extension-share", label: "扩展共享设置" },
   { id: "settings-direct-bypass", label: "Direct bypass" },
   { id: "settings-workspace", label: "Workspace & Mode" },
   { id: "settings-updates", label: "Updates & Diagnostics" },
@@ -352,6 +360,7 @@ interface SettingsDraftState {
   webRtcSettings: WebRtcSettings;
   downloadSettings: DownloadSettings;
   cacheSettings: CacheManagementSettings;
+  extensionShareSettings: ExtensionShareSettings;
 }
 
 /** Mirrors MAX_CUSTOM_NO_LENGTH in parse.ts — the server rejects anything longer. */
@@ -2443,6 +2452,7 @@ function App() {
       if (prefs.webRtcSettings) setWebRtcSettings(parseWebRtcSettings(prefs.webRtcSettings));
       if (prefs.downloadSettings) setDownloadSettings(parseDownloadSettings(prefs.downloadSettings));
       if (prefs.cacheSettings) setCacheSettings(parseCacheManagementSettings(prefs.cacheSettings));
+      if (prefs.extensionShareSettings) setExtensionShareSettings(parseExtensionShareSettings(prefs.extensionShareSettings));
     }).catch(() => {});
   }, []);
 
@@ -2820,7 +2830,11 @@ function App() {
   const [webRtcSettings, setWebRtcSettings] = useState<WebRtcSettings>(DEFAULT_WEBRTC_SETTINGS);
   const [downloadSettings, setDownloadSettings] = useState<DownloadSettings>(DEFAULT_DOWNLOAD_SETTINGS);
   const [cacheSettings, setCacheSettings] = useState<CacheManagementSettings>(DEFAULT_CACHE_MANAGEMENT_SETTINGS);
-  const [cacheActionBusy, setCacheActionBusy] = useState<"clean" | "repair" | "pick" | "open" | null>(null);
+  const [extensionShareSettings, setExtensionShareSettings] = useState<ExtensionShareSettings>(DEFAULT_EXTENSION_SHARE_SETTINGS);
+  const [cacheActionBusy, setCacheActionBusy] = useState<"clean" | "repair" | "pick" | "open" | "change" | null>(null);
+  const [pendingCacheDir, setPendingCacheDir] = useState<string | null>(null);
+  const [cleanModalInfo, setCleanModalInfo] = useState<{ totalMb: number } | null>(null);
+  const [repairResultModal, setRepairResultModal] = useState<RepairCacheResponse | null>(null);
 
   // Generic Settings Draft (Dirty State) & Anchor Navigation + ScrollSpy
   const committedSettings = useMemo<SettingsDraftState>(
@@ -2837,8 +2851,9 @@ function App() {
       webRtcSettings,
       downloadSettings,
       cacheSettings,
+      extensionShareSettings,
     }),
-    [theme, language, profileLabelMode, startupPreset, browserUiLocaleSettings, translateSettings, accessControlPreset, simulatedPasteSettings, ipChannelSettings, webRtcSettings, downloadSettings, cacheSettings],
+    [theme, language, profileLabelMode, startupPreset, browserUiLocaleSettings, translateSettings, accessControlPreset, simulatedPasteSettings, ipChannelSettings, webRtcSettings, downloadSettings, cacheSettings, extensionShareSettings],
   );
   const [settingsDraft, setSettingsDraft] = useState<SettingsDraftState>(committedSettings);
   const prevCommittedRef = useRef<SettingsDraftState>(committedSettings);
@@ -2876,6 +2891,9 @@ function App() {
       cacheSettings: JSON.stringify(draft.cacheSettings) === JSON.stringify(prev.cacheSettings)
         ? committedSettings.cacheSettings
         : draft.cacheSettings,
+      extensionShareSettings: JSON.stringify(draft.extensionShareSettings) === JSON.stringify(prev.extensionShareSettings)
+        ? committedSettings.extensionShareSettings
+        : draft.extensionShareSettings,
     }));
   }, [committedSettings]);
 
@@ -2899,6 +2917,7 @@ function App() {
         JSON.stringify(settingsDraft.webRtcSettings) !== JSON.stringify(committedSettings.webRtcSettings),
       downloadBehavior: JSON.stringify(settingsDraft.downloadSettings) !== JSON.stringify(committedSettings.downloadSettings),
       cacheManagement: JSON.stringify(settingsDraft.cacheSettings) !== JSON.stringify(committedSettings.cacheSettings),
+      extensionShare: JSON.stringify(settingsDraft.extensionShareSettings) !== JSON.stringify(committedSettings.extensionShareSettings),
       directBypass: directBypassDirty,
     }),
     [settingsDraft, committedSettings, directBypassDirty],
@@ -2953,6 +2972,7 @@ function App() {
         const nextWebRtc = parseWebRtcSettings(settingsDraft.webRtcSettings);
         const nextDownload = parseDownloadSettings(settingsDraft.downloadSettings);
         const nextCache = parseCacheManagementSettings(settingsDraft.cacheSettings, cacheSettings.cacheDir);
+        const nextExtShare = parseExtensionShareSettings(settingsDraft.extensionShareSettings);
         const savedOk = await saveUiPreferences({
           startupPreset: nextStartup,
           browserUiLocaleSettings: nextBrowserUiLocale,
@@ -2963,6 +2983,7 @@ function App() {
           webRtcSettings: nextWebRtc,
           downloadSettings: nextDownload,
           cacheSettings: nextCache,
+          extensionShareSettings: nextExtShare,
         });
         if (!savedOk) throw new Error(t("Failed to save settings"));
         setStartupPreset(nextStartup);
@@ -2974,6 +2995,7 @@ function App() {
         setWebRtcSettings(nextWebRtc);
         setDownloadSettings(nextDownload);
         setCacheSettings(nextCache);
+        setExtensionShareSettings(nextExtShare);
         setSettingsDraft((draft) => ({
           ...draft,
           startupPreset: nextStartup,
@@ -2985,6 +3007,7 @@ function App() {
           webRtcSettings: nextWebRtc,
           downloadSettings: nextDownload,
           cacheSettings: nextCache,
+          extensionShareSettings: nextExtShare,
         }));
         if (settingsDirtyBySection.accessControl || settingsDirtyBySection.cacheManagement) void load();
       }
@@ -2999,13 +3022,48 @@ function App() {
     }
   };
 
+  const runningProfileCount = () => profiles.filter((p) => p.running).length;
+
+  const triggerClientRestart = async () => {
+    const invoke = desktopInvoke();
+    if (invoke) {
+      await invoke("restart_after_mode_change");
+    } else {
+      flash("配置已生效，请手动重启客户端以完成切换");
+    }
+  };
+
   const handleCleanCacheNow = async () => {
+    if (cacheActionBusy) return;
+    setActionErr(null);
+    if (runningProfileCount() > 0) {
+      setActionErr("存在已打开的环境，请关闭后重试");
+      return;
+    }
+    setCacheActionBusy("clean");
+    try {
+      const sizeRes = await fetchCacheSize();
+      if (!sizeRes.ok) throw new Error(sizeRes.error || "获取缓存大小失败");
+      if ((sizeRes.runningCount ?? 0) > 0) {
+        setActionErr("存在已打开的环境，请关闭后重试");
+        return;
+      }
+      setCleanModalInfo({ totalMb: sizeRes.totalMb ?? 0 });
+    } catch (error) {
+      setActionErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCacheActionBusy(null);
+    }
+  };
+
+  const handleConfirmCleanCache = async () => {
     if (cacheActionBusy) return;
     setCacheActionBusy("clean");
     setActionErr(null);
     try {
-      const res = await cleanCacheNow();
-      if (!res.ok) throw new Error(res.error || t("Failed to save settings"));
+      const res = await cleanCacheNow({ closeRunning: true });
+      if (!res.ok) throw new Error(res.error || "清理缓存失败");
+      setCleanModalInfo(null);
       const freed = res.freedBytes ?? 0;
       if (freed > 0) {
         flash(t("Cache cleaned: {profiles} profile(s), freed {size}.", {
@@ -3013,11 +3071,9 @@ function App() {
           size: formatFreedBytes(freed),
         }));
       } else {
-        flash(t("Cache cleaned ({profiles} closed profile(s) inspected; {skipped} running profile(s) skipped).", {
-          profiles: String(res.cleanedProfiles ?? 0),
-          skipped: String(res.skippedRunning ?? 0),
-        }));
+        flash("缓存清理完成（当前已无多余缓存文件）");
       }
+      void load();
     } catch (error) {
       setActionErr(error instanceof Error ? error.message : String(error));
     } finally {
@@ -3027,16 +3083,26 @@ function App() {
 
   const handleRepairCacheData = async () => {
     if (cacheActionBusy) return;
-    setCacheActionBusy("repair");
     setActionErr(null);
+    if (runningProfileCount() > 0) {
+      setActionErr("存在已打开的环境，请关闭后重试");
+      return;
+    }
+    setCacheActionBusy("repair");
     try {
       const res = await repairCacheData();
-      if (!res.ok) throw new Error(res.error || t("Conversion failed"));
-      flash(t("Data repair complete: inspected {inspected} directory(s), repaired {repaired}.", {
-        inspected: String(res.inspected ?? 0),
-        repaired: String(res.repaired ?? 0),
-      }));
-      void load();
+      if (!res.ok) throw new Error(res.error || "数据修复失败");
+      const total = res.totalFound ?? res.inspected ?? 0;
+      const failed = res.failed ?? 0;
+      if (total === 0) {
+        flash(res.message || "未识别到旧版本的缓存数据");
+      } else if (failed === 0) {
+        flash(`数据修复成功（共修复 ${res.succeeded ?? res.repaired ?? 0} 个环境），请前往环境管理使用`);
+        void load();
+      } else {
+        setRepairResultModal(res);
+        void load();
+      }
     } catch (error) {
       setActionErr(error instanceof Error ? error.message : String(error));
     } finally {
@@ -3046,9 +3112,14 @@ function App() {
 
   const handlePickCacheDir = async () => {
     if (cacheActionBusy) return;
-    setCacheActionBusy("pick");
     setActionErr(null);
-    const initialDir = settingsDraft.cacheSettings.cacheDir || cacheSettings.cacheDir || undefined;
+    if (runningProfileCount() > 0) {
+      setActionErr("存在已打开的环境，请关闭后重试");
+      return;
+    }
+    setCacheActionBusy("pick");
+    const currentDir = cacheSettings.cacheDir || settingsDraft.cacheSettings.cacheDir || "";
+    const initialDir = currentDir || undefined;
     try {
       const invoke = desktopInvoke();
       let picked: string | null = null;
@@ -3060,13 +3131,44 @@ function App() {
         if (!res.ok && res.error) throw new Error(res.error);
         if (!res.cancelled && res.dir?.trim()) picked = res.dir.trim();
       }
-      if (picked) {
-        updateSettingsDraft({
-          cacheSettings: {
-            ...settingsDraft.cacheSettings,
-            cacheDir: picked,
-          },
-        });
+      if (!picked) return;
+      if (picked.length > 184) {
+        setActionErr("选择文件失败：路径长度超过 184 个字符，请重新选择更短的目录");
+        return;
+      }
+      const norm = (s: string) => s.trim().replace(/[\/]+$/, "").toLowerCase();
+      if (currentDir && norm(picked) === norm(currentDir)) {
+        flash("选择的文件夹与原缓存目录一致，无变更");
+        return;
+      }
+      setPendingCacheDir(picked);
+    } catch (error) {
+      setActionErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCacheActionBusy(null);
+    }
+  };
+
+  const handleConfirmChangeCacheDir = async () => {
+    if (!pendingCacheDir || cacheActionBusy) return;
+    setCacheActionBusy("change");
+    setActionErr(null);
+    try {
+      const res = await changeCacheDir(pendingCacheDir);
+      if (!res.ok) throw new Error(res.error || "修改缓存目录失败");
+      setPendingCacheDir(null);
+      if (res.cacheSettings) {
+        const parsed = parseCacheManagementSettings(res.cacheSettings);
+        setCacheSettings(parsed);
+        setSettingsDraft((prev) => ({ ...prev, cacheSettings: parsed }));
+      }
+      if (res.changed) {
+        flash(res.oldDirBackup ? `缓存目录已变更，旧目录已备份至 ${res.oldDirBackup}，正在重启客户端…` : "缓存目录已变更，正在重启客户端…");
+        if (res.restartRequired) {
+          setTimeout(() => { void triggerClientRestart(); }, 400);
+        }
+      } else {
+        flash("选择的文件夹与原缓存目录一致，无变更");
       }
     } catch (error) {
       setActionErr(error instanceof Error ? error.message : String(error));
@@ -3075,12 +3177,48 @@ function App() {
     }
   };
 
-  const handleOpenCacheFolder = async () => {
+  const handleAutoCleanToggle = async (checked: boolean) => {
+    if (checked && !isCloudMode) {
+      const ok = await confirmDialog(
+        "数据同步未开启，自动清理的数据将不可找回，请谨慎操作。确定要开启自动清理吗？",
+        { title: "开启自动清理", confirmText: "确定开启", cancelText: "取消" },
+      );
+      if (!ok) return;
+    }
+    const nextCache: CacheManagementSettings = {
+      ...settingsDraft.cacheSettings,
+      autoCleanEnabled: checked,
+    };
+    updateSettingsDraft({ cacheSettings: nextCache });
+    const saved = await saveUiPreferences({ cacheSettings: nextCache });
+    if (saved) {
+      setCacheSettings(nextCache);
+      flash("设置成功");
+    } else {
+      setActionErr("设置保存失败");
+    }
+  };
+
+  const handleAutoCleanDaysChange = async (rawVal: number) => {
+    const val = Math.max(1, Math.min(1000, Math.round(rawVal || 30)));
+    const nextCache: CacheManagementSettings = {
+      ...settingsDraft.cacheSettings,
+      autoCleanDays: val,
+    };
+    updateSettingsDraft({ cacheSettings: nextCache });
+    const saved = await saveUiPreferences({ cacheSettings: nextCache });
+    if (saved) {
+      setCacheSettings(nextCache);
+    }
+  };
+
+  const handleOpenCacheFolder = async (overrideDir?: string) => {
     if (cacheActionBusy) return;
     setCacheActionBusy("open");
     setActionErr(null);
     try {
-      const res = await openCacheFolder(settingsDraft.cacheSettings.cacheDir || cacheSettings.cacheDir || undefined);
+      const target = overrideDir || settingsDraft.cacheSettings.cacheDir || cacheSettings.cacheDir || undefined;
+      const res = await openCacheFolder(target);
       if (!res.ok) throw new Error(res.error || t("Proxy check is unavailable. Try again later."));
       flash(t("Opened cache folder") + (res.dir ? `: ${res.dir}` : ""));
     } catch (error) {
@@ -7321,6 +7459,7 @@ function App() {
                   (sec.id === "settings-ip-channel" && settingsDirtyBySection.ipChannel) ||
                   (sec.id === "settings-download-behavior" && settingsDirtyBySection.downloadBehavior) ||
                   (sec.id === "settings-cache-management" && settingsDirtyBySection.cacheManagement) ||
+                  (sec.id === "settings-extension-share" && settingsDirtyBySection.extensionShare) ||
                   (sec.id === "settings-direct-bypass" && settingsDirtyBySection.directBypass);
                 const navLabel = sec.id === "settings-workspace" && isCloudMode
                   ? t("Team")
@@ -8144,31 +8283,18 @@ function App() {
                           <input
                             type="checkbox"
                             checked={settingsDraft.cacheSettings.autoCleanEnabled}
-                            onChange={(e) => updateSettingsDraft({
-                              cacheSettings: {
-                                ...settingsDraft.cacheSettings,
-                                autoCleanEnabled: e.target.checked,
-                              },
-                            })}
+                            onChange={(e) => void handleAutoCleanToggle(e.target.checked)}
                           />
                           <span>{t("Auto-clean cache data older than")}</span>
                         </label>
                         <input
                           type="number"
                           min={1}
-                          max={3650}
+                          max={1000}
                           disabled={!settingsDraft.cacheSettings.autoCleanEnabled}
                           className="be-input settings-cache-days-input"
                           value={settingsDraft.cacheSettings.autoCleanDays}
-                          onChange={(e) => {
-                            const val = Math.max(1, Math.min(3650, Math.round(Number(e.target.value) || 30)));
-                            updateSettingsDraft({
-                              cacheSettings: {
-                                ...settingsDraft.cacheSettings,
-                                autoCleanDays: val,
-                              },
-                            });
-                          }}
+                          onChange={(e) => void handleAutoCleanDaysChange(Number(e.target.value))}
                         />
                         <span className="settings-cache-auto-unit">{t("days")}</span>
                       </div>
@@ -8193,6 +8319,89 @@ function App() {
                   </div>
                 </div>
               </section>
+
+              <section
+                id="settings-extension-share"
+                data-settings-section="settings-extension-share"
+                ref={(el) => { settingsSectionRefs.current["settings-extension-share"] = el; }}
+                className="settings-section"
+              >
+                <h2 className="sect-title">扩展共享设置</h2>
+                <div className="settings-grouped-card">
+                  <div className="settings-group-block">
+                    <div className="settings-ext-share-notes">
+                      <p>1. 开启扩展共享后，多个环境中的相同扩展将无需重复加载安装，可提升多环境运行速度</p>
+                      <p>2. 仅支持 Chrome 132 及以上内核版本</p>
+                    </div>
+                    <div className="settings-ext-share-row">
+                      <label className="settings-cache-auto-check">
+                        <input
+                          type="checkbox"
+                          checked={settingsDraft.extensionShareSettings.enabled}
+                          onChange={(e) => {
+                            const enabled = e.target.checked;
+                            updateSettingsDraft({
+                              extensionShareSettings: {
+                                enabled,
+                                secureCheck: enabled ? settingsDraft.extensionShareSettings.secureCheck : false,
+                              },
+                            });
+                          }}
+                        />
+                        <span>开启共享</span>
+                      </label>
+                    </div>
+                    <div
+                      className={`settings-ext-share-row is-sub${!settingsDraft.extensionShareSettings.enabled ? " is-disabled" : ""}`}
+                      title="1. 需先开启扩展共享主开关；2. 勾选后，可能会影响环境打开速度"
+                    >
+                      <label className="settings-cache-auto-check">
+                        <input
+                          type="checkbox"
+                          disabled={!settingsDraft.extensionShareSettings.enabled}
+                          checked={settingsDraft.extensionShareSettings.enabled && settingsDraft.extensionShareSettings.secureCheck}
+                          onChange={(e) => {
+                            updateSettingsDraft({
+                              extensionShareSettings: {
+                                ...settingsDraft.extensionShareSettings,
+                                secureCheck: e.target.checked,
+                              },
+                            });
+                          }}
+                        />
+                        <span>共享时开启安全校验</span>
+                      </label>
+                      <span className="settings-ext-share-tip">开启后启动时将校验共享扩展 manifest 完整性，可能略微影响打开速度</span>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <CacheDirConfirmModal
+                open={pendingCacheDir !== null}
+                oldDir={cacheSettings.cacheDir || settingsDraft.cacheSettings.cacheDir}
+                newDir={pendingCacheDir ?? ""}
+                isCloudSync={isCloudMode}
+                busy={cacheActionBusy === "change"}
+                onOpenOldDir={() => void handleOpenCacheFolder(cacheSettings.cacheDir || settingsDraft.cacheSettings.cacheDir)}
+                onCancel={() => setPendingCacheDir(null)}
+                onConfirm={() => void handleConfirmChangeCacheDir()}
+              />
+              <CleanCacheConfirmModal
+                open={cleanModalInfo !== null}
+                totalMb={cleanModalInfo?.totalMb ?? 0}
+                busy={cacheActionBusy === "clean"}
+                onCancel={() => setCleanModalInfo(null)}
+                onConfirm={() => void handleConfirmCleanCache()}
+              />
+              <RepairResultModal
+                result={repairResultModal}
+                onClose={() => setRepairResultModal(null)}
+                onRestart={() => {
+                  setRepairResultModal(null);
+                  void triggerClientRestart();
+                }}
+              />
 
               <section
                 id="settings-direct-bypass"

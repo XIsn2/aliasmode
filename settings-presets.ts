@@ -70,6 +70,11 @@ export interface CacheManagementSettings {
   autoCleanDays: number;
 }
 
+export interface ExtensionShareSettings {
+  enabled: boolean;
+  secureCheck: boolean;
+}
+
 export const DEFAULT_STARTUP_PRESET: StartupPresetSettings = {
   startupMode: "last",
   startupUrls: ["https://www.google.com"],
@@ -118,6 +123,11 @@ export const DEFAULT_CACHE_MANAGEMENT_SETTINGS: CacheManagementSettings = {
   cacheDir: "",
   autoCleanEnabled: false,
   autoCleanDays: 30,
+};
+
+export const DEFAULT_EXTENSION_SHARE_SETTINGS: ExtensionShareSettings = {
+  enabled: false,
+  secureCheck: false,
 };
 
 export function normalizeStartupUrl(raw: string): string | null {
@@ -381,6 +391,26 @@ export function parseDownloadSettings(raw: unknown): DownloadSettings {
   };
 }
 
+export function parseExtensionShareSettings(raw: unknown): ExtensionShareSettings {
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      obj = null;
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { ...DEFAULT_EXTENSION_SHARE_SETTINGS };
+  }
+  const r = obj as Record<string, unknown>;
+  const enabled = r.enabled === true;
+  return {
+    enabled,
+    secureCheck: enabled ? r.secureCheck === true : false,
+  };
+}
+
 export function parseCacheManagementSettings(raw: unknown, fallbackDir = ""): CacheManagementSettings {
   let obj: unknown = raw;
   if (typeof raw === "string") {
@@ -400,7 +430,7 @@ export function parseCacheManagementSettings(raw: unknown, fallbackDir = ""): Ca
   const r = obj as Record<string, unknown>;
   const rawDir = typeof r.cacheDir === "string" ? r.cacheDir.trim() : "";
   const rawDays = Number(r.autoCleanDays);
-  const autoCleanDays = Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 3650
+  const autoCleanDays = Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 1000
     ? Math.round(rawDays)
     : DEFAULT_CACHE_MANAGEMENT_SETTINGS.autoCleanDays;
   return {
