@@ -190,6 +190,8 @@ export interface UiProfile {
   /** Operator notes/remarks (F3). */
   notes?: string;
   running: boolean;
+  /** True when launched by the AI Assistant / Agent control layer. */
+  aiManaged?: boolean;
   /** The open browser runs with an older proxy or fingerprint than the saved one. */
   restartPending?: boolean;
   /** Cookies added while the profile was closed; the next start sets them. */
@@ -265,6 +267,7 @@ export function listUiProfiles(store: ProfileStore): UiProfile[] {
       ...(p.notes ? { notes: p.notes } : {}),
       mobilePersona: isMobileUserAgent(p.ua),
       running: !!l,
+      ...(l?.aiManaged ? { aiManaged: true } : {}),
       ...(l && launchIdentityChanged(p, l) ? { restartPending: true } : {}),
       ...(pendingCookies.get(p.id) ? { pendingCookieCount: pendingCookies.get(p.id) } : {}),
       ...(profileEngine(p) === "chromium" ? { debugPort: l?.debugPort } : {}),
@@ -1609,6 +1612,7 @@ export async function handleUiRequest(
             serial: store.getSerial(prof.id) ?? 0,
             background: Boolean(launch.background),
             headless: Boolean(launch.headless),
+            aiManaged: Boolean(launch.aiManaged),
           };
         }),
       );
@@ -4269,7 +4273,7 @@ export async function handleUiRequest(
           const { debugPort: _debugPort, ...profile } = p as typeof p & { debugPort?: number };
           const l = store.getLaunch(p.id);
           const engine = profileEngine(p);
-          return { ...profile, engine, running: !!l, ...(engine === "chromium" ? { debugPort: l?.debugPort } : {}) };
+          return { ...profile, engine, running: !!l, ...(l?.aiManaged ? { aiManaged: true } : {}), ...(engine === "chromium" ? { debugPort: l?.debugPort } : {}) };
         });
         return Response.json({ profiles, healthSources: roster.healthSources });
       }

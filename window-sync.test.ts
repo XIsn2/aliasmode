@@ -952,4 +952,54 @@ describe("WindowSyncController & /ui/api/sync/* routes", () => {
     expect(status.lastEvent?.phase).toBe("sync.after");
     expect(status.perWindowHealth?.p3?.status).toBe("gone");
   });
+
+  test("persists launches.aiManaged in SQLite and excludes AI-managed profiles from syncEligible", async () => {
+    const manual1 = makeProfile("m1", { name: "Manual 1", customNo: "21" });
+    const manual2 = makeProfile("m2", { name: "Manual 2", customNo: "22" });
+    const ai1 = makeProfile("a1", { name: "AI 1", customNo: "1" });
+    store.upsertProfile(manual1);
+    store.upsertProfile(manual2);
+    store.upsertProfile(ai1);
+
+    const now = Date.now();
+    store.recordLaunch({
+      profileId: "m1",
+      pid: 1001,
+      debugPort: 9221,
+      ws: "ws://127.0.0.1:9221/devtools/browser/m1",
+      startedAt: now,
+    });
+    store.recordLaunch({
+      profileId: "m2",
+      pid: 1002,
+      debugPort: 9222,
+      ws: "ws://127.0.0.1:9222/devtools/browser/m2",
+      startedAt: now + 1,
+      aiManaged: false,
+    });
+    store.recordLaunch({
+      profileId: "a1",
+      pid: 1003,
+      debugPort: 9223,
+      ws: "ws://127.0.0.1:9223/devtools/browser/a1",
+      startedAt: now + 2,
+      background: true,
+      aiManaged: true,
+    });
+
+    expect(store.getLaunch("a1")?.aiManaged).toBe(true);
+    expect(store.getLaunch("m2")?.aiManaged).toBe(false);
+    expect(store.getLaunch("m1")?.aiManaged).toBeUndefined();
+    expect(store.listLaunches().find((l) => l.profileId === "a1")?.aiManaged).toBe(true);
+
+    const sync = createController();
+    const status = await sync.getStatus();
+    const byId = new Map(status.runningProfiles.map((p) => [p.id, p]));
+    expect(byId.get("a1")?.aiManaged).toBe(true);
+    expect(byId.get("a1")?.syncEligible).toBe(false);
+    expect(byId.get("m1")?.aiManaged).toBe(false);
+    expect(byId.get("m1")?.syncEligible).toBe(true);
+    expect(byId.get("m2")?.aiManaged).toBe(false);
+    expect(byId.get("m2")?.syncEligible).toBe(true);
+  });
 });

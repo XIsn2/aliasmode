@@ -598,7 +598,7 @@ export class AgentControlSession {
 
   private async openProfile(params: Record<string, unknown>): Promise<Record<string, unknown>> {
     const profileId = stringParam(params, "profileId");
-    const options: BrowserOpenOptions = {};
+    const options: BrowserOpenOptions = { aiManaged: true };
     if (params.headless !== undefined) {
       if (typeof params.headless !== "boolean") throw agentError("invalid_request", "headless must be boolean");
       options.headless = params.headless;
@@ -622,7 +622,14 @@ export class AgentControlSession {
           if (options.headless !== undefined && existing.headless !== options.headless) {
             throw new BrowserLaunchError("mode_conflict");
           }
-          return { ws: existing.ws, port: existing.debugPort, alreadyOpen, headless: existing.headless ?? false, background: existing.background ?? false };
+          return {
+            ws: existing.ws,
+            port: existing.debugPort,
+            alreadyOpen,
+            headless: existing.headless ?? false,
+            background: existing.background ?? false,
+            aiManaged: Boolean(existing.aiManaged),
+          };
         }
 
         if (this.deps.cloudBrowser) {
@@ -668,6 +675,7 @@ export class AgentControlSession {
         : { ws: opened.ws, port: opened.port }),
       headless: opened.headless,
       background: opened.background,
+      aiManaged: Boolean(launch?.aiManaged),
       alreadyOpen: opened.alreadyOpen,
       ownedByConnection: !opened.alreadyOpen,
     };

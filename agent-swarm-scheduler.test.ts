@@ -352,4 +352,76 @@ describe("AgentSwarmScheduler", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("never auto-closes user-opened browsers (alreadyOpen=true) even when keepOpenAfterDone=false", async () => {
+    const closedProfiles: string[] = [];
+    const attempts = new Map<string, number>();
+
+    const scheduler = new AgentSwarmScheduler({
+      openTools: () =>
+        makeMockSession(async (name, args) => {
+          if (name === "mlionix_browser_open") {
+            const pid = String(args.profileId);
+            return JSON.stringify({
+              ok: true,
+              profileId: pid,
+              alreadyOpen: pid === "p-user",
+              ws: "ws://127.0.0.1:9222/devtools/browser/test",
+              port: 9222,
+            });
+          }
+          if (name === "mlionix_browser_close") {
+            closedProfiles.push(String(args.profileId));
+            return JSON.stringify({ ok: true });
+          }
+          return JSON.stringify({ ok: true });
+        }),
+      createWorkerChat: () => async (req) => {
+        const userText = String(req.messages[1]?.content ?? "");
+        const pid = userText.match(/"([^"]+)"/)?.[1] ?? "unknown";
+        const n = (attempts.get(pid) ?? 0) + 1;
+        attempts.set(pid, n);
+        if (n === 1) {
+          return {
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [{
+                id: `tc_open_${pid}`,
+                type: "function",
+                function: {
+                  name: "mlionix_browser_open",
+                  arguments: JSON.stringify({ profileId: pid }),
+                },
+              }],
+            },
+          };
+        }
+        // Fail once on p-user after opening to ensure retry cleanup also preserves user window.
+        if (pid === "p-user" && n === 2) {
+          throw new Error("simulated transient error after open");
+        }
+        return { message: { role: "assistant", content: `done ${pid}` } };
+      },
+      getBackgroundSession: () => true,
+      getFilesDir: () => tmpdir(),
+      onBatchUpdate: () => {},
+      staggerLaunchMs: 0,
+    });
+
+    const batch = await scheduler.dispatch({
+      conversationId: "conv-already-open",
+      profiles: [{ id: "p-user", no: "21" }, { id: "p-ai", no: "1" }],
+      taskPrompt: "Inspect page",
+      concurrency: 2,
+      keepOpenAfterDone: false,
+      maxRetries: 1,
+    });
+
+    expect(batch.status).toBe("completed");
+    expect(batch.items.find((i) => i.profileId === "p-user")?.status).toBe("succeeded");
+    expect(batch.items.find((i) => i.profileId === "p-ai")?.status).toBe("succeeded");
+    expect(closedProfiles).not.toContain("p-user");
+    expect(closedProfiles).toEqual(["p-ai"]);
+  });
 });

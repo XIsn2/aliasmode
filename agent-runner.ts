@@ -1147,7 +1147,7 @@ ${soulText}
                 : "User denied high-risk tool execution.",
             });
           } else {
-            content = await this.callTool(tools, call.function.name, call.function.arguments, conversation.messages, conversation, signal);
+            content = await this.callTool(tools, call.function.name, call.function.arguments, conversation.messages, conversation, signal, call.id);
           }
         }
         const durationMs = Math.max(0, Date.now() - startedAt);
@@ -1179,6 +1179,7 @@ ${soulText}
     messages: AgentMessage[],
     conversation?: AgentConversation,
     signal?: AbortSignal,
+    toolCallId?: string,
   ): Promise<string> {
     let args: Record<string, unknown>;
     try {
@@ -1224,6 +1225,7 @@ ${soulText}
           : (settings.keepBrowserOpenAfterBatch ?? false);
         const batch = await this.scheduler.dispatch({
           conversationId: conversation.id,
+          toolCallId,
           profiles: rawIds.map((id) => metaMap.get(id.trim()) ?? { id: id.trim() }),
           taskPrompt,
           concurrency,

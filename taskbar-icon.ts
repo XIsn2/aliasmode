@@ -1045,10 +1045,12 @@ internal static class Program {
         var childrenMap = SnapshotParentMap();
         var procCache = new Dictionary<uint, ProcIdentity>();
         bool anyFresh = false;
+        bool anyUltraFresh = false;
         var toRemove = new List<TrackedJob>();
 
         foreach (var job in snapshot) {
           double ageSec = (DateTime.UtcNow - job.CreatedUtc).TotalSeconds;
+          if (ageSec < 3.0) anyUltraFresh = true;
           if (ageSec < 8.0) anyFresh = true;
 
           IconPair pair = GetOrLoadIcons(job.IcoPath);
@@ -1148,7 +1150,7 @@ internal static class Program {
           }
         }
 
-        WakeEvent.WaitOne(anyFresh ? 250 : 1200);
+        WakeEvent.WaitOne(anyUltraFresh ? 25 : anyFresh ? 250 : 1200);
       }
 
       Stopping = true;
@@ -1177,7 +1179,17 @@ export async function ensureTaskbarHelperExe(cacheDir: string): Promise<string |
     try { rmSync(join(cacheDir, stale), { force: true }); } catch {}
   }
   const exePath = join(cacheDir, "mlionix-taskbar-helper-v6.exe");
-  if (existsSync(exePath)) return exePath;
+  const csPathCheck = join(cacheDir, "mlionix-taskbar-helper-v6.cs");
+  if (existsSync(exePath)) {
+    try {
+      if (existsSync(csPathCheck) && Bun.file(csPathCheck).size === Buffer.byteLength(HELPER_CS_SOURCE, "utf8")) {
+        const currentSrc = await Bun.file(csPathCheck).text();
+        if (currentSrc === HELPER_CS_SOURCE) return exePath;
+      }
+    } catch {
+      return exePath;
+    }
+  }
 
   if (helperCompilePromise) return helperCompilePromise;
   helperCompilePromise = (async () => {
@@ -1188,19 +1200,31 @@ export async function ensureTaskbarHelperExe(cacheDir: string): Promise<string |
         join(windir, "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe"),
       ];
       const csc = candidates.find((p) => existsSync(p));
-      if (!csc) return null;
+      if (!csc) return existsSync(exePath) ? exePath : null;
 
       const csPath = join(cacheDir, "mlionix-taskbar-helper-v6.cs");
       writeFileSync(csPath, HELPER_CS_SOURCE, "utf8");
+      const tmpExePath = join(cacheDir, "mlionix-taskbar-helper-v6.tmp.exe");
+      try { rmSync(tmpExePath, { force: true }); } catch {}
       const proc = Bun.spawn(
-        [csc, "/nologo", "/target:winexe", "/optimize+", "/r:System.Core.dll", `/out:${exePath}`, csPath],
+        [csc, "/nologo", "/target:winexe", "/optimize+", "/r:System.Core.dll", `/out:${tmpExePath}`, csPath],
         { stdout: "pipe", stderr: "pipe", windowsHide: true },
       );
       const code = await proc.exited;
-      if (code === 0 && existsSync(exePath)) return exePath;
+      if (code === 0 && existsSync(tmpExePath)) {
+        try {
+          rmSync(exePath, { force: true });
+          const { renameSync } = await import("node:fs");
+          renameSync(tmpExePath, exePath);
+        } catch {
+          // If the resident daemon currently locks exePath, keep using it safely.
+          try { rmSync(tmpExePath, { force: true }); } catch {}
+        }
+      }
+      if (existsSync(exePath)) return exePath;
       return null;
     } catch {
-      return null;
+      return existsSync(exePath) ? exePath : null;
     } finally {
       helperCompilePromise = null;
     }

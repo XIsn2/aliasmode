@@ -167,6 +167,8 @@ export interface UiProfile {
   /** Operator notes/remarks (F3). */
   notes?: string;
   running: boolean;
+  /** True when launched by the AI Assistant / Agent control layer. */
+  aiManaged?: boolean;
   /** The open browser runs with an older proxy or fingerprint than the saved one. */
   restartPending?: boolean;
   /** Local mode: cookies added while closed; the next start sets them. */
@@ -2082,6 +2084,7 @@ export interface LiveViewProfile {
   serial: number;
   background: boolean;
   headless: boolean;
+  aiManaged?: boolean;
 }
 
 export async function fetchLiveViewProfiles(): Promise<LiveViewProfile[]> {

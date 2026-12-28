@@ -237,6 +237,7 @@ export interface SyncRunningProfile {
   group: string;
   engine: "chromium" | "firefox";
   syncEligible: boolean;
+  aiManaged?: boolean;
   pid: number;
   debugPort: number;
   proxySummary: string;
@@ -1020,7 +1021,8 @@ export class WindowSyncController {
 
       const engine: "chromium" | "firefox" =
         launch.engine === "firefox" || profile.engine === "firefox" ? "firefox" : "chromium";
-      const syncEligible = engine !== "firefox" && launch.pid > 0 && launch.debugPort > 0;
+      const aiManaged = Boolean(launch.aiManaged);
+      const syncEligible = engine !== "firefox" && !aiManaged && launch.pid > 0 && launch.debugPort > 0;
 
       const proxySummary = profile.proxy && !profile.proxyError
         ? `${profile.proxy.type}://${proxyHostPort(profile.proxy)}`
@@ -1035,6 +1037,7 @@ export class WindowSyncController {
         group: profile.group,
         engine,
         syncEligible,
+        aiManaged,
         pid: launch.pid,
         debugPort: engine === "chromium" ? launch.debugPort : 0,
         proxySummary,

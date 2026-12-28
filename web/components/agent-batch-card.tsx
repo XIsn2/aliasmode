@@ -4,6 +4,7 @@ import type { AgentBatchItem, AgentBatchRun } from "../api.ts";
 interface AgentBatchCardProps {
   batch: AgentBatchRun;
   busy?: boolean;
+  defaultCollapsed?: boolean;
   onPause: () => void;
   onResume: () => void;
   onCancel: () => void;
@@ -50,6 +51,7 @@ const BATCH_STATUS_LABELS: Record<AgentBatchRun["status"], string> = {
 export function AgentBatchCard({
   batch,
   busy = false,
+  defaultCollapsed = false,
   onPause,
   onResume,
   onCancel,
@@ -58,7 +60,7 @@ export function AgentBatchCard({
   onRaiseProfile,
 }: AgentBatchCardProps) {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(Boolean(defaultCollapsed));
 
   const total = batch.items.length;
   let succeeded = 0;

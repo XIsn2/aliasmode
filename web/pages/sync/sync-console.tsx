@@ -210,6 +210,10 @@ export function SyncConsolePage() {
     () => (sync?.runningProfiles ?? []).filter((p) => p.syncEligible),
     [sync?.runningProfiles],
   );
+  const aiExcludedProfiles = useMemo(
+    () => (sync?.runningProfiles ?? []).filter((p) => p.aiManaged),
+    [sync?.runningProfiles],
+  );
   const profileNameMap = useMemo(() => {
     const m = new Map<string, string>();
     for (const p of sync?.runningProfiles ?? []) {
@@ -431,8 +435,18 @@ export function SyncConsolePage() {
                 </div>
               </div>
 
+              {aiExcludedProfiles.length > 0 && (
+                <div className="sync-ai-excluded-note" role="status">
+                  已自动排除 {aiExcludedProfiles.length} 个 AI 托管环境（{aiExcludedProfiles.slice(0, 6).map((p) => `#${p.displayNo}`).join("、")}{aiExcludedProfiles.length > 6 ? " 等" : ""}），手动同步不会干扰 AI 任务。
+                </div>
+              )}
+
               {eligibleProfiles.length === 0 ? (
-                <div className="sync-empty">当前没有运行中的 Chromium 窗口。请先在「环境列表」启动至少 2 个窗口。</div>
+                <div className="sync-empty">
+                  {aiExcludedProfiles.length > 0
+                    ? "当前仅有 AI 托管环境在运行；请先手动启动至少 2 个手动环境再开启同步。"
+                    : "当前没有运行中的 Chromium 窗口。请先在「环境列表」启动至少 2 个窗口。"}
+                </div>
               ) : (
                 <div className="sync-window-list">
                   {eligibleProfiles.map((p) => {

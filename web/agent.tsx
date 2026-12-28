@@ -12,12 +12,12 @@ import { AgentBatchCard } from "./components/agent-batch-card.tsx";
 import { getHashParam, setHashParams } from "./hooks/use-hash-route.ts";
 import "./dev-hub.css";
 import {
-  controlAgentBatch,
   deleteAgentConversation,
   fetchAgent,
   fetchAgentConversation,
   fetchAgentUsage,
   attachAgentConversation,
+  controlAgentBatch,
   renameAgentConversation,
   respondAgentToolApproval,
   resumeAgentConversation,
@@ -27,6 +27,7 @@ import {
   sendAgentMessage,
   startAgentConversation,
   stopAgentConversation,
+  type AgentBatchRun,
   type AgentConversation,
   type AgentConversationSummary,
   type AgentMessage,
@@ -1340,7 +1341,11 @@ function AgentChat({
     box.setSelectionRange(box.value.length, box.value.length);
   }, [agent.focusKey]);
 
-  const send = () => { stick.current = true; agent.send(); };
+  const send = () => {
+    stick.current = true;
+    agent.send();
+    window.requestAnimationFrame(() => toBottom(true));
+  };
   const onComposerKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
   };
@@ -1384,6 +1389,70 @@ function AgentChat({
   const empty = !conversation && !agent.selectedId;
   const turns = agentTurns(conversation?.messages ?? [], conversation?.toolDurations);
   if (running && turns.at(-1)?.role !== "agent") turns.push({ role: "agent", steps: [], texts: [] });
+
+  const batches = conversation?.batches ?? [];
+  const latestBatchId = batches.at(-1)?.id;
+  const { byTurn: batchesByTurn, orphans: orphanBatches } = (() => {
+    const byTurn = new Map<number, AgentBatchRun[]>();
+    const orphans: AgentBatchRun[] = [];
+    if (!batches.length) return { byTurn, orphans };
+    const dispatchSteps: Array<{ turnIndex: number; stepId: string; result?: string }> = [];
+    turns.forEach((turn, turnIndex) => {
+      if (turn.role !== "agent") return;
+      for (const step of turn.steps) {
+        if (step.name === "mlionix_dispatch_batch") {
+          dispatchSteps.push({ turnIndex, stepId: step.id, result: step.result });
+        }
+      }
+    });
+    const usedStepIds = new Set<string>();
+    const lastAgentIdx = turns.reduce((acc, turn, idx) => (turn.role === "agent" ? idx : acc), -1);
+    const pushTo = (turnIdx: number, batch: AgentBatchRun) => {
+      const list = byTurn.get(turnIdx) ?? [];
+      list.push(batch);
+      byTurn.set(turnIdx, list);
+    };
+    for (const batch of batches) {
+      let matched = batch.toolCallId
+        ? dispatchSteps.find((s) => s.stepId === batch.toolCallId)
+        : undefined;
+      if (!matched) {
+        const needle = `"batchId":"${batch.id}"`;
+        matched = dispatchSteps.find((s) => !usedStepIds.has(s.stepId) && typeof s.result === "string" && s.result.includes(needle));
+      }
+      if (!matched) {
+        matched = dispatchSteps.find((s) => !usedStepIds.has(s.stepId));
+      }
+      if (matched) {
+        usedStepIds.add(matched.stepId);
+        pushTo(matched.turnIndex, batch);
+      } else if (lastAgentIdx >= 0) {
+        pushTo(lastAgentIdx, batch);
+      } else {
+        orphans.push(batch);
+      }
+    }
+    return { byTurn, orphans };
+  })();
+
+  const renderBatchCards = (list: AgentBatchRun[]) => (
+    <div className="agent-batch-list">
+      {list.map((batch) => (
+        <AgentBatchCard
+          key={batch.id}
+          batch={batch}
+          busy={batchActionBusy !== null && batchActionBusy.startsWith(`${batch.id}:`)}
+          defaultCollapsed={batch.status === "completed" && batch.id !== latestBatchId}
+          onPause={() => void handleBatchControl(batch.id, "pause")}
+          onResume={() => void handleBatchControl(batch.id, "resume")}
+          onCancel={() => void handleBatchControl(batch.id, "cancel")}
+          onRetryFailed={() => void handleBatchControl(batch.id, "retry-failed")}
+          onInspectProfile={handleInspectBatchProfile}
+          onRaiseProfile={handleRaiseBatchProfile}
+        />
+      ))}
+    </div>
+  );
 
   const convKey = agent.selectedId ?? "__new__";
   const showSmartLiveBanner =
@@ -1568,24 +1637,14 @@ function AgentChat({
                 </div>}
                 {turn.text && <span>{turn.text}</span>}
               </div></div>
-            : <AgentReply key={index} turn={turn} live={running && index === turns.length - 1} />)}
-          {conversation?.batches && conversation.batches.length > 0 && (
-            <div className="agent-batch-list">
-              {conversation.batches.map((batch) => (
-                <AgentBatchCard
-                  key={batch.id}
-                  batch={batch}
-                  busy={batchActionBusy !== null && batchActionBusy.startsWith(`${batch.id}:`)}
-                  onPause={() => void handleBatchControl(batch.id, "pause")}
-                  onResume={() => void handleBatchControl(batch.id, "resume")}
-                  onCancel={() => void handleBatchControl(batch.id, "cancel")}
-                  onRetryFailed={() => void handleBatchControl(batch.id, "retry-failed")}
-                  onInspectProfile={handleInspectBatchProfile}
-                  onRaiseProfile={handleRaiseBatchProfile}
-                />
-              ))}
-            </div>
-          )}
+            : <AgentReply
+                key={index}
+                turn={turn}
+                live={running && index === turns.length - 1}
+                batches={batchesByTurn.get(index)}
+                renderBatches={renderBatchCards}
+              />)}
+          {orphanBatches.length > 0 && renderBatchCards(orphanBatches)}
           {conversation && ((conversation.promptTokens ?? 0) + (conversation.completionTokens ?? 0) > 0 || conversation.billedMicro > 0 || Object.keys(conversation.toolDurations ?? {}).length > 0) && (() => {
             const totalTokens = (conversation.promptTokens ?? 0) + (conversation.completionTokens ?? 0);
             const totalToolMs = Object.values(conversation.toolDurations ?? {}).reduce((a, b) => a + b, 0);
@@ -1806,13 +1865,24 @@ function AgentChat({
   </div>;
 }
 
-function AgentReply({ turn, live }: { turn: Extract<AgentTurn, { role: "agent" }>; live: boolean }) {
+function AgentReply({
+  turn,
+  live,
+  batches,
+  renderBatches,
+}: {
+  turn: Extract<AgentTurn, { role: "agent" }>;
+  live: boolean;
+  batches?: AgentBatchRun[];
+  renderBatches?: (list: AgentBatchRun[]) => React.ReactNode;
+}) {
   const { t, language } = useTranslation();
   const current = live ? turn.steps.at(-1) : undefined;
   return <div className="agent-turn agent">
     <span className={`agent-avatar${live ? " live" : ""}`} aria-hidden="true"><RobotAvatarSvg working={live} /></span>
     <div className="agent-turn-body">
       {turn.steps.length > 0 && <ToolSteps steps={turn.steps} live={live} />}
+      {batches && batches.length > 0 && renderBatches?.(batches)}
       {turn.texts.map((text, index) => <Markdown key={index} text={text} />)}
       {live && <div className="agent-working" role="status">
         <span className="agent-shimmer">{t("Working…")}</span>

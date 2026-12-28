@@ -92,6 +92,17 @@
 .sync-btn-row.wrap { flex-wrap: wrap; }
 .sync-muted { font-size: var(--t-xs); opacity: 0.72; }
 .sync-empty { padding: 24px; text-align: center; font-size: var(--t-sm); opacity: 0.72; }
+.sync-ai-excluded-note {
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid rgba(14, 165, 233, 0.28);
+  background: rgba(14, 165, 233, 0.08);
+  color: #0284c7;
+  font-family: var(--font);
+  font-size: var(--t-xs);
+  font-weight: 400;
+  line-height: 1.45;
+}
 
 .sync-window-list { display: flex; flex-direction: column; gap: 8px; }
 .sync-window-row {

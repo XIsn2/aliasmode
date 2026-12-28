@@ -4384,7 +4384,26 @@ function App() {
     }
     bulkRun(openCountedProfile, (p) => !p.running && !p.mobilePersona, "opening");
   };
-  const closeSelected = () => bulkRun(closeAndArchiveProfile, (p) => p.running, "closing", 5);
+  const confirmCloseProfiles = async (targets: UiProfile[]): Promise<boolean> => {
+    const aiTargets = targets.filter((p) => p.running && p.aiManaged);
+    if (!aiTargets.length) return true;
+    const labels = aiTargets
+      .slice(0, 8)
+      .map((p) => {
+        const no = (p.customNo ?? "").trim() || (p.serial != null ? String(p.serial) : p.name);
+        return `#${no}`;
+      })
+      .join("、");
+    const suffix = aiTargets.length > 8 ? " 等" : "";
+    return confirmDialog(
+      `以下 ${aiTargets.length} 个环境正由 AI 助手托管运行（${labels}${suffix}），强制关闭会中断当前 AI 任务。确定继续关闭吗？`,
+    );
+  };
+  const closeSelected = async () => {
+    const selectedRunning = selectedProfilesInOrder.filter((p) => p.running);
+    if (!(await confirmCloseProfiles(selectedRunning))) return;
+    bulkRun(closeAndArchiveProfile, (p) => p.running, "closing", 5);
+  };
   /**
    * F2: Execute sequential batch launch with configurable interval AFTER each profile finishes opening.
    * Marks only the actively opening profile busy one at a time, shows live countdown state, and supports abort.
@@ -6873,6 +6892,14 @@ function App() {
                         {(p.running || (!p.running && archivingIds[p.id]) || p.lockedBy || p.cloudUnsavedSince) && (
                           <span className="sub">
                             {p.running && <span className="live"><StatusDot running />{t("running")}</span>}
+                            {p.running && p.aiManaged && (
+                              <span
+                                className="ai-managed-chip"
+                                title="该环境由 AI 助手启动并托管，已自动与手动同步器隔离"
+                              >
+                                AI 托管中
+                              </span>
+                            )}
                             {!p.running && archivingIds[p.id] && (
                               <span className="archiving-chip"><span className="archiving-dot" />{t("Archiving…")}</span>
                             )}
@@ -6949,7 +6976,11 @@ function App() {
                             className={`btn sm lifecycle-btn is-running${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
                             aria-label={`Close ${p.name}`}
                             disabled={!!busy[p.id]}
-                            onClick={() => { hideRowActionTip(); void act(p.id, closeAndArchiveProfile, "closing"); }}
+                            onClick={async () => {
+                              hideRowActionTip();
+                              if (!(await confirmCloseProfiles([p]))) return;
+                              void act(p.id, closeAndArchiveProfile, "closing");
+                            }}
                           >
                             <LifecycleIcon icon="stop" spinning={false} />
                             <span className="lifecycle-label">{t("Close")}</span>

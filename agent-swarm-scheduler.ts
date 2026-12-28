@@ -48,6 +48,8 @@ export interface AgentBatchItem {
 export interface AgentBatchRun {
   id: string;
   conversationId: string;
+  /** Tool call ID of the mlionix_dispatch_batch call that created this batch. */
+  toolCallId?: string;
   taskPrompt: string;
   concurrency: number;
   keepOpenAfterDone: boolean;
@@ -68,6 +70,7 @@ export interface AgentBatchTargetProfile {
 
 export interface AgentBatchDispatchParams {
   conversationId: string;
+  toolCallId?: string;
   profiles: AgentBatchTargetProfile[];
   taskPrompt: string;
   concurrency: number;
@@ -232,6 +235,7 @@ export class AgentSwarmScheduler {
     const run: AgentBatchRun = {
       id: `batch_${randomBytes(6).toString("hex")}`,
       conversationId: params.conversationId,
+      ...(params.toolCallId ? { toolCallId: params.toolCallId } : {}),
       taskPrompt: params.taskPrompt.trim(),
       concurrency,
       keepOpenAfterDone: Boolean(params.keepOpenAfterDone),
@@ -530,6 +534,7 @@ export class AgentSwarmScheduler {
     item.finishedAt = undefined;
     item.error = undefined;
     item.summary = undefined;
+    const attemptState = { alreadyOpen: false };
 
     while (item.attempt < item.maxAttempts) {
       if (signal.aborted) {
@@ -547,14 +552,14 @@ export class AgentSwarmScheduler {
       this.emit(internal, true);
 
       try {
-        const outcome = await this.runSingleAttempt(internal, item, session, chat, filesDir, signal);
+        const outcome = await this.runSingleAttempt(internal, item, session, chat, filesDir, signal, attemptState);
         item.currentStep = undefined;
         item.finishedAt = new Date().toISOString();
         item.durationMs = Math.max(0, Date.now() - startMs);
 
         if (signal.aborted) {
           item.status = "cancelled";
-          if (!internal.run.keepOpenAfterDone) {
+          if (!internal.run.keepOpenAfterDone && !attemptState.alreadyOpen) {
             await this.tryCloseBrowser(session, item.profileId);
           }
           this.emit(internal, true);
@@ -571,7 +576,7 @@ export class AgentSwarmScheduler {
 
         item.status = "succeeded";
         item.summary = outcome.text;
-        if (!internal.run.keepOpenAfterDone) {
+        if (!internal.run.keepOpenAfterDone && !attemptState.alreadyOpen) {
           await this.tryCloseBrowser(session, item.profileId);
         }
         this.emit(internal, true);
@@ -582,7 +587,7 @@ export class AgentSwarmScheduler {
           item.currentStep = undefined;
           item.finishedAt = new Date().toISOString();
           item.durationMs = Math.max(0, Date.now() - startMs);
-          if (!internal.run.keepOpenAfterDone) {
+          if (!internal.run.keepOpenAfterDone && !attemptState.alreadyOpen) {
             await this.tryCloseBrowser(session, item.profileId);
           }
           this.emit(internal, true);
@@ -591,7 +596,7 @@ export class AgentSwarmScheduler {
         const msg = err instanceof Error ? err.message : String(err);
         if (item.attempt < item.maxAttempts) {
           item.currentStep = `失败，准备重试（${msg.slice(0, 60)}）`;
-          if (!internal.run.keepOpenAfterDone) {
+          if (!internal.run.keepOpenAfterDone && !attemptState.alreadyOpen) {
             await this.tryCloseBrowser(session, item.profileId);
           }
           this.emit(internal, true);
@@ -603,7 +608,7 @@ export class AgentSwarmScheduler {
         item.currentStep = undefined;
         item.finishedAt = new Date().toISOString();
         item.durationMs = Math.max(0, Date.now() - startMs);
-        if (!internal.run.keepOpenAfterDone) {
+        if (!internal.run.keepOpenAfterDone && !attemptState.alreadyOpen) {
           await this.tryCloseBrowser(session, item.profileId);
         }
         this.emit(internal, true);
@@ -619,6 +624,7 @@ export class AgentSwarmScheduler {
     chat: AgentChat,
     filesDir: string,
     signal: AbortSignal,
+    attemptState: { alreadyOpen: boolean },
   ): Promise<{ needsHuman: boolean; text: string }> {
     const listedTools: AgentTool[] = (await session.listTools()).filter(
       (tool) => !WORKER_HIDDEN_TOOLS.has(tool.name),
@@ -717,6 +723,14 @@ export class AgentSwarmScheduler {
                   profileId: item.profileId,
                   background: bg,
                 });
+                try {
+                  const parsed = JSON.parse(output) as { alreadyOpen?: unknown } | null;
+                  if (parsed && parsed.alreadyOpen === true) {
+                    attemptState.alreadyOpen = true;
+                  }
+                } catch {
+                  // non-JSON tool output
+                }
               } else if (toolName === "mlionix_browser_select") {
                 output = await session.callTool(toolName, { ...args, profileId: item.profileId });
               } else {

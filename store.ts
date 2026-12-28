@@ -386,6 +386,7 @@ export class ProfileStore {
         persona_digest TEXT,
         headless INTEGER,
         background INTEGER,
+        ai_managed INTEGER,
         search_bootstrap_revision INTEGER,
         process_group_id INTEGER,
         root_start_time TEXT,
@@ -413,6 +414,7 @@ export class ProfileStore {
       "persona_digest TEXT",
       "headless INTEGER",
       "background INTEGER",
+      "ai_managed INTEGER",
       "search_bootstrap_revision INTEGER",
       "process_group_id INTEGER",
       "root_start_time TEXT",
@@ -1836,15 +1838,16 @@ export class ProfileStore {
       .query(
         `INSERT INTO launches
            (profile_id, pid, debug_port, ws, started_at, relay_port, session_base_version,
-            binary_path, user_data_dir, binary_sha256, persona_digest, headless, background,
+            binary_path, user_data_dir, binary_sha256, persona_digest, headless, background, ai_managed,
             search_bootstrap_revision, process_group_id, root_start_time,
             engine, firefox_owner_json, owner_binary_path, persona_json)
-         VALUES ($id,$pid,$port,$ws,$at,$relay,$base,$binary,$data,$binary_sha,$persona,$headless,$background,$search_bootstrap,$pgid,$root_start,
+         VALUES ($id,$pid,$port,$ws,$at,$relay,$base,$binary,$data,$binary_sha,$persona,$headless,$background,$ai_managed,$search_bootstrap,$pgid,$root_start,
                  $engine,$firefox_owner,$owner_binary,$persona_json)
          ON CONFLICT(profile_id) DO UPDATE SET
            pid=$pid, debug_port=$port, ws=$ws, started_at=$at, relay_port=$relay,
            session_base_version=$base, binary_path=$binary, user_data_dir=$data,
            binary_sha256=$binary_sha, persona_digest=$persona, headless=$headless, background=$background,
+           ai_managed=$ai_managed,
            search_bootstrap_revision=$search_bootstrap,
            process_group_id=$pgid, root_start_time=$root_start,
            engine=$engine, firefox_owner_json=$firefox_owner, owner_binary_path=$owner_binary,
@@ -1864,6 +1867,7 @@ export class ProfileStore {
         $persona: info.personaDigest ?? null,
         $headless: info.headless === undefined ? null : Number(info.headless),
         $background: info.background === undefined ? null : Number(info.background),
+        $ai_managed: info.aiManaged === undefined ? null : Number(info.aiManaged),
         $search_bootstrap: info.searchBootstrapRevision ?? null,
         $pgid: info.processGroupId ?? null,
         $root_start: info.rootStartTime ?? null,
@@ -2770,6 +2774,7 @@ function rowToLaunch(row: any): LaunchInfo {
     personaDigest: row.persona_digest ?? undefined,
     headless: row.headless == null ? undefined : Boolean(row.headless),
     background: row.background == null ? undefined : Boolean(row.background),
+    aiManaged: row.ai_managed == null ? undefined : Boolean(row.ai_managed),
     searchBootstrapRevision: row.search_bootstrap_revision ?? undefined,
     processGroupId: row.process_group_id ?? undefined,
     rootStartTime: row.root_start_time ?? undefined,

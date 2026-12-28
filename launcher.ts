@@ -917,6 +917,8 @@ export interface BrowserOpenOptions {
   headless?: boolean;
   /** Headful AI/MCP session: keep the OS window out of the foreground (minimized on Windows, hidden on macOS). */
   background?: boolean;
+  /** True when launched by the AI Assistant / Agent control layer. */
+  aiManaged?: boolean;
 }
 
 export interface LaunchStartOptions extends BrowserOpenOptions {
@@ -3088,6 +3090,7 @@ export class Launcher {
       }
       const buildArgsStartPerf = performance.now();
       const background = Boolean(opts.background && !headless);
+      const aiManaged = Boolean(opts.aiManaged);
       const args = this.buildArgs(
         profile, port, userDataDir, chromeArgs, relayPort, headless, restoreLastSession, webRtcIp, opts.keepAliveWithoutWindows,
         SESSION_LAUNCH || !!pendingSession,
@@ -3141,6 +3144,7 @@ export class Launcher {
         persona,
         headless,
         background,
+        aiManaged,
         searchBootstrapRevision,
       };
       const initialSavedBounds = !headless ? this.resolveSavedWindowBounds(profile, userDataDir) : null;
@@ -3180,6 +3184,22 @@ export class Launcher {
       }
       this.procs.set(profileId, proc);
       const earlyPid = proc.pid;
+      // Dispatch the numbered taskbar icon immediately upon spawn (before waitForCdp)
+      // so the resident Win32 daemon catches the HWND within ~25ms instead of flashing
+      // the raw browser icon during CDP startup.
+      if (!headless && this.applyTaskbarIconFn) {
+        const earlyDisplayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profileId));
+        void this.applyTaskbarIconFn({
+          profileId,
+          pid: proc.pid,
+          displayNo: earlyDisplayNo,
+          engine: "chromium",
+          cacheDir: join(this.dataRoot, "_taskbar-icons"),
+          binaryPath: spawnVerifiedBinary.path,
+          titleLabel: buildWindowLabel(profile.name, earlyDisplayNo).trimEnd(),
+          log: (m) => this.log(m),
+        });
+      }
       this.log(`${profileId}: launch stage browser spawned`);
       this.timingRecorder.record({
         profileId,
@@ -3501,6 +3521,7 @@ export class Launcher {
         persona,
         headless,
         background,
+        aiManaged,
         searchBootstrapRevision,
         processGroupId: proc.processGroupId,
         rootStartTime: proc.rootStartTime,
@@ -3671,6 +3692,7 @@ export class Launcher {
       profileId, engine: "firefox", pid: 0, debugPort: port, ws: firefoxEndpoint(owner),
       startedAt: Date.now(), firefoxOwner: owner, ownerBinaryPath,
       binaryPath: binary.path, binarySha256: binary.sha256, userDataDir, headless,
+      ...(opts.aiManaged ? { aiManaged: true } : {}),
       personaDigest: this.launchPersonaDigest(profile, binary.sha256, headless),
       persona: launchPersona(profile),
       sessionBaseVersion: opts.sessionBaseVersion,

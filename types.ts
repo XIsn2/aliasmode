@@ -320,6 +320,8 @@ export interface LaunchInfo {
   headless?: boolean;
   /** True when launched in headful background mode (AI/MCP silent control). */
   background?: boolean;
+  /** True when this launch was opened by the AI Assistant / Agent control layer. */
+  aiManaged?: boolean;
   /** Search bootstrap attempted before this browser generation was spawned. */
   searchBootstrapRevision?: number;
   /** Linux-only ownership proof for a dedicated browser process group. */

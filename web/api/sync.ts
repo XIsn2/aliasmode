@@ -98,6 +98,7 @@ export interface SyncRunningProfile {
   group: string;
   engine: "chromium" | "firefox";
   syncEligible: boolean;
+  aiManaged?: boolean;
   pid: number;
   debugPort: number;
   proxySummary: string;

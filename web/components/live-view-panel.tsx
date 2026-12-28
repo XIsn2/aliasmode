@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type WheelEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type WheelEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   fetchLiveViewProfiles,
@@ -8,6 +8,33 @@ import {
   type LiveViewProfile,
   type LiveViewSnapshot,
 } from "../api.ts";
+
+type LiveViewThemeId = "vision" | "studio" | "macos" | "terminal" | "hud";
+
+const LV_THEME_KEY = "mlionix.liveView.theme.v1";
+
+const LV_THEMES: ReadonlyArray<{
+  id: LiveViewThemeId;
+  name: string;
+  desc: string;
+  swatch: string;
+}> = [
+  { id: "vision", name: "冰川亮玻", desc: "Apple Vision 浅色高透磨砂", swatch: "linear-gradient(135deg,#f8fbff 0%,#dbeafe 100%)" },
+  { id: "studio", name: "极简工作室", desc: "Linear / Vercel 哑光石墨黑", swatch: "linear-gradient(135deg,#27272a 0%,#09090b 100%)" },
+  { id: "macos", name: "macOS 视窗", desc: "红黄绿交通灯 · 拟物窗口卡片", swatch: "linear-gradient(135deg,#f8fafc 0%,#cbd5e1 100%)" },
+  { id: "terminal", name: "量化终端", desc: "Bloomberg 纯黑直角网格", swatch: "linear-gradient(135deg,#000000 0%,#065f46 100%)" },
+  { id: "hud", name: "赛博 HUD", desc: "战术瞄准角标 · 扫描线高光", swatch: "linear-gradient(135deg,#020617 0%,#0891b2 100%)" },
+];
+
+function readSavedLvTheme(): LiveViewThemeId {
+  try {
+    const raw = window.localStorage.getItem(LV_THEME_KEY);
+    if (raw === "vision" || raw === "studio" || raw === "macos" || raw === "terminal" || raw === "hud") {
+      return raw;
+    }
+  } catch {}
+  return "vision";
+}
 
 interface LiveViewPanelProps {
   open: boolean;
@@ -52,6 +79,7 @@ export function LiveViewPanel({
   onRunningCountChange,
 }: LiveViewPanelProps) {
   const [profiles, setProfiles] = useState<LiveViewProfile[]>([]);
+  const [scopeFilter, setScopeFilter] = useState<"ai" | "all">("ai");
   const [selectedId, setSelectedId] = useState<string>("");
   const [viewMode, setViewMode] = useState<"grid" | "focus">("grid");
   const [pickerOpen, setPickerOpen] = useState<boolean>(false);
@@ -68,9 +96,15 @@ export function LiveViewPanel({
   const [copiedUrl, setCopiedUrl] = useState<boolean>(false);
   const [snapshots, setSnapshots] = useState<Record<string, LiveViewSnapshot>>({});
   const [gridRefreshing, setGridRefreshing] = useState<boolean>(false);
+  const [lvTheme, setLvTheme] = useState<LiveViewThemeId>(() => readSavedLvTheme());
+  const [themePickerOpen, setThemePickerOpen] = useState<boolean>(false);
+  const [themePopPos, setThemePopPos] = useState<{ top: number; right: number }>({ top: 56, right: 16 });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pickerRef = useRef<HTMLDivElement | null>(null);
+  const themePickerRef = useRef<HTMLDivElement | null>(null);
+  const themeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const themePopRef = useRef<HTMLDivElement | null>(null);
   const frameTimesRef = useRef<number[]>([]);
   const wheelThrottleRef = useRef<number>(0);
   const clickRippleRef = useRef<{ x: number; y: number; id: number } | null>(null);
@@ -91,7 +125,8 @@ export function LiveViewPanel({
             p.name === list[i]?.name &&
             p.serial === list[i]?.serial &&
             p.background === list[i]?.background &&
-            p.headless === list[i]?.headless,
+            p.headless === list[i]?.headless &&
+            Boolean(p.aiManaged) === Boolean(list[i]?.aiManaged),
         )
           ? prev
           : list,
@@ -99,8 +134,8 @@ export function LiveViewPanel({
       onRunningCountChange?.(list.length);
       setSelectedId((prev) => {
         if (prev && list.some((p) => p.id === prev)) return prev;
-        const bgFirst = list.find((p) => p.background) ?? list[0];
-        return bgFirst?.id ?? "";
+        const aiFirst = list.find((p) => p.aiManaged || p.background) ?? list[0];
+        return aiFirst?.id ?? "";
       });
       if (!userChoseModeRef.current) {
         if (list.length >= 2) setViewMode("grid");
@@ -133,11 +168,36 @@ export function LiveViewPanel({
   // Allow external callers (e.g. AgentBatchCard) to jump directly to a specific profile in focus view
   useEffect(() => {
     if (!focusProfileId || !focusRequestKey) return;
+    const target = profiles.find((p) => p.id === focusProfileId);
+    if (target && !target.aiManaged && !target.background) {
+      setScopeFilter("all");
+    }
     userChoseModeRef.current = true;
     setSelectedId(focusProfileId);
     setViewMode("focus");
     setPickerOpen(false);
-  }, [focusProfileId, focusRequestKey]);
+  }, [focusProfileId, focusRequestKey, profiles]);
+
+  const aiProfiles = useMemo(
+    () => profiles.filter((p) => Boolean(p.aiManaged || p.background)),
+    [profiles],
+  );
+  const manualProfiles = useMemo(
+    () => profiles.filter((p) => !p.aiManaged && !p.background),
+    [profiles],
+  );
+  const effectiveScope: "ai" | "all" = aiProfiles.length > 0 ? scopeFilter : "all";
+  const visibleProfiles = useMemo(
+    () => (effectiveScope === "ai" ? aiProfiles : profiles),
+    [effectiveScope, aiProfiles, profiles],
+  );
+
+  useEffect(() => {
+    if (visibleProfiles.length === 0) return;
+    if (!selectedId || !visibleProfiles.some((p) => p.id === selectedId)) {
+      setSelectedId(visibleProfiles[0]!.id);
+    }
+  }, [visibleProfiles, selectedId]);
 
   // Close profile dropdown on outside click
   useEffect(() => {
@@ -150,6 +210,44 @@ export function LiveViewPanel({
     window.addEventListener("mousedown", onDown);
     return () => window.removeEventListener("mousedown", onDown);
   }, [pickerOpen]);
+
+  // Close theme picker on outside click or Escape
+  useEffect(() => {
+    if (!themePickerOpen) return;
+    const onDown = (ev: globalThis.MouseEvent) => {
+      const target = ev.target as Node;
+      if (themePickerRef.current?.contains(target) || themePopRef.current?.contains(target)) {
+        return;
+      }
+      setThemePickerOpen(false);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setThemePickerOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [themePickerOpen]);
+
+  const toggleThemePicker = () => {
+    if (!themePickerOpen && themeBtnRef.current) {
+      const rect = themeBtnRef.current.getBoundingClientRect();
+      setThemePopPos({
+        top: Math.round(rect.bottom + 8),
+        right: Math.max(8, Math.round(window.innerWidth - rect.right)),
+      });
+    }
+    setThemePickerOpen((v) => !v);
+  };
+
+  const selectLvTheme = (id: LiveViewThemeId) => {
+    setLvTheme(id);
+    setThemePickerOpen(false);
+    try { window.localStorage.setItem(LV_THEME_KEY, id); } catch {}
+  };
 
   useEffect(() => {
     if (!theater) return;
@@ -203,11 +301,11 @@ export function LiveViewPanel({
   }, []);
 
   useEffect(() => {
-    if (!open || viewMode !== "grid" || paused || profiles.length === 0) return;
+    if (!open || viewMode !== "grid" || paused || visibleProfiles.length === 0) return;
     let alive = true;
     const tick = async () => {
       if (!alive) return;
-      await refreshGridSnapshots(profiles, false);
+      await refreshGridSnapshots(visibleProfiles, false);
     };
     void tick();
     const timer = window.setInterval(() => { void tick(); }, 2500);
@@ -216,7 +314,7 @@ export function LiveViewPanel({
       gridAbortRef.current?.abort();
       window.clearInterval(timer);
     };
-  }, [open, viewMode, paused, profiles, refreshGridSnapshots]);
+  }, [open, viewMode, paused, visibleProfiles, refreshGridSnapshots]);
 
   // Single-profile high-FPS SSE screencast in Focus mode
   useEffect(() => {
@@ -315,8 +413,8 @@ export function LiveViewPanel({
 
   if (!open) return null;
 
-  const selectedIndex = profiles.findIndex((p) => p.id === selectedId);
-  const selectedProfile = selectedIndex >= 0 ? profiles[selectedIndex]! : null;
+  const selectedIndex = visibleProfiles.findIndex((p) => p.id === selectedId);
+  const selectedProfile = selectedIndex >= 0 ? visibleProfiles[selectedIndex]! : null;
 
   const openFocusFor = (profileId: string) => {
     userChoseModeRef.current = true;
@@ -332,10 +430,10 @@ export function LiveViewPanel({
   };
 
   const stepProfile = (delta: -1 | 1) => {
-    if (profiles.length < 2) return;
+    if (visibleProfiles.length < 2) return;
     const base = selectedIndex >= 0 ? selectedIndex : 0;
-    const nextIdx = (base + delta + profiles.length) % profiles.length;
-    setSelectedId(profiles[nextIdx]!.id);
+    const nextIdx = (base + delta + visibleProfiles.length) % visibleProfiles.length;
+    setSelectedId(visibleProfiles[nextIdx]!.id);
   };
 
   const isProfileMinimized = (p: LiveViewProfile): boolean => {
@@ -387,7 +485,7 @@ export function LiveViewPanel({
   };
 
   const minimizeAllForeground = async () => {
-    const fgProfiles = profiles.filter((p) => !isProfileMinimized(p));
+    const fgProfiles = profiles.filter((p) => (p.aiManaged || p.background) && !isProfileMinimized(p));
     if (fgProfiles.length === 0 || actionBusy) return;
     setActionBusy("__all__:minimize");
     try {
@@ -406,7 +504,7 @@ export function LiveViewPanel({
   const isFocusedMinimized = meta.windowState
     ? meta.windowState === "minimized"
     : (selectedProfile?.background ?? false);
-  const hasForegroundProfiles = profiles.some((p) => !isProfileMinimized(p));
+  const hasForegroundProfiles = profiles.some((p) => (p.aiManaged || p.background) && !isProfileMinimized(p));
 
   const onCanvasClick = async (ev: MouseEvent<HTMLCanvasElement>) => {
     if (!interactive || !selectedId) return;
@@ -449,29 +547,50 @@ export function LiveViewPanel({
   };
 
   const gridColsClass =
-    profiles.length <= 1
+    visibleProfiles.length <= 1
       ? "cols-1"
-      : profiles.length <= 4
+      : visibleProfiles.length <= 4
         ? "cols-2"
         : "cols-3";
 
   const body = (
     <div
+      data-lv-theme={lvTheme}
       className={`lv-shell${theater ? " is-theater" : ""}${variant === "split" && !theater ? " is-split" : ""}${compact && !theater ? " is-compact" : ""}`}
     >
       <div className="lv-header">
         <div className="lv-header-left">
+          {aiProfiles.length > 0 && manualProfiles.length > 0 && (
+            <div className="lv-segmented" role="group" aria-label="环境范围筛选">
+              <button
+                type="button"
+                className={effectiveScope === "ai" ? "is-active" : ""}
+                onClick={() => setScopeFilter("ai")}
+                title="仅显示 AI 托管 / 后台会话环境"
+              >
+                AI ({aiProfiles.length})
+              </button>
+              <button
+                type="button"
+                className={effectiveScope === "all" ? "is-active" : ""}
+                onClick={() => setScopeFilter("all")}
+                title="显示全部运行中的 Chromium 环境（含手动打开的窗口）"
+              >
+                全部 ({profiles.length})
+              </button>
+            </div>
+          )}
           {viewMode === "grid" ? (
             <>
               <span className={`lv-status-pill ${paused ? "is-idle" : "is-live"}`}>
                 <span className="lv-status-dot" aria-hidden="true" />
-                <span>{paused ? "已暂停" : `监控墙 · ${profiles.length} 个环境`}</span>
+                <span>{paused ? "已暂停" : `监控墙 · ${visibleProfiles.length} 个环境`}</span>
               </span>
               <span className="lv-grid-tip">点击任意缩略图放大实控</span>
             </>
           ) : (
             <>
-              {profiles.length >= 2 && (
+              {visibleProfiles.length >= 2 && (
                 <button
                   type="button"
                   className="lv-back-grid-btn"
@@ -484,13 +603,13 @@ export function LiveViewPanel({
                     <rect x="2" y="9.2" width="4.8" height="4.8" rx="1" />
                     <rect x="9.2" y="9.2" width="4.8" height="4.8" rx="1" />
                   </svg>
-                  <span>全部 ({profiles.length})</span>
+                  <span>全部 ({visibleProfiles.length})</span>
                 </button>
               )}
 
               {selectedProfile && (
                 <div className="lv-switcher" ref={pickerRef}>
-                  {profiles.length >= 2 && (
+                  {visibleProfiles.length >= 2 && (
                     <button
                       type="button"
                       className="lv-switch-arrow"
@@ -502,15 +621,15 @@ export function LiveViewPanel({
                   <button
                     type="button"
                     className={`lv-switch-trigger${pickerOpen ? " is-open" : ""}`}
-                    onClick={() => profiles.length >= 2 && setPickerOpen((v) => !v)}
+                    onClick={() => visibleProfiles.length >= 2 && setPickerOpen((v) => !v)}
                     title={`${selectedProfile.name} (#${selectedProfile.serial})`}
                   >
                     <span className="lv-profile-serial">#{selectedProfile.serial}</span>
                     <span className="lv-profile-name">{selectedProfile.name}</span>
                     {selectedProfile.background && <span className="lv-bg-tag">后台</span>}
-                    {profiles.length >= 2 && <span className="lv-switch-caret" aria-hidden="true">▾</span>}
+                    {visibleProfiles.length >= 2 && <span className="lv-switch-caret" aria-hidden="true">▾</span>}
                   </button>
-                  {profiles.length >= 2 && (
+                  {visibleProfiles.length >= 2 && (
                     <button
                       type="button"
                       className="lv-switch-arrow"
@@ -520,14 +639,14 @@ export function LiveViewPanel({
                     >›</button>
                   )}
 
-                  {pickerOpen && profiles.length >= 2 && (
+                  {pickerOpen && visibleProfiles.length >= 2 && (
                     <div className="lv-switcher-pop" role="listbox" aria-label="切换运行中的环境">
                       <div className="lv-switcher-pop-head">
-                        <span>运行中的环境 ({profiles.length})</span>
+                        <span>{effectiveScope === "ai" ? "AI 托管环境" : "运行中的环境"} ({visibleProfiles.length})</span>
                         <button type="button" onClick={openGrid}>宫格总览</button>
                       </div>
                       <div className="lv-switcher-pop-list">
-                        {profiles.map((p) => {
+                        {visibleProfiles.map((p) => {
                           const snap = snapshots[p.id];
                           const activeItem = p.id === selectedId;
                           return (
@@ -572,7 +691,7 @@ export function LiveViewPanel({
         </div>
 
         <div className="lv-header-actions">
-          {viewMode === "grid" && profiles.length > 0 && (
+          {viewMode === "grid" && visibleProfiles.length > 0 && (
             <>
               {hasForegroundProfiles && (
                 <button
@@ -580,7 +699,7 @@ export function LiveViewPanel({
                   className="lv-chip-btn is-return"
                   disabled={!!actionBusy}
                   onClick={() => void minimizeAllForeground()}
-                  title="把所有在前台桌面的环境窗口一键缩回后台监控墙"
+                  title="仅将 AI 托管环境的前台窗口一键缩回后台监控墙，不影响手动打开的环境"
                 >
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M10 2.5H6a1.5 1.5 0 0 0-1.5 1.5v2" />
@@ -594,8 +713,8 @@ export function LiveViewPanel({
                 type="button"
                 className="lv-chip-btn"
                 disabled={gridRefreshing}
-                onClick={() => void refreshGridSnapshots(profiles, true)}
-                title="立即刷新所有缩略图"
+                onClick={() => void refreshGridSnapshots(visibleProfiles, true)}
+                title="立即刷新当前视图缩略图"
               >
                 <span>{gridRefreshing ? "刷新中…" : "↻ 刷新全部"}</span>
               </button>
@@ -685,6 +804,59 @@ export function LiveViewPanel({
             </>
           )}
 
+          <div className="lv-theme-wrap" ref={themePickerRef}>
+            <button
+              ref={themeBtnRef}
+              type="button"
+              className={`lv-chip-btn lv-theme-btn${themePickerOpen ? " is-active" : ""}`}
+              onClick={toggleThemePicker}
+              title="切换监控墙视觉风格"
+              aria-haspopup="menu"
+              aria-expanded={themePickerOpen}
+            >
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="5.5" />
+                <circle cx="6.2" cy="6.6" r="0.8" fill="currentColor" stroke="none" />
+                <circle cx="9.8" cy="6.6" r="0.8" fill="currentColor" stroke="none" />
+                <circle cx="6.8" cy="9.9" r="0.8" fill="currentColor" stroke="none" />
+              </svg>
+              <span>风格</span>
+            </button>
+            {themePickerOpen && createPortal(
+              <div
+                ref={themePopRef}
+                data-lv-theme={lvTheme}
+                className="lv-theme-pop is-portal"
+                role="menu"
+                aria-label="选择监控墙风格"
+                style={{ position: "fixed", top: themePopPos.top, right: themePopPos.right, zIndex: 10050 }}
+              >
+                <div className="lv-theme-pop-head">监控墙视觉风格</div>
+                {LV_THEMES.map((item) => {
+                  const activeItem = lvTheme === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={activeItem}
+                      className={`lv-theme-item${activeItem ? " is-active" : ""}`}
+                      onClick={() => selectLvTheme(item.id)}
+                    >
+                      <span className="lv-theme-swatch" style={{ background: item.swatch }} aria-hidden="true" />
+                      <span className="lv-theme-text">
+                        <span className="lv-theme-name">{item.name}</span>
+                        <span className="lv-theme-desc">{item.desc}</span>
+                      </span>
+                      {activeItem && <span className="lv-theme-check" aria-hidden="true">✓</span>}
+                    </button>
+                  );
+                })}
+              </div>,
+              document.body,
+            )}
+          </div>
+
           <button
             type="button"
             className="lv-icon-btn"
@@ -735,7 +907,7 @@ export function LiveViewPanel({
       )}
 
       <div className={`lv-stage${viewMode === "grid" ? " is-grid" : ""}${interactive && viewMode === "focus" ? " is-interactive" : ""}`}>
-        {profiles.length === 0 ? (
+        {visibleProfiles.length === 0 ? (
           <div className="lv-empty">
             <div className="lv-empty-orb" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -748,7 +920,7 @@ export function LiveViewPanel({
           </div>
         ) : viewMode === "grid" ? (
           <div className={`lv-grid ${gridColsClass}`}>
-            {profiles.map((p) => {
+            {visibleProfiles.map((p) => {
               const snap = snapshots[p.id];
               const isMinimized = isProfileMinimized(p);
               return (
@@ -765,6 +937,17 @@ export function LiveViewPanel({
                     }
                   }}
                 >
+                  {lvTheme === "macos" && (
+                    <div className="lv-tile-macos-bar" aria-hidden="true">
+                      <span className="lv-macos-dots">
+                        <i className="is-red" />
+                        <i className="is-yellow" />
+                        <i className="is-green" />
+                      </span>
+                      <span className="lv-macos-addr">{snap?.url ? formatHost(snap.url) : p.name}</span>
+                      <span className="lv-macos-id">#{p.serial}</span>
+                    </div>
+                  )}
                   <div className="lv-tile-screen">
                     {snap?.data ? (
                       <img
