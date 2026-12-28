@@ -7,7 +7,7 @@ import type {
   EphemeralSessionRecord,
   ProfileStore,
 } from "./store.ts";
-import { SecretBroker } from "./secret-broker.ts";
+import { TempSecretBroker } from "./temp-secret-broker.ts";
 import type { CookieRecord, ProxySpec } from "./types.ts";
 
 export interface EphemeralCreateInput {
@@ -83,12 +83,12 @@ export class EphemeralManager {
   private readonly removeDirFn: (dir: string) => void;
   private readonly store: ProfileStore;
   private readonly launcher: Launcher;
-  private readonly secretBroker: SecretBroker;
+  private readonly secretBroker: TempSecretBroker;
 
   constructor(opts: {
     store: ProfileStore;
     launcher: Launcher;
-    secretBroker: SecretBroker;
+    secretBroker: TempSecretBroker;
     rootDir?: string;
     sweepIntervalMs?: number;
     log?: (msg: string) => void;
@@ -270,7 +270,7 @@ export class EphemeralManager {
 
     this.writeManifest(sessionDir, record);
     this.store.upsertEphemeralSession(record);
-    this.store.appendBurnAuditEvent({
+    this.store.appendTempEnvAuditEvent({
       eventId: `evt_${randomUUID().replace(/-/g, "").slice(0, 14)}`,
       resourceKind: "ephemeral",
       resourceId: sessionId,
@@ -362,7 +362,7 @@ export class EphemeralManager {
     // Optional initial cookie secret injection
     if (opts?.cookieSecretIds?.length) {
       for (const secretId of opts.cookieSecretIds) {
-        await this.injectBurnSecret(sessionId, secretId);
+        await this.injectTempSecret(sessionId, secretId);
       }
     }
 
@@ -392,7 +392,7 @@ export class EphemeralManager {
     return runningRecord;
   }
 
-  async injectBurnSecret(sessionId: string, secretId: string, actor = "ui"): Promise<void> {
+  async injectTempSecret(sessionId: string, secretId: string, actor = "ui"): Promise<void> {
     const session = this.store.getEphemeralSession(sessionId);
     if (!session) {
       throw new EphemeralManagerError("NOT_FOUND", `Ephemeral session not found: ${sessionId}`, 404);
@@ -420,10 +420,10 @@ export class EphemeralManager {
   }
 
   /**
-   * Inject cookies from a BurnSecret directly into a running Main profile via `Launcher`.
-   * The browser keeps running normally while the SecretBroker destroys the source material according to policy.
+   * Inject cookies from a TempSecret directly into a running Main profile via `Launcher`.
+   * The browser keeps running normally while the TempSecretBroker destroys the source material according to policy.
    */
-  async injectBurnSecretIntoMainProfile(profileId: string, secretId: string, actor = "ui"): Promise<void> {
+  async injectTempSecretIntoMainProfile(profileId: string, secretId: string, actor = "ui"): Promise<void> {
     await this.secretBroker.consumeForInjection(
       secretId,
       { targetKind: "main", targetId: profileId },
@@ -560,7 +560,7 @@ export class EphemeralManager {
         lastError: opts?.lastError ?? "",
         receiptId,
       });
-      this.store.appendBurnAuditEvent({
+      this.store.appendTempEnvAuditEvent({
         eventId: `evt_${randomUUID().replace(/-/g, "").slice(0, 14)}`,
         resourceKind: "ephemeral",
         resourceId: sessionId,
@@ -600,7 +600,7 @@ export class EphemeralManager {
       lastError: lastError || `${residualPathsCount} residual path(s) remain`,
       receiptId,
     });
-    this.store.appendBurnAuditEvent({
+    this.store.appendTempEnvAuditEvent({
       eventId: `evt_${randomUUID().replace(/-/g, "").slice(0, 14)}`,
       resourceKind: "ephemeral",
       resourceId: sessionId,
@@ -782,19 +782,19 @@ export class EphemeralManager {
   }
 }
 
-const defaultSecretBrokers = new WeakMap<ProfileStore, SecretBroker>();
+const defaultTempSecretBrokers = new WeakMap<ProfileStore, TempSecretBroker>();
 const defaultEphemeralManagers = new WeakMap<ProfileStore, EphemeralManager>();
 
-export function getOrCreateSecretBroker(
+export function getOrCreateTempSecretBroker(
   store: ProfileStore,
   log?: (msg: string) => void,
-  explicit?: SecretBroker,
-): SecretBroker {
+  explicit?: TempSecretBroker,
+): TempSecretBroker {
   if (explicit) return explicit;
-  let broker = defaultSecretBrokers.get(store);
+  let broker = defaultTempSecretBrokers.get(store);
   if (!broker) {
-    broker = new SecretBroker(store, { log });
-    defaultSecretBrokers.set(store, broker);
+    broker = new TempSecretBroker(store, { log });
+    defaultTempSecretBrokers.set(store, broker);
   }
   return broker;
 }
@@ -802,14 +802,14 @@ export function getOrCreateSecretBroker(
 export function getOrCreateEphemeralManager(
   store: ProfileStore,
   launcher: Launcher,
-  explicitSecretBroker?: SecretBroker,
+  explicitTempSecretBroker?: TempSecretBroker,
   log?: (msg: string) => void,
   explicitManager?: EphemeralManager,
 ): EphemeralManager {
   if (explicitManager) return explicitManager;
   let manager = defaultEphemeralManagers.get(store);
   if (!manager) {
-    const broker = getOrCreateSecretBroker(store, log, explicitSecretBroker);
+    const broker = getOrCreateTempSecretBroker(store, log, explicitTempSecretBroker);
     manager = new EphemeralManager({ store, launcher, secretBroker: broker, log });
     defaultEphemeralManagers.set(store, manager);
   }

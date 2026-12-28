@@ -520,6 +520,11 @@ export interface EphemeralLaunchSpec {
   proxy?: ProxySpec | null;
   headless?: boolean;
   launchArgs?: string[];
+  /** Optional pinned identity overrides used by Temporary Environments (临时环境). */
+  ua?: string;
+  resolution?: string;
+  language?: string;
+  timezone?: string;
 }
 
 export interface EphemeralLaunchHandle {
@@ -6279,11 +6284,21 @@ export class Launcher {
       ...baseProfile,
       id: spec.profileId,
       proxy: spec.proxy ?? null,
+      ...(spec.ua ? { ua: spec.ua } : {}),
+      ...(spec.resolution ? { resolution: spec.resolution } : {}),
     };
 
-    mkdirSync(spec.userDataDir, { recursive: true });
-    mkdirSync(spec.downloadsDir, { recursive: true });
-    mkdirSync(spec.crashDumpsDir, { recursive: true });
+    const ensureDirSafe = (dir: string) => {
+      if (existsSync(dir)) return;
+      try {
+        mkdirSync(dir, { recursive: true });
+      } catch (e: any) {
+        if (e?.code !== "EEXIST") throw e;
+      }
+    };
+    ensureDirSafe(spec.userDataDir);
+    ensureDirSafe(spec.downloadsDir);
+    ensureDirSafe(spec.crashDumpsDir);
 
     const binary = await this.verifyConfiguredBinary(false, binaryKind(ephemeralProfile), ephemeralProfile.chromiumVersion);
 
@@ -6415,7 +6430,7 @@ export class Launcher {
     this.liveReserved.add(port);
     try {
       const defDir = join(spec.userDataDir, "Default");
-      mkdirSync(defDir, { recursive: true });
+      ensureDirSafe(defDir);
       const prefPath = join(defDir, "Preferences");
       let prefs: Record<string, any> = {};
       if (existsSync(prefPath)) {
@@ -6432,6 +6447,15 @@ export class Launcher {
           ip_handling_policy: "disable_non_proxied_udp",
         };
       }
+      if (spec.language) {
+        const primaryLang = spec.language.split(",")[0]?.trim() || spec.language;
+        const baseLang = primaryLang.split("-")[0]?.trim();
+        const acceptLang = baseLang && baseLang !== primaryLang ? `${primaryLang},${baseLang}` : primaryLang;
+        prefs.intl = {
+          ...(prefs.intl && typeof prefs.intl === "object" ? prefs.intl : {}),
+          accept_languages: acceptLang,
+        };
+      }
       writeFileSync(prefPath, JSON.stringify(prefs), "utf8");
 
       const args = this.buildArgs(
@@ -6446,6 +6470,26 @@ export class Launcher {
         false,
       );
       args.push(`--crash-dumps-dir=${spec.crashDumpsDir}`);
+      if (spec.language) {
+        const fpLocaleIdx = args.findIndex((a) => a.startsWith("--fingerprint-locale="));
+        if (fpLocaleIdx >= 0) args[fpLocaleIdx] = `--fingerprint-locale=${spec.language}`;
+        if (!args.some((a) => a.startsWith("--lang="))) args.push(`--lang=${spec.language}`);
+      }
+      if (spec.timezone) {
+        const fpTzIdx = args.findIndex((a) => a.startsWith("--fingerprint-timezone="));
+        if (fpTzIdx >= 0) args[fpTzIdx] = `--fingerprint-timezone=${spec.timezone}`;
+      }
+      if (spec.resolution && /^\d+[*x]\d+$/.test(spec.resolution)) {
+        const [w, h] = spec.resolution.split(/[*x]/);
+        const wIdx = args.findIndex((a) => a.startsWith("--fingerprint-screen-width="));
+        const hIdx = args.findIndex((a) => a.startsWith("--fingerprint-screen-height="));
+        if (wIdx >= 0 && w) args[wIdx] = `--fingerprint-screen-width=${w}`;
+        if (hIdx >= 0 && h) args[hIdx] = `--fingerprint-screen-height=${h}`;
+      }
+      const { startupUrls: launchUrls } = splitLaunchUrls(spec.launchArgs ?? []);
+      if (launchUrls.length > 0) {
+        args.push(...launchUrls);
+      }
       // Also attach any main-workspace extensions explicitly configured for temporary environments.
       const tempExtResolved = this.store.resolveTempProfileExtensions(ephemeralProfile);
       const extraTempExtDirs = tempExtResolved.loadable
@@ -6466,7 +6510,10 @@ export class Launcher {
           args.push(`--load-extension=${extraTempExtDirs.join(",")}`);
         }
       }
-      const env = ephemeralProfile.chromiumRuntime ? { ...MLIONIX_CHROMIUM_ENV } : undefined;
+      const baseEnv = ephemeralProfile.chromiumRuntime ? { ...MLIONIX_CHROMIUM_ENV } : undefined;
+      const env = spec.timezone
+        ? { ...(baseEnv ?? process.env as Record<string, string>), TZ: spec.timezone }
+        : baseEnv;
       const proc = this.spawnFn(binary.path, args, env);
       const ws = await this.waitForCdp(port, proc);
 

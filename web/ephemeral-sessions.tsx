@@ -2,12 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   fetchSavedProxies,
-  type BurnPolicy,
-  type BurnSecretType,
+  type TempSecretPolicy,
+  type TempSecretType,
   type EphemeralStatus,
   type SavedProxyView,
-  type UiBurnAuditEvent,
-  type UiBurnSecret,
+  type UiTempEnvAuditEvent,
+  type TempSecretMetadata,
   type UiCleanupReceipt,
   type UiEphemeralSession,
   type UiProfile,
@@ -49,21 +49,21 @@ function ephemeralStatusMeta(status: EphemeralStatus): { text: string; tone: "ok
   }
 }
 
-function burnStatusMeta(status: UiBurnSecret["status"]): { text: string; tone: "ok" | "warn" | "bad" | "muted" | "accent" } {
+function tempSecretStatusMeta(status: TempSecretMetadata["status"]): { text: string; tone: "ok" | "warn" | "bad" | "muted" | "accent" } {
   switch (status) {
     case "AVAILABLE": return { text: "可用", tone: "ok" };
     case "RESERVED": return { text: "锁定消费中", tone: "accent" };
     case "CONSUMED": return { text: "已消费（待终态）", tone: "warn" };
-    case "BURN_PENDING": return { text: "焚毁中", tone: "warn" };
-    case "BURNED": return { text: "已焚毁", tone: "muted" };
+    case "DISPOSE_PENDING": return { text: "清理中", tone: "warn" };
+    case "DISPOSED": return { text: "已销毁", tone: "muted" };
     case "EXPIRED": return { text: "已过期作废", tone: "muted" };
-    case "BURN_RETRY": return { text: "焚毁重试", tone: "warn" };
-    case "BURN_FAILED": return { text: "焚毁异常", tone: "bad" };
+    case "DISPOSE_RETRY": return { text: "销毁重试", tone: "warn" };
+    case "DISPOSE_FAILED": return { text: "销毁异常", tone: "bad" };
     default: return { text: status, tone: "muted" };
   }
 }
 
-const SECRET_TYPE_LABELS: Record<BurnSecretType, string> = {
+const SECRET_TYPE_LABELS: Record<TempSecretType, string> = {
   cookie: "一次性 Cookie",
   login_token: "登录 Token",
   api_token: "API Token",
@@ -71,11 +71,11 @@ const SECRET_TYPE_LABELS: Record<BurnSecretType, string> = {
   import_file: "一次性导入文件",
 };
 
-const BURN_POLICY_LABELS: Record<BurnPolicy, string> = {
-  after_read: "首次读取即焚",
-  after_success: "使用/注入后焚毁",
-  after_close: "关闭窗口后焚毁",
-  after_expire: "超时自动焚毁",
+const DISPOSE_POLICY_LABELS: Record<TempSecretPolicy, string> = {
+  after_read: "首次读取后销毁",
+  after_success: "使用/注入后销毁",
+  after_close: "关闭窗口后销毁",
+  after_expire: "超时自动销毁",
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -86,7 +86,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   traces: "Trace 记录",
   crash_dumps: "崩溃转储",
   logs: "运行日志",
-  secrets: "绑定即焚凭证",
+  secrets: "绑定临时凭证",
   root: "会话根目录",
   residual_files: "残留文件",
 };
@@ -247,14 +247,14 @@ export function EphemeralRosterView(props: {
   );
 }
 
-export function BurnSecretsView(props: {
-  secrets: UiBurnSecret[];
+export function TempSecretsView(props: {
+  secrets: TempSecretMetadata[];
   loading: boolean;
   busyId: string | null;
-  filter: "all" | "available" | "burned";
-  onOpenInjectForSecret: (secret: UiBurnSecret) => void;
-  onBurnNow: (secretId: string) => void;
-  onViewAudit: (secret: UiBurnSecret) => void;
+  filter: "all" | "available" | "disposed";
+  onOpenInjectForSecret: (secret: TempSecretMetadata) => void;
+  onDisposeNow: (secretId: string) => void;
+  onViewAudit: (secret: TempSecretMetadata) => void;
   onOpenCreate: () => void;
 }) {
   const [now, setNow] = useState(Date.now());
@@ -266,13 +266,13 @@ export function BurnSecretsView(props: {
   const visible = useMemo(() => {
     return props.secrets.filter((s) => {
       if (props.filter === "available") return s.status === "AVAILABLE" || s.status === "RESERVED" || s.status === "CONSUMED";
-      if (props.filter === "burned") return s.status === "BURNED" || s.status === "EXPIRED";
+      if (props.filter === "disposed") return s.status === "DISPOSED" || s.status === "EXPIRED";
       return true;
     });
   }, [props.secrets, props.filter]);
 
   const availCount = props.secrets.filter((s) => s.status === "AVAILABLE").length;
-  const burnedCount = props.secrets.filter((s) => s.status === "BURNED").length;
+  const disposedCount = props.secrets.filter((s) => s.status === "DISPOSED").length;
 
   return (
     <>
@@ -298,10 +298,10 @@ export function BurnSecretsView(props: {
           </thead>
           <tbody>
             {visible.map((sec) => {
-              const st = burnStatusMeta(sec.status);
+              const st = tempSecretStatusMeta(sec.status);
               const isBusy = props.busyId === sec.secretId;
               const canInject = sec.status === "AVAILABLE" && sec.type === "cookie";
-              const isTerminal = sec.status === "BURNED" || sec.status === "EXPIRED";
+              const isTerminal = sec.status === "DISPOSED" || sec.status === "EXPIRED";
               return (
                 <tr key={sec.secretId}>
                   <td>
@@ -315,7 +315,7 @@ export function BurnSecretsView(props: {
                   </td>
                   <td className="mono">{sec.scope || "—"}</td>
                   <td>
-                    <span className="eph-policy-txt">{BURN_POLICY_LABELS[sec.burnPolicy] ?? sec.burnPolicy}</span>
+                    <span className="eph-policy-txt">{DISPOSE_POLICY_LABELS[sec.disposePolicy] ?? sec.disposePolicy}</span>
                   </td>
                   <td className="mono">
                     {sec.readCount} / {sec.maxReads}
@@ -343,9 +343,9 @@ export function BurnSecretsView(props: {
                           type="button"
                           className="btn xs danger"
                           disabled={isBusy}
-                          onClick={() => props.onBurnNow(sec.secretId)}
+                          onClick={() => props.onDisposeNow(sec.secretId)}
                         >
-                          {isBusy ? "焚毁中…" : "立即焚毁"}
+                          {isBusy ? "清理中…" : "立即销毁"}
                         </button>
                       )}
                       <button
@@ -364,10 +364,10 @@ export function BurnSecretsView(props: {
               <tr>
                 <td colSpan={8} className="empty">
                   <div className="emptystate">
-                    <b>暂无阅后即焚对象</b>
+                    <b>暂无临时环境对象</b>
                     <p>可存放一次性 Cookie、Token、代理凭证或一次性导入文件，注入或消费后立即销毁且无法二次读取。</p>
                     <button type="button" className="btn primary" onClick={props.onOpenCreate}>
-                      + 新增即焚对象
+                      + 新增临时凭证
                     </button>
                   </div>
                 </td>
@@ -379,7 +379,7 @@ export function BurnSecretsView(props: {
       <footer className="statusbar">
         <span className="stat"><b className="stat-num">{props.secrets.length}</b> 条凭证记录</span>
         <span className="stat"><b className="stat-num">{availCount}</b> 可消费</span>
-        <span className="stat"><b className="stat-num">{burnedCount}</b> 已焚毁</span>
+        <span className="stat"><b className="stat-num">{disposedCount}</b> 已销毁</span>
       </footer>
     </>
   );
@@ -387,7 +387,7 @@ export function BurnSecretsView(props: {
 
 export function CreateEphemeralModal(props: {
   open: boolean;
-  burnSecrets: UiBurnSecret[];
+  tempSecrets: TempSecretMetadata[];
   onClose: () => void;
   onCreate: (input: {
     name?: string;
@@ -405,7 +405,7 @@ export function CreateEphemeralModal(props: {
   const [ttlMinutes, setTtlMinutes] = useState(30);
   const [deleteOnStop, setDeleteOnStop] = useState(true);
   const [autoStart, setAutoStart] = useState(true);
-  const [proxyMode, setProxyMode] = useState<"none" | "saved" | "burn">("none");
+  const [proxyMode, setProxyMode] = useState<"none" | "saved" | "temp">("none");
   const [savedProxies, setSavedProxies] = useState<SavedProxyView[]>([]);
   const [savedProxyId, setSavedProxyId] = useState("");
   const [proxySecretId, setProxySecretId] = useState("");
@@ -423,10 +423,10 @@ export function CreateEphemeralModal(props: {
 
   if (!props.open) return null;
 
-  const availableProxySecrets = props.burnSecrets.filter(
+  const availableProxySecrets = props.tempSecrets.filter(
     (s) => s.type === "proxy_credential" && s.status === "AVAILABLE",
   );
-  const availableCookieSecrets = props.burnSecrets.filter(
+  const availableCookieSecrets = props.tempSecrets.filter(
     (s) => s.type === "cookie" && s.status === "AVAILABLE",
   );
 
@@ -442,7 +442,7 @@ export function CreateEphemeralModal(props: {
         deleteOnStop,
         autoStart,
         ...(proxyMode === "saved" && savedProxyId ? { savedProxyId } : {}),
-        ...(proxyMode === "burn" && proxySecretId ? { proxySecretId } : {}),
+        ...(proxyMode === "temp" && proxySecretId ? { proxySecretId } : {}),
         ...(selectedCookies.size > 0 ? { cookieSecretIds: [...selectedCookies] } : {}),
       });
       setName("");
@@ -505,7 +505,7 @@ export function CreateEphemeralModal(props: {
             <div className="eph-radio-row">
               <label><input type="radio" checked={proxyMode === "none"} onChange={() => setProxyMode("none")} /> 不使用代理</label>
               <label><input type="radio" checked={proxyMode === "saved"} onChange={() => setProxyMode("saved")} /> 代理库选择</label>
-              <label><input type="radio" checked={proxyMode === "burn"} onChange={() => setProxyMode("burn")} /> 使用即焚代理凭证（{availableProxySecrets.length}）</label>
+              <label><input type="radio" checked={proxyMode === "temp"} onChange={() => setProxyMode("temp")} /> 使用临时代理凭证（{availableProxySecrets.length}）</label>
             </div>
             {proxyMode === "saved" && (
               <select className="select" value={savedProxyId} onChange={(e) => setSavedProxyId(e.target.value)}>
@@ -515,7 +515,7 @@ export function CreateEphemeralModal(props: {
                 ))}
               </select>
             )}
-            {proxyMode === "burn" && (
+            {proxyMode === "temp" && (
               <select className="select" value={proxySecretId} onChange={(e) => setProxySecretId(e.target.value)}>
                 <option value="">请选择一次性代理凭证…</option>
                 {availableProxySecrets.map((s) => (
@@ -526,7 +526,7 @@ export function CreateEphemeralModal(props: {
           </div>
           {availableCookieSecrets.length > 0 && (
             <div className="fld">
-              <span>挂载「阅后即焚」一次性 Cookie <span className="muted">（启动后自动注入并按策略销毁）</span></span>
+              <span>挂载「临时环境」一次性 Cookie <span className="muted">（启动后自动注入并按策略销毁）</span></span>
               <div className="eph-cookie-list">
                 {availableCookieSecrets.map((c) => {
                   const checked = selectedCookies.has(c.secretId);
@@ -577,24 +577,24 @@ export function CreateEphemeralModal(props: {
   );
 }
 
-export function CreateBurnSecretModal(props: {
+export function CreateTempSecretModal(props: {
   open: boolean;
   onClose: () => void;
   onCreate: (input: {
-    type: BurnSecretType;
+    type: TempSecretType;
     label?: string;
     scope?: string;
-    burnPolicy: BurnPolicy;
+    disposePolicy: TempSecretPolicy;
     maxReads: number;
     expiresInSeconds: number;
     payload: string;
     fileName?: string;
   }) => Promise<void>;
 }) {
-  const [type, setType] = useState<BurnSecretType>("cookie");
+  const [type, setType] = useState<TempSecretType>("cookie");
   const [label, setLabel] = useState("");
   const [scope, setScope] = useState("");
-  const [burnPolicy, setBurnPolicy] = useState<BurnPolicy>("after_success");
+  const [disposePolicy, setTempSecretPolicy] = useState<TempSecretPolicy>("after_success");
   const [maxReads, setMaxReads] = useState(1);
   const [ttlMinutes, setTtlMinutes] = useState(10);
   const [payload, setPayload] = useState("");
@@ -625,7 +625,7 @@ export function CreateBurnSecretModal(props: {
         type,
         ...(label.trim() ? { label: label.trim() } : {}),
         ...(scope.trim() ? { scope: scope.trim() } : {}),
-        burnPolicy,
+        disposePolicy,
         maxReads,
         expiresInSeconds: Math.max(1, Math.min(1440, ttlMinutes)) * 60,
         payload,
@@ -648,7 +648,7 @@ export function CreateBurnSecretModal(props: {
     <div className="modal-backdrop" onClick={() => !busy && props.onClose()}>
       <div className="modal eph-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <span>新增「阅后即焚」敏感对象</span>
+          <span>新增「临时环境」敏感对象</span>
           <button type="button" className="modal-close" aria-label="关闭" onClick={() => !busy && props.onClose()}>✕</button>
         </div>
         <div className="modal-body">
@@ -656,7 +656,7 @@ export function CreateBurnSecretModal(props: {
           <div className="eph-form-row">
             <label className="fld" style={{ flex: 1 }}>
               <span>对象类型</span>
-              <select className="select" value={type} onChange={(e) => setType(e.target.value as BurnSecretType)}>
+              <select className="select" value={type} onChange={(e) => setType(e.target.value as TempSecretType)}>
                 <option value="cookie">一次性 Cookie（JSON / Netscape）</option>
                 <option value="login_token">登录 Token / 授权码</option>
                 <option value="api_token">API Token</option>
@@ -666,11 +666,11 @@ export function CreateBurnSecretModal(props: {
             </label>
             <label className="fld" style={{ flex: 1 }}>
               <span>销毁策略</span>
-              <select className="select" value={burnPolicy} onChange={(e) => setBurnPolicy(e.target.value as BurnPolicy)}>
-                <option value="after_success">使用 / 注入成功后焚毁（推荐）</option>
-                <option value="after_read">首次读取后立即焚毁</option>
-                <option value="after_close">绑定窗口关闭后焚毁</option>
-                <option value="after_expire">超时后自动焚毁</option>
+              <select className="select" value={disposePolicy} onChange={(e) => setTempSecretPolicy(e.target.value as TempSecretPolicy)}>
+                <option value="after_success">使用 / 注入成功后销毁（推荐）</option>
+                <option value="after_read">首次读取后立即销毁</option>
+                <option value="after_close">绑定窗口关闭后销毁</option>
+                <option value="after_expire">超时后自动销毁</option>
               </select>
             </label>
           </div>
@@ -756,10 +756,10 @@ export function CreateBurnSecretModal(props: {
 }
 
 export function InjectSecretModal(props: {
-  state: { mode: "bySecret"; secret: UiBurnSecret } | { mode: "bySession"; session: UiEphemeralSession } | null;
+  state: { mode: "bySecret"; secret: TempSecretMetadata } | { mode: "bySession"; session: UiEphemeralSession } | null;
   runningMainProfiles: UiProfile[];
   runningEphemerals: UiEphemeralSession[];
-  availableCookieSecrets: UiBurnSecret[];
+  availableCookieSecrets: TempSecretMetadata[];
   onClose: () => void;
   onInject: (secretId: string, targetKind: "main" | "ephemeral", targetId: string) => Promise<void>;
 }) {
@@ -809,7 +809,7 @@ export function InjectSecretModal(props: {
     <div className="modal-backdrop" onClick={() => !busy && props.onClose()}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <span>安全注入即焚 Cookie</span>
+          <span>安全注入临时 Cookie</span>
           <button type="button" className="modal-close" aria-label="关闭" onClick={() => !busy && props.onClose()}>✕</button>
         </div>
         <div className="modal-body">
@@ -817,10 +817,10 @@ export function InjectSecretModal(props: {
           {props.state.mode === "bySecret" ? (
             <>
               <div className="fld">
-                <span>待注入即焚对象</span>
+                <span>待注入临时凭证</span>
                 <div className="eph-picked-card">
                   <strong>{props.state.secret.label}</strong>
-                  <span className="muted">{BURN_POLICY_LABELS[props.state.secret.burnPolicy]} · {props.state.secret.scope || props.state.secret.secretId}</span>
+                  <span className="muted">{DISPOSE_POLICY_LABELS[props.state.secret.disposePolicy]} · {props.state.secret.scope || props.state.secret.secretId}</span>
                 </div>
               </div>
               <div className="fld">
@@ -839,9 +839,9 @@ export function InjectSecretModal(props: {
             </>
           ) : (
             <label className="fld">
-              <span>选择可用的「阅后即焚 Cookie」注入到 {props.state.session.name}</span>
+              <span>选择可用的「临时环境 Cookie」注入到 {props.state.session.name}</span>
               <select className="select" value={selectedSecretId} onChange={(e) => setSelectedSecretId(e.target.value)}>
-                <option value="">请选择即焚 Cookie…</option>
+                <option value="">请选择临时 Cookie…</option>
                 {props.availableCookieSecrets.map((s) => (
                   <option key={s.secretId} value={s.secretId}>{s.label} ({s.scope || s.secretId})</option>
                 ))}
@@ -853,7 +853,7 @@ export function InjectSecretModal(props: {
           <span className="spacer" />
           <button type="button" className="btn ghost" disabled={busy} onClick={props.onClose}>取消</button>
           <button type="button" className="btn primary" disabled={busy || !secretIdToUse || !targetId} onClick={() => void submit()}>
-            {busy ? "注入中…" : "确认注入并执行即焚"}
+            {busy ? "注入中…" : "确认注入并销毁凭证"}
           </button>
         </div>
       </div>
@@ -917,8 +917,8 @@ export function CleanupReceiptModal(props: {
 }
 
 export function SecretAuditModal(props: {
-  secret: UiBurnSecret | null;
-  events: UiBurnAuditEvent[];
+  secret: TempSecretMetadata | null;
+  events: UiTempEnvAuditEvent[];
   onClose: () => void;
 }) {
   if (!props.secret) return null;

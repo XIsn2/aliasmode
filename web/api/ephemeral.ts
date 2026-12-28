@@ -1,6 +1,6 @@
 import { apiJson } from "./http.ts";
 
-// ---- Ephemeral Environments & Burn-After-Reading SecretBroker ----
+// ---- Ephemeral Environments & Temporary Environment SecretBroker ----
 
 export type EphemeralStatus =
   | "REQUESTED"
@@ -54,51 +54,51 @@ export interface UiCleanupReceipt {
   createdAt: number;
 }
 
-export type BurnSecretType =
+export type TempSecretType =
   | "cookie"
   | "login_token"
   | "api_token"
   | "proxy_credential"
   | "import_file";
 
-export type BurnPolicy =
+export type TempSecretPolicy =
   | "after_read"
   | "after_success"
   | "after_close"
   | "after_expire";
 
-export type BurnSecretStatus =
+export type TempSecretStatus =
   | "AVAILABLE"
   | "RESERVED"
   | "CONSUMED"
-  | "BURN_PENDING"
-  | "BURNED"
+  | "DISPOSE_PENDING"
+  | "DISPOSED"
   | "EXPIRED"
-  | "BURN_RETRY"
-  | "BURN_FAILED";
+  | "DISPOSE_RETRY"
+  | "DISPOSE_FAILED";
 
-export interface UiBurnSecret {
+export interface TempSecretMetadata {
   secretId: string;
-  type: BurnSecretType;
+  type: TempSecretType;
   label: string;
   scope: string;
   ownerTaskId: string;
   targetKind: "none" | "main" | "ephemeral";
   targetId: string;
-  burnPolicy: BurnPolicy;
+  disposePolicy: TempSecretPolicy;
   maxReads: number;
   readCount: number;
-  status: BurnSecretStatus;
+  status: TempSecretStatus;
   version: number;
   createdAt: number;
   expiresAt: number;
   consumedAt: number;
-  burnedAt: number;
-  burnReason: string;
+  disposedAt: number;
+  disposeReason: string;
   receiptId: string;
 }
 
-export interface UiBurnAuditEvent {
+export interface UiTempEnvAuditEvent {
   eventId: string;
   resourceKind: "ephemeral" | "secret";
   resourceId: string;
@@ -181,27 +181,27 @@ export async function sweepEphemeralSessions(): Promise<{
   );
 }
 
-export async function listBurnSecrets(): Promise<{
+export async function listTempSecrets(): Promise<{
   ok: boolean;
-  secrets: UiBurnSecret[];
+  secrets: TempSecretMetadata[];
   availableCount: number;
 }> {
-  const path = "/ui/api/secrets";
+  const path = "/ui/api/temp-env/secrets";
   return apiJson(await fetch(path), path);
 }
 
-export async function createBurnSecret(input: {
-  type: BurnSecretType;
+export async function createTempSecret(input: {
+  type: TempSecretType;
   label?: string;
   scope?: string;
-  burnPolicy: BurnPolicy;
+  disposePolicy: TempSecretPolicy;
   maxReads?: number;
   expiresInSeconds?: number;
   payload: unknown;
   proxyType?: string;
   fileName?: string;
-}): Promise<{ ok: boolean; secret: UiBurnSecret; error?: string }> {
-  const path = "/ui/api/secrets";
+}): Promise<{ ok: boolean; secret: TempSecretMetadata; error?: string }> {
+  const path = "/ui/api/temp-env/secrets";
   return apiJson(
     await fetch(path, {
       method: "POST",
@@ -212,12 +212,12 @@ export async function createBurnSecret(input: {
   );
 }
 
-export async function injectBurnSecret(
+export async function injectTempSecret(
   secretId: string,
   targetKind: "main" | "ephemeral",
   targetId: string,
-): Promise<{ ok: boolean; secret?: UiBurnSecret | null; error?: string }> {
-  const path = `/ui/api/secrets/${encodeURIComponent(secretId)}/inject`;
+): Promise<{ ok: boolean; secret?: TempSecretMetadata | null; error?: string }> {
+  const path = `/ui/api/temp-env/secrets/${encodeURIComponent(secretId)}/inject`;
   return apiJson(
     await fetch(path, {
       method: "POST",
@@ -228,19 +228,130 @@ export async function injectBurnSecret(
   );
 }
 
-export async function burnSecretNow(
+export async function disposeTempSecretNow(
   secretId: string,
-): Promise<{ ok: boolean; secretId: string; status: string; receiptId: string; alreadyBurned?: boolean }> {
-  const path = `/ui/api/secrets/${encodeURIComponent(secretId)}/burn`;
+): Promise<{ ok: boolean; secretId: string; status: string; receiptId: string; alreadyDisposed?: boolean }> {
+  const path = `/ui/api/temp-env/secrets/${encodeURIComponent(secretId)}/dispose`;
   return apiJson(
     await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }),
     path,
   );
 }
 
-export async function getBurnSecretAudit(
+export async function getTempSecretAudit(
   secretId: string,
-): Promise<{ ok: boolean; events: UiBurnAuditEvent[] }> {
-  const path = `/ui/api/secrets/${encodeURIComponent(secretId)}/audit`;
+): Promise<{ ok: boolean; events: UiTempEnvAuditEvent[] }> {
+  const path = `/ui/api/temp-env/secrets/${encodeURIComponent(secretId)}/audit`;
   return apiJson(await fetch(path), path);
+}
+
+
+// ---- Temporary Environment Sessions (P0 + P1) ----
+export interface UiTempEnvPinnedFingerprint {
+  os: "win" | "mac" | "linux";
+  ua: string;
+  resolution: string;
+  cpuCores: number;
+  webglVendor: string;
+  webglRenderer: string;
+  noiseSeed: string;
+}
+
+export interface UiTempEnvGeoIpAlignment {
+  status: "aligned" | "partial" | "unknown";
+  resolvedLocale: string;
+  resolvedTimezone: string;
+  countryCode?: string;
+  exitIp?: string;
+  conflicts: string[];
+  warnings: string[];
+}
+
+export interface UiTempEnvSelfCheckItem {
+  field: string;
+  label: string;
+  expected: string;
+  actual: string;
+  matched: boolean;
+  warning?: string;
+}
+
+export interface UiTempEnvSelfCheckReport {
+  status: "aligned" | "partial" | "unknown";
+  checkedAt: number;
+  items: UiTempEnvSelfCheckItem[];
+  mismatchedFields: string[];
+  warnings: string[];
+}
+
+export interface UiTempEnvSession {
+  sessionId: string;
+  name: string;
+  os: "win" | "mac" | "linux";
+  headless: boolean;
+  proxySummary: string;
+  startupUrlsCount: number;
+  status: "LAUNCHING" | "RUNNING" | "CLOSING" | "PURGED" | "CONVERTED" | "CLEANUP_FAILED" | "LAUNCH_FAILED";
+  pid: number;
+  debugPort: number;
+  pinnedFingerprint: UiTempEnvPinnedFingerprint;
+  geoipAlignment: UiTempEnvGeoIpAlignment;
+  selfCheck: UiTempEnvSelfCheckReport | null;
+  cleanupVerified: boolean;
+  cleanupError: string;
+  convertedProfileId: string;
+  createdAt: number;
+  closedAt: number;
+}
+
+export async function listTempEnvSessions(): Promise<{ ok: boolean; sessions: UiTempEnvSession[]; runningCount: number }> {
+  const res = await fetch("/ui/api/temp-env/sessions", { cache: "no-store" });
+  return await res.json();
+}
+
+export async function createTempEnvSessions(input: {
+  os?: "win" | "mac" | "linux";
+  savedProxyId?: string;
+  startupUrls?: string[];
+  count?: number;
+  headless?: boolean;
+  explicitLocale?: string;
+  explicitTimezone?: string;
+}): Promise<{ ok: boolean; sessions?: UiTempEnvSession[]; error?: string; code?: string }> {
+  const res = await fetch("/ui/api/temp-env/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return await res.json();
+}
+
+export async function closeTempEnvSession(sessionId: string): Promise<{ ok: boolean; session?: UiTempEnvSession; error?: string }> {
+  const res = await fetch(`/ui/api/temp-env/sessions/${encodeURIComponent(sessionId)}/close`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  return await res.json();
+}
+
+export async function convertTempEnvSession(
+  sessionId: string,
+  opts?: { name?: string; group?: string },
+): Promise<{ ok: boolean; session?: UiTempEnvSession; profile?: { id: string; name: string }; error?: string }> {
+  const res = await fetch(`/ui/api/temp-env/sessions/${encodeURIComponent(sessionId)}/convert`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(opts ?? {}),
+  });
+  return await res.json();
+}
+
+export async function runTempEnvSelfCheck(sessionId: string): Promise<{ ok: boolean; session?: UiTempEnvSession; error?: string }> {
+  const res = await fetch(`/ui/api/temp-env/sessions/${encodeURIComponent(sessionId)}/self-check`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  return await res.json();
 }

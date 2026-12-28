@@ -59,9 +59,10 @@ import { WindowSyncController } from "./window-sync.ts";
 import {
   EphemeralManager,
   getOrCreateEphemeralManager,
-  getOrCreateSecretBroker,
+  getOrCreateTempSecretBroker,
 } from "./ephemeral-manager.ts";
-import type { SecretBroker } from "./secret-broker.ts";
+import type { TempSecretBroker } from "./temp-secret-broker.ts";
+import { getOrCreateTempEnvManager } from "./temp-env-manager.ts";
 import { getOrCreateDevGovernance, isAllowedLoopbackOrigin, isStrictLoopbackHost, type DevGovernance } from "./dev-governance.ts";
 
 export interface DashboardServerOptions {
@@ -98,7 +99,7 @@ export interface DashboardServerOptions {
   /** Optional custom multi-window synchronizer controller; defaults to a shared per-server instance. */
   sync?: WindowSyncController;
   ephemeral?: EphemeralManager;
-  secrets?: SecretBroker;
+  secrets?: TempSecretBroker;
   governance?: DevGovernance;
 }
 
@@ -377,7 +378,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
     tempSync.setApiTokenProvider(() => governance.getRawToken());
     return true;
   };
-  const secretBroker = getOrCreateSecretBroker(store, log, opts.secrets);
+  const secretBroker = getOrCreateTempSecretBroker(store, log, opts.secrets);
   const ephemeralManager = getOrCreateEphemeralManager(store, launcher, secretBroker, log, opts.ephemeral);
   const governance = opts.governance ?? getOrCreateDevGovernance(store, {
     tokenFilePath: opts.paths ? join(opts.paths.root, ".mlionix-local-token") : undefined,
@@ -386,6 +387,8 @@ export function serveDashboard(opts: DashboardServerOptions) {
   sync.setApiTokenProvider(() => governance.getRawToken());
   tempSync?.setApiTokenProvider(() => governance.getRawToken());
   secretBroker.reconcileOnStartup();
+  const tempEnvManager = getOrCreateTempEnvManager(store, launcher, secretBroker, log);
+  tempEnvManager.reconcileOnStartup();
   ephemeralManager.startJanitor();
   void ephemeralManager.runStartupSweep();
   const admission = opts.lifecycleAdmission ?? new LifecycleAdmissionController(opts.lifecycleAdmissionOptions);
@@ -505,7 +508,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
         || reqUrl.pathname === "/ui/api/scheduled-plans" || reqUrl.pathname.startsWith("/ui/api/scheduled-plans/")
         || reqUrl.pathname === "/ui/api/dev" || reqUrl.pathname.startsWith("/ui/api/dev/")
         || reqUrl.pathname === "/api/v1/ephemeral/profiles" || reqUrl.pathname.startsWith("/api/v1/sessions/")
-        || reqUrl.pathname === "/api/v1/secrets" || reqUrl.pathname.startsWith("/api/v1/secrets/"))
+        || reqUrl.pathname === "/api/v1/temp-env/secrets" || reqUrl.pathname.startsWith("/api/v1/temp-env/secrets/"))
         && !isLoopbackAddress(server.requestIP(req)?.address)) {
         return Response.json({ ok: false, error: "loopback access only" }, { status: 403 });
       }
@@ -563,9 +566,11 @@ export function serveDashboard(opts: DashboardServerOptions) {
       }
 
       return dispatchWithLifecycleAdmission(req, admission, async () => {
+        const explicitWorkspaceScope = reqUrl.searchParams.get("workspaceScope");
         const requestedTempScope =
-          req.headers.get("x-mlionix-workspace-scope") === "temp" ||
-          reqUrl.searchParams.get("workspaceScope") === "temp";
+          explicitWorkspaceScope === "main"
+            ? false
+            : explicitWorkspaceScope === "temp" || req.headers.get("x-mlionix-workspace-scope") === "temp";
         const useTempWorkspace = Boolean(
           requestedTempScope && isTempWorkspaceScopedRoute(reqUrl.pathname) && ensureTempWorkspace(true),
         );

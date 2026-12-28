@@ -80,7 +80,7 @@ export class ScheduledPlanError extends Error {
 }
 
 export const SCHEDULED_PLAN_MAX_NAME_LEN = 128;
-export const SCHEDULED_PLAN_MAX_TARGETS = 100;
+export const SCHEDULED_PLAN_MAX_TARGETS = 5000;
 const MAX_PARALLEL_TARGETS = 3;
 const RECONCILE_INTERVAL_MS = 60_000;
 const MISSED_LATE_GRACE_MS = 90_000;

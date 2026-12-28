@@ -734,7 +734,14 @@ async function post(path: string): Promise<any> {
 }
 
 export async function fetchProfiles(): Promise<UiRoster> {
-  const path = "/ui/api/profiles";
+  return fetchProfilesAt("/ui/api/profiles");
+}
+
+export async function fetchMainProfiles(): Promise<UiRoster> {
+  return fetchProfilesAt("/ui/api/profiles?workspaceScope=main");
+}
+
+async function fetchProfilesAt(path: string): Promise<UiRoster> {
   const init: RequestInit | undefined =
     typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
       ? { signal: AbortSignal.timeout(20_000) }

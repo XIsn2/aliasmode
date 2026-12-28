@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { ProfileStore } from "./store.ts";
 import { Launcher } from "./launcher.ts";
-import { SecretBroker, SecretBrokerError } from "./secret-broker.ts";
+import { TempSecretBroker, TempSecretBrokerError } from "./temp-secret-broker.ts";
 import { EphemeralManager } from "./ephemeral-manager.ts";
 import { handleUiRequest } from "./ui.ts";
 import { handleRequest } from "./server.ts";
@@ -36,11 +36,11 @@ function makeTempEnv() {
   };
 }
 
-describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
+describe("Ephemeral Profiles & Temporary Environment SecretBroker", () => {
   test("isolates ephemeral directories from main roster/trash and purges all bypass artifacts cleanly", async () => {
     const env = makeTempEnv();
     try {
-      const broker = new SecretBroker(env.store);
+      const broker = new TempSecretBroker(env.store);
       const mgr = new EphemeralManager({
         store: env.store,
         launcher: env.launcher,
@@ -102,7 +102,7 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
     const env = makeTempEnv();
     try {
       let locked = true;
-      const broker = new SecretBroker(env.store);
+      const broker = new TempSecretBroker(env.store);
       const mgr = new EphemeralManager({
         store: env.store,
         launcher: env.launcher,
@@ -141,7 +141,7 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
   test("startup Janitor sweeps crashed RUNNING rows and untracked orphan folders + TTL expiry", async () => {
     const env = makeTempEnv();
     try {
-      const broker = new SecretBroker(env.store);
+      const broker = new TempSecretBroker(env.store);
       const mgr = new EphemeralManager({
         store: env.store,
         launcher: env.launcher,
@@ -180,7 +180,7 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
   test("SecretBroker guarantees atomic max_reads=1 under concurrent consume, RAM wiping, and zero SQLite plaintext", async () => {
     const env = makeTempEnv();
     try {
-      const broker = new SecretBroker(env.store);
+      const broker = new TempSecretBroker(env.store);
       const secretTokenValue = "tok_live_ultra_sensitive_99887766";
       const proxyPassValue = "SuperSecretProxyPass!42";
 
@@ -188,7 +188,7 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
         type: "api_token",
         label: "One-shot API Token",
         scope: "api.example.com",
-        burnPolicy: "after_read",
+        disposePolicy: "after_read",
         maxReads: 1,
         expiresInSeconds: 300,
         payload: secretTokenValue,
@@ -196,7 +196,7 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
 
       const proxyMeta = broker.createSecret({
         type: "proxy_credential",
-        burnPolicy: "after_close",
+        disposePolicy: "after_close",
         maxReads: 1,
         expiresInSeconds: 300,
         payload: `http://proxyUser:${proxyPassValue}@127.0.0.1:8888`,
@@ -204,8 +204,8 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
 
       // Sensitive values must NEVER exist anywhere in SQLite database files!
       const rawDb = new Database(env.dbPath, { readonly: true });
-      const allSecretRows = JSON.stringify(rawDb.query("SELECT * FROM burn_secrets").all());
-      const allAuditRows = JSON.stringify(rawDb.query("SELECT * FROM burn_audit_events").all());
+      const allSecretRows = JSON.stringify(rawDb.query("SELECT * FROM temp_env_secrets").all());
+      const allAuditRows = JSON.stringify(rawDb.query("SELECT * FROM temp_env_audit_events").all());
       rawDb.close();
       expect(allSecretRows).not.toContain(secretTokenValue);
       expect(allSecretRows).not.toContain(proxyPassValue);
@@ -227,23 +227,23 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
 
       // after_read automatically burned RAM vault
       expect(broker.hasInMemoryPayload(meta.secretId)).toBe(false);
-      expect(() => broker.consumeSecret(meta.secretId)).toThrow(SecretBrokerError);
+      expect(() => broker.consumeSecret(meta.secretId)).toThrow(TempSecretBrokerError);
 
       // Startup simulation marks unfinished RAM secrets as EXPIRED
       const restartPending = broker.createSecret({
         type: "login_token",
         label: "Before Restart",
-        burnPolicy: "after_success",
+        disposePolicy: "after_success",
         payload: "ephemeral_token_before_restart",
       });
-      const brokerAfterRestart = new SecretBroker(env.store);
+      const brokerAfterRestart = new TempSecretBroker(env.store);
       const clearedCount = brokerAfterRestart.reconcileOnStartup();
       expect(clearedCount).toBeGreaterThanOrEqual(2);
-      expect(env.store.getBurnSecretMeta(restartPending.secretId)?.status).toBe("EXPIRED");
+      expect(env.store.getTempSecretMeta(restartPending.secretId)?.status).toBe("EXPIRED");
 
       // Idempotent burn
-      const b1 = broker.burnSecret(meta.secretId, "double_check");
-      expect(b1.alreadyBurned).toBe(true);
+      const b1 = broker.disposeSecret(meta.secretId, "double_check");
+      expect(b1.alreadyDisposed).toBe(true);
 
       broker.dispose();
       brokerAfterRestart.dispose();
@@ -260,13 +260,13 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
       ]);
 
       // 1. Local API: create burn secret
-      const createSecReq = new Request("http://127.0.0.1/api/v1/secrets", {
+      const createSecReq = new Request("http://127.0.0.1/api/v1/temp-env/secrets", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": "idem-sec-1" },
         body: JSON.stringify({
           type: "cookie",
           label: "X Temp Cookie",
-          burn_policy: "after_read",
+          dispose_policy: "after_read",
           max_reads: 1,
           expires_in_seconds: 300,
           payload: secretPayload,
@@ -280,17 +280,17 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
 
       // 2. Local API: consume once & reject second consume
       const c1 = await handleRequest(
-        new Request(`http://127.0.0.1/api/v1/secrets/${secJson.secret_id}/consume`, { method: "POST" }),
+        new Request(`http://127.0.0.1/api/v1/temp-env/secrets/${secJson.secret_id}/consume`, { method: "POST" }),
         env.launcher,
         env.store,
       );
       expect(c1.status).toBe(200);
       const c1Body = await c1.json() as { payload: string; status: string };
       expect(c1Body.payload).toContain("top_secret_cookie_val");
-      expect(c1Body.status).toBe("BURNED");
+      expect(c1Body.status).toBe("DISPOSED");
 
       const c2 = await handleRequest(
-        new Request(`http://127.0.0.1/api/v1/secrets/${secJson.secret_id}/consume`, { method: "POST" }),
+        new Request(`http://127.0.0.1/api/v1/temp-env/secrets/${secJson.secret_id}/consume`, { method: "POST" }),
         env.launcher,
         env.store,
       );
@@ -335,15 +335,15 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
 
       // 5. Verify Web UI 3-segment switcher and contextual button source
       const appSrc = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8");
-      const ephSrc = readFileSync(join(import.meta.dir, "web", "ephemeral-burn.tsx"), "utf8");
+      const ephSrc = readFileSync(join(import.meta.dir, "web", "ephemeral-sessions.tsx"), "utf8");
       const cssSrc = readFileSync(join(import.meta.dir, "web", "styles.css"), "utf8");
       expect(appSrc).toContain("roster-scope-tabs");
       expect(appSrc).toContain("主环境");
       expect(appSrc).toContain("短期环境");
-      expect(appSrc).toContain("阅后即焚");
+      expect(appSrc).toContain("临时环境");
       expect(appSrc).toContain("新建短期环境");
       expect(ephSrc).toContain("创建短期环境");
-      expect(appSrc).toContain("新增即焚对象");
+      expect(appSrc).toContain("新增临时凭证");
       expect(cssSrc).toContain(".roster-scope-tabs");
     } finally {
       env.cleanup();
@@ -385,7 +385,7 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
       portProbe: () => true,
       cdpReadyTimeoutMs: 3000,
     });
-    const broker = new SecretBroker(store);
+    const broker = new TempSecretBroker(store);
     const mgr = new EphemeralManager({
       store,
       launcher,
@@ -434,7 +434,7 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
     const outsideFile = join(victimDir, "keep-me.txt");
     writeFileSync(outsideFile, "MUST_SURVIVE", "utf8");
 
-    const broker = new SecretBroker(env.store, { stagingRoot });
+    const broker = new TempSecretBroker(env.store, { stagingRoot });
     const eph = new EphemeralManager({
       store: env.store,
       launcher: env.launcher,
@@ -446,7 +446,7 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
       const sec = broker.createSecret({
         type: "api_token",
         label: "one-time-token",
-        burnPolicy: "after_read",
+        disposePolicy: "after_read",
         maxReads: 1,
         payload: "super-secret-once",
       });
@@ -466,7 +466,7 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
       expect(() =>
         broker.createSecret({
           type: "import_file",
-          burnPolicy: "after_read",
+          disposePolicy: "after_read",
           payload: "hello",
           stagedFilePath: outsideFile,
         })
@@ -478,7 +478,7 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
       expect(() =>
         broker.createSecret({
           type: "import_file",
-          burnPolicy: "after_read",
+          disposePolicy: "after_read",
           payload: "hello",
           stagedFilePath: join(junctionPath, "keep-me.txt"),
         })
@@ -489,11 +489,11 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
       writeFileSync(validStaged, "sensitive-upload", "utf8");
       const stagedSec = broker.createSecret({
         type: "import_file",
-        burnPolicy: "after_read",
+        disposePolicy: "after_read",
         payload: "sensitive-upload",
         stagedFilePath: validStaged,
       });
-      broker.burnSecret(stagedSec.secretId, "test");
+      broker.disposeSecret(stagedSec.secretId, "test");
       expect(existsSync(validStaged)).toBe(false);
 
       // M-01: symlink/junction inside ephemeral session dir is unlinked safely; outside victim target stays intact

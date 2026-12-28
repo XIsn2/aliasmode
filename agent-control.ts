@@ -25,7 +25,7 @@ import { ProxyReplacementInputError, runProxyReplacements } from "./proxy-replac
 import type { ProfileStore } from "./store.ts";
 import type { DevGovernance } from "./dev-governance.ts";
 import type { EphemeralManager } from "./ephemeral-manager.ts";
-import type { SecretBroker } from "./secret-broker.ts";
+import type { TempSecretBroker } from "./temp-secret-broker.ts";
 
 export const AGENT_CONTROL_PROTOCOL = "mlionix-agent-v1";
 export const AGENT_CONTROL_PATH = "/api/agent/v1/connect";
@@ -56,7 +56,7 @@ export interface AgentControlDeps {
   cloudConnection?: CloudConnectionRuntime;
   governance?: DevGovernance;
   ephemeral?: EphemeralManager;
-  secrets?: SecretBroker;
+  secrets?: TempSecretBroker;
   /** Ephemeral per-boot cryptographic capability for verified internal chat agent hosts. */
   internalAgentCapability?: string;
   log?: (message: string) => void;

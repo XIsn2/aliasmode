@@ -30,10 +30,11 @@ import {
   EphemeralManager,
   EphemeralManagerError,
   getOrCreateEphemeralManager,
-  getOrCreateSecretBroker,
+  getOrCreateTempSecretBroker,
 } from "./ephemeral-manager.ts";
-import { SecretBroker, SecretBrokerError } from "./secret-broker.ts";
-import type { BurnPolicy, BurnSecretType } from "./store.ts";
+import { TempSecretBroker, TempSecretBrokerError } from "./temp-secret-broker.ts";
+import { getOrCreateTempEnvManager, TempEnvError } from "./temp-env-manager.ts";
+import type { TempSecretPolicy, TempSecretType } from "./store.ts";
 import {
   RATE_LIMIT_BUCKETS,
   buildLocalApiErrorResponse,
@@ -104,7 +105,7 @@ export interface BrowserLifecycleContext {
   admission?: LifecycleAdmissionController;
   remote?: Pick<RemoteCoordinator, "lifecycleState" | "publishAutomationHealthSnapshot">;
   ephemeral?: EphemeralManager;
-  secrets?: SecretBroker;
+  secrets?: TempSecretBroker;
   governance?: DevGovernance;
 }
 
@@ -908,14 +909,14 @@ export async function handleRequest(
     return ok({ profileId: targetId, cookies });
   }
 
-  // ---- Local Ephemeral Profiles & SecretBroker API (/api/v1/ephemeral*, /api/v1/sessions*, /api/v1/secrets*) ----
+  // ---- Local Ephemeral Profiles & SecretBroker API (/api/v1/ephemeral*, /api/v1/sessions*, /api/v1/temp-env/secrets*) ----
   if (
     pathname === "/api/v1/ephemeral/profiles" ||
     pathname.startsWith("/api/v1/sessions/") ||
-    pathname === "/api/v1/secrets" ||
-    pathname.startsWith("/api/v1/secrets/")
+    pathname === "/api/v1/temp-env/secrets" ||
+    pathname.startsWith("/api/v1/temp-env/secrets/")
   ) {
-    const broker = getOrCreateSecretBroker(store, undefined, lifecycle?.secrets);
+    const broker = getOrCreateTempSecretBroker(store, undefined, lifecycle?.secrets);
     const eph = getOrCreateEphemeralManager(store, launcher, broker, undefined, lifecycle?.ephemeral);
     const idemKey = req.headers.get("Idempotency-Key") ?? undefined;
     try {
@@ -994,17 +995,17 @@ export async function handleRequest(
         );
       }
 
-      if (pathname === "/api/v1/secrets" && req.method === "GET") {
+      if (pathname === "/api/v1/temp-env/secrets" && req.method === "GET") {
         return Response.json({ secrets: broker.listSecrets() }, { headers: { "Cache-Control": "no-store" } });
       }
-      if (pathname === "/api/v1/secrets" && req.method === "POST") {
+      if (pathname === "/api/v1/temp-env/secrets" && req.method === "POST") {
         const body = await readJsonBody(req);
         const meta = broker.createSecret({
-          type: String(body.type ?? "cookie") as BurnSecretType,
+          type: String(body.type ?? "cookie") as TempSecretType,
           label: typeof body.label === "string" ? body.label : undefined,
           scope: typeof body.scope === "string" ? body.scope : undefined,
           ownerTaskId: typeof body.owner_task_id === "string" ? body.owner_task_id : typeof body.ownerTaskId === "string" ? body.ownerTaskId : undefined,
-          burnPolicy: (typeof body.burn_policy === "string" ? body.burn_policy : typeof body.burnPolicy === "string" ? body.burnPolicy : "after_success") as BurnPolicy,
+          disposePolicy: (typeof body.dispose_policy === "string" ? body.dispose_policy : typeof body.disposePolicy === "string" ? body.disposePolicy : "after_success") as TempSecretPolicy,
           maxReads: typeof body.max_reads === "number" ? body.max_reads : typeof body.maxReads === "number" ? body.maxReads : 1,
           expiresInSeconds: typeof body.expires_in_seconds === "number" ? body.expires_in_seconds : typeof body.expiresInSeconds === "number" ? body.expiresInSeconds : 600,
           payload: body.payload,
@@ -1018,14 +1019,14 @@ export async function handleRequest(
             secret_id: meta.secretId,
             type: meta.type,
             status: meta.status,
-            burn_policy: meta.burnPolicy,
+            dispose_policy: meta.disposePolicy,
             expires_at: new Date(meta.expiresAt).toISOString(),
           },
           { status: 201, headers: { "Cache-Control": "no-store" } },
         );
       }
 
-      const consumeMatch = pathname.match(/^\/api\/v1\/secrets\/([^/]+)\/consume$/);
+      const consumeMatch = pathname.match(/^\/api\/v1\/temp-env\/secrets\/([^/]+)\/consume$/);
       if (consumeMatch && req.method === "POST") {
         const secretId = decodeURIComponent(consumeMatch[1]!);
         const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
@@ -1039,13 +1040,13 @@ export async function handleRequest(
         return Response.json(consumed, { headers: { "Cache-Control": "no-store" } });
       }
 
-      const burnMatch = pathname.match(/^\/api\/v1\/secrets\/([^/]+)\/burn$/);
+      const burnMatch = pathname.match(/^\/api\/v1\/temp-env\/secrets\/([^/]+)\/dispose$/);
       if (burnMatch && req.method === "POST") {
         const secretId = decodeURIComponent(burnMatch[1]!);
         const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
-        const res = broker.burnSecret(
+        const res = broker.disposeSecret(
           secretId,
-          typeof body.reason === "string" ? body.reason : "api_burn",
+          typeof body.reason === "string" ? body.reason : "api_dispose",
           {
             actor: "local_api",
             requestId: typeof body.request_id === "string" ? body.request_id : undefined,
@@ -1058,14 +1059,14 @@ export async function handleRequest(
             secret_id: res.secretId,
             status: res.status,
             receipt_id: res.receiptId,
-            already_burned: res.alreadyBurned,
+            already_disposed: res.alreadyDisposed,
           },
           { headers: { "Cache-Control": "no-store" } },
         );
       }
       return structuredApiError("NOT_FOUND", `Unknown endpoint: ${pathname}`, 404);
     } catch (error) {
-      if (error instanceof SecretBrokerError || error instanceof EphemeralManagerError) {
+      if (error instanceof TempEnvError || error instanceof TempSecretBrokerError || error instanceof EphemeralManagerError) {
         return structuredApiError(error.errorClass, redactErrorMessage(error), error.httpStatus, error.errorClass === "CLEANUP_IN_PROGRESS");
       }
       return structuredApiError("INVALID_ARGUMENT", redactErrorMessage(error), 400);

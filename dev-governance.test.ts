@@ -525,7 +525,7 @@ describe("MlioNix P0-P3 AI & Developer Governance", () => {
       }
 
       // H-02: Sensitive /ui/api/{dev,ephemeral,secrets} require X-MlioNix-UI-Nonce or Bearer when uiNonce is set
-      for (const path of ["/ui/api/dev/overview", "/ui/api/ephemeral", "/ui/api/secrets"]) {
+      for (const path of ["/ui/api/dev/overview", "/ui/api/ephemeral", "/ui/api/temp-env/secrets"]) {
         const unauth = await handleUiRequest(
           new Request(`http://127.0.0.1:50400${path}`, { headers: { Host: "127.0.0.1:50400" } }),
           env.launcher,

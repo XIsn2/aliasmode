@@ -15,12 +15,13 @@ import { RpaController, RpaError } from "./rpa-engine.ts";
 import { captureLiveViewSnapshot, performLiveViewAction, runLiveViewSession, type LiveViewActionInput } from "./live-view.ts";
 import { ScheduledPlanError, ScheduledPlanService } from "./scheduled-plans.ts";
 import type { RpaStartRunInput } from "./rpa-types.ts";
-import { SecretBroker, SecretBrokerError } from "./secret-broker.ts";
+import { TempSecretBroker, TempSecretBrokerError } from "./temp-secret-broker.ts";
+import { getOrCreateTempEnvManager, TempEnvError, type TempEnvManager } from "./temp-env-manager.ts";
 import {
   EphemeralManager,
   EphemeralManagerError,
   getOrCreateEphemeralManager,
-  getOrCreateSecretBroker,
+  getOrCreateTempSecretBroker,
 } from "./ephemeral-manager.ts";
 import {
   RATE_LIMIT_BUCKETS,
@@ -36,8 +37,8 @@ import { buildRedactedAuditCsv, getOrCreateWebhookDispatcher, type WebhookEventT
 import { ALL_SETUP_CLIENTS, configureClients, type SetupClient } from "./agent/setup.ts";
 import { MLIONIX_VERSION } from "./version.ts";
 import type {
-  BurnPolicy,
-  BurnSecretType,
+  TempSecretPolicy,
+  TempSecretType,
   ExtensionEnablePolicy,
   ExtensionPinPolicy,
   ExtensionScopeMode,
@@ -983,8 +984,9 @@ export interface UiRuntimeOptions {
   rpa?: RpaController;
   /** Ephemeral isolated browser container manager. */
   ephemeral?: EphemeralManager;
-  /** RAM-only Burn-After-Reading SecretBroker. */
-  secrets?: SecretBroker;
+  /** RAM-only Temporary Environment SecretBroker. */
+  secrets?: TempSecretBroker;
+  tempEnv?: TempEnvManager;
   /** Local API / MCP / CLI developer governance controller. */
   governance?: DevGovernance;
   /** Desktop-injected UI nonce protecting sensitive /ui/api/{dev,ephemeral,secrets} routes. */
@@ -3256,7 +3258,7 @@ export async function handleUiRequest(
     }
   }
 
-  // ---- Ephemeral Environments (/ui/api/ephemeral*) & Burn Secrets (/ui/api/secrets*) ----
+  // ---- Ephemeral Environments (/ui/api/ephemeral*) & Temporary Environments (/ui/api/temp-env/*) ----
   if (pathname === "/ui/api/ephemeral" || pathname.startsWith("/ui/api/ephemeral/")) {
     const tokenFilePath = options.paths ? join(options.paths.root, ".mlionix-local-token") : undefined;
     const authErr = rejectUnauthenticatedSensitiveUi(
@@ -3265,7 +3267,7 @@ export async function handleUiRequest(
       options.governance ?? getOrCreateDevGovernance(store, { tokenFilePath }),
     );
     if (authErr) return authErr;
-    const broker = getOrCreateSecretBroker(store, undefined, options.secrets);
+    const broker = getOrCreateTempSecretBroker(store, undefined, options.secrets);
     const eph = getOrCreateEphemeralManager(store, launcher, broker, undefined, options.ephemeral);
     try {
       if (pathname === "/ui/api/ephemeral" && req.method === "GET") {
@@ -3328,14 +3330,14 @@ export async function handleUiRequest(
         return noStoreJson({ ok: true, receipt });
       }
     } catch (error) {
-      const status = error instanceof EphemeralManagerError || error instanceof SecretBrokerError ? error.httpStatus : 400;
-      const code = error instanceof EphemeralManagerError || error instanceof SecretBrokerError ? error.errorClass : "INTERNAL_ERROR";
+      const status = error instanceof EphemeralManagerError || error instanceof TempSecretBrokerError ? error.httpStatus : 400;
+      const code = error instanceof EphemeralManagerError || error instanceof TempSecretBrokerError ? error.errorClass : "INTERNAL_ERROR";
       return noStoreJson({ ok: false, code, error: redactErrorMessage(error) }, status);
     }
     return noStoreJson({ ok: false, error: `unknown ephemeral route: ${pathname}` }, 404);
   }
 
-  if (pathname === "/ui/api/secrets" || pathname.startsWith("/ui/api/secrets/")) {
+  if (pathname === "/ui/api/temp-env" || pathname.startsWith("/ui/api/temp-env/")) {
     const tokenFilePath = options.paths ? join(options.paths.root, ".mlionix-local-token") : undefined;
     const authErr = rejectUnauthenticatedSensitiveUi(
       req,
@@ -3343,24 +3345,79 @@ export async function handleUiRequest(
       options.governance ?? getOrCreateDevGovernance(store, { tokenFilePath }),
     );
     if (authErr) return authErr;
-    const broker = getOrCreateSecretBroker(store, undefined, options.secrets);
+    const broker = getOrCreateTempSecretBroker(store, undefined, options.secrets);
     const eph = getOrCreateEphemeralManager(store, launcher, broker, undefined, options.ephemeral);
+    const tempEnv = getOrCreateTempEnvManager(store, launcher, broker, undefined, options.tempEnv);
     try {
-      if (pathname === "/ui/api/secrets" && req.method === "GET") {
+      // ---- Temporary Environment Sessions (P0 + P1) ----
+      if (pathname === "/ui/api/temp-env/sessions" && req.method === "GET") {
+        const sessions = tempEnv.listSessions();
+        const runningCount = sessions.filter((s) => s.status === "RUNNING" || s.status === "LAUNCHING").length;
+        return noStoreJson({ ok: true, sessions, runningCount });
+      }
+      if (pathname === "/ui/api/temp-env/sessions" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json()) as Record<string, unknown>;
+        const sessions = await tempEnv.createAndLaunchBatch({
+          os: body.os === "mac" || body.os === "linux" ? body.os : "win",
+          proxy: body.proxy && typeof body.proxy === "object" ? (body.proxy as any) : null,
+          savedProxyId: typeof body.savedProxyId === "string" ? body.savedProxyId : undefined,
+          startupUrls: Array.isArray(body.startupUrls) ? body.startupUrls.map(String) : undefined,
+          count: typeof body.count === "number" ? body.count : 1,
+          headless: body.headless === true,
+          explicitLocale: typeof body.explicitLocale === "string" ? body.explicitLocale : undefined,
+          explicitTimezone: typeof body.explicitTimezone === "string" ? body.explicitTimezone : undefined,
+          actor: "ui",
+        });
+        return noStoreJson({ ok: true, sessions });
+      }
+      const closeMatch = pathname.match(/^\/ui\/api\/temp-env\/sessions\/([^/]+)\/close$/);
+      if (closeMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const sessionId = decodeURIComponent(closeMatch[1]!);
+        const session = await tempEnv.closeSession(sessionId, "ui");
+        return noStoreJson({ ok: true, session });
+      }
+      const convertMatch = pathname.match(/^\/ui\/api\/temp-env\/sessions\/([^/]+)\/convert$/);
+      if (convertMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const sessionId = decodeURIComponent(convertMatch[1]!);
+        const body = (await req.json().catch(() => ({}))) as { name?: unknown; group?: unknown };
+        const result = await tempEnv.convertToRegular(sessionId, {
+          name: typeof body.name === "string" ? body.name : undefined,
+          group: typeof body.group === "string" ? body.group : undefined,
+          actor: "ui",
+        });
+        return noStoreJson({ ok: true, ...result });
+      }
+      const selfCheckMatch = pathname.match(/^\/ui\/api\/temp-env\/sessions\/([^/]+)\/self-check$/);
+      if (selfCheckMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const sessionId = decodeURIComponent(selfCheckMatch[1]!);
+        const session = await tempEnv.runSelfCheck(sessionId);
+        return noStoreJson({ ok: true, session });
+      }
+
+      // ---- Temporary Environment One-Time Secrets (temp_env_secrets) ----
+      if (pathname === "/ui/api/temp-env/secrets" && req.method === "GET") {
         const secrets = broker.listSecrets();
         const availableCount = secrets.filter((s) => s.status === "AVAILABLE").length;
         return noStoreJson({ ok: true, secrets, availableCount });
       }
-      if (pathname === "/ui/api/secrets" && req.method === "POST") {
+      if (pathname === "/ui/api/temp-env/secrets" && req.method === "POST") {
         const rejected = rejectUntrustedJsonMutation(req);
         if (rejected) return rejected;
         const body = (await req.json()) as Record<string, unknown>;
         const secret = broker.createSecret({
-          type: String(body.type ?? "cookie") as BurnSecretType,
+          type: String(body.type ?? "cookie") as TempSecretType,
           label: typeof body.label === "string" ? body.label : undefined,
           scope: typeof body.scope === "string" ? body.scope : undefined,
           ownerTaskId: typeof body.ownerTaskId === "string" ? body.ownerTaskId : undefined,
-          burnPolicy: (typeof body.burnPolicy === "string" ? body.burnPolicy : "after_success") as BurnPolicy,
+          disposePolicy: (typeof body.disposePolicy === "string" ? body.disposePolicy : "after_success") as TempSecretPolicy,
           maxReads: typeof body.maxReads === "number" ? body.maxReads : 1,
           expiresInSeconds: typeof body.expiresInSeconds === "number" ? body.expiresInSeconds : 600,
           payload: body.payload,
@@ -3371,7 +3428,7 @@ export async function handleUiRequest(
         });
         return noStoreJson({ ok: true, secret });
       }
-      const injectMatch = pathname.match(/^\/ui\/api\/secrets\/([^/]+)\/inject$/);
+      const injectMatch = pathname.match(/^\/ui\/api\/temp-env\/secrets\/([^/]+)\/inject$/);
       if (injectMatch && req.method === "POST") {
         const rejected = rejectUntrustedJsonMutation(req);
         if (rejected) return rejected;
@@ -3383,35 +3440,40 @@ export async function handleUiRequest(
           return noStoreJson({ ok: false, code: "INVALID_ARGUMENT", error: "targetKind and targetId are required" }, 400);
         }
         if (targetKind === "ephemeral") {
-          await eph.injectBurnSecret(targetId, secretId, "ui");
+          await eph.injectTempSecret(targetId, secretId, "ui");
         } else {
-          await eph.injectBurnSecretIntoMainProfile(targetId, secretId, "ui");
+          await eph.injectTempSecretIntoMainProfile(targetId, secretId, "ui");
         }
         return noStoreJson({ ok: true, secret: broker.getSecret(secretId) });
       }
-      const burnMatch = pathname.match(/^\/ui\/api\/secrets\/([^/]+)\/burn$/);
-      if (burnMatch && req.method === "POST") {
+      const disposeMatch = pathname.match(/^\/ui\/api\/temp-env\/secrets\/([^/]+)\/dispose$/);
+      if (disposeMatch && req.method === "POST") {
         const rejected = rejectUntrustedJsonMutation(req);
         if (rejected) return rejected;
-        const secretId = decodeURIComponent(burnMatch[1]!);
-        const res = broker.burnSecret(secretId, "manual_burn", {
+        const secretId = decodeURIComponent(disposeMatch[1]!);
+        const res = broker.disposeSecret(secretId, "manual_dispose", {
           actor: "ui",
           idempotencyKey: req.headers.get("Idempotency-Key") ?? undefined,
         });
         return noStoreJson(res);
       }
-      const auditMatch = pathname.match(/^\/ui\/api\/secrets\/([^/]+)\/audit$/);
+      const auditMatch = pathname.match(/^\/ui\/api\/temp-env\/secrets\/([^/]+)\/audit$/);
       if (auditMatch && req.method === "GET") {
         const secretId = decodeURIComponent(auditMatch[1]!);
-        const events = broker.getAudit(secretId);
-        return noStoreJson({ ok: true, events });
+        return noStoreJson({ ok: true, events: broker.getAudit(secretId) });
       }
     } catch (error) {
-      const status = error instanceof SecretBrokerError || error instanceof EphemeralManagerError ? error.httpStatus : 400;
-      const code = error instanceof SecretBrokerError || error instanceof EphemeralManagerError ? error.errorClass : "INTERNAL_ERROR";
-      return noStoreJson({ ok: false, code, error: redactErrorMessage(error) }, status);
+      const status =
+        error instanceof TempEnvError || error instanceof EphemeralManagerError || error instanceof TempSecretBrokerError
+          ? error.httpStatus
+          : 400;
+      const code =
+        error instanceof TempEnvError || error instanceof EphemeralManagerError || error instanceof TempSecretBrokerError
+          ? error.errorClass
+          : "INTERNAL_ERROR";
+      return noStoreJson({ ok: false, code, error: msg(error) }, status);
     }
-    return noStoreJson({ ok: false, error: `unknown secrets route: ${pathname}` }, 404);
+    return noStoreJson({ ok: false, error: `unknown temp-env route: ${pathname}` }, 404);
   }
 
   // ---- Developer & AI Agent Governance (/ui/api/dev/*) ----
@@ -4231,8 +4293,10 @@ export async function handleUiRequest(
     !cloudExtensionRoute &&
     pathname !== "/ui/api/ephemeral" &&
     !pathname.startsWith("/ui/api/ephemeral/") &&
-    pathname !== "/ui/api/secrets" &&
-    !pathname.startsWith("/ui/api/secrets/") &&
+    pathname !== "/ui/api/temp-env/secrets" &&
+    !pathname.startsWith("/ui/api/temp-env/secrets/") &&
+    pathname !== "/ui/api/temp-env/sessions" &&
+    !pathname.startsWith("/ui/api/temp-env/sessions/") &&
     pathname !== "/ui/api/dev" &&
     !pathname.startsWith("/ui/api/dev/")
   ) {

@@ -2,21 +2,21 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import type {
-  BurnAuditEvent,
-  BurnPolicy,
-  BurnSecretMetadata,
-  BurnSecretType,
+  TempEnvAuditEvent,
+  TempSecretPolicy,
+  TempSecretMetadata,
+  TempSecretType,
   ProfileStore,
 } from "./store.ts";
 import { normalizeCookies, parseCookieText, parseStrictProxy } from "./parse.ts";
 import type { CookieRecord, ProxySpec } from "./types.ts";
 
 export interface SecretCreateInput {
-  type: BurnSecretType;
+  type: TempSecretType;
   label?: string;
   scope?: string;
   ownerTaskId?: string;
-  burnPolicy?: BurnPolicy;
+  disposePolicy?: TempSecretPolicy;
   maxReads?: number;
   expiresInSeconds?: number;
   /** Raw sensitive content: cookie text/JSON, token string, proxy string/spec, or file text/base64. Never persisted! */
@@ -34,11 +34,11 @@ export interface SecretCreateInput {
 
 export interface SecretConsumeResult {
   secretId: string;
-  type: BurnSecretType;
+  type: TempSecretType;
   label: string;
   scope: string;
-  burnPolicy: BurnPolicy;
-  status: BurnSecretMetadata["status"];
+  disposePolicy: TempSecretPolicy;
+  status: TempSecretMetadata["status"];
   readCount: number;
   maxReads: number;
   receiptId?: string;
@@ -51,39 +51,39 @@ export interface SecretConsumeResult {
 export interface SecretBurnResult {
   ok: true;
   secretId: string;
-  status: "BURNED";
+  status: "DISPOSED";
   receiptId: string;
-  alreadyBurned: boolean;
-  burnedAt: number;
+  alreadyDisposed: boolean;
+  disposedAt: number;
 }
 
-export class SecretBrokerError extends Error {
+export class TempSecretBrokerError extends Error {
   constructor(
     public readonly errorClass:
       | "INVALID_ARGUMENT"
       | "NOT_FOUND"
       | "SECRET_EXPIRED"
       | "SECRET_ALREADY_CONSUMED"
-      | "SECRET_BURNED"
+      | "SECRET_DISPOSED"
       | "SECRET_POLICY_VIOLATION"
       | "INJECT_FAILED",
     message: string,
     public readonly httpStatus = 400,
   ) {
     super(message);
-    this.name = "SecretBrokerError";
+    this.name = "TempSecretBrokerError";
   }
 }
 
 interface RamVaultEntry {
   payloadBuf: Buffer;
-  type: BurnSecretType;
+  type: TempSecretType;
   parsedCookies?: CookieRecord[];
   parsedProxy?: ProxySpec;
   fileName?: string;
 }
 
-const VALID_TYPES = new Set<BurnSecretType>([
+const VALID_TYPES = new Set<TempSecretType>([
   "cookie",
   "login_token",
   "api_token",
@@ -91,7 +91,7 @@ const VALID_TYPES = new Set<BurnSecretType>([
   "import_file",
 ]);
 
-const VALID_POLICIES = new Set<BurnPolicy>([
+const VALID_POLICIES = new Set<TempSecretPolicy>([
   "after_read",
   "after_success",
   "after_close",
@@ -99,12 +99,12 @@ const VALID_POLICIES = new Set<BurnPolicy>([
 ]);
 
 /**
- * RAM-only Burn-After-Reading SecretBroker & BurnManager.
+ * RAM-only Temporary Environment TempSecretBroker & BurnManager.
  * - Sensitive plaintext NEVER touches SQLite, disk manifests, logs, error messages, or API list responses.
  * - All buffers are overwritten via Buffer.fill(0) immediately on burn, expiry, or process exit.
  * - Read gating (max_reads=1) is enforced inside synchronous SQLite transactions to prevent concurrent races.
  */
-export class SecretBroker {
+export class TempSecretBroker {
   private readonly vault = new Map<string, RamVaultEntry>();
   private readonly idempotencyCache = new Map<string, { createdAt: number; value: unknown }>();
   private readonly consumedIdemKeys = new Map<string, { createdAt: number; secretId: string }>();
@@ -122,7 +122,7 @@ export class SecretBroker {
   /** On process startup, any prior unfinished secrets lost their RAM plaintext and must be marked EXPIRED. */
   reconcileOnStartup(): number {
     const now = Date.now();
-    const expired = this.store.expireUnfinishedBurnSecretsOnStartup(now);
+    const expired = this.store.expireUnfinishedTempSecretsOnStartup(now);
     for (const meta of expired) {
       this.appendAudit("secret", meta.secretId, "startup_ram_cleared", "system", "", "", "EXPIRED", "process_restart_ram_cleared", meta.receiptId, now);
     }
@@ -132,21 +132,21 @@ export class SecretBroker {
     return expired.length;
   }
 
-  createSecret(input: SecretCreateInput): BurnSecretMetadata {
+  createSecret(input: SecretCreateInput): TempSecretMetadata {
     const idemKey = input.idempotencyKey?.trim() ?? "";
     if (idemKey) {
-      const cached = this.getCachedIdempotency<BurnSecretMetadata>(`create:${idemKey}`);
+      const cached = this.getCachedIdempotency<TempSecretMetadata>(`create:${idemKey}`);
       if (cached) return cached;
     }
 
     const type = input.type;
     if (!VALID_TYPES.has(type)) {
-      throw new SecretBrokerError("INVALID_ARGUMENT", `Unsupported secret type: ${String(type)}`, 400);
+      throw new TempSecretBrokerError("INVALID_ARGUMENT", `Unsupported secret type: ${String(type)}`, 400);
     }
 
-    const burnPolicy: BurnPolicy = input.burnPolicy ?? "after_success";
-    if (!VALID_POLICIES.has(burnPolicy)) {
-      throw new SecretBrokerError("INVALID_ARGUMENT", `Unsupported burn policy: ${String(burnPolicy)}`, 400);
+    const disposePolicy: TempSecretPolicy = input.disposePolicy ?? "after_success";
+    if (!VALID_POLICIES.has(disposePolicy)) {
+      throw new TempSecretBrokerError("INVALID_ARGUMENT", `Unsupported burn policy: ${String(disposePolicy)}`, 400);
     }
 
     const maxReadsRaw = typeof input.maxReads === "number" && Number.isFinite(input.maxReads) ? Math.floor(input.maxReads) : 1;
@@ -164,7 +164,7 @@ export class SecretBroker {
     if (type === "cookie") {
       if (typeof input.payload === "string") {
         const trimmed = input.payload.trim();
-        if (!trimmed) throw new SecretBrokerError("INVALID_ARGUMENT", "Cookie payload cannot be empty", 400);
+        if (!trimmed) throw new TempSecretBrokerError("INVALID_ARGUMENT", "Cookie payload cannot be empty", 400);
         if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
           try {
             const parsed = JSON.parse(trimmed);
@@ -185,7 +185,7 @@ export class SecretBroker {
         rawText = JSON.stringify(parsedCookies);
       }
       if (!parsedCookies || parsedCookies.length === 0) {
-        throw new SecretBrokerError("INVALID_ARGUMENT", "No valid cookies found in payload", 400);
+        throw new TempSecretBrokerError("INVALID_ARGUMENT", "No valid cookies found in payload", 400);
       }
       if (!derivedScope) {
         const domains = [...new Set(parsedCookies.map((c) => c.domain).filter(Boolean))];
@@ -194,7 +194,7 @@ export class SecretBroker {
     } else if (type === "proxy_credential") {
       if (typeof input.payload === "string") {
         const trimmed = input.payload.trim();
-        if (!trimmed) throw new SecretBrokerError("INVALID_ARGUMENT", "Proxy payload cannot be empty", 400);
+        if (!trimmed) throw new TempSecretBrokerError("INVALID_ARGUMENT", "Proxy payload cannot be empty", 400);
         parsedProxy = parseStrictProxy(input.proxyType ?? "http", trimmed) ?? undefined;
         rawText = trimmed;
       } else if (input.payload && typeof input.payload === "object") {
@@ -205,7 +205,7 @@ export class SecretBroker {
         const user = obj.user != null ? String(obj.user) : "";
         const pass = obj.pass != null ? String(obj.pass) : "";
         if (!host || !port) {
-          throw new SecretBrokerError("INVALID_ARGUMENT", "Proxy host and port are required", 400);
+          throw new TempSecretBrokerError("INVALID_ARGUMENT", "Proxy host and port are required", 400);
         }
         parsedProxy = parseStrictProxy(pType, `${pType}://${user ? `${encodeURIComponent(user)}:${encodeURIComponent(pass)}@` : ""}${host}:${port}`) ?? {
           type: pType === "socks5" ? "socks5" : pType === "https" ? "https" : "http",
@@ -217,7 +217,7 @@ export class SecretBroker {
         rawText = JSON.stringify(parsedProxy);
       }
       if (!parsedProxy) {
-        throw new SecretBrokerError("INVALID_ARGUMENT", "Invalid proxy credential format", 400);
+        throw new TempSecretBrokerError("INVALID_ARGUMENT", "Invalid proxy credential format", 400);
       }
       // Redact credentials from metadata label & scope
       if (!derivedScope) {
@@ -230,7 +230,7 @@ export class SecretBroker {
           ? JSON.stringify(input.payload)
           : "";
       if (!rawText.trim()) {
-        throw new SecretBrokerError("INVALID_ARGUMENT", "Secret payload cannot be empty", 400);
+        throw new TempSecretBrokerError("INVALID_ARGUMENT", "Secret payload cannot be empty", 400);
       }
     }
 
@@ -254,7 +254,7 @@ export class SecretBroker {
           ? input.fileName
           : `${type}#${secretId.slice(4, 10)}`;
 
-    const meta: BurnSecretMetadata = {
+    const meta: TempSecretMetadata = {
       secretId,
       type,
       label: (input.label ?? "").trim() || redactedDefaultLabel,
@@ -262,7 +262,7 @@ export class SecretBroker {
       ownerTaskId: (input.ownerTaskId ?? "").trim(),
       targetKind: "none",
       targetId: "",
-      burnPolicy,
+      disposePolicy,
       maxReads,
       readCount: 0,
       status: "AVAILABLE",
@@ -270,8 +270,8 @@ export class SecretBroker {
       createdAt: now,
       expiresAt: now + expiresInSeconds * 1000,
       consumedAt: 0,
-      burnedAt: 0,
-      burnReason: "",
+      disposedAt: 0,
+      disposeReason: "",
       receiptId: "",
     };
 
@@ -285,26 +285,26 @@ export class SecretBroker {
       parsedProxy,
       fileName: input.fileName?.trim() || undefined,
     });
-    this.store.insertBurnSecretMeta(meta);
+    this.store.insertTempSecretMeta(meta);
     this.appendAudit("secret", secretId, "created", input.actor ?? "ui", input.requestId ?? "", idemKey, "AVAILABLE", "", "", now);
-    this.log(`created secret ${secretId} (type=${type}, policy=${burnPolicy}, maxReads=${maxReads})`);
+    this.log(`created secret ${secretId} (type=${type}, policy=${disposePolicy}, maxReads=${maxReads})`);
 
     if (idemKey) this.setCachedIdempotency(`create:${idemKey}`, meta);
     return meta;
   }
 
-  listSecrets(): BurnSecretMetadata[] {
+  listSecrets(): TempSecretMetadata[] {
     this.sweepExpired();
-    return this.store.listBurnSecretMetas();
+    return this.store.listTempSecretMetas();
   }
 
-  getSecret(secretId: string): BurnSecretMetadata | null {
+  getSecret(secretId: string): TempSecretMetadata | null {
     this.sweepExpired();
-    return this.store.getBurnSecretMeta(secretId);
+    return this.store.getTempSecretMeta(secretId);
   }
 
-  getAudit(secretId?: string): BurnAuditEvent[] {
-    return this.store.listBurnAuditEvents("secret", secretId);
+  getAudit(secretId?: string): TempEnvAuditEvent[] {
+    return this.store.listTempEnvAuditEvents("secret", secretId);
   }
 
   /**
@@ -327,14 +327,14 @@ export class SecretBroker {
       const recorded = this.consumedIdemKeys.get(replayKey);
       if (recorded) {
         // S-01 security rule: NEVER cache or replay sensitive SecretConsumeResult plaintext!
-        const cur = this.store.getBurnSecretMeta(secretId);
-        if (cur?.status === "BURNED") {
-          throw new SecretBrokerError("SECRET_BURNED", `Secret ${secretId} has already been burned`, 410);
+        const cur = this.store.getTempSecretMeta(secretId);
+        if (cur?.status === "DISPOSED") {
+          throw new TempSecretBrokerError("SECRET_DISPOSED", `Secret ${secretId} has already been burned`, 410);
         }
         if (cur?.status === "EXPIRED") {
-          throw new SecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} has expired`, 410);
+          throw new TempSecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} has expired`, 410);
         }
-        throw new SecretBrokerError("SECRET_ALREADY_CONSUMED", "This idempotency key has already been used to consume this secret", 409);
+        throw new TempSecretBrokerError("SECRET_ALREADY_CONSUMED", "This idempotency key has already been used to consume this secret", 409);
       }
     }
 
@@ -342,27 +342,27 @@ export class SecretBroker {
     const res = this.store.reserveSecretAtomically(secretId, now);
     if (!res.ok) {
       if (res.code === "NOT_FOUND") {
-        throw new SecretBrokerError("NOT_FOUND", `Secret not found: ${secretId}`, 404);
+        throw new TempSecretBrokerError("NOT_FOUND", `Secret not found: ${secretId}`, 404);
       }
       if (res.code === "SECRET_EXPIRED") {
         this.wipeVaultEntry(secretId);
-        throw new SecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} has expired`, 410);
+        throw new TempSecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} has expired`, 410);
       }
-      if (res.code === "SECRET_BURNED") {
+      if (res.code === "SECRET_DISPOSED") {
         this.wipeVaultEntry(secretId);
-        throw new SecretBrokerError("SECRET_BURNED", `Secret ${secretId} has already been burned`, 410);
+        throw new TempSecretBrokerError("SECRET_DISPOSED", `Secret ${secretId} has already been burned`, 410);
       }
-      throw new SecretBrokerError("SECRET_ALREADY_CONSUMED", `Secret ${secretId} has already been consumed`, 409);
+      throw new TempSecretBrokerError("SECRET_ALREADY_CONSUMED", `Secret ${secretId} has already been consumed`, 409);
     }
 
     const entry = this.vault.get(secretId);
     if (!entry || entry.payloadBuf.length === 0) {
-      this.store.updateBurnSecretMeta(secretId, {
+      this.store.updateTempSecretMeta(secretId, {
         status: "EXPIRED",
-        burnedAt: now,
-        burnReason: "ram_entry_missing",
+        disposedAt: now,
+        disposeReason: "ram_entry_missing",
       });
-      throw new SecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} is no longer in RAM`, 410);
+      throw new TempSecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} is no longer in RAM`, 410);
     }
 
     // Copy sensitive material for the authorized single caller before burning if policy === "after_read".
@@ -371,7 +371,7 @@ export class SecretBroker {
     const proxyCopy = entry.parsedProxy ? { ...entry.parsedProxy } : undefined;
     const fileName = entry.fileName;
 
-    let finalMeta = this.store.updateBurnSecretMeta(secretId, {
+    let finalMeta = this.store.updateTempSecretMeta(secretId, {
       status: "CONSUMED",
       ...(opts?.targetKind ? { targetKind: opts.targetKind } : {}),
       ...(opts?.targetId ? { targetId: opts.targetId } : {}),
@@ -391,12 +391,12 @@ export class SecretBroker {
     );
 
     let receiptId: string | undefined;
-    if (finalMeta.burnPolicy === "after_read") {
-      const burned = this.burnSecret(secretId, "after_read", {
+    if (finalMeta.disposePolicy === "after_read") {
+      const burned = this.disposeSecret(secretId, "after_read", {
         actor: opts?.actor ?? "api",
         requestId: opts?.requestId,
       });
-      finalMeta = this.store.getBurnSecretMeta(secretId) ?? finalMeta;
+      finalMeta = this.store.getTempSecretMeta(secretId) ?? finalMeta;
       receiptId = burned.receiptId;
     }
 
@@ -405,7 +405,7 @@ export class SecretBroker {
       type: finalMeta.type,
       label: finalMeta.label,
       scope: finalMeta.scope,
-      burnPolicy: finalMeta.burnPolicy,
+      disposePolicy: finalMeta.disposePolicy,
       status: finalMeta.status,
       readCount: finalMeta.readCount,
       maxReads: finalMeta.maxReads,
@@ -427,7 +427,7 @@ export class SecretBroker {
   }
 
   /**
-   * Inject a Burn-After-Reading Secret into a Main or Ephemeral browser target, enforcing
+   * Inject a Temporary Environment Secret into a Main or Ephemeral browser target, enforcing
    * atomic consumption before delivery and executing the configured post-delivery burn policy.
    */
   async consumeForInjection(
@@ -435,26 +435,26 @@ export class SecretBroker {
     target: { targetKind: "main" | "ephemeral"; targetId: string },
     injector: (consumed: SecretConsumeResult) => Promise<void>,
     opts?: { actor?: string; requestId?: string; idempotencyKey?: string; burnOnFailure?: boolean },
-  ): Promise<{ meta: BurnSecretMetadata; receiptId?: string }> {
+  ): Promise<{ meta: TempSecretMetadata; receiptId?: string }> {
     const now = Date.now();
     const res = this.store.reserveSecretAtomically(secretId, now);
     if (!res.ok) {
-      if (res.code === "NOT_FOUND") throw new SecretBrokerError("NOT_FOUND", `Secret not found: ${secretId}`, 404);
+      if (res.code === "NOT_FOUND") throw new TempSecretBrokerError("NOT_FOUND", `Secret not found: ${secretId}`, 404);
       if (res.code === "SECRET_EXPIRED") {
         this.wipeVaultEntry(secretId);
-        throw new SecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} has expired`, 410);
+        throw new TempSecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} has expired`, 410);
       }
-      if (res.code === "SECRET_BURNED") {
+      if (res.code === "SECRET_DISPOSED") {
         this.wipeVaultEntry(secretId);
-        throw new SecretBrokerError("SECRET_BURNED", `Secret ${secretId} has already been burned`, 410);
+        throw new TempSecretBrokerError("SECRET_DISPOSED", `Secret ${secretId} has already been burned`, 410);
       }
-      throw new SecretBrokerError("SECRET_ALREADY_CONSUMED", `Secret ${secretId} has already been consumed`, 409);
+      throw new TempSecretBrokerError("SECRET_ALREADY_CONSUMED", `Secret ${secretId} has already been consumed`, 409);
     }
 
     const entry = this.vault.get(secretId);
     if (!entry || entry.payloadBuf.length === 0) {
-      this.store.updateBurnSecretMeta(secretId, { status: "EXPIRED", burnedAt: now, burnReason: "ram_entry_missing" });
-      throw new SecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} is no longer in RAM`, 410);
+      this.store.updateTempSecretMeta(secretId, { status: "EXPIRED", disposedAt: now, disposeReason: "ram_entry_missing" });
+      throw new TempSecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} is no longer in RAM`, 410);
     }
 
     const consumed: SecretConsumeResult = {
@@ -462,7 +462,7 @@ export class SecretBroker {
       type: res.meta.type,
       label: res.meta.label,
       scope: res.meta.scope,
-      burnPolicy: res.meta.burnPolicy,
+      disposePolicy: res.meta.disposePolicy,
       status: "RESERVED",
       readCount: res.meta.readCount,
       maxReads: res.meta.maxReads,
@@ -475,8 +475,8 @@ export class SecretBroker {
     try {
       await injector(consumed);
     } catch (error) {
-      if (opts?.burnOnFailure || res.meta.burnPolicy === "after_read") {
-        this.burnSecret(secretId, "inject_failed_burn", { actor: opts?.actor ?? "ui", requestId: opts?.requestId });
+      if (opts?.burnOnFailure || res.meta.disposePolicy === "after_read") {
+        this.disposeSecret(secretId, "inject_failed_burn", { actor: opts?.actor ?? "ui", requestId: opts?.requestId });
       } else {
         this.store.restoreSecretOnPreDeliveryFailure(secretId);
       }
@@ -493,10 +493,10 @@ export class SecretBroker {
         Date.now(),
       );
       const errMsg = error instanceof Error ? error.message : String(error);
-      throw new SecretBrokerError("INJECT_FAILED", `Injection failed for ${secretId}: ${errMsg}`, 409);
+      throw new TempSecretBrokerError("INJECT_FAILED", `Injection failed for ${secretId}: ${errMsg}`, 409);
     }
 
-    const updated = this.store.updateBurnSecretMeta(secretId, {
+    const updated = this.store.updateTempSecretMeta(secretId, {
       status: "CONSUMED",
       targetKind: target.targetKind,
       targetId: target.targetId,
@@ -514,18 +514,18 @@ export class SecretBroker {
       Date.now(),
     );
 
-    if (updated.burnPolicy === "after_read" || updated.burnPolicy === "after_success") {
-      const burned = this.burnSecret(secretId, "inject_success", {
+    if (updated.disposePolicy === "after_read" || updated.disposePolicy === "after_success") {
+      const burned = this.disposeSecret(secretId, "inject_success", {
         actor: opts?.actor ?? "ui",
         requestId: opts?.requestId,
       });
       return {
-        meta: this.store.getBurnSecretMeta(secretId) ?? updated,
+        meta: this.store.getTempSecretMeta(secretId) ?? updated,
         receiptId: burned.receiptId,
       };
     }
 
-    // Even when burnPolicy === "after_close" for Cookie imports, purge the raw RAM copy
+    // Even when disposePolicy === "after_close" for Cookie imports, purge the raw RAM copy
     // so the secret material cannot be re-extracted while bound to the running session.
     if (updated.type === "cookie" && updated.readCount >= updated.maxReads) {
       this.wipeVaultEntry(secretId);
@@ -534,35 +534,35 @@ export class SecretBroker {
     return { meta: updated };
   }
 
-  burnSecret(
+  disposeSecret(
     secretId: string,
-    reason = "manual_burn",
+    reason = "manual_dispose",
     opts?: { actor?: string; requestId?: string; idempotencyKey?: string },
   ): SecretBurnResult {
-    const cur = this.store.getBurnSecretMeta(secretId);
+    const cur = this.store.getTempSecretMeta(secretId);
     if (!cur) {
-      throw new SecretBrokerError("NOT_FOUND", `Secret not found: ${secretId}`, 404);
+      throw new TempSecretBrokerError("NOT_FOUND", `Secret not found: ${secretId}`, 404);
     }
-    if (cur.status === "BURNED") {
+    if (cur.status === "DISPOSED") {
       return {
         ok: true,
         secretId,
-        status: "BURNED",
+        status: "DISPOSED",
         receiptId: cur.receiptId || `burn_${secretId}`,
-        alreadyBurned: true,
-        burnedAt: cur.burnedAt,
+        alreadyDisposed: true,
+        disposedAt: cur.disposedAt,
       };
     }
 
-    this.store.updateBurnSecretMeta(secretId, { status: "BURN_PENDING" });
+    this.store.updateTempSecretMeta(secretId, { status: "DISPOSE_PENDING" });
     this.wipeVaultEntry(secretId);
 
     const now = Date.now();
     const receiptId = cur.receiptId || `rcpt_sec_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
-    const burned = this.store.updateBurnSecretMeta(secretId, {
-      status: "BURNED",
-      burnedAt: now,
-      burnReason: reason,
+    const burned = this.store.updateTempSecretMeta(secretId, {
+      status: "DISPOSED",
+      disposedAt: now,
+      disposeReason: reason,
       receiptId,
     })!;
 
@@ -573,7 +573,7 @@ export class SecretBroker {
       opts?.actor ?? "ui",
       opts?.requestId ?? "",
       opts?.idempotencyKey ?? "",
-      "BURNED",
+      "DISPOSED",
       reason,
       receiptId,
       now,
@@ -583,21 +583,21 @@ export class SecretBroker {
     return {
       ok: true,
       secretId,
-      status: "BURNED",
+      status: "DISPOSED",
       receiptId,
-      alreadyBurned: false,
-      burnedAt: burned.burnedAt,
+      alreadyDisposed: false,
+      disposedAt: burned.disposedAt,
     };
   }
 
   /** Burn all non-terminal secrets bound to an ephemeral session when the browser closes. */
   onSessionClosed(sessionId: string): number {
-    const bound = this.store.listBurnSecretsByTarget("ephemeral", sessionId);
+    const bound = this.store.listTempSecretsByTarget("ephemeral", sessionId);
     let burnedCount = 0;
     for (const meta of bound) {
-      if (meta.status !== "BURNED" && meta.status !== "EXPIRED") {
+      if (meta.status !== "DISPOSED" && meta.status !== "EXPIRED") {
         try {
-          this.burnSecret(meta.secretId, "session_closed", { actor: "janitor" });
+          this.disposeSecret(meta.secretId, "session_closed", { actor: "janitor" });
           burnedCount++;
         } catch {
           /* already terminal */
@@ -609,26 +609,26 @@ export class SecretBroker {
 
   /** Burn all expired secrets whose TTL elapsed. Returns count expired/burned. */
   sweepExpired(now = Date.now()): number {
-    const all = this.store.listBurnSecretMetas();
+    const all = this.store.listTempSecretMetas();
     let count = 0;
     for (const meta of all) {
       if ((meta.status === "AVAILABLE" || meta.status === "RESERVED") && meta.expiresAt <= now) {
         this.wipeVaultEntry(meta.secretId);
         const receiptId = meta.receiptId || `rcpt_sec_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
-        this.store.updateBurnSecretMeta(meta.secretId, {
-          status: meta.burnPolicy === "after_expire" ? "BURNED" : "EXPIRED",
-          burnedAt: now,
-          burnReason: "ttl_expired",
+        this.store.updateTempSecretMeta(meta.secretId, {
+          status: meta.disposePolicy === "after_expire" ? "DISPOSED" : "EXPIRED",
+          disposedAt: now,
+          disposeReason: "ttl_expired",
           receiptId,
         });
         this.appendAudit(
           "secret",
           meta.secretId,
-          meta.burnPolicy === "after_expire" ? "burned" : "expired",
+          meta.disposePolicy === "after_expire" ? "burned" : "expired",
           "janitor",
           "",
           "",
-          meta.burnPolicy === "after_expire" ? "BURNED" : "EXPIRED",
+          meta.disposePolicy === "after_expire" ? "DISPOSED" : "EXPIRED",
           "ttl_expired",
           receiptId,
           now,
@@ -678,18 +678,18 @@ export class SecretBroker {
 
   private validateStagedFilePath(filePath: string): string {
     if (!this.stagingRoot) {
-      throw new SecretBrokerError("INVALID_ARGUMENT", "stagedFilePath requires a configured staging directory", 400);
+      throw new TempSecretBrokerError("INVALID_ARGUMENT", "stagedFilePath requires a configured staging directory", 400);
     }
     let root: string;
     try {
       root = realpathSync(this.stagingRoot);
     } catch {
-      throw new SecretBrokerError("INVALID_ARGUMENT", "Configured staging directory does not exist", 400);
+      throw new TempSecretBrokerError("INVALID_ARGUMENT", "Configured staging directory does not exist", 400);
     }
     const candidate = resolve(filePath);
     const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
     if (candidate === root || !candidate.startsWith(prefix)) {
-      throw new SecretBrokerError("INVALID_ARGUMENT", "stagedFilePath is outside the controlled staging directory", 400);
+      throw new TempSecretBrokerError("INVALID_ARGUMENT", "stagedFilePath is outside the controlled staging directory", 400);
     }
     let st: ReturnType<typeof lstatSync>;
     let realCandidate: string;
@@ -697,10 +697,10 @@ export class SecretBroker {
       st = lstatSync(candidate);
       realCandidate = realpathSync(candidate);
     } catch {
-      throw new SecretBrokerError("INVALID_ARGUMENT", "stagedFilePath cannot be inspected", 400);
+      throw new TempSecretBrokerError("INVALID_ARGUMENT", "stagedFilePath cannot be inspected", 400);
     }
     if (!st.isFile() || st.isSymbolicLink() || realCandidate === root || !realCandidate.startsWith(prefix)) {
-      throw new SecretBrokerError("INVALID_ARGUMENT", "stagedFilePath must be a regular non-symlink file inside stagingRoot", 400);
+      throw new TempSecretBrokerError("INVALID_ARGUMENT", "stagedFilePath must be a regular non-symlink file inside stagingRoot", 400);
     }
     return realCandidate;
   }
@@ -729,7 +729,7 @@ export class SecretBroker {
     receiptId: string,
     createdAt: number,
   ): void {
-    this.store.appendBurnAuditEvent({
+    this.store.appendTempEnvAuditEvent({
       eventId: `evt_${randomUUID().replace(/-/g, "").slice(0, 14)}`,
       resourceKind,
       resourceId,

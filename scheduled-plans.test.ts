@@ -280,4 +280,34 @@ describe("scheduled-plans: service lifecycle, locks, crash recovery & timezone",
       cleanup();
     }
   });
+
+  test("accepts more than 100 target environments (up to 5000)", () => {
+    const { store, cleanup } = makeTempStore();
+    try {
+      const svc = new ScheduledPlanService({
+        store,
+        now: () => new Date(2026, 5, 15, 10, 0, 0, 0).getTime(),
+        getTimezone: () => "Asia/Shanghai",
+      });
+      const targetEnvironments = Array.from({ length: 150 }, (_, i) => ({
+        id: `p${i + 1}`,
+        label: `#${i + 1} Env ${i + 1}`,
+        environmentKind: "browser" as const,
+        envId: `p${i + 1}`,
+      }));
+      const created = svc.createPlan({
+        name: "Large Batch Plan",
+        schedule: { frequency: "daily", hour: 9, minute: 0 },
+        executionMode: "parallel",
+        missedPolicy: "skip",
+        targetEnvironments,
+        instruction: "Run across 150 main profiles",
+      });
+      expect(created.targetEnvironments.length).toBe(150);
+      expect(svc.getPlan(created.id)?.targetEnvironments.length).toBe(150);
+      svc.stop();
+    } finally {
+      cleanup();
+    }
+  });
 });

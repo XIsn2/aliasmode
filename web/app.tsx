@@ -51,14 +51,14 @@ import { ClearCacheModal, type ClearCacheProfile } from "./clear-cache-modal.tsx
 import { CookieBotModal, type CookieBotTargetProfile } from "./cookie-bot-modal.tsx";
 import { BatchEditModals, type BatchEditModalKind } from "./batch-edit-modals.tsx";
 import {
-  BurnSecretsView,
   CleanupReceiptModal,
-  CreateBurnSecretModal,
   CreateEphemeralModal,
+  CreateTempSecretModal,
   EphemeralRosterView,
   InjectSecretModal,
   SecretAuditModal,
-} from "./ephemeral-burn.tsx";
+} from "./ephemeral-sessions.tsx";
+import { TempEnvView } from "./components/temp-env-view.tsx";
 import { useSegmentedPill } from "./use-segmented-pill.ts";
 import { useExitTransition } from "./use-exit-transition.ts";
 import { reconcileRoster, type RosterSnapshot } from "./roster-diff.ts";
@@ -227,15 +227,15 @@ import {
   completeEphemeralSession,
   getEphemeralReceipt,
   sweepEphemeralSessions,
-  listBurnSecrets,
-  createBurnSecret,
-  injectBurnSecret,
-  burnSecretNow,
-  getBurnSecretAudit,
+  listTempSecrets,
+  createTempSecret,
+  injectTempSecret,
+  disposeTempSecretNow,
+  getTempSecretAudit,
   type CookieBotRun,
   type SavedProxyView,
-  type UiBurnAuditEvent,
-  type UiBurnSecret,
+  type UiTempEnvAuditEvent,
+  type TempSecretMetadata,
   type UiCleanupReceipt,
   type UiEphemeralSession,
 } from "./api.ts";
@@ -1267,22 +1267,22 @@ function App() {
   const [searchFilterOpen, setSearchFilterOpen] = useState(false);
   const [workspaceScope, setWorkspaceScope] = useState<"main" | "temp">("main");
   const [workspaceCounts, setWorkspaceCounts] = useState<WorkspaceCountsResponse | null>(null);
-  const [rosterScope, setRosterScope] = useState<"main" | "ephemeral" | "burn">("main");
+  const [rosterScope, setRosterScope] = useState<"main" | "ephemeral" | "temp_env">("main");
   const [ephemeralSessions, setEphemeralSessions] = useState<UiEphemeralSession[]>([]);
   const [ephemeralLoading, setEphemeralLoading] = useState(false);
   const [ephemeralBusyId, setEphemeralBusyId] = useState<string | null>(null);
   const [ephemeralFilter, setEphemeralFilter] = useState<"all" | "running" | "purged" | "error">("all");
   const [ephemeralCreateOpen, setEphemeralCreateOpen] = useState(false);
-  const [burnSecrets, setBurnSecrets] = useState<UiBurnSecret[]>([]);
-  const [burnLoading, setBurnLoading] = useState(false);
-  const [burnBusyId, setBurnBusyId] = useState<string | null>(null);
-  const [burnFilter, setBurnFilter] = useState<"all" | "available" | "burned">("all");
-  const [burnCreateOpen, setBurnCreateOpen] = useState(false);
+  const [tempSecrets, setTempSecrets] = useState<TempSecretMetadata[]>([]);
+  const [tempSecretsLoading, setTempSecretsLoading] = useState(false);
+  const [tempSecretBusyId, setTempSecretBusyId] = useState<string | null>(null);
+  const [tempSecretFilter, setTempSecretFilter] = useState<"all" | "available" | "disposed">("all");
+  const [tempSecretCreateOpen, setTempSecretCreateOpen] = useState(false);
   const [activeReceiptModal, setActiveReceiptModal] = useState<UiCleanupReceipt | null>(null);
   const [activeInjectModal, setActiveInjectModal] = useState<
-    { mode: "bySecret"; secret: UiBurnSecret } | { mode: "bySession"; session: UiEphemeralSession } | null
+    { mode: "bySecret"; secret: TempSecretMetadata } | { mode: "bySession"; session: UiEphemeralSession } | null
   >(null);
-  const [activeAuditModal, setActiveAuditModal] = useState<{ secret: UiBurnSecret; events: UiBurnAuditEvent[] } | null>(null);
+  const [activeAuditModal, setActiveAuditModal] = useState<{ secret: TempSecretMetadata; events: UiTempEnvAuditEvent[] } | null>(null);
 
   const refreshWorkspaceCounts = useCallback(async () => {
     try {
@@ -1293,39 +1293,39 @@ function App() {
     }
   }, []);
 
-  const refreshEphemeralAndBurn = useCallback(async () => {
+  const refreshEphemeralAndTemp = useCallback(async () => {
     try {
       const [ephRes, secRes] = await Promise.all([
         listEphemeralSessions().catch(() => null),
-        listBurnSecrets().catch(() => null),
+        listTempSecrets().catch(() => null),
       ]);
       if (ephRes?.sessions) setEphemeralSessions(ephRes.sessions);
-      if (secRes?.secrets) setBurnSecrets(secRes.secrets);
+      if (secRes?.secrets) setTempSecrets(secRes.secrets);
     } catch {
       /* ignore background refresh failure */
     }
   }, []);
 
   useEffect(() => {
-    void refreshEphemeralAndBurn();
+    void refreshEphemeralAndTemp();
     void refreshWorkspaceCounts();
     const timer = window.setInterval(() => void refreshWorkspaceCounts(), 5000);
     return () => window.clearInterval(timer);
-  }, [refreshEphemeralAndBurn, refreshWorkspaceCounts]);
+  }, [refreshEphemeralAndTemp, refreshWorkspaceCounts]);
 
   useEffect(() => {
-    if (view !== "profiles" || rosterScope !== "burn") return;
-    void refreshEphemeralAndBurn();
-    const timer = window.setInterval(() => void refreshEphemeralAndBurn(), 5000);
+    if (view !== "profiles" || rosterScope !== "temp_env") return;
+    void refreshEphemeralAndTemp();
+    const timer = window.setInterval(() => void refreshEphemeralAndTemp(), 5000);
     return () => window.clearInterval(timer);
-  }, [view, rosterScope, refreshEphemeralAndBurn]);
+  }, [view, rosterScope, refreshEphemeralAndTemp]);
 
   const isTempWorkspace = workspaceScope === "temp";
   const mainRunningCount = workspaceCounts?.main.running ?? 0;
   const ephemeralRunningCount = workspaceCounts?.temp.running ?? 0;
-  const burnAvailableCount = useMemo(
-    () => burnSecrets.filter((s) => s.status === "AVAILABLE").length,
-    [burnSecrets],
+  const tempAvailableCount = useMemo(
+    () => tempSecrets.filter((s) => s.status === "AVAILABLE").length,
+    [tempSecrets],
   );
   const searchFilterExit = useExitTransition(searchFilterOpen ? true : null, 140);
   const searchFilterRef = useDismiss<HTMLDivElement>(searchFilterOpen, () => setSearchFilterOpen(false));
@@ -5510,8 +5510,8 @@ function App() {
             className="btn primary newbtn"
             disabled={isTempWorkspace ? false : (rosterScope === "main" ? !canEditCloud : false)}
             onClick={() => {
-              if (view === "profiles" && rosterScope === "burn") {
-                setBurnCreateOpen(true);
+              if (view === "profiles" && rosterScope === "temp_env") {
+                setTempSecretCreateOpen(true);
               } else {
                 openCreate();
               }
@@ -5519,8 +5519,8 @@ function App() {
           >
             <Icon name="plus" />
             <span className="navlabel">
-              {view === "profiles" && rosterScope === "burn"
-                ? "新增即焚对象"
+              {view === "profiles" && rosterScope === "temp_env"
+                ? "新增临时凭证"
                 : isTempWorkspace
                   ? "新建短期环境"
                   : t("New Profile")}
@@ -5986,12 +5986,12 @@ function App() {
       )}
       {view === "profiles" ? (
       <div className="workspace view-in">
-        {(rosterScope !== "burn" && (breadcrumb || sharedOnly)) && <nav className="folder-breadcrumb" aria-label={t("Folder path")}>
+        {(rosterScope !== "temp_env" && (breadcrumb || sharedOnly)) && <nav className="folder-breadcrumb" aria-label={t("Folder path")}>
           <button className="btn ghost xs" onClick={() => selectFolder("all")}>{t("All profiles")}</button>
           {sharedOnly ? <span>{t("Shared with me")}</span> : [...(breadcrumb?.ancestors ?? []), group].map((name) => <span key={name}> / <button className="btn ghost xs" onClick={() => selectFolder(name)}>{folderLabel(name)}</button></span>)}
         </nav>}
         <div className="filterbar">
-          {rosterScope !== "burn" ? (
+          {rosterScope !== "temp_env" ? (
           <>
           <select
             className="select group-filter"
@@ -6119,18 +6119,7 @@ function App() {
           )}
           </>
           ) : (
-            <div className="eph-subfilter">
-              {(["all", "available", "burned"] as const).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`btn xs${burnFilter === k ? " primary" : " ghost"}`}
-                  onClick={() => setBurnFilter(k)}
-                >
-                  {k === "all" ? "全部" : k === "available" ? "可用 / 消费中" : "已焚毁 / 过期"}
-                </button>
-              ))}
-            </div>
+            <div className="eph-subfilter" aria-hidden="true" />
           )}
           <div className="roster-scope-tabs" role="tablist" aria-label="环境模式切换">
             <button
@@ -6156,38 +6145,44 @@ function App() {
             <button
               type="button"
               role="tab"
-              aria-selected={rosterScope === "burn"}
-              className={`roster-scope-btn${rosterScope === "burn" ? " active" : ""}`}
-              onClick={() => setRosterScope("burn")}
+              aria-selected={rosterScope === "temp_env"}
+              className={`roster-scope-btn${rosterScope === "temp_env" ? " active" : ""}`}
+              onClick={() => setRosterScope("temp_env")}
             >
-              阅后即焚
-              {burnAvailableCount > 0 && <span className="scope-badge">{burnAvailableCount}</span>}
+              临时环境
+              {tempAvailableCount > 0 && <span className="scope-badge">{tempAvailableCount}</span>}
             </button>
           </div>
         </div>
 
-        {rosterScope === "burn" ? (
-          <BurnSecretsView
-            secrets={burnSecrets}
-            loading={burnLoading}
-            busyId={burnBusyId}
-            filter={burnFilter}
+        {rosterScope === "temp_env" ? (
+          <TempEnvView
+            secrets={tempSecrets}
+            secretsLoading={tempSecretsLoading}
+            secretBusyId={tempSecretBusyId}
+            secretFilter={tempSecretFilter}
             onOpenInjectForSecret={(secret) => setActiveInjectModal({ mode: "bySecret", secret })}
-            onBurnNow={(secretId) => {
-              setBurnBusyId(secretId);
-              void burnSecretNow(secretId)
-                .then(() => { setNotice("敏感对象已焚毁并覆写清零"); return refreshEphemeralAndBurn(); })
+            onDisposeSecretNow={(secretId) => {
+              setTempSecretBusyId(secretId);
+              void disposeTempSecretNow(secretId)
+                .then(() => { setNotice("临时凭证已销毁并覆写清零"); return refreshEphemeralAndTemp(); })
                 .catch((e) => setActionErr(e instanceof Error ? e.message : String(e)))
-                .finally(() => setBurnBusyId(null));
+                .finally(() => setTempSecretBusyId(null));
             }}
-            onViewAudit={(secret) => {
-              setBurnLoading(true);
-              void getBurnSecretAudit(secret.secretId)
+            onViewSecretAudit={(secret) => {
+              setTempSecretsLoading(true);
+              void getTempSecretAudit(secret.secretId)
                 .then((res) => setActiveAuditModal({ secret, events: res.events }))
                 .catch((e) => setActionErr(e instanceof Error ? e.message : String(e)))
-                .finally(() => setBurnLoading(false));
+                .finally(() => setTempSecretsLoading(false));
             }}
-            onOpenCreate={() => setBurnCreateOpen(true)}
+            onOpenCreateSecret={() => setTempSecretCreateOpen(true)}
+            onConvertedProfile={() => {
+              void loadRoster();
+              void refreshWorkspaceCounts();
+            }}
+            onNotice={(msg) => setNotice(msg)}
+            onError={(msg) => setActionErr(msg)}
           />
         ) : (
         <>
@@ -10033,37 +10028,37 @@ function App() {
       )}
       <CreateEphemeralModal
         open={ephemeralCreateOpen}
-        burnSecrets={burnSecrets}
+        tempSecrets={tempSecrets}
         onClose={() => setEphemeralCreateOpen(false)}
         onCreate={async (input) => {
           await createEphemeralSession(input);
           setRosterScope("ephemeral");
           setView("profiles");
           setNotice(input.autoStart ? "短期环境已创建并启动" : "短期环境已创建");
-          await refreshEphemeralAndBurn();
+          await refreshEphemeralAndTemp();
         }}
       />
-      <CreateBurnSecretModal
-        open={burnCreateOpen}
-        onClose={() => setBurnCreateOpen(false)}
+      <CreateTempSecretModal
+        open={tempSecretCreateOpen}
+        onClose={() => setTempSecretCreateOpen(false)}
         onCreate={async (input) => {
-          await createBurnSecret(input);
-          setRosterScope("burn");
+          await createTempSecret(input);
+          setRosterScope("temp_env");
           setView("profiles");
-          setNotice("即焚对象已安全存入内存");
-          await refreshEphemeralAndBurn();
+          setNotice("临时凭证已安全存入内存");
+          await refreshEphemeralAndTemp();
         }}
       />
       <InjectSecretModal
         state={activeInjectModal}
         runningMainProfiles={profiles.filter((p) => p.running)}
         runningEphemerals={ephemeralSessions.filter((s) => s.status === "RUNNING")}
-        availableCookieSecrets={burnSecrets.filter((s) => s.type === "cookie" && s.status === "AVAILABLE")}
+        availableCookieSecrets={tempSecrets.filter((s) => s.type === "cookie" && s.status === "AVAILABLE")}
         onClose={() => setActiveInjectModal(null)}
         onInject={async (secretId, targetKind, targetId) => {
-          await injectBurnSecret(secretId, targetKind, targetId);
-          setNotice("即焚 Cookie 已注入目标环境");
-          await refreshEphemeralAndBurn();
+          await injectTempSecret(secretId, targetKind, targetId);
+          setNotice("临时 Cookie 已注入目标环境");
+          await refreshEphemeralAndTemp();
         }}
       />
       <CleanupReceiptModal

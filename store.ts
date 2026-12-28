@@ -129,53 +129,53 @@ export interface EphemeralCleanupReceipt {
   createdAt: number;
 }
 
-export type BurnSecretType =
+export type TempSecretType =
   | "cookie"
   | "login_token"
   | "api_token"
   | "proxy_credential"
   | "import_file";
 
-export type BurnPolicy =
+export type TempSecretPolicy =
   | "after_read"
   | "after_success"
   | "after_close"
   | "after_expire";
 
-export type BurnSecretStatus =
+export type TempSecretStatus =
   | "AVAILABLE"
   | "RESERVED"
   | "CONSUMED"
-  | "BURN_PENDING"
-  | "BURNED"
+  | "DISPOSE_PENDING"
+  | "DISPOSED"
   | "EXPIRED"
-  | "BURN_RETRY"
-  | "BURN_FAILED";
+  | "DISPOSE_RETRY"
+  | "DISPOSE_FAILED";
 
-export interface BurnSecretMetadata {
+export interface TempSecretMetadata {
   secretId: string;
-  type: BurnSecretType;
+  type: TempSecretType;
   label: string;
   scope: string;
   ownerTaskId: string;
-  targetKind: "none" | "main" | "ephemeral";
+  targetKind: "none" | "main" | "ephemeral" | "temp_env";
   targetId: string;
-  burnPolicy: BurnPolicy;
+  disposePolicy: TempSecretPolicy;
   maxReads: number;
   readCount: number;
-  status: BurnSecretStatus;
+  status: TempSecretStatus;
   version: number;
   createdAt: number;
   expiresAt: number;
   consumedAt: number;
-  burnedAt: number;
-  burnReason: string;
+  disposedAt: number;
+  disposeReason: string;
   receiptId: string;
 }
 
-export interface BurnAuditEvent {
+export interface TempEnvAuditEvent {
   eventId: string;
-  resourceKind: "ephemeral" | "secret";
+  resourceKind: "ephemeral" | "secret" | "temp_env";
   resourceId: string;
   action: string;
   actor: string;
@@ -184,6 +184,48 @@ export interface BurnAuditEvent {
   result: string;
   detailCode: string;
   receiptId: string;
+  createdAt: number;
+}
+
+export type TempEnvSessionStatus =
+  | "LAUNCHING"
+  | "RUNNING"
+  | "CLOSING"
+  | "PURGED"
+  | "CONVERTED"
+  | "CLEANUP_FAILED"
+  | "LAUNCH_FAILED";
+
+export interface TempEnvSessionRecord {
+  sessionId: string;
+  name: string;
+  os: "win" | "mac" | "linux";
+  headless: boolean;
+  proxySummary: string;
+  proxyJson: string;
+  startupUrlsCount: number;
+  userDataDir: string;
+  status: TempEnvSessionStatus;
+  pid: number;
+  debugPort: number;
+  wsUrl: string;
+  pinnedFingerprintJson: string;
+  geoipAlignmentJson: string;
+  selfCheckJson: string;
+  cleanupVerified: boolean;
+  cleanupError: string;
+  convertedProfileId: string;
+  createdAt: number;
+  closedAt: number;
+}
+
+export interface TempEnvCleanupQueueItem {
+  id: string;
+  sessionId: string;
+  dirPath: string;
+  reason: string;
+  attempts: number;
+  lastError: string;
   createdAt: number;
 }
 
@@ -660,7 +702,7 @@ export class ProfileStore {
         backing_type TEXT NOT NULL DEFAULT 'isolated_disk',
         created_at INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS burn_secrets (
+      CREATE TABLE IF NOT EXISTS temp_env_secrets (
         secret_id TEXT PRIMARY KEY,
         type TEXT NOT NULL,
         label TEXT NOT NULL DEFAULT '',
@@ -668,7 +710,7 @@ export class ProfileStore {
         owner_task_id TEXT NOT NULL DEFAULT '',
         target_kind TEXT NOT NULL DEFAULT 'none',
         target_id TEXT NOT NULL DEFAULT '',
-        burn_policy TEXT NOT NULL DEFAULT 'after_success',
+        dispose_policy TEXT NOT NULL DEFAULT 'after_success',
         max_reads INTEGER NOT NULL DEFAULT 1,
         read_count INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'AVAILABLE',
@@ -676,11 +718,11 @@ export class ProfileStore {
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL,
         consumed_at INTEGER NOT NULL DEFAULT 0,
-        burned_at INTEGER NOT NULL DEFAULT 0,
-        burn_reason TEXT NOT NULL DEFAULT '',
+        disposed_at INTEGER NOT NULL DEFAULT 0,
+        dispose_reason TEXT NOT NULL DEFAULT '',
         receipt_id TEXT NOT NULL DEFAULT ''
       );
-      CREATE TABLE IF NOT EXISTS burn_audit_events (
+      CREATE TABLE IF NOT EXISTS temp_env_audit_events (
         event_id TEXT PRIMARY KEY,
         resource_kind TEXT NOT NULL,
         resource_id TEXT NOT NULL,
@@ -691,6 +733,37 @@ export class ProfileStore {
         result TEXT NOT NULL,
         detail_code TEXT NOT NULL DEFAULT '',
         receipt_id TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS temp_env_sessions (
+        session_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL DEFAULT '',
+        os TEXT NOT NULL DEFAULT 'win',
+        headless INTEGER NOT NULL DEFAULT 0,
+        proxy_summary TEXT NOT NULL DEFAULT '',
+        proxy_json TEXT NOT NULL DEFAULT '',
+        startup_urls_count INTEGER NOT NULL DEFAULT 0,
+        user_data_dir TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'LAUNCHING',
+        pid INTEGER NOT NULL DEFAULT 0,
+        debug_port INTEGER NOT NULL DEFAULT 0,
+        ws_url TEXT NOT NULL DEFAULT '',
+        pinned_fingerprint_json TEXT NOT NULL DEFAULT '{}',
+        geoip_alignment_json TEXT NOT NULL DEFAULT '{}',
+        self_check_json TEXT NOT NULL DEFAULT '{}',
+        cleanup_verified INTEGER NOT NULL DEFAULT 0,
+        cleanup_error TEXT NOT NULL DEFAULT '',
+        converted_profile_id TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        closed_at INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS temp_env_cleanup_queue (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL DEFAULT '',
+        dir_path TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS dev_idempotency_receipts (
@@ -753,6 +826,50 @@ export class ProfileStore {
       );
       CREATE INDEX IF NOT EXISTS idx_scheduled_plan_runs_plan ON scheduled_plan_runs(plan_id, started_at_ms DESC);
     `);
+    // Lossless SQLite migration: rename legacy burn_secrets / burn_audit_events -> temp_env_secrets / temp_env_audit_events
+    try {
+      const legacySecrets = this.db.query<{ name: string }, []>(
+        `SELECT name FROM sqlite_master WHERE type='table' AND name='burn_secrets'`,
+      ).get();
+      if (legacySecrets) {
+        this.db.exec(`
+          INSERT OR IGNORE INTO temp_env_secrets (
+            secret_id, type, label, scope, owner_task_id, target_kind, target_id,
+            dispose_policy, max_reads, read_count, status, version,
+            created_at, expires_at, consumed_at, disposed_at, dispose_reason, receipt_id
+          )
+          SELECT
+            secret_id, type, label, scope, owner_task_id, target_kind, target_id,
+            burn_policy, max_reads, read_count,
+            CASE status
+              WHEN 'BURN_PENDING' THEN 'DISPOSE_PENDING'
+              WHEN 'BURNED' THEN 'DISPOSED'
+              WHEN 'BURN_RETRY' THEN 'DISPOSE_RETRY'
+              WHEN 'BURN_FAILED' THEN 'DISPOSE_FAILED'
+              ELSE status
+            END,
+            version, created_at, expires_at, consumed_at, burned_at, burn_reason, receipt_id
+          FROM burn_secrets;
+          DROP TABLE burn_secrets;
+        `);
+      }
+      const legacyAudit = this.db.query<{ name: string }, []>(
+        `SELECT name FROM sqlite_master WHERE type='table' AND name='burn_audit_events'`,
+      ).get();
+      if (legacyAudit) {
+        this.db.exec(`
+          INSERT OR IGNORE INTO temp_env_audit_events (
+            event_id, resource_kind, resource_id, action, actor, request_id,
+            idempotency_key, result, detail_code, receipt_id, created_at
+          )
+          SELECT
+            event_id, resource_kind, resource_id, action, actor, request_id,
+            idempotency_key, result, detail_code, receipt_id, created_at
+          FROM burn_audit_events;
+          DROP TABLE burn_audit_events;
+        `);
+      }
+    } catch {}
     for (const col of [
       "last_region TEXT NOT NULL DEFAULT ''",
       "last_city TEXT NOT NULL DEFAULT ''",
@@ -2142,7 +2259,7 @@ export class ProfileStore {
     })();
   }
 
-  // ---- Isolated Ephemeral Session & Burn-After-Reading Secret Store ----
+  // ---- Isolated Ephemeral Session & Temporary Environment Secret Store ----
 
   upsertEphemeralSession(record: EphemeralSessionRecord): void {
     this.db.query(`
@@ -2251,12 +2368,12 @@ export class ProfileStore {
     return row ? rowToEphemeralReceipt(row) : null;
   }
 
-  insertBurnSecretMeta(meta: BurnSecretMetadata): void {
+  insertTempSecretMeta(meta: TempSecretMetadata): void {
     this.db.query(`
-      INSERT INTO burn_secrets (
+      INSERT INTO temp_env_secrets (
         secret_id, type, label, scope, owner_task_id, target_kind, target_id,
-        burn_policy, max_reads, read_count, status, version,
-        created_at, expires_at, consumed_at, burned_at, burn_reason, receipt_id
+        dispose_policy, max_reads, read_count, status, version,
+        created_at, expires_at, consumed_at, disposed_at, dispose_reason, receipt_id
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       meta.secretId,
@@ -2266,7 +2383,7 @@ export class ProfileStore {
       meta.ownerTaskId,
       meta.targetKind,
       meta.targetId,
-      meta.burnPolicy,
+      meta.disposePolicy,
       meta.maxReads,
       meta.readCount,
       meta.status,
@@ -2274,47 +2391,47 @@ export class ProfileStore {
       meta.createdAt,
       meta.expiresAt,
       meta.consumedAt,
-      meta.burnedAt,
-      meta.burnReason,
+      meta.disposedAt,
+      meta.disposeReason,
       meta.receiptId,
     );
   }
 
-  getBurnSecretMeta(secretId: string): BurnSecretMetadata | null {
+  getTempSecretMeta(secretId: string): TempSecretMetadata | null {
     const row = this.db.query<any, [string]>(
-      `SELECT * FROM burn_secrets WHERE secret_id = ?`,
+      `SELECT * FROM temp_env_secrets WHERE secret_id = ?`,
     ).get(secretId);
-    return row ? rowToBurnSecretMeta(row) : null;
+    return row ? rowToTempSecretMeta(row) : null;
   }
 
-  listBurnSecretMetas(limit = 200): BurnSecretMetadata[] {
+  listTempSecretMetas(limit = 200): TempSecretMetadata[] {
     return this.db.query<any, [number]>(
-      `SELECT * FROM burn_secrets ORDER BY created_at DESC LIMIT ?`,
-    ).all(limit).map(rowToBurnSecretMeta);
+      `SELECT * FROM temp_env_secrets ORDER BY created_at DESC LIMIT ?`,
+    ).all(limit).map(rowToTempSecretMeta);
   }
 
-  listBurnSecretsByTarget(targetKind: "main" | "ephemeral", targetId: string): BurnSecretMetadata[] {
+  listTempSecretsByTarget(targetKind: "main" | "ephemeral" | "temp_env", targetId: string): TempSecretMetadata[] {
     return this.db.query<any, [string, string]>(
-      `SELECT * FROM burn_secrets WHERE target_kind = ? AND target_id = ? ORDER BY created_at DESC`,
-    ).all(targetKind, targetId).map(rowToBurnSecretMeta);
+      `SELECT * FROM temp_env_secrets WHERE target_kind = ? AND target_id = ? ORDER BY created_at DESC`,
+    ).all(targetKind, targetId).map(rowToTempSecretMeta);
   }
 
-  updateBurnSecretMeta(
+  updateTempSecretMeta(
     secretId: string,
-    patch: Partial<Omit<BurnSecretMetadata, "secretId" | "type" | "createdAt">>,
-  ): BurnSecretMetadata | null {
-    const cur = this.getBurnSecretMeta(secretId);
+    patch: Partial<Omit<TempSecretMetadata, "secretId" | "type" | "createdAt">>,
+  ): TempSecretMetadata | null {
+    const cur = this.getTempSecretMeta(secretId);
     if (!cur) return null;
-    const next: BurnSecretMetadata = {
+    const next: TempSecretMetadata = {
       ...cur,
       ...patch,
       version: cur.version + 1,
     };
     this.db.query(`
-      UPDATE burn_secrets SET
+      UPDATE temp_env_secrets SET
         label = ?, scope = ?, owner_task_id = ?, target_kind = ?, target_id = ?,
-        burn_policy = ?, max_reads = ?, read_count = ?, status = ?, version = ?,
-        expires_at = ?, consumed_at = ?, burned_at = ?, burn_reason = ?, receipt_id = ?
+        dispose_policy = ?, max_reads = ?, read_count = ?, status = ?, version = ?,
+        expires_at = ?, consumed_at = ?, disposed_at = ?, dispose_reason = ?, receipt_id = ?
       WHERE secret_id = ?
     `).run(
       next.label,
@@ -2322,15 +2439,15 @@ export class ProfileStore {
       next.ownerTaskId,
       next.targetKind,
       next.targetId,
-      next.burnPolicy,
+      next.disposePolicy,
       next.maxReads,
       next.readCount,
       next.status,
       next.version,
       next.expiresAt,
       next.consumedAt,
-      next.burnedAt,
-      next.burnReason,
+      next.disposedAt,
+      next.disposeReason,
       next.receiptId,
       secretId,
     );
@@ -2341,20 +2458,20 @@ export class ProfileStore {
     secretId: string,
     now: number,
   ):
-    | { ok: true; meta: BurnSecretMetadata }
-    | { ok: false; code: "NOT_FOUND" | "SECRET_EXPIRED" | "SECRET_ALREADY_CONSUMED" | "SECRET_BURNED" } {
+    | { ok: true; meta: TempSecretMetadata }
+    | { ok: false; code: "NOT_FOUND" | "SECRET_EXPIRED" | "SECRET_ALREADY_CONSUMED" | "SECRET_DISPOSED" } {
     return this.transaction(() => {
       const row = this.db.query<any, [string]>(
-        `SELECT * FROM burn_secrets WHERE secret_id = ?`,
+        `SELECT * FROM temp_env_secrets WHERE secret_id = ?`,
       ).get(secretId);
       if (!row) return { ok: false as const, code: "NOT_FOUND" as const };
-      const meta = rowToBurnSecretMeta(row);
-      if (meta.status === "BURNED" || meta.status === "BURN_PENDING") {
-        return { ok: false as const, code: "SECRET_BURNED" as const };
+      const meta = rowToTempSecretMeta(row);
+      if (meta.status === "DISPOSED" || meta.status === "DISPOSE_PENDING") {
+        return { ok: false as const, code: "SECRET_DISPOSED" as const };
       }
       if (meta.status === "EXPIRED" || meta.expiresAt <= now) {
         if (meta.status !== "EXPIRED") {
-          this.db.query(`UPDATE burn_secrets SET status = 'EXPIRED', version = version + 1, burn_reason = 'expired' WHERE secret_id = ?`).run(secretId);
+          this.db.query(`UPDATE temp_env_secrets SET status = 'EXPIRED', version = version + 1, dispose_reason = 'expired' WHERE secret_id = ?`).run(secretId);
         }
         return { ok: false as const, code: "SECRET_EXPIRED" as const };
       }
@@ -2362,7 +2479,7 @@ export class ProfileStore {
         return { ok: false as const, code: "SECRET_ALREADY_CONSUMED" as const };
       }
       const res = this.db.query(`
-        UPDATE burn_secrets
+        UPDATE temp_env_secrets
         SET status = 'RESERVED',
             read_count = read_count + 1,
             version = version + 1,
@@ -2376,48 +2493,48 @@ export class ProfileStore {
       if (res.changes !== 1) {
         return { ok: false as const, code: "SECRET_ALREADY_CONSUMED" as const };
       }
-      const updated = this.getBurnSecretMeta(secretId)!;
+      const updated = this.getTempSecretMeta(secretId)!;
       return { ok: true as const, meta: updated };
     })();
   }
 
-  restoreSecretOnPreDeliveryFailure(secretId: string): BurnSecretMetadata | null {
+  restoreSecretOnPreDeliveryFailure(secretId: string): TempSecretMetadata | null {
     return this.transaction(() => {
-      const cur = this.getBurnSecretMeta(secretId);
+      const cur = this.getTempSecretMeta(secretId);
       if (!cur || cur.status !== "RESERVED") return cur;
       const nextReads = Math.max(0, cur.readCount - 1);
-      const nextStatus: BurnSecretStatus = nextReads > 0 ? "CONSUMED" : "AVAILABLE";
+      const nextStatus: TempSecretStatus = nextReads > 0 ? "CONSUMED" : "AVAILABLE";
       this.db.query(`
-        UPDATE burn_secrets
+        UPDATE temp_env_secrets
         SET status = ?, read_count = ?, version = version + 1
         WHERE secret_id = ? AND status = 'RESERVED'
       `).run(nextStatus, nextReads, secretId);
-      return this.getBurnSecretMeta(secretId);
+      return this.getTempSecretMeta(secretId);
     })();
   }
 
-  expireUnfinishedBurnSecretsOnStartup(now: number): BurnSecretMetadata[] {
+  expireUnfinishedTempSecretsOnStartup(now: number): TempSecretMetadata[] {
     return this.transaction(() => {
       const rows = this.db.query<any, []>(
-        `SELECT * FROM burn_secrets WHERE status IN ('AVAILABLE', 'RESERVED', 'CONSUMED', 'BURN_PENDING', 'BURN_RETRY')`,
-      ).all().map(rowToBurnSecretMeta);
+        `SELECT * FROM temp_env_secrets WHERE status IN ('AVAILABLE', 'RESERVED', 'CONSUMED', 'DISPOSE_PENDING', 'DISPOSE_RETRY')`,
+      ).all().map(rowToTempSecretMeta);
       if (rows.length > 0) {
         this.db.query(`
-          UPDATE burn_secrets
+          UPDATE temp_env_secrets
           SET status = 'EXPIRED',
-              burned_at = COALESCE(NULLIF(burned_at, 0), ?),
-              burn_reason = 'process_restart_ram_cleared',
+              disposed_at = COALESCE(NULLIF(disposed_at, 0), ?),
+              dispose_reason = 'process_restart_ram_cleared',
               version = version + 1
-          WHERE status IN ('AVAILABLE', 'RESERVED', 'CONSUMED', 'BURN_PENDING', 'BURN_RETRY')
+          WHERE status IN ('AVAILABLE', 'RESERVED', 'CONSUMED', 'DISPOSE_PENDING', 'DISPOSE_RETRY')
         `).run(now);
       }
       return rows;
     })();
   }
 
-  appendBurnAuditEvent(event: BurnAuditEvent): void {
+  appendTempEnvAuditEvent(event: TempEnvAuditEvent): void {
     this.db.query(`
-      INSERT INTO burn_audit_events (
+      INSERT INTO temp_env_audit_events (
         event_id, resource_kind, resource_id, action, actor, request_id,
         idempotency_key, result, detail_code, receipt_id, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -2436,15 +2553,101 @@ export class ProfileStore {
     );
   }
 
-  listBurnAuditEvents(resourceKind: "ephemeral" | "secret", resourceId?: string, limit = 100): BurnAuditEvent[] {
+  listTempEnvAuditEvents(resourceKind: "ephemeral" | "secret" | "temp_env", resourceId?: string, limit = 100): TempEnvAuditEvent[] {
     if (resourceId) {
       return this.db.query<any, [string, string, number]>(
-        `SELECT * FROM burn_audit_events WHERE resource_kind = ? AND resource_id = ? ORDER BY created_at DESC LIMIT ?`,
-      ).all(resourceKind, resourceId, limit).map(rowToBurnAuditEvent);
+        `SELECT * FROM temp_env_audit_events WHERE resource_kind = ? AND resource_id = ? ORDER BY created_at DESC LIMIT ?`,
+      ).all(resourceKind, resourceId, limit).map(rowToTempEnvAuditEvent);
     }
     return this.db.query<any, [string, number]>(
-      `SELECT * FROM burn_audit_events WHERE resource_kind = ? ORDER BY created_at DESC LIMIT ?`,
-    ).all(resourceKind, limit).map(rowToBurnAuditEvent);
+      `SELECT * FROM temp_env_audit_events WHERE resource_kind = ? ORDER BY created_at DESC LIMIT ?`,
+    ).all(resourceKind, limit).map(rowToTempEnvAuditEvent);
+  }
+
+  upsertTempEnvSession(rec: TempEnvSessionRecord): void {
+    this.db.query(`
+      INSERT INTO temp_env_sessions (
+        session_id, name, os, headless, proxy_summary, proxy_json, startup_urls_count,
+        user_data_dir, status, pid, debug_port, ws_url, pinned_fingerprint_json,
+        geoip_alignment_json, self_check_json, cleanup_verified, cleanup_error,
+        converted_profile_id, created_at, closed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET
+        name = excluded.name,
+        status = excluded.status,
+        pid = excluded.pid,
+        debug_port = excluded.debug_port,
+        ws_url = excluded.ws_url,
+        pinned_fingerprint_json = excluded.pinned_fingerprint_json,
+        geoip_alignment_json = excluded.geoip_alignment_json,
+        self_check_json = excluded.self_check_json,
+        cleanup_verified = excluded.cleanup_verified,
+        cleanup_error = excluded.cleanup_error,
+        converted_profile_id = excluded.converted_profile_id,
+        closed_at = excluded.closed_at
+    `).run(
+      rec.sessionId,
+      rec.name,
+      rec.os,
+      rec.headless ? 1 : 0,
+      rec.proxySummary,
+      rec.proxyJson,
+      rec.startupUrlsCount,
+      rec.userDataDir,
+      rec.status,
+      rec.pid,
+      rec.debugPort,
+      rec.wsUrl,
+      rec.pinnedFingerprintJson,
+      rec.geoipAlignmentJson,
+      rec.selfCheckJson,
+      rec.cleanupVerified ? 1 : 0,
+      rec.cleanupError,
+      rec.convertedProfileId,
+      rec.createdAt,
+      rec.closedAt,
+    );
+  }
+
+  getTempEnvSession(sessionId: string): TempEnvSessionRecord | null {
+    const row = this.db.query<any, [string]>(
+      `SELECT * FROM temp_env_sessions WHERE session_id = ?`,
+    ).get(sessionId);
+    return row ? rowToTempEnvSession(row) : null;
+  }
+
+  listTempEnvSessions(limit = 200): TempEnvSessionRecord[] {
+    return this.db.query<any, [number]>(
+      `SELECT * FROM temp_env_sessions ORDER BY created_at DESC LIMIT ?`,
+    ).all(limit).map(rowToTempEnvSession);
+  }
+
+  enqueueTempEnvCleanup(item: TempEnvCleanupQueueItem): void {
+    this.db.query(`
+      INSERT INTO temp_env_cleanup_queue (id, session_id, dir_path, reason, attempts, last_error, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        attempts = excluded.attempts,
+        last_error = excluded.last_error
+    `).run(item.id, item.sessionId, item.dirPath, item.reason, item.attempts, item.lastError, item.createdAt);
+  }
+
+  listTempEnvCleanupQueue(): TempEnvCleanupQueueItem[] {
+    return this.db.query<any, []>(
+      `SELECT * FROM temp_env_cleanup_queue ORDER BY created_at ASC`,
+    ).all().map((r: any): TempEnvCleanupQueueItem => ({
+      id: String(r.id),
+      sessionId: String(r.session_id ?? ""),
+      dirPath: String(r.dir_path),
+      reason: String(r.reason ?? ""),
+      attempts: Number(r.attempts ?? 0),
+      lastError: String(r.last_error ?? ""),
+      createdAt: Number(r.created_at ?? 0),
+    }));
+  }
+
+  removeTempEnvCleanupQueueItem(id: string): void {
+    this.db.query(`DELETE FROM temp_env_cleanup_queue WHERE id = ?`).run(id);
   }
 
   getIdempotencyReceipt(key: string): DevIdempotencyReceipt | null {
@@ -2866,42 +3069,67 @@ function rowToEphemeralReceipt(row: any): EphemeralCleanupReceipt {
   };
 }
 
-function rowToBurnSecretMeta(row: any): BurnSecretMetadata {
+function rowToTempSecretMeta(row: any): TempSecretMetadata {
   return {
     secretId: String(row.secret_id),
-    type: String(row.type) as BurnSecretType,
+    type: String(row.type) as TempSecretType,
     label: String(row.label ?? ""),
     scope: String(row.scope ?? ""),
     ownerTaskId: String(row.owner_task_id ?? ""),
-    targetKind: (row.target_kind === "main" || row.target_kind === "ephemeral" ? row.target_kind : "none"),
+    targetKind: String(row.target_kind ?? "none") as TempSecretMetadata["targetKind"],
     targetId: String(row.target_id ?? ""),
-    burnPolicy: String(row.burn_policy) as BurnPolicy,
+    disposePolicy: String(row.dispose_policy ?? "after_success") as TempSecretPolicy,
     maxReads: Number(row.max_reads ?? 1),
     readCount: Number(row.read_count ?? 0),
-    status: String(row.status) as BurnSecretStatus,
+    status: String(row.status ?? "AVAILABLE") as TempSecretStatus,
     version: Number(row.version ?? 1),
     createdAt: Number(row.created_at ?? 0),
     expiresAt: Number(row.expires_at ?? 0),
     consumedAt: Number(row.consumed_at ?? 0),
-    burnedAt: Number(row.burned_at ?? 0),
-    burnReason: String(row.burn_reason ?? ""),
+    disposedAt: Number(row.disposed_at ?? 0),
+    disposeReason: String(row.dispose_reason ?? ""),
     receiptId: String(row.receipt_id ?? ""),
   };
 }
 
-function rowToBurnAuditEvent(row: any): BurnAuditEvent {
+function rowToTempEnvAuditEvent(row: any): TempEnvAuditEvent {
   return {
     eventId: String(row.event_id),
-    resourceKind: row.resource_kind === "ephemeral" ? "ephemeral" : "secret",
-    resourceId: String(row.resource_id ?? ""),
-    action: String(row.action ?? ""),
-    actor: String(row.actor ?? ""),
+    resourceKind: String(row.resource_kind) as TempEnvAuditEvent["resourceKind"],
+    resourceId: String(row.resource_id),
+    action: String(row.action),
+    actor: String(row.actor ?? "ui"),
     requestId: String(row.request_id ?? ""),
     idempotencyKey: String(row.idempotency_key ?? ""),
-    result: String(row.result ?? ""),
+    result: String(row.result),
     detailCode: String(row.detail_code ?? ""),
     receiptId: String(row.receipt_id ?? ""),
     createdAt: Number(row.created_at ?? 0),
+  };
+}
+
+function rowToTempEnvSession(row: any): TempEnvSessionRecord {
+  return {
+    sessionId: String(row.session_id),
+    name: String(row.name ?? ""),
+    os: (String(row.os || "win") as TempEnvSessionRecord["os"]),
+    headless: Number(row.headless ?? 0) === 1,
+    proxySummary: String(row.proxy_summary ?? ""),
+    proxyJson: String(row.proxy_json ?? ""),
+    startupUrlsCount: Number(row.startup_urls_count ?? 0),
+    userDataDir: String(row.user_data_dir ?? ""),
+    status: String(row.status ?? "LAUNCHING") as TempEnvSessionStatus,
+    pid: Number(row.pid ?? 0),
+    debugPort: Number(row.debug_port ?? 0),
+    wsUrl: String(row.ws_url ?? ""),
+    pinnedFingerprintJson: String(row.pinned_fingerprint_json ?? "{}"),
+    geoipAlignmentJson: String(row.geoip_alignment_json ?? "{}"),
+    selfCheckJson: String(row.self_check_json ?? "{}"),
+    cleanupVerified: Number(row.cleanup_verified ?? 0) === 1,
+    cleanupError: String(row.cleanup_error ?? ""),
+    convertedProfileId: String(row.converted_profile_id ?? ""),
+    createdAt: Number(row.created_at ?? 0),
+    closedAt: Number(row.closed_at ?? 0),
   };
 }
 

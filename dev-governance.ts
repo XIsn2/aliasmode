@@ -119,7 +119,7 @@ export function classifyLocalApiBucket(method: string, pathname: string): RateLi
   if (
     pathname === "/api/env/cookies/export"
     || pathname === "/api/v1/browser/cookies"
-    || pathname.startsWith("/api/v1/secrets")
+    || pathname.startsWith("/api/v1/temp-env/secrets")
   ) {
     return "high_risk";
   }
@@ -812,7 +812,7 @@ export class DevGovernance {
           post: { summary: "Create & optionally start an isolated ephemeral container" },
         },
         "/api/v1/sessions/{sessionId}/complete": { post: { summary: "Purge ephemeral session & verify zero residue" } },
-        "/api/v1/secrets": { post: { summary: "Store RAM-only burn-after-reading secret" } },
+        "/api/v1/temp-env/secrets": { post: { summary: "Store RAM-only temporary environment secret" } },
       },
     };
   }
