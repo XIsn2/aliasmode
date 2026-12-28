@@ -205,7 +205,7 @@ export class EphemeralManager {
     const expiresAt = now + ttlSeconds * 1000;
     const deleteOnStop = input.deleteOnStop !== false;
     const engine = input.engine === "firefox" ? "firefox" : "chromium";
-    const name = input.name?.trim() || `临时环境 #${idBody.slice(0, 4).toUpperCase()}`;
+    const name = input.name?.trim() || `短期环境 #${idBody.slice(0, 4).toUpperCase()}`;
 
     const sessionDir = this.resolveSessionDir(sessionId);
     for (const key of EPHEMERAL_SUBDIRS) {

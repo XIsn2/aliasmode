@@ -125,7 +125,7 @@ export function EphemeralRosterView(props: {
       <div className="ephemeral-notice-bar">
         <span className="ephemeral-notice-dot" aria-hidden="true" />
         <span>
-          <strong>隔离磁盘沙箱</strong>：每个临时环境拥有独立数据目录、下载区与崩溃转储；默认关闭即毁，永不进入回收站、不触发云同步、不出现在同步器（承诺受控范围内的逻辑销毁）。
+          <strong>隔离磁盘沙箱</strong>：每个短期环境拥有独立数据目录、下载区与崩溃转储；默认关闭即毁，永不进入回收站、不触发云同步、不出现在同步器（承诺受控范围内的逻辑销毁）。
         </span>
       </div>
       <div className="tablewrap">
@@ -152,7 +152,7 @@ export function EphemeralRosterView(props: {
                 <tr key={s.sessionId}>
                   <td>
                     <div className="eph-name-main">
-                      <span>{s.name || "临时环境"}</span>
+                      <span>{s.name || "短期环境"}</span>
                       <span className="eph-engine-tag">{s.engine === "firefox" ? "Firefox" : "Chromium"}</span>
                     </div>
                     <div className="eph-sub-id">{s.sessionId}</div>
@@ -226,10 +226,10 @@ export function EphemeralRosterView(props: {
               <tr>
                 <td colSpan={7} className="empty">
                   <div className="emptystate">
-                    <b>暂无临时环境会话</b>
-                    <p>临时环境用于一次性测试、高风险浏览或自动化任务，结束或到期后会自动彻底清除本地会话目录与残留。</p>
+                    <b>暂无短期环境会话</b>
+                    <p>短期环境用于一次性测试、高风险浏览或自动化任务，结束或到期后会自动彻底清除本地会话目录与残留。</p>
                     <button type="button" className="btn primary" onClick={props.onOpenCreate}>
-                      + 创建临时环境
+                      + 创建短期环境
                     </button>
                   </div>
                 </td>
@@ -239,7 +239,7 @@ export function EphemeralRosterView(props: {
         </table>
       </div>
       <footer className="statusbar">
-        <span className="stat"><b className="stat-num">{props.sessions.length}</b> 条临时记录</span>
+        <span className="stat"><b className="stat-num">{props.sessions.length}</b> 条短期记录</span>
         <span className="stat"><b className="stat-num">{runningCount}</b> 运行中</span>
         <span className="stat"><b className="stat-num">{purgedCount}</b> 已彻底销毁</span>
       </footer>
@@ -459,14 +459,14 @@ export function CreateEphemeralModal(props: {
     <div className="modal-backdrop" onClick={() => !busy && props.onClose()}>
       <div className="modal eph-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <span>创建临时环境</span>
+          <span>创建短期环境</span>
           <button type="button" className="modal-close" aria-label="关闭" onClick={() => !busy && props.onClose()}>✕</button>
         </div>
         <div className="modal-body">
           {err && <div className="modal-err">{err}</div>}
           <label className="fld">
             <span>环境名称 <span className="muted">（可选，留空自动生成随机名称）</span></span>
-            <input className="input" placeholder="如：临时测试任务 #1" value={name} onChange={(e) => setName(e.target.value)} />
+            <input className="input" placeholder="如：短期测试任务 #1" value={name} onChange={(e) => setName(e.target.value)} />
           </label>
           <div className="eph-form-row">
             <label className="fld" style={{ flex: 1 }}>
@@ -559,7 +559,7 @@ export function CreateEphemeralModal(props: {
             </label>
             <label className="eph-check-item">
               <input type="checkbox" checked={autoStart} onChange={(e) => setAutoStart(e.target.checked)} />
-              <span>创建后立即启动临时环境浏览器</span>
+              <span>创建后立即启动短期环境浏览器</span>
             </label>
           </div>
         </div>
@@ -826,7 +826,7 @@ export function InjectSecretModal(props: {
               <div className="fld">
                 <span>目标浏览器环境</span>
                 <div className="eph-radio-row">
-                  <label><input type="radio" checked={targetKind === "ephemeral"} onChange={() => { setTargetKind("ephemeral"); setTargetId(props.runningEphemerals[0]?.sessionId ?? ""); }} /> 运行中临时环境（{props.runningEphemerals.length}）</label>
+                  <label><input type="radio" checked={targetKind === "ephemeral"} onChange={() => { setTargetKind("ephemeral"); setTargetId(props.runningEphemerals[0]?.sessionId ?? ""); }} /> 运行中短期环境（{props.runningEphemerals.length}）</label>
                   <label><input type="radio" checked={targetKind === "main"} onChange={() => { setTargetKind("main"); setTargetId(props.runningMainProfiles[0]?.id ?? ""); }} /> 运行中主环境（{props.runningMainProfiles.length}）</label>
                 </div>
                 <select className="select" value={targetId} onChange={(e) => setTargetId(e.target.value)}>
@@ -872,7 +872,7 @@ export function CleanupReceiptModal(props: {
     <div className="modal-backdrop" onClick={props.onClose}>
       <div className="modal eph-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <span>临时环境清理回执</span>
+          <span>短期环境清理回执</span>
           <button type="button" className="modal-close" aria-label="关闭" onClick={props.onClose}>✕</button>
         </div>
         <div className="modal-body">

@@ -601,7 +601,7 @@ export function AiConnectPanel() {
                       <span className="devhub-tier-title">1. 只读档</span>
                       <span className="devhub-pill ok">始终开启</span>
                     </div>
-                    <p>环境列表、精准查找、状态查询、分组/标签、代理列表（密码打码）、临时会话查询、审计记录。</p>
+                    <p>环境列表、精准查找、状态查询、分组/标签、代理列表（密码打码）、短期会话查询、审计记录。</p>
                     <div className="devhub-chip-list">
                       <span>mlionix_profiles_list</span>
                       <span>mlionix_profile_find</span>
@@ -624,7 +624,7 @@ export function AiConnectPanel() {
                         <span>{policy.lifecycle ? "已开启" : "已关闭"}</span>
                       </label>
                     </div>
-                    <p>创建/更新环境、启停浏览器、临时沙箱启停与清理，以及只读页面导航与无障碍快照观察。</p>
+                    <p>创建/更新环境、启停浏览器、短期沙箱启停与清理，以及只读页面导航与无障碍快照观察。</p>
                     <div className="devhub-chip-list">
                       <span>mlionix_profile_create</span>
                       <span>mlionix_browser_open</span>
@@ -899,7 +899,7 @@ export function DeveloperConsolePanel() {
 mlionix-cli status                              # 查看运行态与限流桶
 mlionix-cli env find --keyword Shop             # 按名安全查找（拒绝盲猜）
 mlionix-cli env open --id <profileId>           # 启动指定环境
-mlionix-cli ephemeral create --ttl 1800         # 创建并启动临时沙箱
+mlionix-cli ephemeral create --ttl 1800         # 创建并启动短期沙箱
 mlionix-cli group list / tag list / proxy list  # 只读列表（密码打码）
 mlionix-cli agent-init --target cursor --dry-run# 预览并配置 AI 客户端`;
 

@@ -5522,7 +5522,7 @@ function App() {
               {view === "profiles" && rosterScope === "burn"
                 ? "新增即焚对象"
                 : isTempWorkspace
-                  ? "新建临时环境"
+                  ? "新建短期环境"
                   : t("New Profile")}
             </span>
           </button>
@@ -5872,7 +5872,7 @@ function App() {
         <div className="temp-workspace-banner" role="status">
           <span className="temp-ws-dot" aria-hidden="true" />
           <span className="temp-ws-text">
-            <strong>临时环境独立空间</strong>
+            <strong>短期环境独立空间</strong>
             <span>环境列表、浏览器目录、分组、备注、代理池与回收站均与主环境完全隔离</span>
           </span>
           <button
@@ -6150,7 +6150,7 @@ function App() {
               className={`roster-scope-btn${rosterScope === "ephemeral" ? " active" : ""}`}
               onClick={() => switchWorkspaceScope("temp")}
             >
-              临时环境
+              短期环境
               {ephemeralRunningCount > 0 && <span className="scope-badge">{ephemeralRunningCount}</span>}
             </button>
             <button
@@ -10039,7 +10039,7 @@ function App() {
           await createEphemeralSession(input);
           setRosterScope("ephemeral");
           setView("profiles");
-          setNotice(input.autoStart ? "临时环境已创建并启动" : "临时环境已创建");
+          setNotice(input.autoStart ? "短期环境已创建并启动" : "短期环境已创建");
           await refreshEphemeralAndBurn();
         }}
       />

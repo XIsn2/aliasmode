@@ -675,9 +675,9 @@ export function ExtensionsPage({
         break;
     }
     if (!isTempWorkspace) {
-      if (ext.tempScopeMode === "all") return `${base} + 全部临时环境`;
+      if (ext.tempScopeMode === "all") return `${base} + 全部短期环境`;
       if (ext.tempScopeMode === "profiles" && (ext.tempScopeValues?.length ?? 0) > 0) {
-        return `${base} + ${ext.tempScopeValues!.length} 个临时环境`;
+        return `${base} + ${ext.tempScopeValues!.length} 个短期环境`;
       }
     }
     return base;
@@ -746,7 +746,7 @@ export function ExtensionsPage({
       setTempScopeValues([...next]);
       setTempScopeMode("profiles");
       setTempScopeFilter("");
-      setRangeHint(`已追加选中 ${matchedIds.length} 个临时环境，当前共选 ${next.size} 个`);
+      setRangeHint(`已追加选中 ${matchedIds.length} 个短期环境，当前共选 ${next.size} 个`);
     }
   };
 
@@ -1220,7 +1220,7 @@ export function ExtensionsPage({
                         setRangeHint(null);
                       }}
                     />
-                    <span>同时应用到全部临时环境</span>
+                    <span>同时应用到全部短期环境</span>
                   </label>
                   {tempScopeMode !== "all" && scopeMode !== "profiles" && (
                     <button
@@ -1231,7 +1231,7 @@ export function ExtensionsPage({
                         setRangeHint(null);
                       }}
                     >
-                      {inlineTempPickerOpen ? "收起临时环境" : `指定临时环境 (${tempScopeValues.length})`}
+                      {inlineTempPickerOpen ? "收起短期环境" : `指定短期环境 (${tempScopeValues.length})`}
                     </button>
                   )}
                 </div>
@@ -1257,7 +1257,7 @@ export function ExtensionsPage({
                         className={`ext-scope-tab${scopeListTab === "temp" ? " active" : ""}`}
                         onClick={() => { setScopeListTab("temp"); setRangeHint(null); }}
                       >
-                        临时环境 ({tempScopeMode === "all" ? "全部" : tempScopeValues.length})
+                        短期环境 ({tempScopeMode === "all" ? "全部" : tempScopeValues.length})
                       </button>
                     </div>
                   )}
@@ -1284,11 +1284,11 @@ export function ExtensionsPage({
                       {rangeHint && <div className="ext-scope-range-feedback">{rangeHint}</div>}
                       <div className="ext-scope-list">
                         {tempScopeMode === "all" ? (
-                          <div className="ext-scope-empty-tip">已勾选「同时应用到全部临时环境」，取消勾选后可单独挑选临时环境。</div>
+                          <div className="ext-scope-empty-tip">已勾选「同时应用到全部短期环境」，取消勾选后可单独挑选短期环境。</div>
                         ) : tempProfilesLoading ? (
-                          <div className="ext-scope-empty-tip">正在加载临时环境列表…</div>
+                          <div className="ext-scope-empty-tip">正在加载短期环境列表…</div>
                         ) : filteredTempProfiles.length === 0 ? (
-                          <div className="ext-scope-empty-tip">暂无匹配的临时环境</div>
+                          <div className="ext-scope-empty-tip">暂无匹配的短期环境</div>
                         ) : (
                           filteredTempProfiles.map((p) => {
                             const no = getProfileNumericNo(p);
@@ -1297,7 +1297,7 @@ export function ExtensionsPage({
                                 <input type="checkbox" checked={tempScopeValues.includes(p.id)} onChange={() => toggleTempScopeValue(p.id)} />
                                 {no !== null && <span className="ext-scope-no-tag">#{no}</span>}
                                 <span>{p.name || p.id}</span>
-                                <small>{p.group || "临时"}</small>
+                                <small>{p.group || "短期"}</small>
                               </label>
                             );
                           })
@@ -1377,7 +1377,7 @@ export function ExtensionsPage({
                   <div className="ext-scope-search">
                     <input
                       type="text"
-                      placeholder="临时环境：搜索名称或输入编号范围 5-8,10-12 按回车选中"
+                      placeholder="短期环境：搜索名称或输入编号范围 5-8,10-12 按回车选中"
                       value={tempScopeFilter}
                       onChange={(e) => { setTempScopeFilter(e.target.value); setRangeHint(null); }}
                       onKeyDown={(e) => {
@@ -1394,9 +1394,9 @@ export function ExtensionsPage({
                   {rangeHint && <div className="ext-scope-range-feedback">{rangeHint}</div>}
                   <div className="ext-scope-list">
                     {tempProfilesLoading ? (
-                      <div className="ext-scope-empty-tip">正在加载临时环境列表…</div>
+                      <div className="ext-scope-empty-tip">正在加载短期环境列表…</div>
                     ) : filteredTempProfiles.length === 0 ? (
-                      <div className="ext-scope-empty-tip">暂无匹配的临时环境</div>
+                      <div className="ext-scope-empty-tip">暂无匹配的短期环境</div>
                     ) : (
                       filteredTempProfiles.map((p) => {
                         const no = getProfileNumericNo(p);
@@ -1405,7 +1405,7 @@ export function ExtensionsPage({
                             <input type="checkbox" checked={tempScopeValues.includes(p.id)} onChange={() => toggleTempScopeValue(p.id)} />
                             {no !== null && <span className="ext-scope-no-tag">#{no}</span>}
                             <span>{p.name || p.id}</span>
-                            <small>{p.group || "临时"}</small>
+                            <small>{p.group || "短期"}</small>
                           </label>
                         );
                       })

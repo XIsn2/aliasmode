@@ -335,12 +335,14 @@ describe("Ephemeral Profiles & Burn-After-Reading SecretBroker", () => {
 
       // 5. Verify Web UI 3-segment switcher and contextual button source
       const appSrc = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8");
+      const ephSrc = readFileSync(join(import.meta.dir, "web", "ephemeral-burn.tsx"), "utf8");
       const cssSrc = readFileSync(join(import.meta.dir, "web", "styles.css"), "utf8");
       expect(appSrc).toContain("roster-scope-tabs");
       expect(appSrc).toContain("主环境");
-      expect(appSrc).toContain("临时环境");
+      expect(appSrc).toContain("短期环境");
       expect(appSrc).toContain("阅后即焚");
-      expect(appSrc).toContain("创建临时环境");
+      expect(appSrc).toContain("新建短期环境");
+      expect(ephSrc).toContain("创建短期环境");
       expect(appSrc).toContain("新增即焚对象");
       expect(cssSrc).toContain(".roster-scope-tabs");
     } finally {

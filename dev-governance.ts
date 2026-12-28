@@ -950,7 +950,7 @@ export class DevGovernance {
       `  -H "Content-Type: application/json" \\`,
       `  -d '{"keyword":"Shop"}'`,
       ``,
-      `# 3) 启动临时沙箱会话（带幂等键）`,
+      `# 3) 启动短期沙箱会话（带幂等键）`,
       `curl -X POST ${baseUrl}/api/v1/ephemeral/profiles \\`,
       `  -H "Authorization: Bearer %MLIONIX_LOCAL_API_TOKEN%" \\`,
       `  -H "Idempotency-Key: eph-demo-001" \\`,

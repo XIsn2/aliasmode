@@ -888,7 +888,7 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 .filterbar .group-filter { width: 168px; flex: 0 0 auto; }
 .filterbar .searchfield { max-width: 294px; }
 
-/* 3-segment mode switcher anchored on right edge of .filterbar (主环境 | 临时环境 | 阅后即焚) */
+/* 3-segment mode switcher anchored on right edge of .filterbar (主环境 | 短期环境 | 阅后即焚) */
 .roster-scope-tabs {
   margin-left: auto;
   flex: 0 0 auto;
