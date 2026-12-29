@@ -3650,7 +3650,7 @@ function App() {
   const proxyHelpExit = useExitTransition(batchProxyHelpTip);
   const noticeExit = useExitTransition(notice);
   const exportNoticeExit = useExitTransition(exportProgress);
-  const toolbarExit = useExitTransition(selected.size > 0 ? selected : null, 190);
+  const toolbarExit = useExitTransition(selected.size > 0 ? selected : null, 140);
   const clearCacheExit = useExitTransition(clearCacheOpen ? true : null);
   const cookieBotExit = useExitTransition(cookieBotOpen ? true : null);
   // Last non-null content for overlays whose driving value is also displayed.

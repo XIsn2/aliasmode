@@ -168,6 +168,7 @@ describe("AI assistant tool-icon layout regression guard", () => {
 
     const stageRule = styles.match(/\.filterbar-stage\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(stageRule).toContain("position: relative");
+    expect(stageRule).toContain("border-bottom: 1px solid var(--line-soft)");
 
     const coveredRule = styles.match(/\.filterbar\.is-covered\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(coveredRule).toContain("opacity: 0");
@@ -175,21 +176,23 @@ describe("AI assistant tool-icon layout regression guard", () => {
 
     const overlayRule = styles.match(/\.toolbar\.toolbar-overlay\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(overlayRule).toContain("position: absolute");
-    expect(overlayRule).toContain("inset: 0");
+    expect(overlayRule).toContain("inset: 6px 10px");
+    expect(overlayRule).toContain("border-radius: 10px");
 
     const clearBtnRule = styles.match(/\.toolbar \.iconbtn\.toolbar-clear-btn\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(clearBtnRule).toContain("margin-left: auto");
 
-    expect(appTsx).toContain("useExitTransition(selected.size > 0 ? selected : null, 190)");
+    expect(appTsx).toContain("useExitTransition(selected.size > 0 ? selected : null, 140)");
     expect(appTsx).toContain('!document.querySelector(".modal-backdrop, .popover")');
 
     expect(styles).toContain("@keyframes toolbar-overlay-in");
     expect(styles).toContain("@keyframes toolbar-overlay-out");
-    expect(styles).toContain("@keyframes toolbar-accent-sweep");
-    expect(coveredRule).toContain("translate3d(0, -8px, 0)");
-    expect(overlayRule).toContain("toolbar-overlay-in 240ms");
+    expect(styles).not.toContain("@keyframes toolbar-accent-sweep");
+    expect(styles).not.toContain(".toolbar.toolbar-overlay::before");
+    expect(coveredRule).toContain("translate3d(0, -6px, 0)");
+    expect(overlayRule).toContain("toolbar-overlay-in 175ms");
 
     const overlayExitRule = styles.match(/\.toolbar\.toolbar-overlay\.is-exiting\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(overlayExitRule).toContain("toolbar-overlay-out 190ms");
+    expect(overlayExitRule).toContain("toolbar-overlay-out 140ms");
   });
 });
