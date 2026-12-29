@@ -176,8 +176,10 @@ describe("AI assistant tool-icon layout regression guard", () => {
 
     const overlayRule = styles.match(/\.toolbar\.toolbar-overlay\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(overlayRule).toContain("position: absolute");
-    expect(overlayRule).toContain("inset: 6px 10px");
-    expect(overlayRule).toContain("border-radius: 10px");
+    expect(overlayRule).toContain("inset: 0");
+    expect(overlayRule).toContain("border: 0");
+    expect(overlayRule).toContain("border-radius: calc(var(--r-xl) - 1px) calc(var(--r-xl) - 1px) 0 0");
+    expect(overlayRule).toContain("background: var(--surface)");
 
     const clearBtnRule = styles.match(/\.toolbar \.iconbtn\.toolbar-clear-btn\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(clearBtnRule).toContain("margin-left: auto");

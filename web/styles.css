@@ -1118,35 +1118,36 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 @keyframes toolbar-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 .toolbar.active { background: var(--accent-soft); border-bottom-color: var(--accent-line); }
 @keyframes toolbar-overlay-in {
-  0% { opacity: 0; transform: translate3d(0, 7px, 0) scale(0.992); }
+  0% { opacity: 0; transform: translate3d(0, 7px, 0); }
   100% { opacity: 1; transform: none; }
 }
 @keyframes toolbar-overlay-out {
   0% { opacity: 1; transform: none; }
-  100% { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.992); }
+  100% { opacity: 0; transform: translate3d(0, 6px, 0); }
 }
 .toolbar.toolbar-overlay {
   position: absolute;
-  inset: 6px 10px;
+  inset: 0;
   z-index: 30;
-  padding: 0 10px;
-  border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
-  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  border-radius: calc(var(--r-xl) - 1px) calc(var(--r-xl) - 1px) 0 0;
+  background: var(--surface);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 4px 14px rgba(51, 102, 230, 0.08),
-    0 1px 3px rgba(15, 23, 42, 0.05);
+    0 4px 14px rgba(24, 42, 74, 0.06),
+    0 1px 3px rgba(24, 42, 74, 0.04);
   animation: toolbar-overlay-in 175ms var(--ease-spring) both;
   will-change: opacity, transform;
 }
 :root:is([data-theme="dark"], [data-color-scheme="dark"]) .toolbar.toolbar-overlay,
 :root[data-color-scheme="dark"] .toolbar.toolbar-overlay {
-  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
-  background: color-mix(in srgb, var(--accent) 10%, var(--raised));
+  border-bottom-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+  background: var(--surface);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 8px 20px rgba(0, 0, 0, 0.36);
+    0 8px 20px rgba(0, 0, 0, 0.34);
 }
 .toolbar.toolbar-overlay.is-exiting {
   pointer-events: none;
