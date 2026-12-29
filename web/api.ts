@@ -1890,16 +1890,199 @@ export async function fetchCacheSize(): Promise<CacheSizeResponse> {
   return apiJson(await fetch(path, { cache: "no-store" }), path);
 }
 
+export interface CacheCriticalAssetSummary {
+  verifiedProfiles: number;
+  profilesWithExtensionData: number;
+  verifiedAssetFiles: number;
+  sha256CheckedFiles: number;
+  mismatches: string[];
+}
+
+export type CacheMigrationMode = "migrate" | "switch_only" | "restore_backup";
+export type CacheMigrationPhase =
+  | "idle"
+  | "closing_browsers"
+  | "scanning"
+  | "copying"
+  | "verifying"
+  | "switching"
+  | "rolling_back"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface CacheDirInspection {
+  targetDir: string;
+  previousDir: string;
+  exists: boolean;
+  writable: boolean;
+  isEmpty: boolean;
+  looksLikeProfileRoot: boolean;
+  targetProfileCount: number;
+  targetExtensionProfileCount: number;
+  sourceProfileCount: number;
+  sourceExtensionProfileCount: number;
+  sourceFiles: number;
+  sourceBytes: number;
+  sourceSkippableCacheBytes: number;
+  targetFreeBytes: number | null;
+  runningProfileCount: number;
+  runningTempEnvCount: number;
+  canMigrate: boolean;
+  canSwitchDirect: boolean;
+  warnings: string[];
+  error?: string;
+}
+
+export interface CacheBackupEntry {
+  path: string;
+  name: string;
+  parentDir: string;
+  kind: "backup" | "pre_restore" | "default_root";
+  profileCount: number;
+  extensionProfileCount: number;
+  totalBytes: number;
+  createdAt: number;
+}
+
+export interface CacheMigrationResult {
+  mode: CacheMigrationMode;
+  changed: boolean;
+  previousDir: string;
+  currentDir: string;
+  oldDirBackup?: string;
+  restoredFromBackup?: string;
+  migratedFiles: number;
+  migratedBytes: number;
+  skippedCacheFiles: number;
+  skippedCacheBytes: number;
+  assetSummary: CacheCriticalAssetSummary;
+  restartRequired: boolean;
+}
+
+export interface CacheMigrationJobState {
+  jobId: string;
+  mode: CacheMigrationMode;
+  phase: CacheMigrationPhase;
+  active: boolean;
+  sourceDir: string;
+  targetDir: string;
+  skipRebuildableCaches: boolean;
+  totalFiles: number;
+  copiedFiles: number;
+  skippedFiles: number;
+  totalBytes: number;
+  copiedBytes: number;
+  percent: number;
+  speedBytesPerSec: number;
+  currentProfile: string;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt: number;
+  error?: string;
+  result?: CacheMigrationResult;
+}
+
 export interface ChangeCacheDirResponse {
   ok: boolean;
   changed?: boolean;
   previousDir?: string;
   currentDir?: string;
   oldDirBackup?: string;
+  migratedFiles?: number;
+  migratedBytes?: number;
+  assetSummary?: CacheCriticalAssetSummary;
   restartRequired?: boolean;
   runningCount?: number;
   cacheSettings?: CacheManagementSettings;
   error?: string;
+}
+
+export async function inspectCacheDir(targetDir: string): Promise<{
+  ok: boolean;
+  inspection?: CacheDirInspection;
+  error?: string;
+}> {
+  const path = "/ui/api/cache/inspect-dir";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ targetDir }),
+    }),
+    path,
+  );
+}
+
+export async function startCacheMigration(input: {
+  mode: CacheMigrationMode;
+  targetDir?: string;
+  backupPath?: string;
+  skipRebuildableCaches?: boolean;
+  closeRunning?: boolean;
+}): Promise<{ ok: boolean; job?: CacheMigrationJobState; error?: string; runningCount?: number }> {
+  const path = "/ui/api/cache/migrate/start";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+    path,
+  );
+}
+
+export async function getCacheMigrationStatus(): Promise<{
+  ok: boolean;
+  job: CacheMigrationJobState | null;
+  error?: string;
+}> {
+  const path = "/ui/api/cache/migrate/status";
+  return apiJson(await fetch(path, { cache: "no-store" }), path);
+}
+
+export async function cancelCacheMigration(): Promise<{
+  ok: boolean;
+  job: CacheMigrationJobState | null;
+  error?: string;
+}> {
+  const path = "/ui/api/cache/migrate/cancel";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    }),
+    path,
+  );
+}
+
+export async function listCacheBackups(): Promise<{
+  ok: boolean;
+  backups: CacheBackupEntry[];
+  currentDataRoot: string;
+  defaultDataRoot: string;
+  error?: string;
+}> {
+  const path = "/ui/api/cache/backups";
+  return apiJson(await fetch(path, { cache: "no-store" }), path);
+}
+
+export async function deleteCacheBackup(backupPath: string): Promise<{
+  ok: boolean;
+  deleted?: boolean;
+  backups?: CacheBackupEntry[];
+  error?: string;
+}> {
+  const path = "/ui/api/cache/backups/delete";
+  return apiJson(
+    await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ backupPath }),
+    }),
+    path,
+  );
 }
 
 export async function changeCacheDir(cacheDir: string): Promise<ChangeCacheDirResponse> {
@@ -1943,6 +2126,13 @@ export interface RepairCacheItem {
   error?: string;
 }
 
+export interface RepairHealthSummary {
+  inspectedProfiles: number;
+  repairedPrefs: number;
+  cleanedLocks: number;
+  profilesWithExtensionData: number;
+}
+
 export interface RepairCacheResponse {
   ok: boolean;
   inspected?: number;
@@ -1952,6 +2142,7 @@ export interface RepairCacheResponse {
   succeeded?: number;
   failed?: number;
   items?: RepairCacheItem[];
+  healthSummary?: RepairHealthSummary;
   message?: string;
   runningCount?: number;
   error?: string;

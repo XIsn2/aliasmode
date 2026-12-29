@@ -1,4 +1,5 @@
 import { useEffect, useReducer, useRef } from "react";
+import { isReducedMotionActive } from "./motion-prefs.ts";
 
 /**
  * Exit-transition state machine for overlays (modal / popover / notice /
@@ -65,10 +66,7 @@ export function useExitTransition<T>(value: T | null, durationMs: number = DEFAU
     }
     if (!state.render) return;
     dispatch({ type: "close" });
-    const reduced =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = isReducedMotionActive();
     const delay = reduced ? 0 : durationMs;
     timerRef.current = setTimeout(() => {
       timerRef.current = null;

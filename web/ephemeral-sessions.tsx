@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   fetchSavedProxies,
+  generateTempSecretTotp,
   type TempSecretPolicy,
   type TempSecretType,
   type EphemeralStatus,
@@ -11,6 +12,7 @@ import {
   type UiCleanupReceipt,
   type UiEphemeralSession,
   type UiProfile,
+  type UiTempEnvSession,
 } from "./api.ts";
 
 function formatCountdown(expiresAt: number, now: number, terminal: boolean): string {
@@ -69,6 +71,8 @@ const SECRET_TYPE_LABELS: Record<TempSecretType, string> = {
   api_token: "API Token",
   proxy_credential: "代理凭证",
   import_file: "一次性导入文件",
+  password: "账号密码（零明文）",
+  totp: "2FA 验证码（TOTP）",
 };
 
 const DISPOSE_POLICY_LABELS: Record<TempSecretPolicy, string> = {
@@ -252,16 +256,65 @@ export function TempSecretsView(props: {
   loading: boolean;
   busyId: string | null;
   filter: "all" | "available" | "disposed";
+  runningTempSessions?: UiTempEnvSession[];
+  onInjectToTempEnv?: (secret: TempSecretMetadata, sessionId: string) => Promise<void>;
   onOpenInjectForSecret: (secret: TempSecretMetadata) => void;
   onDisposeNow: (secretId: string) => void;
   onViewAudit: (secret: TempSecretMetadata) => void;
   onOpenCreate: () => void;
+  onNotice?: (msg: string) => void;
+  onError?: (msg: string) => void;
 }) {
   const [now, setNow] = useState(Date.now());
+  const [totpReveals, setTotpReveals] = useState<Record<string, { code: string; hideAt: number; validUntil: number; period: number }>>({});
+  const [injectPickerId, setInjectPickerId] = useState<string | null>(null);
+
   useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    const id = window.setInterval(() => {
+      const ts = Date.now();
+      setNow(ts);
+      setTotpReveals((prev) => {
+        let changed = false;
+        const next: typeof prev = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (v.hideAt <= ts) changed = true;
+          else next[k] = v;
+        }
+        return changed ? next : prev;
+      });
+    }, 500);
     return () => window.clearInterval(id);
   }, []);
+
+  const handleRevealTotp = async (secretId: string) => {
+    try {
+      const res = await generateTempSecretTotp(secretId);
+      if (!res.ok || !res.code) throw new Error(res.error || "生成验证码失败");
+      const hideAt = Date.now() + 8000;
+      setTotpReveals((prev) => ({
+        ...prev,
+        [secretId]: {
+          code: res.code!,
+          hideAt,
+          validUntil: res.validUntil ?? (Date.now() + 30_000),
+          period: res.period ?? 30,
+        },
+      }));
+    } catch (e) {
+      props.onError?.(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const copyText = (text: string, label: string) => {
+    void navigator.clipboard?.writeText(text).then(
+      () => props.onNotice?.(`已复制 ${label}`),
+      () => props.onError?.(`复制 ${label} 失败`),
+    );
+  };
+
+  const runningChromiumTemps = (props.runningTempSessions ?? []).filter(
+    (s) => s.status === "RUNNING" && (s.engine ?? "chromium") === "chromium",
+  );
 
   const visible = useMemo(() => {
     return props.secrets.filter((s) => {
@@ -279,36 +332,48 @@ export function TempSecretsView(props: {
       <div className="ephemeral-notice-bar secret">
         <span className="ephemeral-notice-dot secret" aria-hidden="true" />
         <span>
-          <strong>内存零落盘保险箱（SecretBroker）</strong>：敏感原文仅驻留进程内存，消费或销毁瞬间覆写清零；SQLite 与日志仅留脱敏回执，重启 MlioNix 后未消费对象自动作废。
+          <strong>零明文内存保险箱（SecretBroker + TOTP）</strong>：敏感原文与 2FA 密钥仅驻留进程内存，界面仅暴露 <code>{"{{vault:id}}"}</code> 句柄；验证码 8 秒自动隐匿，消费或销毁瞬间覆写清零。
         </span>
       </div>
       <div className="tablewrap">
         <table className="profile-table ephemeral-table">
           <thead>
             <tr>
-              <th style={{ minWidth: 185 }}>名称 / ID</th>
-              <th style={{ minWidth: 130 }}>对象类型</th>
-              <th style={{ minWidth: 140 }}>作用域 / 标签</th>
-              <th style={{ minWidth: 130 }}>销毁策略</th>
-              <th style={{ minWidth: 85 }}>读取次数</th>
-              <th style={{ minWidth: 95 }}>过期倒计时</th>
-              <th style={{ minWidth: 105 }}>状态</th>
-              <th style={{ minWidth: 230 }}>操作</th>
+              <th style={{ minWidth: 205 }}>名称 / 句柄</th>
+              <th style={{ minWidth: 135 }}>对象类型</th>
+              <th style={{ minWidth: 135 }}>作用域 / 标签</th>
+              <th style={{ minWidth: 120 }}>销毁策略</th>
+              <th style={{ minWidth: 80 }}>读取次数</th>
+              <th style={{ minWidth: 90 }}>过期倒计时</th>
+              <th style={{ minWidth: 95 }}>状态</th>
+              <th style={{ minWidth: 260 }}>操作</th>
             </tr>
           </thead>
           <tbody>
             {visible.map((sec) => {
               const st = tempSecretStatusMeta(sec.status);
               const isBusy = props.busyId === sec.secretId;
-              const canInject = sec.status === "AVAILABLE" && sec.type === "cookie";
               const isTerminal = sec.status === "DISPOSED" || sec.status === "EXPIRED";
+              const canInjectCookie = !isTerminal && sec.status === "AVAILABLE" && sec.type === "cookie";
+              const canInjectText = !isTerminal && (sec.type === "password" || sec.type === "api_token" || sec.type === "login_token" || sec.type === "totp");
+              const handleStr = `{{vault:${sec.secretId}}}`;
+              const revealed = totpReveals[sec.secretId];
+              const hideInSec = revealed ? Math.max(1, Math.ceil((revealed.hideAt - now) / 1000)) : 0;
+              const validInSec = revealed ? Math.max(0, Math.ceil((revealed.validUntil - now) / 1000)) : 0;
               return (
                 <tr key={sec.secretId}>
                   <td>
                     <div className="eph-name-main">
                       <span>{sec.label || sec.secretId}</span>
                     </div>
-                    <div className="eph-sub-id">{sec.secretId}</div>
+                    <button
+                      type="button"
+                      className="tenv-handle-chip"
+                      title="点击复制零明文引用句柄（可粘贴到实时画面直输框）"
+                      onClick={() => copyText(handleStr, "零明文句柄")}
+                    >
+                      {handleStr}
+                    </button>
                   </td>
                   <td>
                     <span className="eph-backing-pill">{SECRET_TYPE_LABELS[sec.type] ?? sec.type}</span>
@@ -328,7 +393,20 @@ export function TempSecretsView(props: {
                   </td>
                   <td>
                     <div className="eph-actions">
-                      {canInject && (
+                      {!isTerminal && sec.type === "totp" && (
+                        revealed ? (
+                          <span className="tenv-totp-pill">
+                            <strong>{revealed.code}</strong>
+                            <span className="tenv-totp-meta">有效{validInSec}s · {hideInSec}s隐</span>
+                            <button type="button" className="btn xs ghost" onClick={() => copyText(revealed.code, "2FA 验证码")}>复制</button>
+                          </span>
+                        ) : (
+                          <button type="button" className="btn xs ghost" disabled={isBusy} onClick={() => void handleRevealTotp(sec.secretId)}>
+                            显示验证码
+                          </button>
+                        )
+                      )}
+                      {canInjectCookie && (
                         <button
                           type="button"
                           className="btn xs primary"
@@ -337,6 +415,40 @@ export function TempSecretsView(props: {
                         >
                           注入环境
                         </button>
+                      )}
+                      {canInjectText && props.onInjectToTempEnv && runningChromiumTemps.length > 0 && (
+                        injectPickerId === sec.secretId && runningChromiumTemps.length > 1 ? (
+                          <select
+                            className="be-input tenv-select-sm"
+                            defaultValue=""
+                            onChange={(e) => {
+                              const sid = e.target.value;
+                              setInjectPickerId(null);
+                              if (sid) void props.onInjectToTempEnv?.(sec, sid);
+                            }}
+                            onBlur={() => setInjectPickerId(null)}
+                          >
+                            <option value="">选目标窗口…</option>
+                            {runningChromiumTemps.map((s) => (
+                              <option key={s.sessionId} value={s.sessionId}>{s.name}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn xs primary"
+                            disabled={isBusy}
+                            onClick={() => {
+                              if (runningChromiumTemps.length === 1) {
+                                void props.onInjectToTempEnv?.(sec, runningChromiumTemps[0]!.sessionId);
+                              } else {
+                                setInjectPickerId(sec.secretId);
+                              }
+                            }}
+                          >
+                            直输临时环境
+                          </button>
+                        )
                       )}
                       {!isTerminal && (
                         <button
@@ -353,7 +465,7 @@ export function TempSecretsView(props: {
                         className="btn xs ghost"
                         onClick={() => props.onViewAudit(sec)}
                       >
-                        审计记录
+                        审计
                       </button>
                     </div>
                   </td>
@@ -364,10 +476,10 @@ export function TempSecretsView(props: {
               <tr>
                 <td colSpan={8} className="empty">
                   <div className="emptystate">
-                    <b>暂无临时环境对象</b>
-                    <p>可存放一次性 Cookie、Token、代理凭证或一次性导入文件，注入或消费后立即销毁且无法二次读取。</p>
+                    <b>暂无零明文凭据对象</b>
+                    <p>可存放密码、TOTP 2FA 密钥、一次性 Cookie、Token 或代理凭证，支持句柄引用与 8 秒自动隐匿。</p>
                     <button type="button" className="btn primary" onClick={props.onOpenCreate}>
-                      + 新增临时凭证
+                      + 新增零明文凭据
                     </button>
                   </div>
                 </td>
@@ -656,8 +768,26 @@ export function CreateTempSecretModal(props: {
           <div className="eph-form-row">
             <label className="fld" style={{ flex: 1 }}>
               <span>对象类型</span>
-              <select className="select" value={type} onChange={(e) => setType(e.target.value as TempSecretType)}>
+              <select
+                className="select"
+                value={type}
+                onChange={(e) => {
+                  const nextType = e.target.value as TempSecretType;
+                  setType(nextType);
+                  if (nextType === "totp") {
+                    setMaxReads(50);
+                    setTtlMinutes(60);
+                    setTempSecretPolicy("after_close");
+                  } else if (type === "totp") {
+                    setMaxReads(1);
+                    setTtlMinutes(10);
+                    setTempSecretPolicy("after_success");
+                  }
+                }}
+              >
                 <option value="cookie">一次性 Cookie（JSON / Netscape）</option>
+                <option value="password">账号密码（零明文 · 遮蔽输入）</option>
+                <option value="totp">2FA 验证码密钥（TOTP / Base32 / otpauth://）</option>
                 <option value="login_token">登录 Token / 授权码</option>
                 <option value="api_token">API Token</option>
                 <option value="proxy_credential">一次性代理凭证</option>
@@ -677,7 +807,7 @@ export function CreateTempSecretModal(props: {
           <div className="eph-form-row">
             <label className="fld" style={{ flex: 1 }}>
               <span>脱敏显示名称</span>
-              <input className="input" placeholder="如：X 账号临时 Cookie（勿填密码）" value={label} onChange={(e) => setLabel(e.target.value)} />
+              <input className="input" placeholder="如：X 账号临时 2FA（勿填原文）" value={label} onChange={(e) => setLabel(e.target.value)} />
             </label>
             <label className="fld" style={{ flex: 1 }}>
               <span>作用域 / 域名 <span className="muted">（可选）</span></span>
@@ -691,9 +821,9 @@ export function CreateTempSecretModal(props: {
                 className="input"
                 type="number"
                 min={1}
-                max={10}
+                max={type === "totp" ? 100 : 10}
                 value={maxReads}
-                onChange={(e) => setMaxReads(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+                onChange={(e) => setMaxReads(Math.max(1, Math.min(type === "totp" ? 100 : 10, Number(e.target.value) || 1)))}
               />
             </label>
             <label className="fld" style={{ flex: 1 }}>
@@ -726,19 +856,32 @@ export function CreateTempSecretModal(props: {
           )}
           <label className="fld">
             <span>敏感原文内容 <span className="muted">（仅驻留进程 RAM，绝不写入 SQLite 或日志）</span></span>
-            <textarea
-              className="input eph-secret-textarea"
-              rows={5}
-              placeholder={
-                type === "cookie"
-                  ? "粘贴 JSON Cookie 数组或 Netscape Cookie 文本…"
-                  : type === "proxy_credential"
-                    ? "如：http://user:pass@1.2.3.4:8080 或 socks5://1.2.3.4:1080:user:pass"
-                    : "输入仅限单次使用的敏感 Token / 凭证文本…"
-              }
-              value={payload}
-              onChange={(e) => setPayload(e.target.value)}
-            />
+            {type === "password" ? (
+              <input
+                type="password"
+                autoComplete="new-password"
+                className="input"
+                placeholder="输入登录密码（自动遮蔽，提交后生成 {{vault:id}} 句柄）"
+                value={payload}
+                onChange={(e) => setPayload(e.target.value)}
+              />
+            ) : (
+              <textarea
+                className="input eph-secret-textarea"
+                rows={5}
+                placeholder={
+                  type === "cookie"
+                    ? "粘贴 JSON Cookie 数组或 Netscape Cookie 文本…"
+                    : type === "totp"
+                      ? "粘贴 Base32 密钥（如 JBSWY3DPEHPK3PXP）或 otpauth://totp/... URI"
+                      : type === "proxy_credential"
+                        ? "如：http://user:pass@1.2.3.4:8080 或 socks5://1.2.3.4:1080:user:pass"
+                        : "输入仅限单次使用的敏感 Token / 凭证文本…"
+                }
+                value={payload}
+                onChange={(e) => setPayload(e.target.value)}
+              />
+            )}
           </label>
         </div>
         <div className="modal-foot">

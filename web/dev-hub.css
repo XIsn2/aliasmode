@@ -1772,29 +1772,29 @@
   .wb-scroll { padding: 16px 14px 30px; }
 }
 
-:root[data-theme="dark"] .workspace.wb-page,
-:root[data-theme="dark"] .wb-top-nav,
-:root[data-theme="dark"] .wb-scroll,
-:root[data-theme="dark"] .wb-hero,
-:root[data-theme="dark"] .wb-card,
-:root[data-theme="dark"] .wb-overview-banner,
-:root[data-theme="dark"] .wb-modal {
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .workspace.wb-page,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-top-nav,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-scroll,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-hero,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-card,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-overview-banner,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-modal {
   background: var(--surface);
   border-color: var(--line);
 }
-:root[data-theme="dark"] .wb-seg,
-:root[data-theme="dark"] .wb-custom-bar,
-:root[data-theme="dark"] .wb-custom-panel,
-:root[data-theme="dark"] .wb-input-copy,
-:root[data-theme="dark"] .wb-status-strip,
-:root[data-theme="dark"] .wb-prompt-reveal {
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-seg,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-custom-bar,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-custom-panel,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-input-copy,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-status-strip,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-prompt-reveal {
   background: var(--surface-hover);
   border-color: var(--line-soft);
 }
-:root[data-theme="dark"] .wb-hero h2,
-:root[data-theme="dark"] .wb-card-title-row h3,
-:root[data-theme="dark"] .wb-overview-title-row h2,
-:root[data-theme="dark"] .wb-modal-titles h3,
-:root[data-theme="dark"] .wb-seg-tab.active {
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-hero h2,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-card-title-row h3,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-overview-title-row h2,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-modal-titles h3,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .wb-seg-tab.active {
   color: var(--ink);
 }

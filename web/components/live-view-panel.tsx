@@ -808,19 +808,18 @@ export function LiveViewPanel({
             <button
               ref={themeBtnRef}
               type="button"
-              className={`lv-chip-btn lv-theme-btn${themePickerOpen ? " is-active" : ""}`}
+              className={`lv-icon-btn lv-theme-btn${themePickerOpen ? " is-active" : ""}`}
               onClick={toggleThemePicker}
               title="切换监控墙视觉风格"
+              aria-label="切换监控墙视觉风格"
               aria-haspopup="menu"
               aria-expanded={themePickerOpen}
             >
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <circle cx="8" cy="8" r="5.5" />
-                <circle cx="6.2" cy="6.6" r="0.8" fill="currentColor" stroke="none" />
-                <circle cx="9.8" cy="6.6" r="0.8" fill="currentColor" stroke="none" />
-                <circle cx="6.8" cy="9.9" r="0.8" fill="currentColor" stroke="none" />
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M8 2.4L13.6 5.5L8 8.6L2.4 5.5L8 2.4Z" fill="rgba(59,130,246,0.22)" stroke="#3b82f6" />
+                <path d="M2.4 8.3L8 11.4L13.6 8.3" />
+                <path d="M2.4 10.9L8 14L13.6 10.9" />
               </svg>
-              <span>风格</span>
             </button>
             {themePickerOpen && createPortal(
               <div
@@ -846,7 +845,6 @@ export function LiveViewPanel({
                       <span className="lv-theme-swatch" style={{ background: item.swatch }} aria-hidden="true" />
                       <span className="lv-theme-text">
                         <span className="lv-theme-name">{item.name}</span>
-                        <span className="lv-theme-desc">{item.desc}</span>
                       </span>
                       {activeItem && <span className="lv-theme-check" aria-hidden="true">✓</span>}
                     </button>

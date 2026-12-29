@@ -10,6 +10,13 @@
  */
 
 import { BrowserLaunchError, CacheOperationError, defaultSetCookies, launchIdentityChanged, type Launcher } from "./launcher.ts";
+import {
+  CacheMigrationError,
+  deleteBackupDir,
+  discoverBackups,
+  inspectTargetDir,
+  type CacheMigrationMode,
+} from "./cache-migration.ts";
 import { CookieBotController, CookieBotError, type CookieBotConfigInput, type CookieBotStartInput } from "./cookie-bot.ts";
 import { RpaController, RpaError } from "./rpa-engine.ts";
 import { captureLiveViewSnapshot, performLiveViewAction, runLiveViewSession, type LiveViewActionInput } from "./live-view.ts";
@@ -17,6 +24,7 @@ import { ScheduledPlanError, ScheduledPlanService } from "./scheduled-plans.ts";
 import type { RpaStartRunInput } from "./rpa-types.ts";
 import { TempSecretBroker, TempSecretBrokerError } from "./temp-secret-broker.ts";
 import { getOrCreateTempEnvManager, TempEnvError, type TempEnvManager } from "./temp-env-manager.ts";
+import { bringTempWindowToFront, insertTempClipboardText } from "./temp-env-stealth.ts";
 import {
   EphemeralManager,
   EphemeralManagerError,
@@ -2124,20 +2132,163 @@ export async function handleUiRequest(
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) return rejected;
     try {
-      const body = (await req.json().catch(() => ({}))) as { cacheDir?: unknown };
+      const body = (await req.json().catch(() => ({}))) as { cacheDir?: unknown; skipRebuildableCaches?: unknown };
       const requestedDir = typeof body.cacheDir === "string" ? body.cacheDir : "";
       const currentPrefs = parseCacheManagementSettings(store.getUiPreference("cacheSettings"), launcher.getDataRoot());
-      const result = launcher.changeDataRootWithBackup(requestedDir);
+      const result = await launcher.changeDataRootWithBackup(requestedDir, {
+        skipRebuildableCaches: body.skipRebuildableCaches === true,
+      });
       const persistedCache = { ...currentPrefs, cacheDir: result.currentDir };
       if (result.changed) {
         store.setUiPreference("cacheSettings", JSON.stringify(persistedCache));
       }
       return noStoreJson({ ok: true, ...result, cacheSettings: persistedCache });
     } catch (error) {
-      if (error instanceof CacheOperationError) {
+      if (error instanceof CacheOperationError || error instanceof CacheMigrationError) {
         return noStoreJson({ ok: false, error: error.message, ...(error.runningCount !== undefined ? { runningCount: error.runningCount } : {}) }, error.status);
       }
       recordSystemError("ui.cacheChangeDir", error);
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
+  if (pathname === "/ui/api/cache/inspect-dir" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json().catch(() => ({}))) as { targetDir?: unknown };
+      const targetDir = typeof body.targetDir === "string" ? body.targetDir : "";
+      const knownProfileIds = new Set(store.listProfiles().map((p) => p.id));
+      const runningTempEnvCount = store
+        .listTempEnvSessions(200)
+        .filter((s) => s.status === "RUNNING" || s.status === "LAUNCHING").length;
+      const inspection = await inspectTargetDir({
+        targetDir,
+        currentDataRoot: launcher.getDataRoot(),
+        knownProfileIds,
+        runningProfileCount: launcher.listRunningProfileIds().length,
+        runningTempEnvCount,
+      });
+      return noStoreJson({ ok: true, inspection });
+    } catch (error) {
+      recordSystemError("ui.cacheInspectDir", error);
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
+  if (pathname === "/ui/api/cache/migrate/start" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json().catch(() => ({}))) as {
+        mode?: unknown;
+        targetDir?: unknown;
+        backupPath?: unknown;
+        skipRebuildableCaches?: unknown;
+        closeRunning?: unknown;
+      };
+      const mode: CacheMigrationMode =
+        body.mode === "switch_only" || body.mode === "restore_backup" ? body.mode : "migrate";
+      const knownProfileIds = new Set(store.listProfiles().map((p) => p.id));
+      const tempBroker = getOrCreateTempSecretBroker(store);
+      const tempEnv = getOrCreateTempEnvManager(store, launcher, tempBroker);
+      const job = launcher.cacheMigration.startJob({
+        mode,
+        targetDir: typeof body.targetDir === "string" ? body.targetDir : undefined,
+        backupPath: typeof body.backupPath === "string" ? body.backupPath : undefined,
+        skipRebuildableCaches: body.skipRebuildableCaches === true,
+        closeRunning: body.closeRunning === true,
+        currentDataRoot: launcher.getDataRoot(),
+        defaultDataRoot: launcher.getDefaultDataRoot(),
+        knownProfileIds,
+        getRunningCounts: () => ({
+          main: launcher.listRunningProfileIds().length,
+          temp: store
+            .listTempEnvSessions(200)
+            .filter((s) => s.status === "RUNNING" || s.status === "LAUNCHING").length,
+        }),
+        closeAllBrowsersFn: async () => {
+          await launcher.stopAllRunningBrowsers();
+          const activeTemps = store
+            .listTempEnvSessions(200)
+            .filter((s) => s.status === "RUNNING" || s.status === "LAUNCHING");
+          await Promise.allSettled(
+            activeTemps.map((t) => tempEnv.closeSession(t.sessionId, "cache_migration_close_all")),
+          );
+        },
+        onCommit: (newRoot) => {
+          launcher.setDataRoot(newRoot);
+          const curPrefs = parseCacheManagementSettings(store.getUiPreference("cacheSettings"), newRoot);
+          store.setUiPreference("cacheSettings", JSON.stringify({ ...curPrefs, cacheDir: newRoot }));
+        },
+      });
+      return noStoreJson({ ok: true, job });
+    } catch (error) {
+      if (error instanceof CacheMigrationError || error instanceof CacheOperationError) {
+        return noStoreJson({ ok: false, error: error.message, ...(error.runningCount !== undefined ? { runningCount: error.runningCount } : {}) }, error.status);
+      }
+      recordSystemError("ui.cacheMigrateStart", error);
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
+  if (pathname === "/ui/api/cache/migrate/status" && req.method === "GET") {
+    return noStoreJson({ ok: true, job: launcher.cacheMigration.getJobState() });
+  }
+
+  if (pathname === "/ui/api/cache/migrate/cancel" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    return noStoreJson({ ok: true, job: launcher.cacheMigration.cancelJob() });
+  }
+
+  if (pathname === "/ui/api/cache/backups" && req.method === "GET") {
+    try {
+      const knownProfileIds = new Set(store.listProfiles().map((p) => p.id));
+      const backups = await discoverBackups(
+        launcher.getDataRoot(),
+        launcher.getDefaultDataRoot(),
+        knownProfileIds,
+      );
+      return noStoreJson({
+        ok: true,
+        backups,
+        currentDataRoot: launcher.getDataRoot(),
+        defaultDataRoot: launcher.getDefaultDataRoot(),
+      });
+    } catch (error) {
+      recordSystemError("ui.cacheListBackups", error);
+      return noStoreJson({ ok: false, error: msg(error) }, 500);
+    }
+  }
+
+  if (pathname === "/ui/api/cache/backups/delete" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = (await req.json().catch(() => ({}))) as { backupPath?: unknown };
+      const backupPath = typeof body.backupPath === "string" ? body.backupPath : "";
+      if (!backupPath.trim()) {
+        return noStoreJson({ ok: false, error: "缺少备份路径" }, 400);
+      }
+      const knownProfileIds = new Set(store.listProfiles().map((p) => p.id));
+      const deleted = await deleteBackupDir(
+        backupPath,
+        launcher.getDataRoot(),
+        launcher.getDefaultDataRoot(),
+        knownProfileIds,
+      );
+      const backups = await discoverBackups(
+        launcher.getDataRoot(),
+        launcher.getDefaultDataRoot(),
+        knownProfileIds,
+      );
+      return noStoreJson({ ok: true, ...deleted, backups });
+    } catch (error) {
+      if (error instanceof CacheMigrationError) {
+        return noStoreJson({ ok: false, error: error.message }, error.status);
+      }
+      recordSystemError("ui.cacheDeleteBackup", error);
       return noStoreJson({ ok: false, error: msg(error) }, 500);
     }
   }
@@ -3015,7 +3166,7 @@ export async function handleUiRequest(
       let cacheDirChange: { changed: boolean; oldDirBackup?: string; restartRequired: boolean } | undefined;
       if (body.cacheSettings !== undefined && typeof body.cacheSettings === "object" && body.cacheSettings !== null) {
         const parsedCache = parseCacheManagementSettings(body.cacheSettings, launcher.getDataRoot());
-        const changeRes = launcher.changeDataRootWithBackup(parsedCache.cacheDir);
+        const changeRes = await launcher.changeDataRootWithBackup(parsedCache.cacheDir);
         const persistedCache = { ...parsedCache, cacheDir: changeRes.currentDir };
         store.setUiPreference("cacheSettings", JSON.stringify(persistedCache));
         if (changeRes.changed) {
@@ -3347,13 +3498,44 @@ export async function handleUiRequest(
     if (authErr) return authErr;
     const broker = getOrCreateTempSecretBroker(store, undefined, options.secrets);
     const eph = getOrCreateEphemeralManager(store, launcher, broker, undefined, options.ephemeral);
-    const tempEnv = getOrCreateTempEnvManager(store, launcher, broker, undefined, options.tempEnv);
+    const tempEnv = getOrCreateTempEnvManager(
+      store,
+      launcher,
+      broker,
+      (msg) => console.log(`[mlionix] ${msg}`),
+      options.tempEnv,
+    );
     try {
-      // ---- Temporary Environment Sessions (P0 + P1) ----
+      // ---- Temporary Environment Sessions (P0 + P1 + M2 History) ----
       if (pathname === "/ui/api/temp-env/sessions" && req.method === "GET") {
         const sessions = tempEnv.listSessions();
+        const isHistory = (st: string) => st === "PURGED" || st === "CONVERTED" || st === "LAUNCH_FAILED";
         const runningCount = sessions.filter((s) => s.status === "RUNNING" || s.status === "LAUNCHING").length;
-        return noStoreJson({ ok: true, sessions, runningCount });
+        const activeCount = sessions.filter((s) => !isHistory(s.status)).length;
+        const historyCount = sessions.filter((s) => isHistory(s.status)).length;
+        return noStoreJson({
+          ok: true,
+          sessions,
+          runningCount,
+          activeCount,
+          historyCount,
+          historyRetention: tempEnv.getHistoryRetention(),
+        });
+      }
+      if (pathname === "/ui/api/temp-env/sessions/history/clear" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const deleted = tempEnv.clearHistory();
+        return noStoreJson({ ok: true, deleted });
+      }
+      if (pathname === "/ui/api/temp-env/sessions/history/retention" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json().catch(() => ({}))) as { retention?: unknown };
+        const raw = typeof body.retention === "string" ? body.retention : "7d";
+        const retention = raw === "24h" || raw === "7d" || raw === "30d" || raw === "manual" ? raw : "7d";
+        const result = tempEnv.setHistoryRetention(retention);
+        return noStoreJson({ ok: true, ...result });
       }
       if (pathname === "/ui/api/temp-env/sessions" && req.method === "POST") {
         const rejected = rejectUntrustedJsonMutation(req);
@@ -3361,16 +3543,37 @@ export async function handleUiRequest(
         const body = (await req.json()) as Record<string, unknown>;
         const sessions = await tempEnv.createAndLaunchBatch({
           os: body.os === "mac" || body.os === "linux" ? body.os : "win",
+          engine: body.engine === "firefox" ? "firefox" : "chromium",
           proxy: body.proxy && typeof body.proxy === "object" ? (body.proxy as any) : null,
           savedProxyId: typeof body.savedProxyId === "string" ? body.savedProxyId : undefined,
+          useProxyPool: body.useProxyPool === true,
+          proxyPoolEntryId: typeof body.proxyPoolEntryId === "string" ? body.proxyPoolEntryId : undefined,
+          enableTrafficSplit: typeof body.enableTrafficSplit === "boolean" ? body.enableTrafficSplit : undefined,
           startupUrls: Array.isArray(body.startupUrls) ? body.startupUrls.map(String) : undefined,
           count: typeof body.count === "number" ? body.count : 1,
           headless: body.headless === true,
           explicitLocale: typeof body.explicitLocale === "string" ? body.explicitLocale : undefined,
           explicitTimezone: typeof body.explicitTimezone === "string" ? body.explicitTimezone : undefined,
+          idleTtlMinutes: typeof body.idleTtlMinutes === "number" ? body.idleTtlMinutes : 0,
           actor: "ui",
         });
         return noStoreJson({ ok: true, sessions });
+      }
+      const deleteSessionMatch = pathname.match(/^\/ui\/api\/temp-env\/sessions\/([^/]+)$/);
+      if (deleteSessionMatch && req.method === "DELETE") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const sessionId = decodeURIComponent(deleteSessionMatch[1]!);
+        const deleted = tempEnv.deleteHistorySession(sessionId);
+        return noStoreJson({ ok: true, deleted });
+      }
+      const deleteSessionPostMatch = pathname.match(/^\/ui\/api\/temp-env\/sessions\/([^/]+)\/delete$/);
+      if (deleteSessionPostMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const sessionId = decodeURIComponent(deleteSessionPostMatch[1]!);
+        const deleted = tempEnv.deleteHistorySession(sessionId);
+        return noStoreJson({ ok: true, deleted });
       }
       const closeMatch = pathname.match(/^\/ui\/api\/temp-env\/sessions\/([^/]+)\/close$/);
       if (closeMatch && req.method === "POST") {
@@ -3400,6 +3603,124 @@ export async function handleUiRequest(
         const sessionId = decodeURIComponent(selfCheckMatch[1]!);
         const session = await tempEnv.runSelfCheck(sessionId);
         return noStoreJson({ ok: true, session });
+      }
+      const liveSnapMatch = pathname.match(/^\/ui\/api\/temp-env\/sessions\/([^/]+)\/live\/snapshot$/);
+      if (liveSnapMatch && req.method === "GET") {
+        const sessionId = decodeURIComponent(liveSnapMatch[1]!);
+        const handle = tempEnv.getRunningHandle(sessionId);
+        if (!handle || handle.engine === "firefox" || !handle.ws?.startsWith("ws")) {
+          return noStoreJson({ ok: false, error: "仅运行中的 Chromium 临时环境支持实时画面" }, 404);
+        }
+        tempEnv.touchSession(sessionId);
+        const quality = Number(new URL(req.url).searchParams.get("quality") ?? 48);
+        const snap = await captureLiveViewSnapshot(handle.ws, {
+          quality: Number.isFinite(quality) ? quality : 48,
+          signal: req.signal,
+        });
+        return noStoreJson({ ok: true, ...snap });
+      }
+      const liveStreamMatch = pathname.match(/^\/ui\/api\/temp-env\/sessions\/([^/]+)\/live\/stream$/);
+      if (liveStreamMatch && req.method === "GET") {
+        const sessionId = decodeURIComponent(liveStreamMatch[1]!);
+        const handle = tempEnv.getRunningHandle(sessionId);
+        if (!handle || handle.engine === "firefox" || !handle.ws?.startsWith("ws")) {
+          return noStoreJson({ ok: false, error: "仅运行中的 Chromium 临时环境支持实时画面" }, 404);
+        }
+        tempEnv.touchSession(sessionId);
+        const params = new URL(req.url).searchParams;
+        const quality = Number(params.get("quality") ?? 72);
+        const maxWidth = Number(params.get("maxWidth") ?? 1280);
+        const maxHeight = Number(params.get("maxHeight") ?? 800);
+        const encoder = new TextEncoder();
+        const ac = new AbortController();
+        req.signal.addEventListener("abort", () => ac.abort(), { once: true });
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            let closed = false;
+            const emit = (event: string, data: unknown) => {
+              if (closed) return;
+              try {
+                controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+              } catch {
+                closed = true;
+                ac.abort();
+              }
+            };
+            const keepAlive = setInterval(() => {
+              if (closed) return;
+              tempEnv.touchSession(sessionId);
+              try { controller.enqueue(encoder.encode(": ping\n\n")); } catch { closed = true; ac.abort(); }
+            }, 15_000);
+            void runLiveViewSession(handle.ws, {
+              quality: Number.isFinite(quality) ? quality : 72,
+              maxWidth: Number.isFinite(maxWidth) ? maxWidth : 1280,
+              maxHeight: Number.isFinite(maxHeight) ? maxHeight : 800,
+              signal: ac.signal,
+              onFrame: (frame) => emit("frame", frame),
+              onMeta: (meta) => emit("meta", meta),
+              onStatus: (status) => emit("status", status),
+            }).finally(() => {
+              clearInterval(keepAlive);
+              if (!closed) {
+                closed = true;
+                try { controller.close(); } catch {}
+              }
+            });
+          },
+          cancel() {
+            ac.abort();
+          },
+        });
+        return new Response(stream, {
+          headers: {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-store, no-cache",
+            Connection: "keep-alive",
+          },
+        });
+      }
+      const liveActionMatch = pathname.match(/^\/ui\/api\/temp-env\/sessions\/([^/]+)\/live\/action$/);
+      if (liveActionMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const sessionId = decodeURIComponent(liveActionMatch[1]!);
+        const handle = tempEnv.getRunningHandle(sessionId);
+        if (!handle || handle.engine === "firefox" || !handle.ws?.startsWith("ws")) {
+          return noStoreJson({ ok: false, error: "仅运行中的 Chromium 临时环境支持画面直控" }, 404);
+        }
+        tempEnv.touchSession(sessionId);
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const action = typeof body.action === "string" ? body.action.trim() : "";
+        if (!action) return noStoreJson({ ok: false, error: "action is required" }, 400);
+        if (action === "bringToFront") {
+          await bringTempWindowToFront(handle.ws);
+          return noStoreJson({ ok: true });
+        }
+        await performLiveViewAction(handle.ws, {
+          action: action as LiveViewActionInput["action"],
+          x: typeof body.x === "number" ? body.x : undefined,
+          y: typeof body.y === "number" ? body.y : undefined,
+          deltaY: typeof body.deltaY === "number" ? body.deltaY : undefined,
+          url: typeof body.url === "string" ? body.url : undefined,
+        });
+        return noStoreJson({ ok: true });
+      }
+      const clipboardMatch = pathname.match(/^\/ui\/api\/temp-env\/sessions\/([^/]+)\/clipboard$/);
+      if (clipboardMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const sessionId = decodeURIComponent(clipboardMatch[1]!);
+        const handle = tempEnv.getRunningHandle(sessionId);
+        if (!handle || handle.engine === "firefox" || !handle.ws?.startsWith("ws")) {
+          return noStoreJson({ ok: false, error: "仅运行中的 Chromium 临时环境支持剪贴板直输" }, 404);
+        }
+        tempEnv.touchSession(sessionId);
+        const body = (await req.json().catch(() => ({}))) as { text?: unknown };
+        const text = typeof body.text === "string" ? body.text : "";
+        if (!text) return noStoreJson({ ok: false, error: "请输入要发送的文本" }, 400);
+        const { resolved, usedSecretIds } = broker.resolveVaultHandles(text, { actor: "ui", sessionId });
+        await insertTempClipboardText(handle.ws, resolved);
+        return noStoreJson({ ok: true, usedSecretCount: usedSecretIds.length });
       }
 
       // ---- Temporary Environment One-Time Secrets (temp_env_secrets) ----
@@ -3462,6 +3783,339 @@ export async function handleUiRequest(
         const secretId = decodeURIComponent(auditMatch[1]!);
         return noStoreJson({ ok: true, events: broker.getAudit(secretId) });
       }
+      const totpMatch = pathname.match(/^\/ui\/api\/temp-env\/secrets\/([^/]+)\/totp$/);
+      if (totpMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const secretId = decodeURIComponent(totpMatch[1]!);
+        const generated = broker.generateTotp(secretId, { actor: "ui" });
+        return noStoreJson({ ok: true, ...generated });
+      }
+      const injectTempMatch = pathname.match(/^\/ui\/api\/temp-env\/secrets\/([^/]+)\/inject-temp$/);
+      if (injectTempMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const secretId = decodeURIComponent(injectTempMatch[1]!);
+        const body = (await req.json().catch(() => ({}))) as { sessionId?: unknown };
+        const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+        if (!sessionId) {
+          return noStoreJson({ ok: false, code: "INVALID_ARGUMENT", error: "请选择运行中的临时环境" }, 400);
+        }
+        const handle = tempEnv.getRunningHandle(sessionId);
+        if (!handle) {
+          return noStoreJson({ ok: false, code: "NOT_FOUND", error: "目标临时环境未在运行" }, 404);
+        }
+        const meta = broker.getSecret(secretId);
+        if (!meta) {
+          return noStoreJson({ ok: false, code: "NOT_FOUND", error: `Secret not found: ${secretId}` }, 404);
+        }
+        tempEnv.touchSession(sessionId);
+        if (meta.type === "cookie") {
+          const result = await broker.consumeForInjection(
+            secretId,
+            { targetKind: "ephemeral", targetId: sessionId },
+            async (consumed) => {
+              if (!consumed.cookies?.length) throw new Error("No valid cookies in secret");
+              await handle.injectCookies(consumed.cookies);
+            },
+            { actor: "ui" },
+          );
+          return noStoreJson({ ok: true, secret: result.meta, burned: result.meta.status === "DISPOSED" });
+        }
+        if (handle.engine === "firefox" || !handle.ws?.startsWith("ws")) {
+          return noStoreJson({ ok: false, error: "仅运行中的 Chromium 临时环境支持凭据直输" }, 400);
+        }
+        const injected = broker.consumeForTextInjection(secretId, sessionId, "ui");
+        await insertTempClipboardText(handle.ws, injected.value);
+        return noStoreJson({ ok: true, secret: injected.meta, burned: injected.burned });
+      }
+
+      // ---- Temporary Environment Split-Tunneling Proxy Pool (M2) ----
+      const proxyPool = tempEnv.proxyPool;
+      if (pathname === "/ui/api/temp-env/proxy-pool" && req.method === "GET") {
+        return noStoreJson({
+          ok: true,
+          entries: proxyPool.listEntries(),
+          config: proxyPool.getConfig(),
+          stats: proxyPool.getStats(),
+        });
+      }
+      if (pathname === "/ui/api/temp-env/proxy-pool/entries" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const entry = proxyPool.addEntry({
+          raw: typeof body.raw === "string" ? body.raw : undefined,
+          label: typeof body.label === "string" ? body.label : undefined,
+          type: typeof body.type === "string" ? body.type : undefined,
+          host: typeof body.host === "string" ? body.host : undefined,
+          port: typeof body.port === "string" || typeof body.port === "number" ? body.port : undefined,
+          user: typeof body.user === "string" ? body.user : undefined,
+          pass: typeof body.pass === "string" ? body.pass : undefined,
+        });
+        return noStoreJson({ ok: true, entry });
+      }
+      if (pathname === "/ui/api/temp-env/proxy-pool/import-saved" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json().catch(() => ({}))) as { ids?: unknown };
+        const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : undefined;
+        const result = proxyPool.importFromSavedProxies(ids);
+        return noStoreJson({ ok: true, ...result });
+      }
+      if (pathname === "/ui/api/temp-env/proxy-pool/check-all" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const entries = await proxyPool.checkAllEntries();
+        return noStoreJson({ ok: true, entries });
+      }
+      if (pathname === "/ui/api/temp-env/proxy-pool/config" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const config = proxyPool.updateConfig({
+          strategy: body.strategy === "round_robin" || body.strategy === "lowest_latency" || body.strategy === "random"
+            ? body.strategy
+            : undefined,
+          split: body.split && typeof body.split === "object" ? (body.split as any) : undefined,
+        });
+        return noStoreJson({ ok: true, config });
+      }
+      if (pathname === "/ui/api/temp-env/proxy-pool/stats/reset" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const stats = proxyPool.resetStats();
+        return noStoreJson({ ok: true, stats });
+      }
+      const ppToggleMatch = pathname.match(/^\/ui\/api\/temp-env\/proxy-pool\/entries\/([^/]+)\/toggle$/);
+      if (ppToggleMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const id = decodeURIComponent(ppToggleMatch[1]!);
+        const body = (await req.json().catch(() => ({}))) as { enabled?: unknown };
+        const entry = proxyPool.toggleEntry(id, body.enabled === true);
+        return noStoreJson({ ok: true, entry });
+      }
+      const ppCheckMatch = pathname.match(/^\/ui\/api\/temp-env\/proxy-pool\/entries\/([^/]+)\/check$/);
+      if (ppCheckMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const id = decodeURIComponent(ppCheckMatch[1]!);
+        const entry = await proxyPool.checkEntry(id);
+        return noStoreJson({ ok: true, entry });
+      }
+      const ppDeletePostMatch = pathname.match(/^\/ui\/api\/temp-env\/proxy-pool\/entries\/([^/]+)\/delete$/);
+      if (ppDeletePostMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const id = decodeURIComponent(ppDeletePostMatch[1]!);
+        const deleted = proxyPool.removeEntry(id);
+        return noStoreJson({ ok: true, deleted });
+      }
+      const ppDeleteMatch = pathname.match(/^\/ui\/api\/temp-env\/proxy-pool\/entries\/([^/]+)$/);
+      if (ppDeleteMatch && req.method === "DELETE") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const id = decodeURIComponent(ppDeleteMatch[1]!);
+        const deleted = proxyPool.removeEntry(id);
+        return noStoreJson({ ok: true, deleted });
+      }
+
+      // ---- Temporary Environment Test Mailbox (M3) ----
+      const mailbox = tempEnv.mailbox;
+      if (pathname === "/ui/api/temp-env/mailbox" && req.method === "GET") {
+        return noStoreJson({
+          ok: true,
+          accounts: mailbox.listAccounts(),
+          aliases: mailbox.listAliases(),
+        });
+      }
+      if (pathname === "/ui/api/temp-env/mailbox/accounts" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const account = mailbox.addAccount({
+          label: typeof body.label === "string" ? body.label : undefined,
+          engine: body.engine === "imap" || body.engine === "ms_graph" ? body.engine : "cloudflare",
+          domain: typeof body.domain === "string" ? body.domain : undefined,
+          address: typeof body.address === "string" ? body.address : undefined,
+          apiBaseUrl: typeof body.apiBaseUrl === "string" ? body.apiBaseUrl : undefined,
+          apiToken: typeof body.apiToken === "string" ? body.apiToken : undefined,
+          imapHost: typeof body.imapHost === "string" ? body.imapHost : undefined,
+          imapPort: typeof body.imapPort === "number" || typeof body.imapPort === "string" ? Number(body.imapPort) : undefined,
+          imapTls: typeof body.imapTls === "boolean" ? body.imapTls : undefined,
+          username: typeof body.username === "string" ? body.username : undefined,
+          password: typeof body.password === "string" ? body.password : undefined,
+          clientId: typeof body.clientId === "string" ? body.clientId : undefined,
+          clientSecret: typeof body.clientSecret === "string" ? body.clientSecret : undefined,
+          tenantId: typeof body.tenantId === "string" ? body.tenantId : undefined,
+          refreshToken: typeof body.refreshToken === "string" ? body.refreshToken : undefined,
+          accessToken: typeof body.accessToken === "string" ? body.accessToken : undefined,
+        });
+        return noStoreJson({ ok: true, account });
+      }
+      const mbTestMatch = pathname.match(/^\/ui\/api\/temp-env\/mailbox\/accounts\/([^/]+)\/test$/);
+      if (mbTestMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const id = decodeURIComponent(mbTestMatch[1]!);
+        const result = await mailbox.testAccount(id);
+        return noStoreJson(result);
+      }
+      const mbAccDelPostMatch = pathname.match(/^\/ui\/api\/temp-env\/mailbox\/accounts\/([^/]+)\/delete$/);
+      if (mbAccDelPostMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const id = decodeURIComponent(mbAccDelPostMatch[1]!);
+        return noStoreJson({ ok: true, deleted: mailbox.removeAccount(id) });
+      }
+      const mbAccDelMatch = pathname.match(/^\/ui\/api\/temp-env\/mailbox\/accounts\/([^/]+)$/);
+      if (mbAccDelMatch && req.method === "DELETE") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const id = decodeURIComponent(mbAccDelMatch[1]!);
+        return noStoreJson({ ok: true, deleted: mailbox.removeAccount(id) });
+      }
+      if (pathname === "/ui/api/temp-env/mailbox/aliases" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const alias = mailbox.generateAlias({
+          accountId: String(body.accountId ?? ""),
+          prefix: typeof body.prefix === "string" ? body.prefix : undefined,
+          site: typeof body.site === "string" ? body.site : undefined,
+          note: typeof body.note === "string" ? body.note : undefined,
+          customAddress: typeof body.customAddress === "string" ? body.customAddress : undefined,
+        });
+        return noStoreJson({ ok: true, alias });
+      }
+      const mbMarkSiteMatch = pathname.match(/^\/ui\/api\/temp-env\/mailbox\/aliases\/([^/]+)\/mark-site$/);
+      if (mbMarkSiteMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const id = decodeURIComponent(mbMarkSiteMatch[1]!);
+        const body = (await req.json().catch(() => ({}))) as { site?: unknown };
+        const alias = mailbox.markAliasSiteUsed(id, String(body.site ?? ""));
+        return noStoreJson({ ok: true, alias });
+      }
+      const mbAliasDelPostMatch = pathname.match(/^\/ui\/api\/temp-env\/mailbox\/aliases\/([^/]+)\/delete$/);
+      if (mbAliasDelPostMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const id = decodeURIComponent(mbAliasDelPostMatch[1]!);
+        return noStoreJson({ ok: true, deleted: mailbox.removeAlias(id) });
+      }
+      const mbAliasDelMatch = pathname.match(/^\/ui\/api\/temp-env\/mailbox\/aliases\/([^/]+)$/);
+      if (mbAliasDelMatch && req.method === "DELETE") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const id = decodeURIComponent(mbAliasDelMatch[1]!);
+        return noStoreJson({ ok: true, deleted: mailbox.removeAlias(id) });
+      }
+      if (pathname === "/ui/api/temp-env/mailbox/site-check" && req.method === "GET") {
+        const site = new URL(req.url).searchParams.get("site") ?? "";
+        return noStoreJson({ ok: true, ...mailbox.checkSiteUsage(site) });
+      }
+      if (pathname === "/ui/api/temp-env/mailbox/messages" && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const messages = await mailbox.fetchMessages({
+          accountId: String(body.accountId ?? ""),
+          aliasAddress: typeof body.aliasAddress === "string" ? body.aliasAddress : undefined,
+          limit: typeof body.limit === "number" ? body.limit : undefined,
+        });
+        return noStoreJson({ ok: true, messages });
+      }
+
+      // ---- Temporary Environment Network Capture & Reverse Engineering (M3) ----
+      const capture = tempEnv.capture;
+      const redactCapture = (s: string) => broker.redactOutboundText(s);
+      if (pathname === "/ui/api/temp-env/capture/statuses" && req.method === "GET") {
+        return noStoreJson({ ok: true, statuses: capture.listStatuses() });
+      }
+      const capStartMatch = pathname.match(/^\/ui\/api\/temp-env\/capture\/([^/]+)\/start$/);
+      if (capStartMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const sid = decodeURIComponent(capStartMatch[1]!);
+        const sess = tempEnv.getSession(sid);
+        const handle = tempEnv.getRunningHandle(sid);
+        if (!sess || !handle || sess.status !== "RUNNING") {
+          return noStoreJson({ ok: false, error: "目标临时环境未在运行" }, 409);
+        }
+        if (handle.engine === "firefox" || !handle.ws?.startsWith("ws")) {
+          return noStoreJson({ ok: false, error: "仅运行中的 Chromium 临时环境支持 CDP 抓包逆向" }, 400);
+        }
+        const status = await capture.startCapture(sid, handle.ws, sess.name);
+        return noStoreJson({ ok: true, status });
+      }
+      const capStopMatch = pathname.match(/^\/ui\/api\/temp-env\/capture\/([^/]+)\/stop$/);
+      if (capStopMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const sid = decodeURIComponent(capStopMatch[1]!);
+        return noStoreJson({ ok: true, status: capture.stopCapture(sid) });
+      }
+      const capClearMatch = pathname.match(/^\/ui\/api\/temp-env\/capture\/([^/]+)\/clear$/);
+      if (capClearMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const sid = decodeURIComponent(capClearMatch[1]!);
+        return noStoreJson({ ok: true, status: capture.clearCapture(sid) });
+      }
+      const capEntriesMatch = pathname.match(/^\/ui\/api\/temp-env\/capture\/([^/]+)\/entries$/);
+      if (capEntriesMatch && req.method === "GET") {
+        const sid = decodeURIComponent(capEntriesMatch[1]!);
+        const sp = new URL(req.url).searchParams;
+        const entries = capture.listEntries(sid, {
+          search: sp.get("search") ?? undefined,
+          resourceType: sp.get("type") ?? undefined,
+          method: sp.get("method") ?? undefined,
+          limit: sp.get("limit") ? Number(sp.get("limit")) : undefined,
+        });
+        return noStoreJson({ ok: true, status: capture.getStatus(sid), entries });
+      }
+      const capReplayMatch = pathname.match(/^\/ui\/api\/temp-env\/capture\/([^/]+)\/replay$/);
+      if (capReplayMatch && req.method === "POST") {
+        const rejected = rejectUntrustedJsonMutation(req);
+        if (rejected) return rejected;
+        const sid = decodeURIComponent(capReplayMatch[1]!);
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const format = body.format === "fetch" || body.format === "python" ? body.format : "curl";
+        const maskSecrets = body.maskSecrets !== false;
+        const code = capture.generateReplay(sid, String(body.entryId ?? ""), format, {
+          maskSecrets,
+          redactFn: redactCapture,
+        });
+        return noStoreJson({ ok: true, format, code });
+      }
+      const capHarMatch = pathname.match(/^\/ui\/api\/temp-env\/capture\/([^/]+)\/export\/har$/);
+      if (capHarMatch && req.method === "GET") {
+        const sid = decodeURIComponent(capHarMatch[1]!);
+        const maskSecrets = new URL(req.url).searchParams.get("mask") !== "0";
+        const har = capture.exportHar(sid, { maskSecrets, redactFn: redactCapture });
+        return new Response(JSON.stringify(har, null, 2), {
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Disposition": `attachment; filename="mlionix-capture-${sid}.har"`,
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+      const capMdMatch = pathname.match(/^\/ui\/api\/temp-env\/capture\/([^/]+)\/export\/markdown$/);
+      if (capMdMatch && req.method === "GET") {
+        const sid = decodeURIComponent(capMdMatch[1]!);
+        const maskSecrets = new URL(req.url).searchParams.get("mask") !== "0";
+        const md = capture.exportMarkdown(sid, { maskSecrets, redactFn: redactCapture });
+        return new Response(md, {
+          headers: {
+            "Content-Type": "text/markdown; charset=utf-8",
+            "Content-Disposition": `attachment; filename="mlionix-capture-${sid}.md"`,
+            "Cache-Control": "no-store",
+          },
+        });
+      }
     } catch (error) {
       const status =
         error instanceof TempEnvError || error instanceof EphemeralManagerError || error instanceof TempSecretBrokerError
@@ -3471,7 +4125,7 @@ export async function handleUiRequest(
         error instanceof TempEnvError || error instanceof EphemeralManagerError || error instanceof TempSecretBrokerError
           ? error.errorClass
           : "INTERNAL_ERROR";
-      return noStoreJson({ ok: false, code, error: msg(error) }, status);
+      return noStoreJson({ ok: false, code, error: broker.redactOutboundText(msg(error)) }, status);
     }
     return noStoreJson({ ok: false, error: `unknown temp-env route: ${pathname}` }, 404);
   }
@@ -4297,6 +4951,12 @@ export async function handleUiRequest(
     !pathname.startsWith("/ui/api/temp-env/secrets/") &&
     pathname !== "/ui/api/temp-env/sessions" &&
     !pathname.startsWith("/ui/api/temp-env/sessions/") &&
+    pathname !== "/ui/api/temp-env/proxy-pool" &&
+    !pathname.startsWith("/ui/api/temp-env/proxy-pool/") &&
+    pathname !== "/ui/api/temp-env/mailbox" &&
+    !pathname.startsWith("/ui/api/temp-env/mailbox/") &&
+    pathname !== "/ui/api/temp-env/capture" &&
+    !pathname.startsWith("/ui/api/temp-env/capture/") &&
     pathname !== "/ui/api/dev" &&
     !pathname.startsWith("/ui/api/dev/")
   ) {

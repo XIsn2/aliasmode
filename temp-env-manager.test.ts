@@ -441,4 +441,365 @@ describe("Temporary Environments (临时环境) — P0/P1 & SQLite Migration", (
       try { rmSync(base, { recursive: true, force: true }); } catch {}
     }
   });
+
+  test("persists dual engine (chromium/firefox) and reaps idle sessions according to idleTtlMinutes", async () => {
+    const base = mkdtempSync(join(tmpdir(), "mlionix-tenv-dual-"));
+    const dataRoot = join(base, "profiles");
+    mkdirSync(dataRoot, { recursive: true });
+    const store = new ProfileStore(join(base, "profiles.sqlite"));
+    const launcher = new Launcher({ store, dataRoot, binaryPath: "/fake/chrome", unsafeDisableIdentityGates: true });
+    const broker = new TempSecretBroker(store);
+    const manager = new TempEnvManager(store, launcher, broker, () => {}, {
+      launchBrowserFn: async ({ sessionId, userDataDir }) => ({
+        pid: 12345,
+        port: 9333,
+        ws: `ws://127.0.0.1:9333/devtools/browser/${sessionId}`,
+        engine: "firefox",
+        userDataDir,
+        exited: new Promise<number>(() => {}),
+        injectCookies: async () => {},
+        closeGracefully: async () => true,
+        forceKill: async () => {},
+        reapHolders: async () => {},
+      }),
+      runSelfCheckFn: async () => ({
+        checkedAt: Date.now(),
+        status: "aligned",
+        items: [],
+        mismatchedFields: [],
+        warnings: [],
+      }),
+    });
+    try {
+      const [ff] = await manager.createAndLaunchBatch({
+        os: "mac",
+        engine: "firefox",
+        idleTtlMinutes: 15,
+        count: 1,
+      });
+      expect(ff!.engine).toBe("firefox");
+      expect(ff!.pinnedFingerprint.ua).toContain("Firefox/");
+      expect(ff!.idleTtlMs).toBe(15 * 60_000);
+
+      // Should NOT reap before idle TTL expires
+      const earlyReap = await manager.reapIdleSessions(ff!.lastActiveAt + 5 * 60_000);
+      expect(earlyReap).toEqual([]);
+
+      // Touch extends lifetime
+      manager.touchSession(ff!.sessionId, ff!.lastActiveAt + 14 * 60_000);
+      const touchedReap = await manager.reapIdleSessions(ff!.lastActiveAt + 20 * 60_000);
+      expect(touchedReap).toEqual([]);
+
+      // Reaps once elapsed >= idleTtlMs
+      const lateReap = await manager.reapIdleSessions(ff!.lastActiveAt + 35 * 60_000);
+      expect(lateReap).toEqual([ff!.sessionId]);
+      expect(manager.getSession(ff!.sessionId)?.status).toBe("PURGED");
+    } finally {
+      manager.dispose();
+      try { store.close(); } catch {}
+      try { rmSync(base, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  test("launchEphemeralInstance clamps --window-size to spec.resolution on 5K ultrawide host screen", async () => {
+    const prevScreen = process.env.MLIONIX_HOST_SCREEN;
+    const prevAvail = process.env.MLIONIX_HOST_AVAIL;
+    const prevScale = process.env.MLIONIX_HOST_SCALE;
+    process.env.MLIONIX_HOST_SCREEN = "5120x2160";
+    process.env.MLIONIX_HOST_AVAIL = "5120x2100";
+    process.env.MLIONIX_HOST_SCALE = "1.25";
+    const base = mkdtempSync(join(tmpdir(), "mlionix-tenv-5k-"));
+    const store = new ProfileStore(join(base, "profiles.sqlite"));
+    const spawnedArgsList: string[][] = [];
+    const launcher = new Launcher({
+      store,
+      dataRoot: join(base, "profiles"),
+      binaryPath: "/fake/chrome",
+      headless: false,
+      hostScale: 1.25,
+      unsafeDisableIdentityGates: true,
+      ensureMlionixChromium: async () => "/fake/mlionix-chrome",
+      spawn: (_bin, args) => {
+        spawnedArgsList.push([...args]);
+        return { pid: 55200, kill: () => {} };
+      },
+      fetch: async (url) => {
+        const m = url.match(/127\.0\.0\.1:(\d+)\//);
+        const port = m?.[1] ?? "0";
+        return new Response(JSON.stringify({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stub` }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+      isPidAlive: () => false,
+      portProbe: () => true,
+      cdpReadyTimeoutMs: 3000,
+    });
+    try {
+      const h1 = await launcher.launchEphemeralInstance({
+        sessionId: "tenv_5kwin00001",
+        profileId: "tenv_5kwin00001",
+        userDataDir: join(base, "u1"),
+        downloadsDir: join(base, "dl"),
+        crashDumpsDir: join(base, "u1", "crash-dumps"),
+        resolution: "1920*1080",
+      });
+      await h1.forceKill();
+      const args1 = spawnedArgsList[0]!;
+      expect(args1).toContain("--fingerprint-screen-width=1920");
+      expect(args1).toContain("--fingerprint-screen-height=1080");
+      const win1 = args1.find((a) => a.startsWith("--window-size="))!.slice("--window-size=".length).split(",").map(Number);
+      expect(win1[0]).toBe(1248);
+      expect(win1[1]).toBe(972);
+      expect(win1[0]!).toBeLessThanOrEqual(1920);
+      expect(win1[1]!).toBeLessThanOrEqual(1080);
+
+      const h2 = await launcher.launchEphemeralInstance({
+        sessionId: "tenv_5kmac00002",
+        profileId: "tenv_5kmac00002",
+        userDataDir: join(base, "u2"),
+        downloadsDir: join(base, "dl"),
+        crashDumpsDir: join(base, "u2", "crash-dumps"),
+        resolution: "1440*900",
+      });
+      await h2.forceKill();
+      const args2 = spawnedArgsList[1]!;
+      expect(args2).toContain("--fingerprint-screen-width=1440");
+      expect(args2).toContain("--fingerprint-screen-height=900");
+      const win2 = args2.find((a) => a.startsWith("--window-size="))!.slice("--window-size=".length).split(",").map(Number);
+      expect(win2[0]!).toBeLessThanOrEqual(1440);
+      expect(win2[1]!).toBeLessThanOrEqual(900);
+    } finally {
+      if (prevScreen === undefined) delete process.env.MLIONIX_HOST_SCREEN; else process.env.MLIONIX_HOST_SCREEN = prevScreen;
+      if (prevAvail === undefined) delete process.env.MLIONIX_HOST_AVAIL; else process.env.MLIONIX_HOST_AVAIL = prevAvail;
+      if (prevScale === undefined) delete process.env.MLIONIX_HOST_SCALE; else process.env.MLIONIX_HOST_SCALE = prevScale;
+      try { store.close(); } catch {}
+      try { rmSync(base, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  test("launchEphemeralInstance fails fast on early process exit and respects AbortSignal", async () => {
+    const base = mkdtempSync(join(tmpdir(), "mlionix-tenv-abort-"));
+    const store = new ProfileStore(join(base, "profiles.sqlite"));
+    let killed = 0;
+    const launcher = new Launcher({
+      store,
+      dataRoot: join(base, "profiles"),
+      binaryPath: "/fake/chrome",
+      headless: true,
+      unsafeDisableIdentityGates: true,
+      ensureMlionixChromium: async () => "/fake/mlionix-chrome",
+      spawn: () => ({
+        pid: 55300,
+        kill: () => { killed++; },
+        spawnFailed: Promise.resolve("process_exited_code_1"),
+      }),
+      fetch: async () => { throw new Error("ECONNREFUSED"); },
+      isPidAlive: () => false,
+      portProbe: () => true,
+      cdpReadyTimeoutMs: 10_000,
+    });
+    try {
+      const t0 = Date.now();
+      await expect(launcher.launchEphemeralInstance({
+        sessionId: "tenv_earlyexit1",
+        profileId: "tenv_earlyexit1",
+        userDataDir: join(base, "u1"),
+        downloadsDir: join(base, "dl"),
+        crashDumpsDir: join(base, "u1", "crash-dumps"),
+        resolution: "1920*1080",
+      })).rejects.toThrow("browser_launch/process_spawn");
+      expect(Date.now() - t0).toBeLessThan(1500);
+      expect(killed).toBe(1);
+
+      // AbortSignal stops waitForCdp immediately
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(), 50);
+      const launcherSlow = new Launcher({
+        store,
+        dataRoot: join(base, "profiles"),
+        binaryPath: "/fake/chrome",
+        headless: true,
+        unsafeDisableIdentityGates: true,
+        ensureMlionixChromium: async () => "/fake/mlionix-chrome",
+        spawn: () => ({ pid: 55301, kill: () => { killed++; } }),
+        fetch: async () => { throw new Error("ECONNREFUSED"); },
+        isPidAlive: () => false,
+        portProbe: () => true,
+        cdpReadyTimeoutMs: 10_000,
+      });
+      const t1 = Date.now();
+      await expect(launcherSlow.launchEphemeralInstance({
+        sessionId: "tenv_abort0001",
+        profileId: "tenv_abort0001",
+        userDataDir: join(base, "u2"),
+        downloadsDir: join(base, "dl"),
+        crashDumpsDir: join(base, "u2", "crash-dumps"),
+        resolution: "1920*1080",
+        signal: ac.signal,
+      })).rejects.toThrow("launch aborted");
+      expect(Date.now() - t1).toBeLessThan(1500);
+      expect(killed).toBe(2);
+    } finally {
+      try { store.close(); } catch {}
+      try { rmSync(base, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  test("closeSession aborts an in-flight LAUNCHING session cleanly without overwriting PURGED", async () => {
+    const base = mkdtempSync(join(tmpdir(), "mlionix-tenv-cancel-"));
+    const store = new ProfileStore(join(base, "profiles.sqlite"));
+    const launcher = new Launcher({
+      store,
+      dataRoot: join(base, "profiles"),
+      binaryPath: "/fake/chrome",
+      headless: true,
+      unsafeDisableIdentityGates: true,
+      ensureMlionixChromium: async () => "/fake/mlionix-chrome",
+      spawn: () => ({ pid: 55399, kill: () => {} }),
+      fetch: async () => { throw new Error("ECONNREFUSED"); },
+      isPidAlive: () => false,
+      portProbe: () => true,
+      cdpReadyTimeoutMs: 10_000,
+    });
+    const broker = new TempSecretBroker(store);
+    const manager = new TempEnvManager(store, launcher, broker);
+    try {
+      const batchPromise = manager.createAndLaunchBatch({ os: "win", count: 1, headless: true });
+      let launchingId = "";
+      for (let i = 0; i < 40; i++) {
+        const list = manager.listSessions();
+        const found = list.find((s) => s.status === "LAUNCHING");
+        if (found) { launchingId = found.sessionId; break; }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(launchingId).not.toBe("");
+      const closed = await manager.closeSession(launchingId, "ui");
+      expect(closed.status).toBe("PURGED");
+      const created = await batchPromise;
+      expect(created).toEqual([]);
+      expect(manager.getSession(launchingId)?.status).toBe("PURGED");
+    } finally {
+      manager.dispose();
+      try { store.close(); } catch {}
+      try { rmSync(base, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  test("M2 history lifecycle: delete single, clear terminal only, retention prune, and 30d audit prune", () => {
+    const base = mkdtempSync(join(tmpdir(), "mlionix-tenv-hist-"));
+    const store = new ProfileStore(join(base, "profiles.sqlite"));
+    const launcher = new Launcher({ store, dataRoot: join(base, "profiles"), binaryPath: "/fake/chrome", unsafeDisableIdentityGates: true });
+    const broker = new TempSecretBroker(store);
+    const manager = new TempEnvManager(store, launcher, broker);
+    const now = Date.now();
+    const makeRec = (sessionId: string, status: any, closedAt: number) => ({
+      sessionId,
+      name: sessionId,
+      os: "win" as const,
+      engine: "chromium" as const,
+      headless: false,
+      proxySummary: "直连（无代理）",
+      proxyJson: "",
+      startupUrlsCount: 0,
+      userDataDir: join(base, sessionId),
+      status,
+      pid: 0,
+      debugPort: 0,
+      wsUrl: "",
+      pinnedFingerprintJson: "{}",
+      geoipAlignmentJson: "{}",
+      selfCheckJson: "{}",
+      cleanupVerified: true,
+      cleanupError: "",
+      convertedProfileId: "",
+      idleTtlMs: 0,
+      lastActiveAt: closedAt,
+      createdAt: closedAt,
+      closedAt,
+    });
+    try {
+      store.upsertTempEnvSession(makeRec("tenv_run", "RUNNING", 0));
+      store.upsertTempEnvSession(makeRec("tenv_fail_clean", "CLEANUP_FAILED", now));
+      store.upsertTempEnvSession(makeRec("tenv_old", "PURGED", now - 10 * 86_400_000));
+      store.upsertTempEnvSession(makeRec("tenv_new", "LAUNCH_FAILED", now - 3600_000));
+      store.upsertTempEnvSession(makeRec("tenv_conv", "CONVERTED", now - 7200_000));
+
+      store.appendTempEnvAuditEvent({
+        eventId: "evt_old_audit",
+        resourceKind: "temp_env",
+        resourceId: "tenv_old",
+        action: "destroy_verified",
+        actor: "test",
+        requestId: "",
+        idempotencyKey: "",
+        result: "VERIFIED_DELETED",
+        detailCode: "dir:tmp_old",
+        receiptId: "rcpt_old",
+        createdAt: now - 35 * 86_400_000,
+      });
+
+      // Cannot delete running or cleanup-failed sessions
+      expect(() => manager.deleteHistorySession("tenv_run")).toThrow();
+      expect(() => manager.deleteHistorySession("tenv_fail_clean")).toThrow();
+
+      // Default 7d prune drops tenv_old and 35d-old audit event only
+      const pruned = manager.pruneExpiredHistory(now);
+      expect(pruned.historyPruned).toBe(1);
+      expect(pruned.auditPruned).toBe(1);
+      expect(manager.getSession("tenv_old")).toBeNull();
+
+      // Delete single terminal record
+      expect(manager.deleteHistorySession("tenv_new")).toBe(true);
+      expect(manager.getSession("tenv_new")).toBeNull();
+
+      // Clear remaining history keeps RUNNING & CLEANUP_FAILED untouched
+      const cleared = manager.clearHistory();
+      expect(cleared).toBe(1);
+      expect(manager.getSession("tenv_run")?.status).toBe("RUNNING");
+      expect(manager.getSession("tenv_fail_clean")?.status).toBe("CLEANUP_FAILED");
+      expect(manager.getSession("tenv_conv")).toBeNull();
+    } finally {
+      manager.dispose();
+      try { store.close(); } catch {}
+      try { rmSync(base, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  test("M2 vault: TOTP generation, handle resolution, outbound redaction, and empty proxy pool fail-closed", async () => {
+    const base = mkdtempSync(join(tmpdir(), "mlionix-tenv-m2-"));
+    const store = new ProfileStore(join(base, "profiles.sqlite"));
+    const launcher = new Launcher({ store, dataRoot: join(base, "profiles"), binaryPath: "/fake/chrome", unsafeDisableIdentityGates: true });
+    const broker = new TempSecretBroker(store);
+    const manager = new TempEnvManager(store, launcher, broker);
+    try {
+      const totpMeta = broker.createSecret({
+        type: "totp",
+        label: "Test 2FA",
+        disposePolicy: "after_close",
+        payload: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      });
+      const codeRes = broker.generateTotp(totpMeta.secretId, { nowMs: 59_000 });
+      expect(codeRes.code).toBe("287082");
+
+      const pwMeta = broker.createSecret({
+        type: "password",
+        label: "Login PW",
+        disposePolicy: "after_success",
+        payload: "UltraSecretPass!99",
+      });
+      expect(broker.redactOutboundText("leak UltraSecretPass!99 here")).toBe("leak [REDACTED:VAULT] here");
+      const resolved = broker.resolveVaultHandles(`pw={{vault:${pwMeta.secretId}}}`, { sessionId: "tenv_s1" });
+      expect(resolved.resolved).toBe("pw=UltraSecretPass!99");
+      expect(broker.getSecret(pwMeta.secretId)?.status).toBe("DISPOSED");
+
+      // Empty proxy pool fails closed
+      await expect(manager.createAndLaunchBatch({ useProxyPool: true, count: 1 })).rejects.toThrow("省流代理池暂无可用代理");
+    } finally {
+      manager.dispose();
+      broker.dispose();
+      try { store.close(); } catch {}
+      try { rmSync(base, { recursive: true, force: true }); } catch {}
+    }
+  });
 });

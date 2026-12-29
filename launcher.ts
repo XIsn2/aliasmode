@@ -29,7 +29,7 @@ import {
   statSync,
   statfsSync,
 } from "node:fs";
-import { lstat, readdir, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { dlopen, ptr } from "bun:ffi";
@@ -49,9 +49,29 @@ import {
   platformFromUA, proxyServerFlag,
 } from "./fingerprint.ts";
 export { isMobileUserAgent } from "./fingerprint.ts";
-import { startProxyRelay, type ProxyRelay } from "./proxy-relay.ts";
+import { startProxyRelay, type ProxyRelay, type RelayOptions } from "./proxy-relay.ts";
 import { checkProxy as runProxyCheck, type ProxyCheckResult } from "./proxy-check.ts";
 import { DirectBypassManager } from "./direct-bypass.ts";
+import {
+  CACHE_DIR_MAX_LENGTH as MIGRATION_CACHE_DIR_MAX_LENGTH,
+  CacheMigrationManager,
+  copyTreeVerified,
+  formatMigrationTimestamp,
+  profileDirHasExtensionData,
+  TRANSIENT_PROCESS_LOCKS,
+  type CacheCriticalAssetSummary,
+} from "./cache-migration.ts";
+export {
+  CACHE_DIR_MAX_LENGTH,
+  PROTECTED_PROFILE_DATA_SUBDIRS,
+  SKIPPABLE_REBUILDABLE_CACHE_SUBDIRS,
+  type CacheBackupEntry,
+  type CacheCriticalAssetSummary,
+  type CacheDirInspection,
+  type CacheMigrationJobState,
+  type CacheMigrationMode,
+  type CacheMigrationResult,
+} from "./cache-migration.ts";
 import {
   BUILTIN_CHROMIUM_KERNEL_ID,
   findPreferredLocalBuiltinKernel,
@@ -426,7 +446,6 @@ class LaunchRefusal extends Error {
 }
 
 /** Closed, public-safe browser launch failure. Never attach a raw cause. */
-export const CACHE_DIR_MAX_LENGTH = 184;
 export const EXTENSION_SHARE_MIN_CHROME_MAJOR = 132;
 
 export class CacheOperationError extends Error {
@@ -445,6 +464,9 @@ export interface CacheDirChangeResult {
   previousDir: string;
   currentDir: string;
   oldDirBackup?: string;
+  migratedFiles?: number;
+  migratedBytes?: number;
+  assetSummary?: CacheCriticalAssetSummary;
   restartRequired: boolean;
 }
 
@@ -456,6 +478,13 @@ export interface RepairDirectoryItem {
   error?: string;
 }
 
+export interface RepairHealthSummary {
+  inspectedProfiles: number;
+  repairedPrefs: number;
+  cleanedLocks: number;
+  profilesWithExtensionData: number;
+}
+
 export interface RepairProfileDirectoriesResult {
   inspected: number;
   repaired: number;
@@ -464,6 +493,7 @@ export interface RepairProfileDirectoriesResult {
   succeeded: number;
   failed: number;
   items: RepairDirectoryItem[];
+  healthSummary?: RepairHealthSummary;
   message?: string;
 }
 
@@ -525,6 +555,9 @@ export interface EphemeralLaunchSpec {
   resolution?: string;
   language?: string;
   timezone?: string;
+  signal?: AbortSignal;
+  cdpReadyTimeoutMs?: number;
+  relayOptions?: Pick<RelayOptions, "shouldBlock" | "shouldDirect" | "fallbackToUpstreamOnDirectFail" | "onTraffic">;
 }
 
 export interface EphemeralLaunchHandle {
@@ -1132,6 +1165,7 @@ async function directoryBytes(dir: string): Promise<number> {
 const SITE_CACHE_DIRS = ["Default/Code Cache", "Default/Cache"];
 const CACHE_DIRS = [...SITE_CACHE_DIRS, ...POST_STOP_CACHE_DIRS];
 const FIREFOX_CACHE_DIRS = ["cache2", "startupCache", "shader-cache"];
+export const CLEANABLE_CACHE_SUBDIRS: readonly string[] = [...CACHE_DIRS, ...FIREFOX_CACHE_DIRS];
 const FIREFOX_SITE_CACHE_DIRS = ["cache2"];
 /** Firefox rebuilds its own startupCache (browser code, never site data) at every start without it. */
 const FIREFOX_POST_STOP_CACHE_DIRS = ["shader-cache"];
@@ -1222,6 +1256,7 @@ export class Launcher {
   }
   /** Shared in-memory direct bypass rule engine consulted by every profile's local proxy relay. */
   readonly directBypass: DirectBypassManager;
+  readonly cacheMigration: CacheMigrationManager;
   private readonly sharedExtensionPathMap = new Map<string, string>();
   private applyTaskbarIconFn?: TaskbarIconApplier;
   private watchWindowBoundsFn?: typeof watchBrowserWindowBounds;
@@ -1326,6 +1361,7 @@ export class Launcher {
     }
     this.dataRoot = remappedCacheDir || this.defaultDataRoot;
     this.directBypass = new DirectBypassManager(this.store, this.dataRoot);
+    this.cacheMigration = new CacheMigrationManager((msg) => this.log(msg));
     this.chromiumRuntimeRoot = opts.chromiumRuntimeRoot ?? join(dirname(this.defaultDataRoot), "runtimes");
     this.ensureMlionixChromiumFn = opts.ensureMlionixChromium ?? ((root) => ensureMlionixChromium(root));
     this.ensureDownloadedCloakBrowserFn = opts.ensureDownloadedCloakBrowser
@@ -1527,7 +1563,10 @@ export class Launcher {
     };
   }
 
-  changeDataRootWithBackup(nextDir: string): CacheDirChangeResult {
+  async changeDataRootWithBackup(
+    nextDir: string,
+    opts?: { skipRebuildableCaches?: boolean },
+  ): Promise<CacheDirChangeResult> {
     const running = this.listRunningProfileIds();
     if (running.length > 0) {
       throw new CacheOperationError("存在已打开的环境，请关闭后重试", 409, running.length);
@@ -1536,27 +1575,42 @@ export class Launcher {
     if (!trimmed) {
       throw new CacheOperationError("缓存目录不能为空", 400);
     }
-    if (trimmed.length > CACHE_DIR_MAX_LENGTH) {
-      throw new CacheOperationError(`路径长度超过 ${CACHE_DIR_MAX_LENGTH} 个字符，请重新选择更短的目录`, 400);
+    if (trimmed.length > MIGRATION_CACHE_DIR_MAX_LENGTH) {
+      throw new CacheOperationError(`路径长度超过 ${MIGRATION_CACHE_DIR_MAX_LENGTH} 个字符，请重新选择更短的目录`, 400);
     }
     const target = resolve(trimmed);
     const previous = resolve(this.dataRoot);
-    const same = process.platform === "win32"
-      ? target.toLowerCase() === previous.toLowerCase()
-      : target === previous;
-    if (same) {
+
+    // Reject bare drive roots like F:\ or / so we never pollute a disk root
+    if (dirname(target) === target) {
+      throw new CacheOperationError("不能直接选择磁盘根目录作为环境保存位置，请在盘内新建专用子文件夹（例如 F:\\MlioNix-profiles）", 400);
+    }
+
+    const eqPath = (a: string, b: string) =>
+      process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+    const startsWithPath = (child: string, parent: string) => {
+      const prefix = parent.endsWith(sep) ? parent : parent + sep;
+      return process.platform === "win32"
+        ? child.toLowerCase().startsWith(prefix.toLowerCase())
+        : child.startsWith(prefix);
+    };
+
+    if (eqPath(target, previous)) {
       return { changed: false, previousDir: previous, currentDir: previous, restartRequired: false };
     }
-    const prevPrefix = previous.endsWith(sep) ? previous : previous + sep;
-    const isNested = process.platform === "win32"
-      ? target.toLowerCase().startsWith(prevPrefix.toLowerCase())
-      : target.startsWith(prevPrefix);
-    if (isNested) {
+    if (startsWithPath(target, previous)) {
       throw new CacheOperationError("新缓存目录不能位于原缓存目录内部，请选择其他路径", 400);
     }
-    // Verify write permission on new directory before touching the old directory
+    if (startsWithPath(previous, target)) {
+      throw new CacheOperationError("新缓存目录不能包含原缓存目录，请选择独立的空文件夹", 400);
+    }
+
+    // Verify target exists, is writable, and is empty (ignoring harmless OS metadata files)
+    const OS_NOISE = new Set(["desktop.ini", "thumbs.db", ".ds_store"]);
     try {
-      mkdirSync(target, { recursive: true });
+      if (!existsSync(target)) {
+        mkdirSync(target, { recursive: true });
+      }
       const probe = join(target, `.mlionix-write-probe-${Date.now()}`);
       writeFileSync(probe, "ok", "utf8");
       rmSync(probe, { force: true });
@@ -1568,20 +1622,79 @@ export class Launcher {
       throw new CacheOperationError(`无法创建或写入目标目录：${msgText}`, 400);
     }
 
+    const existingEntries = readdirSync(target).filter((name) => !OS_NOISE.has(name.toLowerCase()));
+    if (existingEntries.length > 0) {
+      throw new CacheOperationError("目标目录非空，请选择一个新的空文件夹作为环境保存目录，以避免覆盖已有文件", 409);
+    }
+
+    // Hardened verified concurrent copy + critical asset SHA-256 verification
+    let copiedFiles = 0;
+    let copiedBytes = 0;
+    let createdTopLevel: string[] = [];
+    let assetSummary: CacheCriticalAssetSummary | undefined;
+
+    const rollbackTarget = async () => {
+      for (const name of createdTopLevel) {
+        try {
+          await rm(join(target, name), { recursive: true, force: true });
+        } catch {}
+      }
+    };
+
+    if (existsSync(previous)) {
+      try {
+        const res = await copyTreeVerified(previous, target, {
+          skipRebuildableCaches: opts?.skipRebuildableCaches === true,
+          log: this.log,
+          onScanComplete: (scan) => {
+            createdTopLevel = [...scan.topLevelEntries];
+            if (scan.totalBytes > 0) {
+              try {
+                const fsInfo = statfsSync(target);
+                const freeBytes = Number(fsInfo.bavail) * Number(fsInfo.bsize);
+                const safetyMargin = 128 * 1024 * 1024;
+                if (Number.isFinite(freeBytes) && freeBytes < scan.totalBytes + safetyMargin) {
+                  const needMb = Math.ceil(scan.totalBytes / (1024 * 1024));
+                  const reqMb = Math.ceil((scan.totalBytes + safetyMargin) / (1024 * 1024));
+                  const freeMb = Math.floor(freeBytes / (1024 * 1024));
+                  throw new CacheOperationError(
+                    `目标磁盘可用空间不足（原环境数据约 ${needMb} MB，至少需预留 ${reqMb} MB，目标盘当前仅剩 ${freeMb} MB）`,
+                    507,
+                  );
+                }
+              } catch (err) {
+                if (err instanceof CacheOperationError) throw err;
+              }
+            }
+          },
+        });
+        copiedFiles = res.copiedFiles;
+        copiedBytes = res.copiedBytes;
+        assetSummary = res.assetSummary;
+      } catch (error) {
+        await rollbackTarget();
+        if (error instanceof CacheOperationError) throw error;
+        const msgText = error instanceof Error ? error.message : String(error);
+        throw new CacheOperationError(`环境数据迁移失败，已安全回滚且原目录未受任何影响：${msgText}`, 500);
+      }
+    }
+
+    // Only AFTER 100% verified copy succeeds, rename old dir to timestamped safety backup
     let oldDirBackup: string | undefined;
     if (existsSync(previous)) {
-      const stamp = formatBackupTimestamp();
+      const stamp = formatMigrationTimestamp();
       let candidate = `${previous}.${stamp}`;
       if (existsSync(candidate)) candidate = `${previous}.${Date.now()}`;
       try {
         renameSync(previous, candidate);
         oldDirBackup = candidate;
       } catch (error) {
+        await rollbackTarget();
         const msgText = error instanceof Error ? error.message : String(error);
         if (/EACCES|EPERM|EBUSY|permission denied|not permitted/i.test(msgText)) {
-          throw new CacheOperationError("旧缓存目录正在被占用或无权限重命名备份，请关闭占用程序后重试", 409);
+          throw new CacheOperationError("旧缓存目录正被其他程序占用（如资源管理器），已安全回滚，请关闭占用后重试", 409);
         }
-        throw new CacheOperationError(`备份旧缓存目录失败：${msgText}`, 500);
+        throw new CacheOperationError(`备份旧缓存目录失败，已安全回滚：${msgText}`, 500);
       }
     }
 
@@ -1591,6 +1704,9 @@ export class Launcher {
       previousDir: previous,
       currentDir: target,
       ...(oldDirBackup ? { oldDirBackup } : {}),
+      migratedFiles: copiedFiles,
+      migratedBytes: copiedBytes,
+      ...(assetSummary ? { assetSummary } : {}),
       restartRequired: true,
     };
   }
@@ -5439,9 +5555,10 @@ export class Launcher {
    * reads as valid JSON, so this can't fire against a profile that's mid-write.
    * Fully best-effort: a locked or missing file must never fail a launch.
    */
-  private async repairCorruptPrefs(profileId: string): Promise<void> {
+  private async repairCorruptPrefs(profileId: string): Promise<boolean> {
     const base = this.containedUserDataDir(profileId, "repairCorruptPrefs");
-    if (!base) return;
+    if (!base) return false;
+    let repairedAny = false;
     for (const rel of ["Default/Preferences", "Default/Secure Preferences"]) {
       const file = join(base, rel);
       try {
@@ -5459,12 +5576,14 @@ export class Launcher {
         }
         if (!valid) {
           await writeFileAtomic(file, "{}");
+          repairedAny = true;
           this.log(`repaired corrupt ${rel} for ${profileId} (regenerated by Chromium; session cookies left intact)`);
         }
       } catch {
         /* best-effort: a locked/unreadable prefs file must not block the launch */
       }
     }
+    return repairedAny;
   }
 
   /** Persist the WebRTC routing floor as profile state as well as argv state. */
@@ -5633,6 +5752,12 @@ export class Launcher {
       throw new CacheOperationError("存在已打开的环境，请关闭后重试", 409, running.length);
     }
     const root = resolve(this.dataRoot);
+    const emptyHealth: RepairHealthSummary = {
+      inspectedProfiles: 0,
+      repairedPrefs: 0,
+      cleanedLocks: 0,
+      profilesWithExtensionData: 0,
+    };
     if (!existsSync(root)) {
       return {
         inspected: 0,
@@ -5642,6 +5767,7 @@ export class Launcher {
         succeeded: 0,
         failed: 0,
         items: [],
+        healthSummary: emptyHealth,
         message: "未识别到旧版本的缓存数据",
       };
     }
@@ -5655,19 +5781,6 @@ export class Launcher {
       })
       .filter((x): x is { oldName: string; prefix: string; oldId: string } => x !== null);
 
-    if (legacyDirs.length === 0) {
-      return {
-        inspected: 0,
-        repaired: 0,
-        skippedRunning: 0,
-        totalFound: 0,
-        succeeded: 0,
-        failed: 0,
-        items: [],
-        message: "未识别到旧版本的缓存数据",
-      };
-    }
-
     const profiles = this.store.listProfiles();
     const profileById = new Map<string, Profile>();
     const profileByLowerId = new Map<string, Profile>();
@@ -5676,64 +5789,96 @@ export class Launcher {
       profileByLowerId.set(p.id.toLowerCase(), p);
     }
 
-    const settled = await Promise.allSettled(
-      legacyDirs.map(async ({ oldName, oldId }): Promise<RepairDirectoryItem> => {
-        const matched = profileById.get(oldId) ?? profileByLowerId.get(oldId.toLowerCase());
-        if (!matched) {
-          return {
-            oldName,
-            status: "failed",
-            error: `未找到与旧目录 ID（${oldId}）匹配的本地环境`,
-          };
-        }
-        const targetName = matched.id;
-        const srcPath = join(root, oldName);
-        const dstPath = join(root, targetName);
-        let backupName: string | undefined;
-        try {
-          if (existsSync(dstPath)) {
-            const stamp = formatBackupTimestamp();
-            let candidateName = `${targetName}_${stamp}`;
-            if (existsSync(join(root, candidateName))) {
-              candidateName = `${targetName}_${Date.now()}`;
-            }
-            renameSync(dstPath, join(root, candidateName));
-            backupName = candidateName;
+    const items: RepairDirectoryItem[] = [];
+    if (legacyDirs.length > 0) {
+      const settled = await Promise.allSettled(
+        legacyDirs.map(async ({ oldName, oldId }): Promise<RepairDirectoryItem> => {
+          const matched = profileById.get(oldId) ?? profileByLowerId.get(oldId.toLowerCase());
+          if (!matched) {
+            return {
+              oldName,
+              status: "failed",
+              error: `未找到与旧目录 ID（${oldId}）匹配的本地环境`,
+            };
           }
-          renameSync(srcPath, dstPath);
-          // Best-effort health check on migrated profile directory
+          const targetName = matched.id;
+          const srcPath = join(root, oldName);
+          const dstPath = join(root, targetName);
+          let backupName: string | undefined;
           try {
-            await this.repairCorruptPrefs(matched.id);
-            await this.clearStaleProfileState(matched.id, false);
-          } catch {}
-          return {
-            oldName,
-            newName: targetName,
-            ...(backupName ? { backupName } : {}),
-            status: "succeeded",
-          };
-        } catch (error) {
-          return {
-            oldName,
-            newName: targetName,
-            status: "failed",
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      }),
-    );
+            if (existsSync(dstPath)) {
+              const stamp = formatBackupTimestamp();
+              let candidateName = `${targetName}_${stamp}`;
+              if (existsSync(join(root, candidateName))) {
+                candidateName = `${targetName}_${Date.now()}`;
+              }
+              renameSync(dstPath, join(root, candidateName));
+              backupName = candidateName;
+            }
+            renameSync(srcPath, dstPath);
+            // Best-effort health check on migrated profile directory
+            try {
+              await this.repairCorruptPrefs(matched.id);
+              await this.clearStaleProfileState(matched.id, false);
+            } catch {}
+            return {
+              oldName,
+              newName: targetName,
+              ...(backupName ? { backupName } : {}),
+              status: "succeeded",
+            };
+          } catch (error) {
+            return {
+              oldName,
+              newName: targetName,
+              status: "failed",
+              error: error instanceof Error ? error.message : String(error),
+            };
+          }
+        }),
+      );
+      settled.forEach((res, idx) => {
+        items.push(
+          res.status === "fulfilled"
+            ? res.value
+            : {
+                oldName: legacyDirs[idx]!.oldName,
+                status: "failed",
+                error: res.reason instanceof Error ? res.reason.message : String(res.reason),
+              },
+        );
+      });
+    }
 
-    const items: RepairDirectoryItem[] = settled.map((res, idx) =>
-      res.status === "fulfilled"
-        ? res.value
-        : {
-            oldName: legacyDirs[idx]!.oldName,
-            status: "failed",
-            error: res.reason instanceof Error ? res.reason.message : String(res.reason),
-          },
-    );
+    // Also run closed-profile health check (Preferences repair, stale lock cleanup, extension-data count)
+    const healthSummary: RepairHealthSummary = { ...emptyHealth };
+    for (const p of profiles) {
+      const pDir = this.containedUserDataDir(p.id, "repairProfileDirectories");
+      if (!pDir || !existsSync(pDir)) continue;
+      healthSummary.inspectedProfiles += 1;
+      if (profileDirHasExtensionData(pDir)) {
+        healthSummary.profilesWithExtensionData += 1;
+      }
+      for (const lockName of TRANSIENT_PROCESS_LOCKS) {
+        const lockPath = join(pDir, lockName);
+        if (existsSync(lockPath)) {
+          try {
+            rmSync(lockPath, { force: true });
+            healthSummary.cleanedLocks += 1;
+          } catch {}
+        }
+      }
+      try {
+        const repaired = await this.repairCorruptPrefs(p.id);
+        if (repaired) healthSummary.repairedPrefs += 1;
+      } catch {}
+    }
+
     const succeeded = items.filter((i) => i.status === "succeeded").length;
     const failed = items.length - succeeded;
+    const healthMsg = healthSummary.inspectedProfiles > 0
+      ? `（体检 ${healthSummary.inspectedProfiles} 个环境：含插件数据 ${healthSummary.profilesWithExtensionData} 个，修复配置 ${healthSummary.repairedPrefs} 个，清理残留锁 ${healthSummary.cleanedLocks} 个）`
+      : "";
     return {
       inspected: items.length,
       repaired: succeeded,
@@ -5742,7 +5887,12 @@ export class Launcher {
       succeeded,
       failed,
       items,
-      ...(failed === 0 ? { message: "数据修复成功，请前往环境管理使用" } : {}),
+      healthSummary,
+      ...(items.length === 0
+        ? { message: `未识别到旧版本的缓存数据${healthMsg}` }
+        : failed === 0
+          ? { message: `数据修复成功，请前往环境管理使用${healthMsg}` }
+          : {}),
     };
   }
 
@@ -6226,8 +6376,12 @@ export class Launcher {
     return { cleared };
   }
 
-  private async waitForCdp(port: number, proc?: SpawnedProcess): Promise<string> {
-    const deadline = Date.now() + this.cdpReadyTimeoutMs;
+  private async waitForCdp(
+    port: number,
+    proc?: SpawnedProcess,
+    opts?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<string> {
+    const deadline = Date.now() + (opts?.timeoutMs ?? this.cdpReadyTimeoutMs);
     const url = `http://127.0.0.1:${port}/json/version`;
     // Latch a PROVEN spawn failure (see SpawnedProcess.spawnFailed). Held in an object
     // so the closure's write is visible to the loop below without narrowing games.
@@ -6237,6 +6391,9 @@ export class Launcher {
       () => {},
     );
     while (Date.now() < deadline) {
+      if (opts?.signal?.aborted) {
+        throw new Error("launch aborted");
+      }
       try {
         const res = await this.fetchFn(url);
         if (res.ok) {
@@ -6254,6 +6411,9 @@ export class Launcher {
         throw new BrowserLaunchError("process_spawn");
       }
       await sleep(250);
+      if (opts?.signal?.aborted) {
+        throw new Error("launch aborted");
+      }
     }
     throw new BrowserLaunchError("cdp_readiness");
   }
@@ -6280,12 +6440,21 @@ export class Launcher {
           }
         : null,
     }, () => false);
+    const resMatch = spec.resolution?.match(/^(\d+)[*x](\d+)$/);
+    const targetW = resMatch ? Number(resMatch[1]) : 0;
+    const targetH = resMatch ? Number(resMatch[2]) : 0;
+    const scale = this.deviceScale(baseProfile);
     const ephemeralProfile: Profile = {
       ...baseProfile,
       id: spec.profileId,
       proxy: spec.proxy ?? null,
       ...(spec.ua ? { ua: spec.ua } : {}),
-      ...(spec.resolution ? { resolution: spec.resolution } : {}),
+      ...(targetW > 0 && targetH > 0
+        ? {
+            screenWidth: Math.round(targetW * scale),
+            screenHeight: Math.round(targetH * scale),
+          }
+        : {}),
     };
 
     const ensureDirSafe = (dir: string) => {
@@ -6303,7 +6472,7 @@ export class Launcher {
     const binary = await this.verifyConfiguredBinary(false, binaryKind(ephemeralProfile), ephemeralProfile.chromiumVersion);
 
     let relay: ProxyRelay | undefined;
-    if (ephemeralProfile.proxy && (needsProxyRelay(ephemeralProfile) || !this.unsafeDisableIdentityGates)) {
+    if (ephemeralProfile.proxy && (needsProxyRelay(ephemeralProfile) || !this.unsafeDisableIdentityGates || Boolean(spec.relayOptions))) {
       const p = ephemeralProfile.proxy;
       relay = await startProxyRelay(
         {
@@ -6313,7 +6482,10 @@ export class Launcher {
           user: p.user,
           pass: p.pass,
         },
-        { shouldBypass: (host) => this.shouldBypassProxyHost(host) },
+        {
+          shouldBypass: (host) => this.shouldBypassProxyHost(host),
+          ...(spec.relayOptions ?? {}),
+        },
       );
     }
 
@@ -6447,13 +6619,30 @@ export class Launcher {
           ip_handling_policy: "disable_non_proxied_udp",
         };
       }
+      // Pre-seed notifications permission to "block" (2) to keep Window vs Worker
+      // permissions state consistent (eliminates CreepJS hasPermissionsBug without JS hooks).
+      prefs.profile = {
+        ...(prefs.profile && typeof prefs.profile === "object" ? prefs.profile : {}),
+        default_content_setting_values: {
+          ...(prefs.profile?.default_content_setting_values && typeof prefs.profile.default_content_setting_values === "object"
+            ? prefs.profile.default_content_setting_values
+            : {}),
+          notifications: 2,
+        },
+      };
       if (spec.language) {
         const primaryLang = spec.language.split(",")[0]?.trim() || spec.language;
         const baseLang = primaryLang.split("-")[0]?.trim();
-        const acceptLang = baseLang && baseLang !== primaryLang ? `${primaryLang},${baseLang}` : primaryLang;
+        const acceptLang =
+          baseLang === "en"
+            ? (primaryLang.includes("-") ? `${primaryLang},en` : "en-US,en")
+            : baseLang && baseLang !== primaryLang
+              ? `${primaryLang},${baseLang},en-US,en`
+              : `${primaryLang},en-US,en`;
         prefs.intl = {
           ...(prefs.intl && typeof prefs.intl === "object" ? prefs.intl : {}),
           accept_languages: acceptLang,
+          selected_languages: acceptLang,
         };
       }
       writeFileSync(prefPath, JSON.stringify(prefs), "utf8");
@@ -6486,6 +6675,22 @@ export class Launcher {
         if (wIdx >= 0 && w) args[wIdx] = `--fingerprint-screen-width=${w}`;
         if (hIdx >= 0 && h) args[hIdx] = `--fingerprint-screen-height=${h}`;
       }
+      // Guard invariant: --window-size must never exceed --fingerprint-screen-* or
+      // Chromium apostate immediately aborts with exit code 1.
+      const fpWArg = args.find((a) => a.startsWith("--fingerprint-screen-width="));
+      const fpHArg = args.find((a) => a.startsWith("--fingerprint-screen-height="));
+      const winSizeIdx = args.findIndex((a) => a.startsWith("--window-size="));
+      if (fpWArg && fpHArg && winSizeIdx >= 0) {
+        const fpW = Number(fpWArg.slice("--fingerprint-screen-width=".length));
+        const fpH = Number(fpHArg.slice("--fingerprint-screen-height=".length));
+        const [curW, curH] = args[winSizeIdx]!.slice("--window-size=".length).split(",").map(Number);
+        if (fpW > 0 && fpH > 0 && ((curW ?? 0) > fpW || (curH ?? 0) > fpH)) {
+          const [rawSafeW, rawSafeH] = launchWindowSize(fpW, fpH, this.windowWidthScale, this.windowHeightScale);
+          const safeW = Math.max(1, Math.min(fpW, rawSafeW));
+          const safeH = Math.max(1, Math.min(fpH, rawSafeH));
+          args[winSizeIdx] = `--window-size=${safeW},${safeH}`;
+        }
+      }
       const { startupUrls: launchUrls } = splitLaunchUrls(spec.launchArgs ?? []);
       if (launchUrls.length > 0) {
         args.push(...launchUrls);
@@ -6510,12 +6715,28 @@ export class Launcher {
           args.push(`--load-extension=${extraTempExtDirs.join(",")}`);
         }
       }
+      if (spec.signal?.aborted) {
+        throw new Error("launch aborted");
+      }
       const baseEnv = ephemeralProfile.chromiumRuntime ? { ...MLIONIX_CHROMIUM_ENV } : undefined;
       const env = spec.timezone
-        ? { ...(baseEnv ?? process.env as Record<string, string>), TZ: spec.timezone }
+        ? { ...(baseEnv ?? {}), TZ: spec.timezone }
         : baseEnv;
+      this.log(`ephemeral ${spec.sessionId}: launching chromium on port ${port} (screen=${ephemeralProfile.screenWidth}x${ephemeralProfile.screenHeight}, scale=${scale})`);
       const proc = this.spawnFn(binary.path, args, env);
-      const ws = await this.waitForCdp(port, proc);
+      this.log(`ephemeral ${spec.sessionId}: browser spawned pid=${proc.pid}`);
+      let ws: string;
+      try {
+        ws = await this.waitForCdp(port, proc, {
+          timeoutMs: spec.cdpReadyTimeoutMs ?? Math.min(this.cdpReadyTimeoutMs, 45_000),
+          signal: spec.signal,
+        });
+      } catch (err) {
+        this.log(`ephemeral ${spec.sessionId}: launch failed (${err instanceof Error ? err.message : String(err)})`);
+        try { proc.kill(); } catch {}
+        throw err;
+      }
+      this.log(`ephemeral ${spec.sessionId}: CDP ready on port ${port}`);
 
       let exitedResolved = false;
       let resolveExit!: (code: number) => void;
@@ -7994,9 +8215,14 @@ export const defaultSpawn: SpawnFn = (binary, args, env) => {
   const proc = Bun.spawn([binary, ...args], { stdout: "ignore", stderr: "ignore", detached, ...(env ? { env: { ...process.env, ...env } } : {}) });
   const root = detached ? readLinuxProcessRecord(proc.pid) : null;
   const ownsGroup = root?.processGroupId === proc.pid;
+  const spawnFailed = proc.exited.then(
+    (code) => (code === 0 ? "process_exited_early" : `process_exited_code_${code}`),
+    () => "process_exited_early",
+  );
   return {
     pid: proc.pid,
     kill: () => proc.kill(),
+    spawnFailed,
     ...(ownsGroup ? { processGroupId: proc.pid, rootStartTime: root.startTime } : {}),
   };
 };

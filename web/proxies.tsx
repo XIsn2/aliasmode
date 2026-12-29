@@ -473,7 +473,7 @@ export function ProxiesPage({ groups, folders = [], onChanged, active }: {
             </tr>)}</tbody></table></div>
           {!checkResults.total && <p className="tools-hint tools-result-empty">{t("No problems found in the completed checks.")}</p>}
           <Pager {...checkResults} onPage={setCheckPage} />
-        </> : <div className="tools-empty"><span className="tools-empty-symbol" aria-hidden="true">↗</span><h3>{busy === "check" ? t("Checking selected folders…") : t("Ready when you are")}</h3><p>{t("Choose your folders above, then check which proxies are alive, dead, or need attention.")}</p></div>}
+        </> : <div className="tools-empty empty-stagger"><span className="tools-empty-symbol" aria-hidden="true">↗</span><h3>{busy === "check" ? t("Checking selected folders…") : t("Ready when you are")}</h3><p>{t("Choose your folders above, then check which proxies are alive, dead, or need attention.")}</p><div className="empty-actions"><button type="button" className="btn primary" disabled={!!busy || !scopeReady} onClick={() => void runChecks()}>{t("Check proxies")}</button><button type="button" className="btn" disabled={!!busy} onClick={() => setTask("import")}>{t("Batch import proxies")}</button></div></div>}
       </section>
       <p className="tools-footnote">{t("Supports HTTP and SOCKS5. HTTPS checks are not supported. Unknown means a result could not be confirmed.")}</p>
     </> : task === "replace" ? <>
@@ -513,7 +513,7 @@ export function ProxiesPage({ groups, folders = [], onChanged, active }: {
               <td><span className={`tools-status ${row.status}`}>{getReplacementLabel(t, row.status)}</span><small>{row.code ? getReasonLabel(t, row.code || "") : ""}</small></td>
             </tr>)}</tbody></table></div>
           <Pager {...replacements} onPage={setReplacementPage} />
-        </> : <div className="tools-empty compact"><p>{t("Your preview will appear here. Saved sessions and fingerprints stay unchanged.")}</p></div>}
+        </> : <div className="tools-empty compact empty-stagger"><p>{t("Your preview will appear here. Saved sessions and fingerprints stay unchanged.")}</p></div>}
       </section>
     </> : <>
       {/* F5: Standalone Proxy Pool — Batch Import & Check (MoreLogin-style) */}
@@ -700,8 +700,22 @@ export function ProxiesPage({ groups, folders = [], onChanged, active }: {
             </table>
           </div>
         ) : (
-          <div className="tools-empty compact">
+          <div className="tools-empty compact empty-stagger">
+            <h3>{t("No proxies in library yet")}</h3>
             <p>{t("No proxies in library yet. Paste or upload proxies above to import and check them.")}</p>
+            <div className="empty-actions">
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => {
+                  const ta = document.querySelector<HTMLTextAreaElement>(".proxy-page textarea");
+                  ta?.focus();
+                  ta?.scrollIntoView({ behavior: "smooth", block: "center" });
+                }}
+              >
+                {t("Paste proxies now")}
+              </button>
+            </div>
           </div>
         )}
       </section>

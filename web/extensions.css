@@ -347,7 +347,7 @@
   transition: background-color 180ms var(--ease);
 }
 
-:root[data-theme="dark"] .ext-switch,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .ext-switch,
 :root[data-color-scheme="dark"] .ext-switch {
   background: #3f4656;
 }
@@ -626,7 +626,7 @@
   gap: 8px;
 }
 
-:root[data-theme="dark"] .ext-guide-card,
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .ext-guide-card,
 :root[data-color-scheme="dark"] .ext-guide-card {
   background: var(--surface-hover);
 }
@@ -800,7 +800,7 @@
   gap: 10px;
   flex-wrap: wrap;
 }
-:root[data-theme="dark"] .ext-temp-row {
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .ext-temp-row {
   background: var(--surface-hover);
   border-color: var(--line);
 }
@@ -836,7 +836,7 @@
   border-bottom: 1px solid var(--line-soft);
   background: #fafbfd;
 }
-:root[data-theme="dark"] .ext-scope-tabs {
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .ext-scope-tabs {
   background: var(--surface-hover);
 }
 .ext-scope-tab {
@@ -909,7 +909,7 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-:root[data-theme="dark"] .ext-scope-no-tag {
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .ext-scope-no-tag {
   background: var(--surface-active);
   color: var(--ink-soft);
 }

@@ -1,3 +1,17 @@
+import { useMemo, useRef, useState } from "react";
+import {
+  FINGERPRINT_PRESETS,
+  MAGNET_ESCAPE_DISTANCE,
+  MAGNET_SNAP_THRESHOLD,
+  MAGNET_WIDTH_MAX,
+  MAGNET_WIDTH_MIN,
+  MAGNET_WIDTH_STOPS,
+  applyMagnetSnap,
+  formatResolutionForWidth,
+  matchFingerprintPreset,
+  parseScreenDimensions,
+  type FingerprintPreset,
+} from "../fingerprint-presets";
 import { useTranslation } from "../i18n.tsx";
 
 export const AUTOMATIC_FINGERPRINT_FIELDS = [
@@ -90,12 +104,103 @@ export function FingerprintSettings({
   hardware?: { gpu?: string; cores?: number };
 }) {
   const { t } = useTranslation();
+  const [lastPresetId, setLastPresetId] = useState<string | null>(null);
+  const lockedStopRef = useRef<number | null>(null);
+  const [snappedStop, setSnappedStop] = useState<number | null>(null);
+
+  const activePresetId = useMemo(
+    () =>
+      matchFingerprintPreset({
+        screen,
+        platformOs,
+        cores,
+        deviceMemory,
+        hasCoresControl: Boolean(onCoresChange),
+        hasMemoryControl: Boolean(onDeviceMemoryChange),
+      }),
+    [screen, platformOs, cores, deviceMemory, onCoresChange, onDeviceMemoryChange],
+  );
+
+  const hasCustomValues = Boolean(
+    screen.trim() ||
+    platformOs.trim() ||
+    (onCoresChange && (cores ?? "").trim()) ||
+    (onDeviceMemoryChange && (deviceMemory ?? "").trim()),
+  );
+  const isDeviated = !activePresetId && (lastPresetId !== null || hasCustomValues);
+
+  const applyPreset = (preset: FingerprintPreset) => {
+    setLastPresetId(preset.id);
+    onScreenChange(preset.screen);
+    onPlatformOsChange?.(preset.platformOs);
+    onCoresChange?.(preset.cores);
+    onDeviceMemoryChange?.(preset.deviceMemory);
+    const parsed = parseScreenDimensions(preset.screen);
+    const stop = parsed && MAGNET_WIDTH_STOPS.includes(parsed.width) ? parsed.width : null;
+    lockedStopRef.current = stop;
+    setSnappedStop(stop);
+  };
+
+  const resetToAutomatic = () => {
+    setLastPresetId(null);
+    lockedStopRef.current = null;
+    setSnappedStop(null);
+    onScreenChange("");
+    onPlatformOsChange?.("");
+    onCoresChange?.("");
+    onDeviceMemoryChange?.("");
+  };
+
+  const parsedScreen = useMemo(() => parseScreenDimensions(screen), [screen]);
+  const sliderWidth = parsedScreen
+    ? Math.max(MAGNET_WIDTH_MIN, Math.min(MAGNET_WIDTH_MAX, parsedScreen.width))
+    : 1920;
+
   return (
     <details className="fingerprint-settings">
       <summary>
         <span>{t("Fingerprint settings")}</span>
         <span className="automatic-badge">{onTimezoneChange ? t("Advanced") : t("Automatic")}</span>
       </summary>
+      <div className="fp-preset-bar">
+        <div className="fp-preset-head">
+          <span className="fp-preset-title">{t("Hardware presets")}</span>
+          {isDeviated ? (
+            <span className="fp-preset-status is-deviated">{t("Modified from preset")}</span>
+          ) : activePresetId ? (
+            <span className="fp-preset-status is-synced">{t("Synced with preset")}</span>
+          ) : (
+            <span className="fp-preset-status">{t("Automatic")}</span>
+          )}
+        </div>
+        <div className="fp-preset-pills" role="group" aria-label={t("Hardware presets")}>
+          {FINGERPRINT_PRESETS.map((preset) => {
+            const active = activePresetId === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={disabled}
+                className={`fp-preset-pill${active ? " is-active" : ""}`}
+                aria-pressed={active}
+                onClick={() => applyPreset(preset)}
+              >
+                {t(preset.labelKey)}
+              </button>
+            );
+          })}
+          {hasCustomValues && (
+            <button
+              type="button"
+              disabled={disabled}
+              className="fp-preset-pill is-reset"
+              onClick={resetToAutomatic}
+            >
+              {t("Reset automatic")}
+            </button>
+          )}
+        </div>
+      </div>
       <div className="fingerprint-grid">
         <label className="fld">
           <span>{t("Browser")}</span>
@@ -103,8 +208,71 @@ export function FingerprintSettings({
         </label>
         <label className="fld">
           <span>Screen</span>
-          <input value={screen} disabled={disabled} placeholder={t("Automatic · e.g. 1920x1080")} onChange={(event) => onScreenChange(event.target.value)} />
+          <input
+            value={screen}
+            disabled={disabled}
+            placeholder={t("Automatic · e.g. 1920x1080")}
+            onChange={(event) => {
+              lockedStopRef.current = null;
+              setSnappedStop(null);
+              onScreenChange(event.target.value);
+            }}
+          />
         </label>
+        <div className="fld fp-magnet-wrap">
+          <div className="fp-magnet-head">
+            <span>{t("Resolution width (Magnet snap)")}</span>
+            <span className={`fp-magnet-readout${snappedStop !== null ? " is-snapped" : ""}`}>
+              {screen.trim() || t("Automatic")}
+              {snappedStop !== null && <em> · {t("Snapped")}</em>}
+            </span>
+          </div>
+          <input
+            type="range"
+            className="fp-magnet-slider"
+            min={MAGNET_WIDTH_MIN}
+            max={MAGNET_WIDTH_MAX}
+            step={2}
+            disabled={disabled}
+            value={sliderWidth}
+            aria-label={t("Resolution width (Magnet snap)")}
+            onChange={(event) => {
+              const raw = Number(event.target.value);
+              const { value, snappedStop: nextStop } = applyMagnetSnap(raw, lockedStopRef.current);
+              lockedStopRef.current = nextStop;
+              setSnappedStop(nextStop);
+              onScreenChange(formatResolutionForWidth(value, screen));
+            }}
+          />
+          <div className="fp-magnet-ticks">
+            {MAGNET_WIDTH_STOPS.map((stop) => {
+              const pct = ((stop - MAGNET_WIDTH_MIN) / (MAGNET_WIDTH_MAX - MAGNET_WIDTH_MIN)) * 100;
+              const isCurrent = parsedScreen?.width === stop;
+              return (
+                <button
+                  key={stop}
+                  type="button"
+                  disabled={disabled}
+                  className={`fp-magnet-tick${isCurrent ? " is-active" : ""}`}
+                  style={{ left: `${pct}%` }}
+                  onClick={() => {
+                    lockedStopRef.current = stop;
+                    setSnappedStop(stop);
+                    onScreenChange(formatResolutionForWidth(stop, screen));
+                  }}
+                >
+                  {stop}
+                </button>
+              );
+            })}
+          </div>
+          <small className="fp-magnet-hint">
+            {t("Snaps within ±{snap}px of standard widths; drag past {escape}px to fine-tune freely.", {
+              snap: MAGNET_SNAP_THRESHOLD,
+              escape: MAGNET_ESCAPE_DISTANCE,
+            })}
+          </small>
+        </div>
         <label className="fld">
           <span>{t("Operating system")}</span>
           {onPlatformOsChange ? (

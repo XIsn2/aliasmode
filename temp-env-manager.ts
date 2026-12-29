@@ -10,6 +10,28 @@ import { parseExport } from "./parse.ts";
 import type { ProfileStore, TempEnvSessionRecord, TempEnvSessionStatus } from "./store.ts";
 import type { TempSecretBroker } from "./temp-secret-broker.ts";
 import type { CookieRecord, Profile, ProxySpec } from "./types.ts";
+import {
+  TempEnvCdpStealthGuard,
+  areTimezonesEquivalent,
+  buildTempEnvSelfCheckJs,
+  clientHintsPlatformForOs,
+  deriveTempEnvNoiseSeed,
+  evaluateFontConsistency,
+  resolveCountryLocale,
+} from "./temp-env-stealth.ts";
+import { getOrCreateTempEnvProxyPool, type TempEnvProxyPool } from "./temp-env-proxy-pool.ts";
+import { getOrCreateTempEnvMailbox, type TempEnvMailboxManager } from "./temp-env-mailbox.ts";
+import { TempEnvCaptureManager } from "./temp-env-capture.ts";
+
+export type TempEnvHistoryRetention = "24h" | "7d" | "30d" | "manual";
+const TEMP_ENV_HISTORY_RETENTION_PREF = "tempEnvHistoryRetention";
+const TEMP_ENV_AUDIT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const RETENTION_MS_MAP: Record<TempEnvHistoryRetention, number> = {
+  "24h": 24 * 60 * 60 * 1000,
+  "7d": 7 * 24 * 60 * 60 * 1000,
+  "30d": 30 * 24 * 60 * 60 * 1000,
+  manual: 0,
+};
 
 export const TEMP_ENV_MAX_BATCH = 25;
 export const TEMP_ENV_MAX_STARTUP_URLS = 10;
@@ -27,12 +49,16 @@ export class TempEnvError extends Error {
 
 export interface TempEnvPinnedFingerprint {
   os: "win" | "mac" | "linux";
+  engine?: "chromium" | "firefox";
   ua: string;
   resolution: string;
   cpuCores: number;
   webglVendor: string;
   webglRenderer: string;
   noiseSeed: string;
+  clientHintsPlatform?: string;
+  architecture?: string;
+  bitness?: string;
 }
 
 export interface TempEnvGeoIpAlignment {
@@ -66,13 +92,19 @@ export interface TempEnvSelfCheckReport {
 
 export interface CreateTempEnvInput {
   os?: "win" | "mac" | "linux";
+  engine?: "chromium" | "firefox";
   proxy?: ProxySpec | null;
   savedProxyId?: string;
+  useProxyPool?: boolean;
+  proxyPoolEntryId?: string;
+  enableTrafficSplit?: boolean;
   startupUrls?: string[];
   count?: number;
   headless?: boolean;
   explicitLocale?: string;
   explicitTimezone?: string;
+  /** Idle auto-destroy TTL in minutes. 0 or omitted means manual close only (default). */
+  idleTtlMinutes?: number;
   actor?: string;
 }
 
@@ -80,6 +112,7 @@ export interface TempEnvSessionView {
   sessionId: string;
   name: string;
   os: "win" | "mac" | "linux";
+  engine: "chromium" | "firefox";
   headless: boolean;
   proxySummary: string;
   startupUrlsCount: number;
@@ -92,6 +125,10 @@ export interface TempEnvSessionView {
   cleanupVerified: boolean;
   cleanupError: string;
   convertedProfileId: string;
+  idleTtlMs: number;
+  lastActiveAt: number;
+  cdpStealthActive: boolean;
+  cdpSyncedTargets: number;
   createdAt: number;
   closedAt: number;
 }
@@ -127,11 +164,15 @@ export interface TempEnvManagerDeps {
     },
   ) => Promise<TempEnvSelfCheckReport>;
   exportCookiesFn?: (handle: EphemeralLaunchHandle) => Promise<CookieRecord[]>;
+  proxyPool?: TempEnvProxyPool;
+  mailbox?: TempEnvMailboxManager;
+  capture?: TempEnvCaptureManager;
 }
 
-const OS_PRESETS: Record<"win" | "mac" | "linux", { ua: string; resolution: string; webglVendor: string; webglRenderer: string; platform: string }> = {
+const OS_PRESETS: Record<"win" | "mac" | "linux", { ua: string; firefoxUa: string; resolution: string; webglVendor: string; webglRenderer: string; platform: string }> = {
   win: {
     ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+    firefoxUa: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0",
     resolution: "1920*1080",
     webglVendor: "Google Inc. (NVIDIA)",
     webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0)",
@@ -139,6 +180,7 @@ const OS_PRESETS: Record<"win" | "mac" | "linux", { ua: string; resolution: stri
   },
   mac: {
     ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+    firefoxUa: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:136.0) Gecko/20100101 Firefox/136.0",
     resolution: "1440*900",
     webglVendor: "Google Inc. (Apple)",
     webglRenderer: "ANGLE (Apple, Apple M2, OpenGL 4.1)",
@@ -146,6 +188,7 @@ const OS_PRESETS: Record<"win" | "mac" | "linux", { ua: string; resolution: stri
   },
   linux: {
     ua: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+    firefoxUa: "Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0",
     resolution: "1920*1080",
     webglVendor: "Google Inc. (Mesa)",
     webglRenderer: "ANGLE (Mesa, llvmpipe (LLVM 15.0.7, 256 bits), OpenGL 4.5)",
@@ -181,19 +224,33 @@ function summarizeProxy(proxy: ProxySpec | null): string {
   return `${scheme}://${proxy.host}:${proxy.port}`;
 }
 
-function buildPinnedFingerprint(sessionId: string, os: "win" | "mac" | "linux"): TempEnvPinnedFingerprint {
+function buildPinnedFingerprint(
+  sessionId: string,
+  os: "win" | "mac" | "linux",
+  engine: "chromium" | "firefox" = "chromium",
+  exitIp?: string,
+): TempEnvPinnedFingerprint {
   const preset = OS_PRESETS[os] ?? OS_PRESETS.win;
-  const seed = createHash("sha256").update(`mlionix-temp-env:${sessionId}`).digest("hex").slice(0, 16);
+  const seed = deriveTempEnvNoiseSeed(sessionId, exitIp);
   const coreChoices = [4, 8, 12, 16];
   const cpuCores = coreChoices[parseInt(seed.slice(0, 2), 16) % coreChoices.length] ?? 8;
+  const ch = clientHintsPlatformForOs(os);
   return {
     os,
-    ua: preset.ua,
+    engine,
+    ua: engine === "firefox" ? preset.firefoxUa : preset.ua,
     resolution: preset.resolution,
     cpuCores,
     webglVendor: preset.webglVendor,
     webglRenderer: preset.webglRenderer,
     noiseSeed: seed,
+    ...(engine === "chromium"
+      ? {
+          clientHintsPlatform: ch.platform,
+          architecture: ch.architecture,
+          bitness: ch.bitness,
+        }
+      : {}),
   };
 }
 
@@ -209,6 +266,7 @@ function parseJsonSafe<T>(raw: string, fallback: T): T {
 export function evaluateReadOnlyProbe(
   probe: {
     language?: string;
+    languages?: string[];
     timezone?: string;
     screenWidth?: number;
     screenHeight?: number;
@@ -220,12 +278,19 @@ export function evaluateReadOnlyProbe(
     outerHeight?: number;
     dpr?: number;
     hardwareConcurrency?: number;
+    webglAvailable?: boolean;
+    webgl2Available?: boolean;
     webglVendor?: string;
     webglRenderer?: string;
     userAgent?: string;
     platform?: string;
     uaDataPlatform?: string;
+    uaDataPlatformVersion?: string;
+    uaDataArchitecture?: string;
+    uaDataBitness?: string;
+    uaDataBrands?: Array<{ brand: string; version: string }>;
     webrtcPrivateIps?: string[];
+    detectedFonts?: string[];
   },
   expected: {
     locale: string;
@@ -240,22 +305,25 @@ export function evaluateReadOnlyProbe(
 
   const expLang = expected.locale.toLowerCase();
   const actLang = (probe.language ?? "").trim();
+  const firstLangs = Array.isArray(probe.languages) && probe.languages.length > 0 ? String(probe.languages[0] ?? "").trim() : "";
   const langMatched = !!actLang && (actLang.toLowerCase() === expLang || actLang.toLowerCase().startsWith(expLang.split("-")[0]!));
+  const langsFirstMatched = !firstLangs || firstLangs.toLowerCase().startsWith(expLang.split("-")[0]!);
+  const overallLangMatched = langMatched && langsFirstMatched;
   items.push({
     field: "locale",
-    label: "语言 (navigator.language)",
+    label: "语言 (language / languages)",
     expected: expected.locale,
-    actual: actLang || "未知",
-    matched: langMatched,
-    ...(langMatched ? {} : { warning: `语言不一致：期望 ${expected.locale}，实际 ${actLang || "未知"}` }),
+    actual: `${actLang || "未知"}${firstLangs ? ` [${probe.languages!.slice(0, 3).join(", ")}]` : ""}`,
+    matched: overallLangMatched,
+    ...(overallLangMatched ? {} : { warning: `语言不一致：期望 ${expected.locale}，实际 ${actLang || "未知"}${firstLangs ? ` / [${firstLangs}]` : ""}` }),
   });
-  if (!langMatched) {
+  if (!overallLangMatched) {
     mismatchedFields.push("locale");
     warnings.push(`语言不一致：期望 ${expected.locale}，实际 ${actLang || "未知"}`);
   }
 
   const actTz = (probe.timezone ?? "").trim();
-  const tzMatched = !!actTz && actTz.toLowerCase() === expected.timezone.toLowerCase();
+  const tzMatched = !!actTz && areTimezonesEquivalent(actTz, expected.timezone);
   items.push({
     field: "timezone",
     label: "时区 (Intl.DateTimeFormat)",
@@ -301,29 +369,60 @@ export function evaluateReadOnlyProbe(
 
   const actVendor = probe.webglVendor ?? "";
   const actRenderer = probe.webglRenderer ?? "";
-  const webglOk = Boolean(actVendor || actRenderer);
+  const webglOk = Boolean(actVendor || actRenderer || probe.webglAvailable);
+  const webglTag =
+    probe.webglAvailable !== undefined || probe.webgl2Available !== undefined
+      ? ` [WebGL1:${probe.webglAvailable ? "✓" : "×"} WebGL2:${probe.webgl2Available ? "✓" : "×"}]`
+      : "";
   items.push({
     field: "webgl",
     label: "WebGL 显卡指纹",
     expected: `${expected.fingerprint.webglVendor}`,
-    actual: webglOk ? `${actVendor} / ${actRenderer}`.slice(0, 90) : "未暴露",
+    actual: webglOk ? `${actVendor} / ${actRenderer}${webglTag}`.slice(0, 110) : "未暴露",
     matched: webglOk,
   });
 
   const expPlatform = OS_PRESETS[expected.fingerprint.os].platform;
+  const expCh = clientHintsPlatformForOs(expected.fingerprint.os);
   const actPlatform = (probe.platform ?? "").trim();
+  const actChPlat = (probe.uaDataPlatform ?? "").trim();
+  const actChArch = (probe.uaDataArchitecture ?? "").trim();
   const uaPlatMatched = !actPlatform || actPlatform.toLowerCase().includes(expPlatform.slice(0, 3).toLowerCase());
+  const chPlatMatched = !actChPlat || actChPlat.toLowerCase() === expCh.platform.toLowerCase();
+  const chArchMatched = !actChArch || actChArch.toLowerCase() === expCh.architecture.toLowerCase();
+  const uaOverall = uaPlatMatched && chPlatMatched && chArchMatched;
+  const chSummary = actChPlat
+    ? ` (CH: ${actChPlat}${probe.uaDataPlatformVersion ? ` ${probe.uaDataPlatformVersion}` : ""}${actChArch ? ` / ${actChArch}` : ""}${probe.uaDataBitness ? `-${probe.uaDataBitness}` : ""})`
+    : "";
   items.push({
     field: "uaConsistency",
     label: "UA / Platform / Client Hints 一致性",
-    expected: expPlatform,
-    actual: `${actPlatform || "未知"}${probe.uaDataPlatform ? ` (CH: ${probe.uaDataPlatform})` : ""}`,
-    matched: uaPlatMatched,
-    ...(uaPlatMatched ? {} : { warning: `平台不一致：期望 ${expPlatform}，实际 ${actPlatform}` }),
+    expected: `${expPlatform} (CH: ${expCh.platform}/${expCh.architecture})`,
+    actual: `${actPlatform || "未知"}${chSummary}`,
+    matched: uaOverall,
+    ...(uaOverall ? {} : { warning: `平台或 Client Hints 不一致：期望 ${expPlatform} / ${expCh.platform}，实际 ${actPlatform || "未知"}${chSummary}` }),
   });
-  if (!uaPlatMatched) {
+  if (!uaOverall) {
     mismatchedFields.push("uaConsistency");
-    warnings.push(`平台不一致：期望 ${expPlatform}，实际 ${actPlatform}`);
+    warnings.push(`平台或 Client Hints 不一致：期望 ${expPlatform} / ${expCh.platform}`);
+  }
+
+  if (Array.isArray(probe.detectedFonts) && probe.detectedFonts.length > 0) {
+    const fontCheck = evaluateFontConsistency(expected.fingerprint.os, probe.detectedFonts);
+    items.push({
+      field: "fonts",
+      label: "OS 字体白名单一致性",
+      expected: `仅暴露 ${expected.fingerprint.os.toUpperCase()} 常用字体`,
+      actual: fontCheck.matched
+        ? `通过（已检出 ${probe.detectedFonts.length} 个匹配字体）`
+        : `检测到跨系统字体：${fontCheck.crossOsFonts.join(", ")}`,
+      matched: fontCheck.matched,
+      ...(fontCheck.matched ? {} : { warning: `检测到跨 OS 标志字体：${fontCheck.crossOsFonts.join(", ")}` }),
+    });
+    if (!fontCheck.matched) {
+      mismatchedFields.push("fonts");
+      warnings.push(`检测到跨 OS 标志字体：${fontCheck.crossOsFonts.join(", ")}`);
+    }
   }
 
   if (expected.hasProxy) {
@@ -331,9 +430,9 @@ export function evaluateReadOnlyProbe(
     const webrtcOk = leaked.length === 0;
     items.push({
       field: "webrtcLeak",
-      label: "WebRTC 私网 IP 防泄漏",
+      label: "WebRTC IPv4/IPv6 私网防泄漏",
       expected: "无本机私网 IP 泄漏",
-      actual: webrtcOk ? "通过（未检测到私网 IP）" : `检测到私网 IP：${leaked.join(", ")}`,
+      actual: webrtcOk ? "通过（未检测到私网 IPv4/IPv6）" : `检测到私网 IP：${leaked.join(", ")}`,
       matched: webrtcOk,
       ...(webrtcOk ? {} : { warning: `WebRTC 检测到私网 IP 泄漏：${leaked.join(", ")}` }),
     });
@@ -355,31 +454,43 @@ export function evaluateReadOnlyProbe(
   };
 }
 
-async function runCdpCommand(wsUrl: string, method: string, params: Record<string, unknown> = {}, timeoutMs = 6000): Promise<any> {
+async function runCdpCommand(wsUrl: string, method: string, params: Record<string, unknown> = {}, timeoutMs = 3500): Promise<any> {
   return await new Promise((resolvePromise, rejectPromise) => {
+    let settled = false;
+    const finish = (ok: boolean, val: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { ws.close(); } catch {}
+      if (ok) resolvePromise(val);
+      else rejectPromise(val);
+    };
     const ws = new WebSocket(wsUrl);
     const id = Math.floor(Math.random() * 100000) + 1;
     const timer = setTimeout(() => {
-      try { ws.close(); } catch {}
-      rejectPromise(new Error(`CDP ${method} timeout`));
+      finish(false, new Error(`CDP ${method} timeout`));
     }, timeoutMs);
     ws.onopen = () => {
-      ws.send(JSON.stringify({ id, method, params }));
+      try {
+        ws.send(JSON.stringify({ id, method, params }));
+      } catch (e) {
+        finish(false, e);
+      }
     };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(String(ev.data));
         if (msg.id === id) {
-          clearTimeout(timer);
-          try { ws.close(); } catch {}
-          if (msg.error) rejectPromise(new Error(msg.error.message || JSON.stringify(msg.error)));
-          else resolvePromise(msg.result);
+          if (msg.error) finish(false, new Error(msg.error.message || JSON.stringify(msg.error)));
+          else finish(true, msg.result);
         }
       } catch {}
     };
     ws.onerror = () => {
-      clearTimeout(timer);
-      rejectPromise(new Error(`CDP ${method} websocket error`));
+      finish(false, new Error(`CDP ${method} websocket error`));
+    };
+    ws.onclose = () => {
+      finish(false, new Error(`CDP ${method} websocket closed`));
     };
   });
 }
@@ -410,57 +521,7 @@ async function defaultRunSelfCheck(
       warnings: ["未找到可探测的页面目标，状态标记为未验证"],
     };
   }
-  const expression = `(async () => {
-    let webglVendor = "", webglRenderer = "";
-    try {
-      const c = document.createElement("canvas");
-      const gl = c.getContext("webgl") || c.getContext("experimental-webgl");
-      if (gl) {
-        const dbg = gl.getExtension("WEBGL_debug_renderer_info");
-        if (dbg) {
-          webglVendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || "";
-          webglRenderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "";
-        }
-      }
-    } catch {}
-    let webrtcPrivateIps = [];
-    if (${expected.hasProxy ? "true" : "false"} && typeof RTCPeerConnection === "function") {
-      try {
-        webrtcPrivateIps = await new Promise((res) => {
-          const found = new Set();
-          const pc = new RTCPeerConnection({ iceServers: [] });
-          pc.createDataChannel("probe");
-          pc.onicecandidate = (e) => {
-            if (!e.candidate || !e.candidate.candidate) return;
-            const m = e.candidate.candidate.match(/(10\\.\\d+\\.\\d+\\.\\d+|192\\.168\\.\\d+\\.\\d+|172\\.(?:1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+)/);
-            if (m) found.add(m[1]);
-          };
-          pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => {});
-          setTimeout(() => { try { pc.close(); } catch {} res([...found]); }, 600);
-        });
-      } catch {}
-    }
-    return {
-      language: navigator.language || "",
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "",
-      screenWidth: screen.width,
-      screenHeight: screen.height,
-      availWidth: screen.availWidth,
-      availHeight: screen.availHeight,
-      innerWidth: window.innerWidth,
-      innerHeight: window.innerHeight,
-      outerWidth: window.outerWidth,
-      outerHeight: window.outerHeight,
-      dpr: window.devicePixelRatio || 1,
-      hardwareConcurrency: navigator.hardwareConcurrency || 0,
-      webglVendor,
-      webglRenderer,
-      userAgent: navigator.userAgent || "",
-      platform: navigator.platform || "",
-      uaDataPlatform: navigator.userAgentData ? navigator.userAgentData.platform : "",
-      webrtcPrivateIps,
-    };
-  })()`;
+  const expression = buildTempEnvSelfCheckJs(expected.hasProxy);
   try {
     const evalRes = await runCdpCommand(pageWs, "Runtime.evaluate", {
       expression,
@@ -511,13 +572,20 @@ async function defaultExportCookies(handle: EphemeralLaunchHandle): Promise<Cook
 }
 
 export class TempEnvManager {
+  readonly proxyPool: TempEnvProxyPool;
+  readonly mailbox: TempEnvMailboxManager;
+  readonly capture: TempEnvCaptureManager;
   private readonly runningHandles = new Map<string, EphemeralLaunchHandle>();
+  private readonly stealthGuards = new Map<string, TempEnvCdpStealthGuard>();
+  private readonly launchAborters = new Map<string, AbortController>();
   private readonly tempBaseDir: string;
   private readonly preservedDownloadsDir: string;
   private readonly checkProxyFn: (proxy: ProxySpec) => Promise<ProxyCheckResult>;
   private readonly lookupGeoIpFn: (proxy: ProxySpec) => Promise<ExitLocation | null>;
   private readonly runSelfCheckFn: NonNullable<TempEnvManagerDeps["runSelfCheckFn"]>;
   private readonly exportCookiesFn: NonNullable<TempEnvManagerDeps["exportCookiesFn"]>;
+  private idleReaperTimer: ReturnType<typeof setInterval> | null = null;
+  private lastPruneAt = 0;
 
   constructor(
     private readonly store: ProfileStore,
@@ -529,10 +597,103 @@ export class TempEnvManager {
     const dataRoot = resolve(this.launcher.getDataRoot());
     this.tempBaseDir = join(dirname(dataRoot), "temp-environments");
     this.preservedDownloadsDir = join(homedir(), "Downloads");
-    this.checkProxyFn = deps.checkProxyFn ?? checkProxy;
-    this.lookupGeoIpFn = deps.lookupGeoIpFn ?? lookupProxyExitLocation;
+    this.checkProxyFn = deps.checkProxyFn ?? ((p) => checkProxy(p, { timeoutMs: 7000 }));
+    this.lookupGeoIpFn = deps.lookupGeoIpFn ?? ((p) => lookupProxyExitLocation(p, { waitMs: 5000 }));
     this.runSelfCheckFn = deps.runSelfCheckFn ?? defaultRunSelfCheck;
     this.exportCookiesFn = deps.exportCookiesFn ?? defaultExportCookies;
+    this.proxyPool = getOrCreateTempEnvProxyPool(store, log, deps.proxyPool);
+    this.mailbox = getOrCreateTempEnvMailbox(store, log, deps.mailbox, {
+      redactFn: (s) => this.secretBroker.redactOutboundText(s),
+    });
+    this.capture = deps.capture ?? new TempEnvCaptureManager(log);
+    this.idleReaperTimer = setInterval(() => {
+      void this.reapIdleSessions();
+      if (Date.now() - this.lastPruneAt >= 15 * 60_000) {
+        this.pruneExpiredHistory();
+      }
+    }, 30_000);
+    this.idleReaperTimer.unref?.();
+  }
+
+  dispose(): void {
+    if (this.idleReaperTimer) {
+      clearInterval(this.idleReaperTimer);
+      this.idleReaperTimer = null;
+    }
+    for (const guard of this.stealthGuards.values()) {
+      guard.close();
+    }
+    this.stealthGuards.clear();
+    for (const ac of this.launchAborters.values()) {
+      ac.abort();
+    }
+    this.launchAborters.clear();
+    this.capture.dispose();
+    this.proxyPool.dispose();
+  }
+
+  getHistoryRetention(): TempEnvHistoryRetention {
+    const raw = (this.store.getUiPreference(TEMP_ENV_HISTORY_RETENTION_PREF) ?? "7d").trim();
+    if (raw === "24h" || raw === "7d" || raw === "30d" || raw === "manual") return raw;
+    return "7d";
+  }
+
+  setHistoryRetention(value: TempEnvHistoryRetention): { retention: TempEnvHistoryRetention; pruned: number } {
+    const normalized: TempEnvHistoryRetention =
+      value === "24h" || value === "7d" || value === "30d" || value === "manual" ? value : "7d";
+    this.store.setUiPreference(TEMP_ENV_HISTORY_RETENTION_PREF, normalized);
+    const { historyPruned } = this.pruneExpiredHistory();
+    return { retention: normalized, pruned: historyPruned };
+  }
+
+  deleteHistorySession(sessionId: string): boolean {
+    const rec = this.store.getTempEnvSession(sessionId);
+    if (!rec) throw new TempEnvError(`临时环境不存在：${sessionId}`, 404, "NOT_FOUND");
+    if (rec.status !== "PURGED" && rec.status !== "CONVERTED" && rec.status !== "LAUNCH_FAILED") {
+      throw new TempEnvError("仅支持删除已结束的历史记录", 409, "INVALID_STATE");
+    }
+    return this.store.deleteTempEnvSession(sessionId);
+  }
+
+  clearHistory(): number {
+    return this.store.clearTempEnvHistory();
+  }
+
+  pruneExpiredHistory(nowMs = Date.now()): { historyPruned: number; auditPruned: number } {
+    this.lastPruneAt = nowMs;
+    const retention = this.getHistoryRetention();
+    const maxAgeMs = RETENTION_MS_MAP[retention];
+    const historyPruned = maxAgeMs > 0 ? this.store.pruneTempEnvHistory(nowMs - maxAgeMs) : 0;
+    const auditPruned = this.store.pruneTempEnvAuditEvents(nowMs - TEMP_ENV_AUDIT_RETENTION_MS);
+    if (historyPruned > 0 || auditPruned > 0) {
+      this.log(`temp-env history prune: retention=${retention}, history=${historyPruned}, audit=${auditPruned}`);
+    }
+    return { historyPruned, auditPruned };
+  }
+
+  touchSession(sessionId: string, nowMs = Date.now()): void {
+    const rec = this.store.getTempEnvSession(sessionId);
+    if (!rec || rec.status !== "RUNNING") return;
+    this.store.upsertTempEnvSession({ ...rec, lastActiveAt: nowMs });
+  }
+
+  getRunningHandle(sessionId: string): EphemeralLaunchHandle | null {
+    return this.runningHandles.get(sessionId) ?? null;
+  }
+
+  async reapIdleSessions(nowMs = Date.now()): Promise<string[]> {
+    const reaped: string[] = [];
+    for (const rec of this.store.listTempEnvSessions(200)) {
+      if (rec.status !== "RUNNING" || rec.idleTtlMs <= 0) continue;
+      const lastActive = rec.lastActiveAt > 0 ? rec.lastActiveAt : rec.createdAt;
+      if (nowMs - lastActive >= rec.idleTtlMs) {
+        try {
+          await this.closeSession(rec.sessionId, "idle_ttl_reaper");
+          reaped.push(rec.sessionId);
+        } catch {}
+      }
+    }
+    return reaped;
   }
 
   getTempBaseDir(): string {
@@ -678,6 +839,7 @@ export class TempEnvManager {
       } catch {}
     }
 
+    this.pruneExpiredHistory();
     if (cleanedQueue > 0 || cleanedOrphans > 0 || failed > 0) {
       this.log(`temp-env startup reconcile: queue=${cleanedQueue}, orphans=${cleanedOrphans}, failed=${failed}`);
     }
@@ -731,6 +893,7 @@ export class TempEnvManager {
 
     const geoTz = geo.timezone || "";
     const geoLocale =
+      (geo.country ? resolveCountryLocale(geo.country) : undefined) ||
       (geo.country ? localeForCountry(geo.country) : undefined) ||
       (geoTz ? localeForTimezone(geoTz) : undefined) ||
       "en-US";
@@ -768,11 +931,26 @@ export class TempEnvManager {
     }
     const os: "win" | "mac" | "linux" =
       input.os === "mac" || input.os === "linux" ? input.os : "win";
+    const engine: "chromium" | "firefox" = input.engine === "firefox" ? "firefox" : "chromium";
+    const idleMinutesRaw = Number(input.idleTtlMinutes ?? 0);
+    const idleTtlMinutes = Number.isFinite(idleMinutesRaw) && idleMinutesRaw > 0
+      ? Math.min(1440, Math.round(idleMinutesRaw))
+      : 0;
+    const idleTtlMs = idleTtlMinutes * 60_000;
     const startupUrls = sanitizeStartupUrls(input.startupUrls);
     const headless = input.headless === true;
 
+    const usePool = Boolean(input.useProxyPool || input.savedProxyId === "__temp_pool__");
     let proxy: ProxySpec | null = input.proxy ?? null;
-    if (!proxy && input.savedProxyId?.trim()) {
+    let poolEntryId = "";
+    if (!proxy && usePool) {
+      const picked = this.proxyPool.pickProxy(input.proxyPoolEntryId);
+      if (!picked) {
+        throw new TempEnvError("省流代理池暂无可用代理，请先添加或导入代理", 422, "TEMP_ENV_PROXY_POOL_EMPTY");
+      }
+      proxy = picked.spec;
+      poolEntryId = picked.entry.id;
+    } else if (!proxy && input.savedProxyId?.trim()) {
       const saved = this.store.getSavedProxy(input.savedProxyId.trim());
       if (!saved) {
         throw new TempEnvError("所选代理不存在", 404, "PROXY_NOT_FOUND");
@@ -782,15 +960,36 @@ export class TempEnvManager {
 
     // P1-3: Fail-closed pre-launch proxy health check — NEVER fall back to direct IP
     if (proxy) {
-      const probe = await this.checkProxyFn(proxy);
+      let probe = await this.checkProxyFn(proxy);
+      if (probe.status !== "working" && probe.status !== "unstable" && usePool && poolEntryId && !input.proxyPoolEntryId) {
+        this.proxyPool.markProxyOutcome(poolEntryId, false, probe.reason || probe.status || "check_failed");
+        const retryPick = this.proxyPool.pickProxy(undefined, new Set([poolEntryId]));
+        if (retryPick) {
+          proxy = retryPick.spec;
+          poolEntryId = retryPick.entry.id;
+          probe = await this.checkProxyFn(proxy);
+        }
+      }
       if (probe.status !== "working" && probe.status !== "unstable") {
+        if (poolEntryId) {
+          this.proxyPool.markProxyOutcome(poolEntryId, false, probe.reason || probe.status || "check_failed");
+        }
         throw new TempEnvError(
           `代理不可用，已阻断启动以防止真实 IP 泄漏：${probe.reason || probe.status || "连接失败"}`,
           422,
           "TEMP_ENV_PROXY_UNAVAILABLE",
         );
       }
+      if (poolEntryId) {
+        this.proxyPool.markProxyOutcome(poolEntryId, true);
+      }
     }
+
+    const splitActive = Boolean(
+      proxy && (usePool || input.enableTrafficSplit !== false) && this.proxyPool.getConfig().split.enabled,
+    );
+    const relayOptions = splitActive ? this.proxyPool.buildRelayOptions(this.log) : undefined;
+    const proxySummary = proxy ? `${summarizeProxy(proxy)}${splitActive ? " · 省流" : ""}` : summarizeProxy(null);
 
     // P1-4: Pre-launch atomic GeoIP alignment
     const geoipAlignment = await this.resolvePreLaunchGeoIpAlignment(
@@ -809,14 +1008,15 @@ export class TempEnvManager {
       if (!existsSync(userDataDir)) mkdirSync(userDataDir, { recursive: true });
       if (!existsSync(crashDumpsDir)) mkdirSync(crashDumpsDir, { recursive: true });
 
-      const pinnedFingerprint = buildPinnedFingerprint(sessionId, os);
+      const pinnedFingerprint = buildPinnedFingerprint(sessionId, os, engine, geoipAlignment.exitIp);
       const now = Date.now();
       const baseRecord: TempEnvSessionRecord = {
         sessionId,
         name,
         os,
+        engine,
         headless,
-        proxySummary: summarizeProxy(proxy),
+        proxySummary,
         proxyJson: proxy ? JSON.stringify(proxy) : "",
         startupUrlsCount: startupUrls.length,
         userDataDir,
@@ -830,6 +1030,8 @@ export class TempEnvManager {
         cleanupVerified: false,
         cleanupError: "",
         convertedProfileId: "",
+        idleTtlMs,
+        lastActiveAt: now,
         createdAt: now,
         closedAt: 0,
       };
@@ -837,6 +1039,8 @@ export class TempEnvManager {
 
       const launchArgs = [...startupUrls];
 
+      const launchAc = new AbortController();
+      this.launchAborters.set(sessionId, launchAc);
       try {
         const handle = this.deps.launchBrowserFn
           ? await this.deps.launchBrowserFn({
@@ -853,7 +1057,7 @@ export class TempEnvManager {
               sessionId,
               profileId: sessionId,
               name,
-              engine: "chromium",
+              engine,
               userDataDir,
               downloadsDir: this.preservedDownloadsDir,
               crashDumpsDir,
@@ -864,28 +1068,64 @@ export class TempEnvManager {
               resolution: pinnedFingerprint.resolution,
               language: geoipAlignment.resolvedLocale,
               timezone: geoipAlignment.resolvedTimezone,
+              signal: launchAc.signal,
+              ...(relayOptions ? { relayOptions } : {}),
             });
+        this.launchAborters.delete(sessionId);
+        if (launchAc.signal.aborted) {
+          await handle.forceKill().catch(() => {});
+          continue;
+        }
 
         this.runningHandles.set(sessionId, handle);
 
-        // P1-5: Post-launch read-only self-check
-        const selfCheck = await this.runSelfCheckFn(handle, {
-          locale: geoipAlignment.resolvedLocale,
-          timezone: geoipAlignment.resolvedTimezone,
-          fingerprint: pinnedFingerprint,
-          hasProxy: Boolean(proxy),
-        });
+        // Dual-CDP cross-Worker stealth guard for real Chromium sessions (aligned with jinghong).
+        if (!this.deps.launchBrowserFn && engine === "chromium" && handle.ws?.startsWith("ws")) {
+          const guard = new TempEnvCdpStealthGuard({
+            browserWsUrl: handle.ws,
+            os,
+            ua: pinnedFingerprint.ua,
+            locale: geoipAlignment.resolvedLocale,
+            timezone: geoipAlignment.resolvedTimezone,
+            hardwareConcurrency: pinnedFingerprint.cpuCores,
+            log: this.log,
+          });
+          this.stealthGuards.set(sessionId, guard);
+          void guard.start().catch((err) => {
+            this.log(`temp-env ${sessionId} cdp stealth guard failed: ${err instanceof Error ? err.message : String(err)}`);
+            if (this.stealthGuards.get(sessionId) === guard) {
+              guard.close();
+              this.stealthGuards.delete(sessionId);
+            }
+          });
+        }
 
-        // Merge GeoIP alignment warnings into self-check report if any
-        if (geoipAlignment.warnings.length > 0) {
-          for (const w of geoipAlignment.warnings) {
-            if (!selfCheck.warnings.includes(w)) selfCheck.warnings.push(w);
+        const applyGeoWarnings = (report: TempEnvSelfCheckReport): TempEnvSelfCheckReport => {
+          if (geoipAlignment.warnings.length > 0) {
+            for (const w of geoipAlignment.warnings) {
+              if (!report.warnings.includes(w)) report.warnings.push(w);
+            }
+            if (geoipAlignment.status === "unknown" && report.status === "aligned") {
+              report.status = "unknown";
+            } else if (geoipAlignment.status === "partial" && report.status === "aligned") {
+              report.status = "partial";
+            }
           }
-          if (geoipAlignment.status === "unknown" && selfCheck.status === "aligned") {
-            selfCheck.status = "unknown";
-          } else if (geoipAlignment.status === "partial" && selfCheck.status === "aligned") {
-            selfCheck.status = "partial";
-          }
+          return report;
+        };
+
+        // P1-5: If a mock self-check is injected (tests), run synchronously;
+        // in production, mark RUNNING immediately and run the read-only CDP probe in the background
+        // so the UI responds as soon as the browser window appears.
+        let initialSelfCheckJson = "{}";
+        if (this.deps.runSelfCheckFn) {
+          const selfCheck = applyGeoWarnings(await this.runSelfCheckFn(handle, {
+            locale: geoipAlignment.resolvedLocale,
+            timezone: geoipAlignment.resolvedTimezone,
+            fingerprint: pinnedFingerprint,
+            hasProxy: Boolean(proxy),
+          }));
+          initialSelfCheckJson = JSON.stringify(selfCheck);
         }
 
         const runningRecord: TempEnvSessionRecord = {
@@ -894,9 +1134,26 @@ export class TempEnvManager {
           pid: handle.pid,
           debugPort: handle.port,
           wsUrl: handle.ws ?? "",
-          selfCheckJson: JSON.stringify(selfCheck),
+          selfCheckJson: initialSelfCheckJson,
         };
         this.store.upsertTempEnvSession(runningRecord);
+
+        if (!this.deps.runSelfCheckFn) {
+          void (async () => {
+            try {
+              const selfCheck = applyGeoWarnings(await this.runSelfCheckFn(handle, {
+                locale: geoipAlignment.resolvedLocale,
+                timezone: geoipAlignment.resolvedTimezone,
+                fingerprint: pinnedFingerprint,
+                hasProxy: Boolean(proxy),
+              }));
+              const cur = this.store.getTempEnvSession(sessionId);
+              if (cur && cur.status === "RUNNING") {
+                this.store.upsertTempEnvSession({ ...cur, selfCheckJson: JSON.stringify(selfCheck) });
+              }
+            } catch {}
+          })();
+        }
 
         // Auto-cleanup when user closes the browser window directly
         void handle.exited.then(async () => {
@@ -912,6 +1169,12 @@ export class TempEnvManager {
 
         created.push(this.toView(runningRecord));
       } catch (error) {
+        this.launchAborters.delete(sessionId);
+        const aborted = launchAc.signal.aborted;
+        this.log(`temp-env ${sessionId} launch ${aborted ? "aborted" : "failed"}: ${error instanceof Error ? error.message : String(error)}`);
+        if (aborted) {
+          continue;
+        }
         // Roll back temp dir with verified destruction on launch failure
         const destroyRes = this.destroyTempDirWithVerification(userDataDir, sessionId, "launch_failed_rollback");
         this.store.upsertTempEnvSession({
@@ -931,6 +1194,7 @@ export class TempEnvManager {
   private async finalizeSessionDestruction(sessionId: string, actor: string): Promise<TempEnvSessionView> {
     const rec = this.store.getTempEnvSession(sessionId);
     if (!rec) throw new TempEnvError(`临时环境不存在：${sessionId}`, 404, "NOT_FOUND");
+    this.capture.stopCapture(sessionId);
     this.secretBroker.onSessionClosed(sessionId);
     // Small grace window for Windows file lock release after browser exit
     await new Promise((r) => setTimeout(r, 250));
@@ -953,6 +1217,17 @@ export class TempEnvManager {
       return this.toView(rec);
     }
     this.store.upsertTempEnvSession({ ...rec, status: "CLOSING" });
+    const launchAc = this.launchAborters.get(sessionId);
+    if (launchAc) {
+      this.launchAborters.delete(sessionId);
+      launchAc.abort();
+    }
+    const guard = this.stealthGuards.get(sessionId);
+    if (guard) {
+      this.stealthGuards.delete(sessionId);
+      guard.close();
+    }
+    this.capture.stopCapture(sessionId);
     const handle = this.runningHandles.get(sessionId);
     if (handle) {
       this.runningHandles.delete(sessionId);
@@ -978,7 +1253,7 @@ export class TempEnvManager {
       throw new TempEnvError("该临时环境已结束，无法转正", 409, "INVALID_STATE");
     }
 
-    const pinned = parseJsonSafe<TempEnvPinnedFingerprint>(rec.pinnedFingerprintJson, buildPinnedFingerprint(sessionId, rec.os));
+    const pinned = parseJsonSafe<TempEnvPinnedFingerprint>(rec.pinnedFingerprintJson, buildPinnedFingerprint(sessionId, rec.os, rec.engine));
     const proxy = rec.proxyJson ? parseJsonSafe<ProxySpec | null>(rec.proxyJson, null) : null;
     const handle = this.runningHandles.get(sessionId);
 
@@ -1003,9 +1278,15 @@ export class TempEnvManager {
     const parsed = parseExport(sample).profiles[0]!;
     if (proxy) parsed.proxy = proxy;
     parsed.cookies = liveCookies;
+    if (rec.engine === "firefox") parsed.engine = "firefox";
     this.store.upsertProfile(parsed);
 
     // Stop temp browser and verify temp dir deletion
+    const guard = this.stealthGuards.get(sessionId);
+    if (guard) {
+      this.stealthGuards.delete(sessionId);
+      guard.close();
+    }
     if (handle) {
       this.runningHandles.delete(sessionId);
       try {
@@ -1013,6 +1294,7 @@ export class TempEnvManager {
         if (!ok) await handle.forceKill();
       } catch {}
     }
+    this.capture.stopCapture(sessionId);
     this.secretBroker.onSessionClosed(sessionId);
     await new Promise((r) => setTimeout(r, 250));
     const destroyRes = this.destroyTempDirWithVerification(rec.userDataDir, sessionId, opts?.actor ?? "convert_to_regular");
@@ -1082,17 +1364,19 @@ export class TempEnvManager {
   }
 
   private toView(rec: TempEnvSessionRecord): TempEnvSessionView {
+    const guardStats = this.stealthGuards.get(rec.sessionId)?.getStats();
     return {
       sessionId: rec.sessionId,
       name: rec.name,
       os: rec.os,
+      engine: rec.engine ?? "chromium",
       headless: rec.headless,
       proxySummary: rec.proxySummary,
       startupUrlsCount: rec.startupUrlsCount,
       status: rec.status,
       pid: rec.pid,
       debugPort: rec.debugPort,
-      pinnedFingerprint: parseJsonSafe<TempEnvPinnedFingerprint>(rec.pinnedFingerprintJson, buildPinnedFingerprint(rec.sessionId, rec.os)),
+      pinnedFingerprint: parseJsonSafe<TempEnvPinnedFingerprint>(rec.pinnedFingerprintJson, buildPinnedFingerprint(rec.sessionId, rec.os, rec.engine)),
       geoipAlignment: parseJsonSafe<TempEnvGeoIpAlignment>(rec.geoipAlignmentJson, {
         status: "unknown",
         resolvedLocale: "en-US",
@@ -1106,6 +1390,10 @@ export class TempEnvManager {
       cleanupVerified: rec.cleanupVerified,
       cleanupError: rec.cleanupError,
       convertedProfileId: rec.convertedProfileId,
+      idleTtlMs: rec.idleTtlMs ?? 0,
+      lastActiveAt: rec.lastActiveAt ?? rec.createdAt,
+      cdpStealthActive: Boolean(guardStats?.connected),
+      cdpSyncedTargets: guardStats?.attachedTargets ?? 0,
       createdAt: rec.createdAt,
       closedAt: rec.closedAt,
     };

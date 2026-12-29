@@ -134,7 +134,9 @@ export type TempSecretType =
   | "login_token"
   | "api_token"
   | "proxy_credential"
-  | "import_file";
+  | "import_file"
+  | "password"
+  | "totp";
 
 export type TempSecretPolicy =
   | "after_read"
@@ -200,6 +202,7 @@ export interface TempEnvSessionRecord {
   sessionId: string;
   name: string;
   os: "win" | "mac" | "linux";
+  engine: "chromium" | "firefox";
   headless: boolean;
   proxySummary: string;
   proxyJson: string;
@@ -215,6 +218,8 @@ export interface TempEnvSessionRecord {
   cleanupVerified: boolean;
   cleanupError: string;
   convertedProfileId: string;
+  idleTtlMs: number;
+  lastActiveAt: number;
   createdAt: number;
   closedAt: number;
 }
@@ -739,6 +744,7 @@ export class ProfileStore {
         session_id TEXT PRIMARY KEY,
         name TEXT NOT NULL DEFAULT '',
         os TEXT NOT NULL DEFAULT 'win',
+        engine TEXT NOT NULL DEFAULT 'chromium',
         headless INTEGER NOT NULL DEFAULT 0,
         proxy_summary TEXT NOT NULL DEFAULT '',
         proxy_json TEXT NOT NULL DEFAULT '',
@@ -754,6 +760,8 @@ export class ProfileStore {
         cleanup_verified INTEGER NOT NULL DEFAULT 0,
         cleanup_error TEXT NOT NULL DEFAULT '',
         converted_profile_id TEXT NOT NULL DEFAULT '',
+        idle_ttl_ms INTEGER NOT NULL DEFAULT 0,
+        last_active_at INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         closed_at INTEGER NOT NULL DEFAULT 0
       );
@@ -826,6 +834,17 @@ export class ProfileStore {
       );
       CREATE INDEX IF NOT EXISTS idx_scheduled_plan_runs_plan ON scheduled_plan_runs(plan_id, started_at_ms DESC);
     `);
+    for (const column of [
+      "engine TEXT NOT NULL DEFAULT 'chromium'",
+      "idle_ttl_ms INTEGER NOT NULL DEFAULT 0",
+      "last_active_at INTEGER NOT NULL DEFAULT 0",
+    ]) {
+      try {
+        this.db.exec(`ALTER TABLE temp_env_sessions ADD COLUMN ${column}`);
+      } catch {
+        /* column already exists */
+      }
+    }
     // Lossless SQLite migration: rename legacy burn_secrets / burn_audit_events -> temp_env_secrets / temp_env_audit_events
     try {
       const legacySecrets = this.db.query<{ name: string }, []>(
@@ -2567,13 +2586,14 @@ export class ProfileStore {
   upsertTempEnvSession(rec: TempEnvSessionRecord): void {
     this.db.query(`
       INSERT INTO temp_env_sessions (
-        session_id, name, os, headless, proxy_summary, proxy_json, startup_urls_count,
+        session_id, name, os, engine, headless, proxy_summary, proxy_json, startup_urls_count,
         user_data_dir, status, pid, debug_port, ws_url, pinned_fingerprint_json,
         geoip_alignment_json, self_check_json, cleanup_verified, cleanup_error,
-        converted_profile_id, created_at, closed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        converted_profile_id, idle_ttl_ms, last_active_at, created_at, closed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id) DO UPDATE SET
         name = excluded.name,
+        engine = excluded.engine,
         status = excluded.status,
         pid = excluded.pid,
         debug_port = excluded.debug_port,
@@ -2584,11 +2604,14 @@ export class ProfileStore {
         cleanup_verified = excluded.cleanup_verified,
         cleanup_error = excluded.cleanup_error,
         converted_profile_id = excluded.converted_profile_id,
+        idle_ttl_ms = excluded.idle_ttl_ms,
+        last_active_at = excluded.last_active_at,
         closed_at = excluded.closed_at
     `).run(
       rec.sessionId,
       rec.name,
       rec.os,
+      rec.engine ?? "chromium",
       rec.headless ? 1 : 0,
       rec.proxySummary,
       rec.proxyJson,
@@ -2604,6 +2627,8 @@ export class ProfileStore {
       rec.cleanupVerified ? 1 : 0,
       rec.cleanupError,
       rec.convertedProfileId,
+      rec.idleTtlMs ?? 0,
+      rec.lastActiveAt ?? rec.createdAt,
       rec.createdAt,
       rec.closedAt,
     );
@@ -2620,6 +2645,34 @@ export class ProfileStore {
     return this.db.query<any, [number]>(
       `SELECT * FROM temp_env_sessions ORDER BY created_at DESC LIMIT ?`,
     ).all(limit).map(rowToTempEnvSession);
+  }
+
+  deleteTempEnvSession(sessionId: string): boolean {
+    const res = this.db.query(
+      `DELETE FROM temp_env_sessions WHERE session_id = ? AND status IN ('PURGED', 'CONVERTED', 'LAUNCH_FAILED')`,
+    ).run(sessionId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  clearTempEnvHistory(): number {
+    const res = this.db.query(
+      `DELETE FROM temp_env_sessions WHERE status IN ('PURGED', 'CONVERTED', 'LAUNCH_FAILED')`,
+    ).run();
+    return Number(res.changes ?? 0);
+  }
+
+  pruneTempEnvHistory(olderThanMs: number): number {
+    const res = this.db.query(
+      `DELETE FROM temp_env_sessions WHERE status IN ('PURGED', 'CONVERTED', 'LAUNCH_FAILED') AND COALESCE(NULLIF(closed_at, 0), created_at) < ?`,
+    ).run(olderThanMs);
+    return Number(res.changes ?? 0);
+  }
+
+  pruneTempEnvAuditEvents(olderThanMs: number): number {
+    const res = this.db.query(
+      `DELETE FROM temp_env_audit_events WHERE created_at < ?`,
+    ).run(olderThanMs);
+    return Number(res.changes ?? 0);
   }
 
   enqueueTempEnvCleanup(item: TempEnvCleanupQueueItem): void {
@@ -3109,10 +3162,12 @@ function rowToTempEnvAuditEvent(row: any): TempEnvAuditEvent {
 }
 
 function rowToTempEnvSession(row: any): TempEnvSessionRecord {
+  const createdAt = Number(row.created_at ?? 0);
   return {
     sessionId: String(row.session_id),
     name: String(row.name ?? ""),
     os: (String(row.os || "win") as TempEnvSessionRecord["os"]),
+    engine: row.engine === "firefox" ? "firefox" : "chromium",
     headless: Number(row.headless ?? 0) === 1,
     proxySummary: String(row.proxy_summary ?? ""),
     proxyJson: String(row.proxy_json ?? ""),
@@ -3128,7 +3183,9 @@ function rowToTempEnvSession(row: any): TempEnvSessionRecord {
     cleanupVerified: Number(row.cleanup_verified ?? 0) === 1,
     cleanupError: String(row.cleanup_error ?? ""),
     convertedProfileId: String(row.converted_profile_id ?? ""),
-    createdAt: Number(row.created_at ?? 0),
+    idleTtlMs: Number(row.idle_ttl_ms ?? 0),
+    lastActiveAt: Number(row.last_active_at ?? createdAt) || createdAt,
+    createdAt,
     closedAt: Number(row.closed_at ?? 0),
   };
 }

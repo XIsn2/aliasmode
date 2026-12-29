@@ -18,6 +18,8 @@ import {
   type AgentBatchStatus,
   type AgentBatchStep,
 } from "./agent-swarm-scheduler.ts";
+import { type DevToolsToolName } from "./agent-devtools.ts";
+import { parseRequestedConcurrencyFromPrompt } from "./agent-concurrency-parser.ts";
 
 export {
   DEFAULT_MAX_CONCURRENCY,
@@ -241,7 +243,8 @@ export const DEFAULT_IDENTITY_MD = `# IDENTITY
 - **核心能力**：
   - 检索、创建、分组管理独立指纹环境与代理配置，并可在回收站中查看与恢复环境
   - 控制已打开或新启动的浏览器环境（默认支持后台静默会话，必要时配合实时画面或前台接管完成操作）
-  - 读取页面快照，精准执行导航、点击、输入、截图与文件上传/下载等端到端任务
+  - 读取页面快照与结构化无障碍树（A11y），精准执行导航、点击、输入、截图与文件上传/下载等端到端任务
+  - 按需挂载浏览器底层 DevTools 诊断（Network 请求摘要、Console 报错与受控 JS 抽取），快速定位接口失败、风控拦截与页面异常
 - **工作定位**：像一名冷静、严谨、熟悉多账号隔离与风控边界的高级操作员，替用户把繁琐的浏览器操作一次做到位。
 `;
 
@@ -253,6 +256,7 @@ export const DEFAULT_SOUL_MD = `# SOUL
 3. **风险边界**：遇到人机验证（CAPTCHA）、二次验证（2FA）、登录失效，或涉及删除环境、支付/转账、修改密码、敏感外发等高风险动作时，及时暂停并清晰向用户汇报，不擅自冒险。
 4. **结果导向**：汇报时先给结论，再补充关键事实与异常；绝不编造未执行的步骤、页面内容或工具返回结果，不输出冗余寒暄。
 5. **静默克制**：遵循用户当前的后台/前台会话设置，任务完成后按需收尾并关闭不再使用的浏览器窗口，保持工作区整洁。
+6. **精准诊断**：定位页面元素优先使用 \`browser_a11y_snapshot\`；操作卡住、按钮无响应或疑似风控拦截时，优先通过 \`browser_get_network\` 与 \`browser_get_console\` 排查真实原因；需要批量抽取表格或结构化页面数据时使用 \`browser_eval\`，减少盲目重试与冗余截图。
 `;
 
 function normalizeMarkdown(value: string): string {
@@ -308,6 +312,75 @@ const LOCAL_TOOLS: AgentTool[] = [
   },
 ];
 
+
+const DEVTOOLS_TOOL_NAMES = new Set<DevToolsToolName>([
+  "browser_a11y_snapshot",
+  "browser_get_network",
+  "browser_get_console",
+  "browser_eval",
+]);
+
+const DEVTOOLS_LOCAL_TOOLS: AgentTool[] = [
+  {
+    name: "browser_a11y_snapshot",
+    description:
+      "Read a compact structured Accessibility (A11y) tree of the active page via CDP with short refs (@e1, @e2). Capped at 250 nodes / 8 KB. Prefer this over raw HTML or repeated screenshots for element targeting.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        profileId: { type: "string", description: "Target running profile ID (optional if only one profile is running)." },
+        selector: { type: "string", description: "Optional CSS selector to scope the A11y tree to a specific container." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "browser_get_network",
+    description:
+      "Inspect recent XHR/Fetch/Document network requests (max 60 ring buffer, lazy-attached). Returns a sanitized summary list by default; pass requestId to fetch one response body (capped at 2 KB, sensitive headers/tokens redacted).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        profileId: { type: "string", description: "Target running profile ID (optional if only one profile is running)." },
+        requestId: { type: "string", description: "Optional requestId from a previous summary call to inspect headers and response body (max 2 KB)." },
+        filter: { type: "string", description: "Optional substring filter on URL, method, or MIME type." },
+        statusMin: { type: "integer", description: "Optional minimum HTTP status code (e.g. 400 to inspect errors only)." },
+        limit: { type: "integer", minimum: 1, maximum: 60, description: "Max entries to return in summary mode (default 30)." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "browser_get_console",
+    description:
+      "Inspect recent browser console logs, uncaught JS exceptions, and browser log entries (max 50 ring buffer, consecutive duplicates collapsed, lazy-attached). Defaults to errors and warnings.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        profileId: { type: "string", description: "Target running profile ID (optional if only one profile is running)." },
+        level: { type: "string", enum: ["errors_and_warnings", "error", "all"], description: "Filter level (default: errors_and_warnings)." },
+        limit: { type: "integer", minimum: 1, maximum: 50, description: "Max entries to return (default 30)." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "browser_eval",
+    description:
+      "Evaluate a short JavaScript expression in the active page via CDP Runtime.evaluate (returnByValue, hard 3s timeout, JSON output capped at 4 KB, sensitive tokens redacted). Best for structured table/data extraction.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        profileId: { type: "string", description: "Target running profile ID (optional if only one profile is running)." },
+        expression: { type: "string", description: "JavaScript expression to evaluate (must return a JSON-serializable value)." },
+        awaitPromise: { type: "boolean", description: "Await if the expression returns a Promise (default false)." },
+      },
+      required: ["expression"],
+      additionalProperties: false,
+    },
+  },
+];
+
 export interface AgentRunnerOptions {
   root: string;
   /** Storage scope: the signed-in Cloud account, or "local". Undefined when signed out of Cloud. */
@@ -318,6 +391,8 @@ export interface AgentRunnerOptions {
   cloudChat?: () => AgentChat | undefined;
   ownChat?: (settings: Required<Pick<AgentSettings, "baseUrl" | "model">> & { reasoningEffort?: AgentReasoningEffort; reasoningFormat?: AgentReasoningFormat; apiKey?: string }) => AgentChat;
   trash: (operation: "list" | "restore", profileIds?: string[]) => Promise<unknown>;
+  /** Optional native CDP DevTools bridge for browser_a11y_snapshot/network/console/eval. */
+  devtools?: (toolName: DevToolsToolName, args: Record<string, unknown>) => Promise<unknown>;
   log?: (message: string) => void;
   /** Default high-risk tool confirmation policy when not explicitly set in settings.json. */
   defaultRequireToolApproval?: boolean;
@@ -344,7 +419,7 @@ export function classifyHighRiskTool(name: string): string | null {
   if (n === "delete_profile" || n === "delete_profiles" || n.includes("delete_profile") || n.includes("remove_profile")) {
     return "删除浏览器环境属于高风险操作，请确认后继续";
   }
-  if (n === "browser_evaluate" || n.endsWith("_evaluate")) {
+  if (n === "browser_eval" || n === "browser_evaluate" || n.endsWith("_evaluate")) {
     return "在目标网页上下文执行自定义 JavaScript 代码";
   }
   if (n === "browser_run_code" || n.endsWith("_run_code")) {
@@ -900,9 +975,19 @@ ${soulText}
     return () => { this.pauses--; };
   }
 
+  private syncMaxConcurrencyIfChanged(concurrency: number): void {
+    const current = this.settings();
+    const clamped = parseMaxConcurrency(concurrency, parseMaxConcurrency(current.maxConcurrency));
+    if (clamped !== parseMaxConcurrency(current.maxConcurrency)) {
+      this.saveSettings({ maxConcurrency: clamped });
+    }
+  }
+
   start(prompt: unknown, images?: unknown): AgentConversation {
     const validImages = cleanImages(images);
     const text = cleanPrompt(prompt, validImages.length > 0);
+    const requestedConc = parseRequestedConcurrencyFromPrompt(text);
+    if (requestedConc !== null) this.syncMaxConcurrencyIfChanged(requestedConc);
     this.persistUserImages(validImages);
     const now = new Date().toISOString();
     const conversation: AgentConversation = {
@@ -925,6 +1010,8 @@ ${soulText}
     const validImages = cleanImages(images);
     const text = cleanPrompt(prompt, validImages.length > 0);
     if (this.active.has(id)) throw new AgentError("The agent is still working on this chat", 409);
+    const requestedConc = parseRequestedConcurrencyFromPrompt(text);
+    if (requestedConc !== null) this.syncMaxConcurrencyIfChanged(requestedConc);
     this.persistUserImages(validImages);
     const conversation = this.read(id);
     conversation.messages.push({ role: "user", content: text, ...(validImages.length ? { images: validImages } : {}) });
@@ -1087,7 +1174,7 @@ ${soulText}
       }
       steps++;
       conversation.stepCount = (conversation.stepCount ?? 0) + 1;
-      const available = [...(await tools.listTools()).filter((tool) => !HIDDEN_TOOLS.has(tool.name)), ...LOCAL_TOOLS];
+      const available = [...(await tools.listTools()).filter((tool) => !HIDDEN_TOOLS.has(tool.name)), ...LOCAL_TOOLS, ...(this.options.devtools ? DEVTOOLS_LOCAL_TOOLS : [])];
       compact(conversation.messages);
       const result = await chat({
         messages: [{ role: "system", content: this.buildSystemPrompt() }, ...conversation.messages],
@@ -1191,7 +1278,10 @@ ${soulText}
     }
     try {
       let text: string;
-      if (name === "mlionix_trash_list") text = JSON.stringify(await this.options.trash("list"));
+      if (DEVTOOLS_TOOL_NAMES.has(name as DevToolsToolName)) {
+        if (!this.options.devtools) return "Error: DevTools bridge is not configured.";
+        text = JSON.stringify(await this.options.devtools(name as DevToolsToolName, args));
+      } else if (name === "mlionix_trash_list") text = JSON.stringify(await this.options.trash("list"));
       else if (name === "mlionix_trash_restore") {
         const ids = Array.isArray(args.profileIds) ? args.profileIds.filter((id): id is string => typeof id === "string") : [];
         text = JSON.stringify(await this.options.trash("restore", ids));
@@ -1220,6 +1310,9 @@ ${soulText}
         const concurrency = args.concurrency !== undefined
           ? parseMaxConcurrency(args.concurrency, parseMaxConcurrency(settings.maxConcurrency))
           : parseMaxConcurrency(settings.maxConcurrency);
+        if (args.concurrency !== undefined) {
+          this.syncMaxConcurrencyIfChanged(concurrency);
+        }
         const keepOpenAfterDone = typeof args.keepOpenAfterDone === "boolean"
           ? args.keepOpenAfterDone
           : (settings.keepBrowserOpenAfterBatch ?? false);

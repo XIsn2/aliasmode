@@ -10,6 +10,13 @@ import type {
 } from "./store.ts";
 import { normalizeCookies, parseCookieText, parseStrictProxy } from "./parse.ts";
 import type { CookieRecord, ProxySpec } from "./types.ts";
+import {
+  extractVaultHandles,
+  generateTotpCode,
+  parseTotpPayload,
+  redactVaultValues,
+  type ParsedTotpConfig,
+} from "./temp-env-vault.ts";
 
 export interface SecretCreateInput {
   type: TempSecretType;
@@ -80,6 +87,7 @@ interface RamVaultEntry {
   type: TempSecretType;
   parsedCookies?: CookieRecord[];
   parsedProxy?: ProxySpec;
+  totpConfig?: ParsedTotpConfig;
   fileName?: string;
 }
 
@@ -89,6 +97,8 @@ const VALID_TYPES = new Set<TempSecretType>([
   "api_token",
   "proxy_credential",
   "import_file",
+  "password",
+  "totp",
 ]);
 
 const VALID_POLICIES = new Set<TempSecretPolicy>([
@@ -149,16 +159,21 @@ export class TempSecretBroker {
       throw new TempSecretBrokerError("INVALID_ARGUMENT", `Unsupported burn policy: ${String(disposePolicy)}`, 400);
     }
 
-    const maxReadsRaw = typeof input.maxReads === "number" && Number.isFinite(input.maxReads) ? Math.floor(input.maxReads) : 1;
-    const maxReads = Math.max(1, Math.min(10, maxReadsRaw));
+    const maxReadsDefault = type === "totp" ? 50 : 1;
+    const maxReadsRaw = typeof input.maxReads === "number" && Number.isFinite(input.maxReads)
+      ? Math.floor(input.maxReads)
+      : maxReadsDefault;
+    const maxReadsCap = type === "totp" ? 100 : 10;
+    const maxReads = Math.max(1, Math.min(maxReadsCap, maxReadsRaw));
     const ttlRaw = typeof input.expiresInSeconds === "number" && Number.isFinite(input.expiresInSeconds)
       ? Math.floor(input.expiresInSeconds)
-      : 600;
+      : type === "totp" ? 3600 : 600;
     const expiresInSeconds = Math.max(30, Math.min(86_400, ttlRaw));
 
     let rawText = "";
     let parsedCookies: CookieRecord[] | undefined;
     let parsedProxy: ProxySpec | undefined;
+    let totpConfig: ParsedTotpConfig | undefined;
     let derivedScope = (input.scope ?? "").trim();
 
     if (type === "cookie") {
@@ -223,6 +238,21 @@ export class TempSecretBroker {
       if (!derivedScope) {
         derivedScope = `${parsedProxy.type}://${parsedProxy.host}:${parsedProxy.port}`;
       }
+    } else if (type === "totp") {
+      rawText = typeof input.payload === "string" ? input.payload : "";
+      try {
+        totpConfig = parseTotpPayload(rawText);
+      } catch (err) {
+        throw new TempSecretBrokerError(
+          "INVALID_ARGUMENT",
+          err instanceof Error ? err.message : "Invalid TOTP secret format",
+          400,
+        );
+      }
+      if (!derivedScope) {
+        const parts = [totpConfig.issuer, totpConfig.account].filter(Boolean);
+        derivedScope = parts.join(" · ");
+      }
     } else {
       rawText = typeof input.payload === "string"
         ? input.payload
@@ -283,6 +313,7 @@ export class TempSecretBroker {
       type,
       parsedCookies,
       parsedProxy,
+      totpConfig,
       fileName: input.fileName?.trim() || undefined,
     });
     this.store.insertTempSecretMeta(meta);
@@ -590,11 +621,162 @@ export class TempSecretBroker {
     };
   }
 
-  /** Burn all non-terminal secrets bound to an ephemeral session when the browser closes. */
+  /** Generate a live RFC 6238 TOTP code from RAM without exposing the raw seed. */
+  generateTotp(
+    secretId: string,
+    opts?: { actor?: string; nowMs?: number },
+  ): { secretId: string; code: string; remainingSeconds: number; period: number; validUntil: number } {
+    this.sweepExpired();
+    const meta = this.store.getTempSecretMeta(secretId);
+    if (!meta) {
+      throw new TempSecretBrokerError("NOT_FOUND", `Secret not found: ${secretId}`, 404);
+    }
+    if (meta.status === "DISPOSED" || meta.status === "DISPOSE_PENDING") {
+      this.wipeVaultEntry(secretId);
+      throw new TempSecretBrokerError("SECRET_DISPOSED", `Secret ${secretId} has already been burned`, 410);
+    }
+    if (meta.status === "EXPIRED" || meta.expiresAt <= (opts?.nowMs ?? Date.now())) {
+      this.wipeVaultEntry(secretId);
+      throw new TempSecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} has expired`, 410);
+    }
+    if (meta.type !== "totp") {
+      throw new TempSecretBrokerError("INVALID_ARGUMENT", `Secret ${secretId} is not a TOTP entry`, 400);
+    }
+    const entry = this.vault.get(secretId);
+    if (!entry?.totpConfig || entry.totpConfig.secretBytes.length === 0) {
+      this.store.updateTempSecretMeta(secretId, {
+        status: "EXPIRED",
+        disposedAt: Date.now(),
+        disposeReason: "ram_entry_missing",
+      });
+      throw new TempSecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} is no longer in RAM`, 410);
+    }
+    const generated = generateTotpCode(entry.totpConfig, opts?.nowMs ?? Date.now());
+    this.appendAudit(
+      "secret",
+      secretId,
+      "totp_generated",
+      opts?.actor ?? "ui",
+      "",
+      "",
+      "OK",
+      "",
+      "",
+      Date.now(),
+    );
+    return { secretId, ...generated };
+  }
+
+  /**
+   * Consume a text secret (password / api_token / login_token / totp) purely in RAM
+   * for direct CDP insertion into a running temporary environment session.
+   */
+  consumeForTextInjection(
+    secretId: string,
+    sessionId: string,
+    actor = "ui",
+  ): { value: string; burned: boolean; receiptId?: string; meta: TempSecretMetadata } {
+    this.sweepExpired();
+    const cur = this.store.getTempSecretMeta(secretId);
+    if (!cur) throw new TempSecretBrokerError("NOT_FOUND", `Secret not found: ${secretId}`, 404);
+    if (cur.type === "cookie" || cur.type === "proxy_credential") {
+      throw new TempSecretBrokerError("INVALID_ARGUMENT", `Secret type ${cur.type} does not support text injection`, 400);
+    }
+
+    if (cur.type === "totp") {
+      const now = Date.now();
+      const res = this.store.reserveSecretAtomically(secretId, now);
+      if (!res.ok) {
+        if (res.code === "SECRET_EXPIRED") {
+          this.wipeVaultEntry(secretId);
+          throw new TempSecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} has expired`, 410);
+        }
+        if (res.code === "SECRET_DISPOSED") {
+          this.wipeVaultEntry(secretId);
+          throw new TempSecretBrokerError("SECRET_DISPOSED", `Secret ${secretId} has already been burned`, 410);
+        }
+        throw new TempSecretBrokerError("SECRET_ALREADY_CONSUMED", `Secret ${secretId} has already been consumed`, 409);
+      }
+      const entry = this.vault.get(secretId);
+      if (!entry?.totpConfig || entry.totpConfig.secretBytes.length === 0) {
+        this.store.updateTempSecretMeta(secretId, { status: "EXPIRED", disposedAt: now, disposeReason: "ram_entry_missing" });
+        throw new TempSecretBrokerError("SECRET_EXPIRED", `Secret ${secretId} is no longer in RAM`, 410);
+      }
+      const { code } = generateTotpCode(entry.totpConfig, now);
+      const updated = this.store.updateTempSecretMeta(secretId, {
+        status: "CONSUMED",
+        targetKind: "temp_env",
+        targetId: sessionId,
+      }) ?? res.meta;
+      this.appendAudit("secret", secretId, "injected", actor, "", "", "CONSUMED", `temp_env:${sessionId}`, "", now);
+      if (updated.disposePolicy === "after_read" || updated.disposePolicy === "after_success") {
+        const burned = this.disposeSecret(secretId, "inject_success", { actor });
+        return {
+          value: code,
+          burned: true,
+          receiptId: burned.receiptId,
+          meta: this.store.getTempSecretMeta(secretId) ?? updated,
+        };
+      }
+      return { value: code, burned: false, meta: updated };
+    }
+
+    const consumed = this.consumeSecret(secretId, {
+      actor,
+      targetKind: "temp_env" as any,
+      targetId: sessionId,
+    });
+    if (consumed.disposePolicy === "after_read") {
+      return { value: consumed.payload, burned: true, receiptId: consumed.receiptId, meta: this.store.getTempSecretMeta(secretId) ?? cur };
+    }
+    if (consumed.disposePolicy === "after_success") {
+      const burned = this.disposeSecret(secretId, "inject_success", { actor });
+      return { value: consumed.payload, burned: true, receiptId: burned.receiptId, meta: this.store.getTempSecretMeta(secretId) ?? cur };
+    }
+    return { value: consumed.payload, burned: false, meta: this.store.getTempSecretMeta(secretId) ?? cur };
+  }
+
+  /** Replace `{{vault:sec_xxx}}` handles in-memory using active secret entries. */
+  resolveVaultHandles(
+    text: string,
+    opts?: { actor?: string; sessionId?: string },
+  ): { resolved: string; usedSecretIds: string[] } {
+    const handles = extractVaultHandles(text);
+    if (handles.length === 0) return { resolved: text, usedSecretIds: [] };
+    let resolved = text;
+    const usedSecretIds: string[] = [];
+    for (const secretId of handles) {
+      const result = this.consumeForTextInjection(secretId, opts?.sessionId ?? "", opts?.actor ?? "ui");
+      resolved = resolved.split(`{{vault:${secretId}}}`).join(result.value);
+      usedSecretIds.push(secretId);
+    }
+    return { resolved, usedSecretIds };
+  }
+
+  /** Redact any active RAM secret plaintexts from outbound logs, errors, or UI messages. */
+  redactOutboundText(text: string): string {
+    if (!text || this.vault.size === 0) return text;
+    const values: string[] = [];
+    for (const entry of this.vault.values()) {
+      if (entry.payloadBuf.length > 0) {
+        try { values.push(entry.payloadBuf.toString("utf8")); } catch {}
+      }
+      if (entry.parsedProxy?.pass) values.push(entry.parsedProxy.pass);
+    }
+    return redactVaultValues(text, values);
+  }
+
+  /** Burn all non-terminal secrets bound to an ephemeral or temporary environment session when closed. */
   onSessionClosed(sessionId: string): number {
-    const bound = this.store.listTempSecretsByTarget("ephemeral", sessionId);
+    const bound = [
+      ...this.store.listTempSecretsByTarget("ephemeral", sessionId),
+      ...this.store.listTempSecretsByTarget("temp_env", sessionId),
+    ];
     let burnedCount = 0;
+    const seen = new Set<string>();
     for (const meta of bound) {
+      if (seen.has(meta.secretId)) continue;
+      seen.add(meta.secretId);
       if (meta.status !== "DISPOSED" && meta.status !== "EXPIRED") {
         try {
           this.disposeSecret(meta.secretId, "session_closed", { actor: "janitor" });
@@ -666,6 +848,10 @@ export class TempSecretBroker {
       entry.parsedProxy.user = "";
       entry.parsedProxy.pass = "";
       entry.parsedProxy = undefined;
+    }
+    if (entry.totpConfig) {
+      try { entry.totpConfig.secretBytes.fill(0); } catch {}
+      entry.totpConfig = undefined;
     }
     if (entry.parsedCookies) {
       for (const c of entry.parsedCookies) {

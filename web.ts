@@ -34,6 +34,7 @@ import {
 } from "./server.ts";
 import { handleUiRequest, type UiHealthMetadata } from "./ui.ts";
 import { AgentRunner, InProcessToolSession, McpHelperSession, cloudChat, ownModelChat, spawnMcpHelper } from "./agent-runner.ts";
+import { AgentDevToolsManager } from "./agent-devtools.ts";
 import { ChannelGateway } from "./channels/gateway.ts";
 import { ScheduledPlanService } from "./scheduled-plans.ts";
 import { handleTrashRequest } from "./trash.ts";
@@ -418,6 +419,19 @@ export function serveDashboard(opts: DashboardServerOptions) {
   const playwrightRuntime = resolvePlaywrightRuntime();
   const packaged = playwrightRuntime.kind === "packaged";
   const agentControl = agentHub ?? new AgentControlHub(agentControlDeps);
+  const agentDevTools = new AgentDevToolsManager({
+    resolveLaunch: (profileId) => {
+      const launch = store.getLaunch(profileId);
+      if (!launch || !launch.debugPort) return null;
+      const profile = store.getProfile(profileId);
+      return { profileId, debugPort: launch.debugPort, name: profile?.name };
+    },
+    listRunningLaunches: () =>
+      store.listLaunches()
+        .filter((l) => l.debugPort > 0)
+        .map((l) => ({ profileId: l.profileId, debugPort: l.debugPort, name: store.getProfile(l.profileId)?.name })),
+    log,
+  });
   const agent = opts.paths && (!packaged || Boolean(agentNonce)) ? new AgentRunner({
     root: opts.paths.root,
     scope: () => runtimeMode === "cloud" ? opts.cloudConnection?.accountId() : "local",
@@ -450,6 +464,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
       const { ok: _ok, ...result } = body;
       return result;
     },
+    devtools: (toolName, args) => agentDevTools.invoke(toolName, args),
     log,
     defaultRequireToolApproval: true,
     onAudit: (ev) => {
@@ -651,8 +666,9 @@ export function serveDashboard(opts: DashboardServerOptions) {
       scheduledPlans.stop();
       store.checkpointWal("TRUNCATE");
       tempStore?.checkpointWal("TRUNCATE");
+      agentDevTools.disposeAll();
       return Promise.all([Promise.resolve(originalStop(closeActiveConnections)), channels?.shutdown(), sync.dispose(), tempSync?.dispose(), ephemeralManager.shutdownAll()]).then(() => {});
     },
-    stopScripts: () => Promise.all([channels?.shutdown(), agent?.shutdown(), sync.dispose(), tempSync?.dispose(), ephemeralManager.shutdownAll()]).then(() => {}),
+    stopScripts: () => { agentDevTools.disposeAll(); return Promise.all([channels?.shutdown(), agent?.shutdown(), sync.dispose(), tempSync?.dispose(), ephemeralManager.shutdownAll()]).then(() => {}); },
   });
 }

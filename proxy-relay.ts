@@ -33,6 +33,12 @@ export interface ProxyRelay {
   close(): void;
 }
 
+export interface ProxyRelayTrafficEvent {
+  kind: "blocked" | "direct" | "proxied" | "fallback";
+  host: string;
+  bytes?: number;
+}
+
 export interface RelayOptions {
   /** Bind to this exact loopback port (omitted/0 = ephemeral). Used to re-bind a survivor after a
    *  manager restart, since the running browser's `--proxy-server` still points at the old port. */
@@ -40,6 +46,14 @@ export interface RelayOptions {
   log?: (msg: string) => void;
   /** Optional dynamic bypass predicate: returns true to connect directly via OS/TUN routing instead of upstream proxy. */
   shouldBypass?: (host: string) => boolean;
+  /** Optional split-tunneling predicate: returns true to block telemetry/tracker requests locally. */
+  shouldBlock?: (host: string, path?: string) => boolean;
+  /** Optional split-tunneling predicate: returns true to connect directly for safe static assets/CDNs. */
+  shouldDirect?: (host: string, path?: string) => boolean;
+  /** When true, a failed `shouldDirect` connection falls back to the upstream proxy instead of failing. */
+  fallbackToUpstreamOnDirectFail?: boolean;
+  /** Optional traffic/byte accounting callback for split-tunneling stats. */
+  onTraffic?: (ev: ProxyRelayTrafficEvent) => void;
   /** Handshake/connect timeout before tunnel or HTTP upstream is established (default 20s). */
   handshakeTimeoutMs?: number;
   /** Idle timeout for established CONNECT tunnels, paired with TCP keepalive (default 300s). */
@@ -187,10 +201,21 @@ function bridgeSockets(
   peer: net.Socket,
   idleTimeoutMs: number,
   enableKeepAlive: boolean,
+  onBytes?: (bytes: number) => void,
 ): void {
   if (!client.destroyed) client.setNoDelay(true);
   if (!peer.destroyed) peer.setNoDelay(true);
   armIdleTimeout(client, peer, idleTimeoutMs, enableKeepAlive);
+
+  let reported = false;
+  const reportBytes = () => {
+    if (reported || !onBytes) return;
+    reported = true;
+    const total = (peer.bytesRead ?? 0) + (peer.bytesWritten ?? 0);
+    if (total > 0) {
+      try { onBytes(total); } catch {}
+    }
+  };
 
   peer.on("error", () => destroyPair(client, peer));
   client.on("error", () => destroyPair(client, peer));
@@ -212,6 +237,7 @@ function bridgeSockets(
   };
 
   peer.once("close", (hadError) => {
+    reportBytes();
     if (hadError) destroyPair(client, peer);
     else closeAfterFlush(client);
   });
@@ -287,8 +313,7 @@ export function startProxyRelay(up: UpstreamProxy, opts: RelayOptions = {}): Pro
     socket.once("close", () => sockets.delete(socket));
     return socket;
   };
-  const shouldBypass = opts.shouldBypass;
-  const server = net.createServer((client) => handleClient(track(client), up, auth, log, track, timeouts, shouldBypass));
+  const server = net.createServer((client) => handleClient(track(client), up, auth, log, track, timeouts, opts));
   server.on("error", (e) => log(`proxy relay server error: ${e.message}`));
   return new Promise((resolve, reject) => {
     const onErr = (e: Error) => reject(e);
@@ -319,7 +344,7 @@ function handleClient(
   log: (m: string) => void,
   track: TrackSocket,
   timeouts: RelayTimeouts,
-  shouldBypass?: (host: string) => boolean,
+  opts: RelayOptions,
 ): void {
   client.setNoDelay(true);
   client.on("error", () => client.destroy());
@@ -346,8 +371,8 @@ function handleClient(
     const head = buf.subarray(0, headEnd + 4).toString("latin1");
     const rest = buf.subarray(headEnd + 4); // bytes already past the head (a plain-HTTP body, usually empty)
     const firstLine = head.split("\r\n")[0] ?? "";
-    if (/^CONNECT\s/i.test(firstLine)) void connectTunnel(client, up, auth, firstLine, rest, log, track, timeouts, shouldBypass);
-    else void plainHttp(client, up, auth, head, rest, log, track, timeouts, shouldBypass);
+    if (/^CONNECT\s/i.test(firstLine)) void connectTunnel(client, up, auth, firstLine, rest, log, track, timeouts, opts);
+    else void plainHttp(client, up, auth, head, rest, log, track, timeouts, opts);
   };
   client.on("data", onData);
 }
@@ -429,49 +454,119 @@ async function connectTunnel(
   log: (m: string) => void,
   track: TrackSocket,
   timeouts: RelayTimeouts,
-  shouldBypass?: (host: string) => boolean,
+  opts: RelayOptions,
 ): Promise<void> {
   const target = firstLine.split(/\s+/)[1] ?? ""; // "host:port"
-  if (shouldBypass) {
-    let destination: { host: string; port: number } | null = null;
-    try {
-      destination = parseAuthority(target, 443);
-    } catch {}
-    if (destination && shouldBypass(destination.host)) {
-      let lastErr: unknown;
-      for (let attempt = 0; attempt <= timeouts.maxRetries; attempt++) {
-        if (client.destroyed) return;
-        try {
-          const directSock = await connectTcpWithTimeout(
-            destination.host,
-            destination.port,
-            timeouts.handshakeTimeoutMs,
-            track,
-            { client },
-          );
-          if (client.destroyed) { directSock.destroy(); return; }
-          if (attempt > 0) log(`direct CONNECT ${target} succeeded on retry #${attempt}`);
-          client.write("HTTP/1.1 200 Connection established\r\n\r\n");
-          if (rest.length) directSock.write(rest);
-          bridgeSockets(client, directSock, timeouts.tunnelIdleTimeoutMs, true);
-          return;
-        } catch (err) {
-          lastErr = err;
-          if (client.destroyed) return;
-          if (attempt < timeouts.maxRetries && isRetryableUpstreamError(err)) {
-            await sleep(retryDelayMs(attempt + 1, timeouts.handshakeTimeoutMs));
-            continue;
-          }
-          break;
-        }
+  let destination: { host: string; port: number } | null = null;
+  try {
+    destination = parseAuthority(target, 443);
+  } catch {}
+  const destHost = destination?.host ?? target;
+  const onTraffic = opts.onTraffic;
+  const emitTraffic = (ev: ProxyRelayTrafficEvent) => {
+    if (!onTraffic) return;
+    try { onTraffic(ev); } catch {}
+  };
+
+  if (destination && opts.shouldBlock?.(destination.host)) {
+    emitTraffic({ kind: "blocked", host: destination.host });
+    if (!client.destroyed && client.writable && !client.writableEnded) {
+      try {
+        client.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      } catch {
+        client.destroy();
       }
+    }
+    return;
+  }
+
+  if (destination && opts.shouldBypass?.(destination.host)) {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= timeouts.maxRetries; attempt++) {
+      if (client.destroyed) return;
+      try {
+        const directSock = await connectTcpWithTimeout(
+          destination.host,
+          destination.port,
+          timeouts.handshakeTimeoutMs,
+          track,
+          { client },
+        );
+        if (client.destroyed) { directSock.destroy(); return; }
+        if (attempt > 0) log(`direct CONNECT ${target} succeeded on retry #${attempt}`);
+        emitTraffic({ kind: "direct", host: destination.host });
+        client.write("HTTP/1.1 200 Connection established\r\n\r\n");
+        if (rest.length) directSock.write(rest);
+        bridgeSockets(
+          client,
+          directSock,
+          timeouts.tunnelIdleTimeoutMs,
+          true,
+          onTraffic ? (bytes) => emitTraffic({ kind: "direct", host: destination!.host, bytes }) : undefined,
+        );
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (client.destroyed) return;
+        if (attempt < timeouts.maxRetries && isRetryableUpstreamError(err)) {
+          await sleep(retryDelayMs(attempt + 1, timeouts.handshakeTimeoutMs));
+          continue;
+        }
+        break;
+      }
+    }
+    log(`direct CONNECT error for ${target}: ${lastErr instanceof Error ? lastErr.message : lastErr}`);
+    writeHttpErrorAndEnd(client, isTimeoutError(lastErr) ? 504 : 502, isTimeoutError(lastErr) ? "Gateway Timeout" : "Bad Gateway");
+    return;
+  }
+
+  if (destination && opts.shouldDirect?.(destination.host)) {
+    let lastErr: unknown;
+    const directTimeoutMs = Math.min(timeouts.handshakeTimeoutMs, 6000);
+    for (let attempt = 0; attempt <= 1; attempt++) {
+      if (client.destroyed) return;
+      try {
+        const directSock = await connectTcpWithTimeout(
+          destination.host,
+          destination.port,
+          directTimeoutMs,
+          track,
+          { client },
+        );
+        if (client.destroyed) { directSock.destroy(); return; }
+        emitTraffic({ kind: "direct", host: destination.host });
+        client.write("HTTP/1.1 200 Connection established\r\n\r\n");
+        if (rest.length) directSock.write(rest);
+        bridgeSockets(
+          client,
+          directSock,
+          timeouts.tunnelIdleTimeoutMs,
+          true,
+          onTraffic ? (bytes) => emitTraffic({ kind: "direct", host: destination!.host, bytes }) : undefined,
+        );
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (client.destroyed) return;
+        if (attempt === 0 && isRetryableUpstreamError(err)) {
+          await sleep(150);
+          continue;
+        }
+        break;
+      }
+    }
+    if (opts.fallbackToUpstreamOnDirectFail) {
+      emitTraffic({ kind: "fallback", host: destination.host });
+      log(`direct CONNECT failed for ${target}; falling back to upstream proxy`);
+    } else {
       log(`direct CONNECT error for ${target}: ${lastErr instanceof Error ? lastErr.message : lastErr}`);
       writeHttpErrorAndEnd(client, isTimeoutError(lastErr) ? 504 : 502, isTimeoutError(lastErr) ? "Gateway Timeout" : "Bad Gateway");
       return;
     }
   }
+
   if (up.type === "socks5") {
-    await connectSocksTunnel(client, up, target, rest, log, track, timeouts);
+    await connectSocksTunnel(client, up, target, rest, log, track, timeouts, onTraffic);
     return;
   }
 
@@ -484,10 +579,17 @@ async function connectTunnel(
       const { upSock, extra } = await attemptHttpConnect(client, up, auth, target, track, timeouts.handshakeTimeoutMs);
       if (client.destroyed) { upSock.destroy(); return; }
       if (attempt > 0) log(`upstream CONNECT ${target} succeeded on retry #${attempt}`);
+      emitTraffic({ kind: "proxied", host: destHost });
       client.write("HTTP/1.1 200 Connection established\r\n\r\n");
       if (extra.length) client.write(extra);
       if (rest.length) upSock.write(rest);
-      bridgeSockets(client, upSock, timeouts.tunnelIdleTimeoutMs, true);
+      bridgeSockets(
+        client,
+        upSock,
+        timeouts.tunnelIdleTimeoutMs,
+        true,
+        onTraffic ? (bytes) => emitTraffic({ kind: "proxied", host: destHost, bytes }) : undefined,
+      );
       return;
     } catch (err) {
       lastErr = err;
@@ -543,6 +645,7 @@ async function connectSocksTunnel(
   log: (m: string) => void,
   track: TrackSocket,
   timeouts: RelayTimeouts,
+  onTraffic?: (ev: ProxyRelayTrafficEvent) => void,
 ): Promise<void> {
   let destination: { host: string; port: number };
   try {
@@ -574,9 +677,18 @@ async function connectSocksTunnel(
         return;
       }
       if (attempt > 0) log(`SOCKS5 CONNECT ${target} succeeded on retry #${attempt}`);
+      if (onTraffic) {
+        try { onTraffic({ kind: "proxied", host: destination.host }); } catch {}
+      }
       client.write("HTTP/1.1 200 Connection established\r\n\r\n");
       if (rest.length) upSock.write(rest);
-      bridgeSockets(client, upSock, timeouts.tunnelIdleTimeoutMs, true);
+      bridgeSockets(
+        client,
+        upSock,
+        timeouts.tunnelIdleTimeoutMs,
+        true,
+        onTraffic ? (bytes) => { try { onTraffic({ kind: "proxied", host: destination.host, bytes }); } catch {} } : undefined,
+      );
       return;
     } catch (error) {
       client.removeListener("close", onClientClosed);
@@ -607,78 +719,122 @@ async function plainHttp(
   log: (m: string) => void,
   track: TrackSocket,
   timeouts: RelayTimeouts,
-  shouldBypass?: (host: string) => boolean,
+  opts: RelayOptions,
 ): Promise<void> {
   const lines = head.split("\r\n");
   const reqLine = lines[0] ?? "";
   const method = (reqLine.split(/\s+/)[0] ?? "").toUpperCase();
   const canRetry = IDEMPOTENT_HTTP_METHODS.has(method);
   const maxAttempts = canRetry ? timeouts.maxRetries : 0;
+  const onTraffic = opts.onTraffic;
+  const emitTraffic = (ev: ProxyRelayTrafficEvent) => {
+    if (!onTraffic) return;
+    try { onTraffic(ev); } catch {}
+  };
 
-  if (shouldBypass) {
-    try {
-      const match = reqLine.match(/^(\S+)\s+(\S+)\s+(HTTP\/\d(?:\.\d)?)$/i);
-      if (match) {
-        const [, parsedMethod, requestTarget, version] = match;
-        const hostHeader = lines.slice(1).find((line) => /^host\s*:/i.test(line))?.replace(/^host\s*:\s*/i, "") ?? "";
-        let destination: { host: string; port: number };
-        let originTarget = requestTarget!;
-        if (/^http:\/\//i.test(requestTarget!)) {
-          const url = new URL(requestTarget!);
-          destination = { host: url.hostname.replace(/^\[|\]$/g, ""), port: Number(url.port || 80) };
-          originTarget = `${url.pathname || "/"}${url.search}`;
-        } else {
-          destination = parseAuthority(hostHeader, 80);
-        }
-        if (shouldBypass(destination.host)) {
-          const headers = lines
-            .slice(1)
-            .filter((line) => line !== "" && !/^(proxy-authorization|connection|proxy-connection)\s*:/i.test(line));
-          const rebuiltDirect = [
-            `${parsedMethod} ${originTarget} ${version}`,
-            ...headers,
-            "Connection: close",
-            "",
-            "",
-          ].join("\r\n");
-
-          let lastErr: unknown;
-          for (let attempt = 0; attempt <= maxAttempts; attempt++) {
-            if (client.destroyed) return;
-            try {
-              const directSock = await connectTcpWithTimeout(
-                destination.host,
-                destination.port,
-                timeouts.handshakeTimeoutMs,
-                track,
-                { client },
-              );
-              if (client.destroyed) { directSock.destroy(); return; }
-              if (attempt > 0) log(`direct HTTP ${destination.host} succeeded on retry #${attempt}`);
-              directSock.write(rebuiltDirect);
-              if (rest.length) directSock.write(rest);
-              bridgeSockets(client, directSock, timeouts.plainHttpIdleTimeoutMs, false);
-              return;
-            } catch (err) {
-              lastErr = err;
-              if (client.destroyed) return;
-              if (attempt < maxAttempts && isRetryableUpstreamError(err)) {
-                await sleep(retryDelayMs(attempt + 1, timeouts.handshakeTimeoutMs));
-                continue;
-              }
-              break;
-            }
-          }
-          log(`direct HTTP error for ${destination.host}: ${lastErr instanceof Error ? lastErr.message : lastErr}`);
-          writeHttpErrorAndEnd(client, isTimeoutError(lastErr) ? 504 : 502, isTimeoutError(lastErr) ? "Gateway Timeout" : "Bad Gateway");
-          return;
-        }
+  let parsedReq: { parsedMethod: string; originTarget: string; version: string; destination: { host: string; port: number } } | null = null;
+  try {
+    const match = reqLine.match(/^(\S+)\s+(\S+)\s+(HTTP\/\d(?:\.\d)?)$/i);
+    if (match) {
+      const [, parsedMethod, requestTarget, version] = match;
+      const hostHeader = lines.slice(1).find((line) => /^host\s*:/i.test(line))?.replace(/^host\s*:\s*/i, "") ?? "";
+      let destination: { host: string; port: number };
+      let originTarget = requestTarget!;
+      if (/^http:\/\//i.test(requestTarget!)) {
+        const url = new URL(requestTarget!);
+        destination = { host: url.hostname.replace(/^\[|\]$/g, ""), port: Number(url.port || 80) };
+        originTarget = `${url.pathname || "/"}${url.search}`;
+      } else {
+        destination = parseAuthority(hostHeader, 80);
       }
-    } catch {}
+      parsedReq = { parsedMethod: parsedMethod!, originTarget, version: version!, destination };
+    }
+  } catch {}
+  const destHost = parsedReq?.destination.host ?? "";
+
+  if (parsedReq && opts.shouldBlock?.(parsedReq.destination.host, parsedReq.originTarget)) {
+    emitTraffic({ kind: "blocked", host: parsedReq.destination.host });
+    if (!client.destroyed && client.writable && !client.writableEnded) {
+      try {
+        client.end("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+      } catch {
+        client.destroy();
+      }
+    }
+    return;
+  }
+
+  const sendPlainDirect = async (retries: number, timeoutMs: number): Promise<{ ok: boolean; err?: unknown }> => {
+    const headers = lines
+      .slice(1)
+      .filter((line) => line !== "" && !/^(proxy-authorization|connection|proxy-connection)\s*:/i.test(line));
+    const rebuiltDirect = [
+      `${parsedReq!.parsedMethod} ${parsedReq!.originTarget} ${parsedReq!.version}`,
+      ...headers,
+      "Connection: close",
+      "",
+      "",
+    ].join("\r\n");
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      if (client.destroyed) return { ok: true };
+      try {
+        const directSock = await connectTcpWithTimeout(
+          parsedReq!.destination.host,
+          parsedReq!.destination.port,
+          timeoutMs,
+          track,
+          { client },
+        );
+        if (client.destroyed) { directSock.destroy(); return { ok: true }; }
+        if (attempt > 0) log(`direct HTTP ${parsedReq!.destination.host} succeeded on retry #${attempt}`);
+        emitTraffic({ kind: "direct", host: parsedReq!.destination.host });
+        directSock.write(rebuiltDirect);
+        if (rest.length) directSock.write(rest);
+        bridgeSockets(
+          client,
+          directSock,
+          timeouts.plainHttpIdleTimeoutMs,
+          false,
+          onTraffic ? (bytes) => emitTraffic({ kind: "direct", host: parsedReq!.destination.host, bytes }) : undefined,
+        );
+        return { ok: true };
+      } catch (err) {
+        lastErr = err;
+        if (client.destroyed) return { ok: true };
+        if (attempt < retries && isRetryableUpstreamError(err)) {
+          await sleep(retryDelayMs(attempt + 1, timeoutMs));
+          continue;
+        }
+        break;
+      }
+    }
+    return { ok: false, err: lastErr };
+  };
+
+  if (parsedReq && opts.shouldBypass?.(parsedReq.destination.host)) {
+    const res = await sendPlainDirect(maxAttempts, timeouts.handshakeTimeoutMs);
+    if (res.ok) return;
+    log(`direct HTTP error for ${parsedReq.destination.host}: ${res.err instanceof Error ? res.err.message : res.err}`);
+    writeHttpErrorAndEnd(client, isTimeoutError(res.err) ? 504 : 502, isTimeoutError(res.err) ? "Gateway Timeout" : "Bad Gateway");
+    return;
+  }
+
+  if (parsedReq && opts.shouldDirect?.(parsedReq.destination.host, parsedReq.originTarget)) {
+    const res = await sendPlainDirect(Math.min(maxAttempts, 1), Math.min(timeouts.handshakeTimeoutMs, 6000));
+    if (res.ok) return;
+    if (opts.fallbackToUpstreamOnDirectFail) {
+      emitTraffic({ kind: "fallback", host: parsedReq.destination.host });
+      log(`direct HTTP failed for ${parsedReq.destination.host}; falling back to upstream proxy`);
+    } else {
+      log(`direct HTTP error for ${parsedReq.destination.host}: ${res.err instanceof Error ? res.err.message : res.err}`);
+      writeHttpErrorAndEnd(client, isTimeoutError(res.err) ? 504 : 502, isTimeoutError(res.err) ? "Gateway Timeout" : "Bad Gateway");
+      return;
+    }
   }
 
   if (up.type === "socks5") {
-    await plainHttpViaSocks(client, up, head, rest, log, track, timeouts, maxAttempts);
+    await plainHttpViaSocks(client, up, head, rest, log, track, timeouts, maxAttempts, onTraffic);
     return;
   }
 
@@ -702,9 +858,16 @@ async function plainHttp(
       const upSock = await connectTcpWithTimeout(up.host, up.port, timeouts.handshakeTimeoutMs, track, { client });
       if (client.destroyed) { upSock.destroy(); return; }
       if (attempt > 0) log(`upstream HTTP succeeded on retry #${attempt}`);
+      emitTraffic({ kind: "proxied", host: destHost });
       upSock.write(rebuilt);
       if (rest.length) upSock.write(rest);
-      bridgeSockets(client, upSock, timeouts.plainHttpIdleTimeoutMs, false);
+      bridgeSockets(
+        client,
+        upSock,
+        timeouts.plainHttpIdleTimeoutMs,
+        false,
+        onTraffic ? (bytes) => emitTraffic({ kind: "proxied", host: destHost, bytes }) : undefined,
+      );
       return;
     } catch (err) {
       lastErr = err;
@@ -729,6 +892,7 @@ async function plainHttpViaSocks(
   track: TrackSocket,
   timeouts: RelayTimeouts,
   maxAttempts: number,
+  onTraffic?: (ev: ProxyRelayTrafficEvent) => void,
 ): Promise<void> {
   let destination: { host: string; port: number };
   let rebuilt: string;
@@ -783,9 +947,18 @@ async function plainHttpViaSocks(
         return;
       }
       if (attempt > 0) log(`SOCKS5 HTTP ${destination.host} succeeded on retry #${attempt}`);
+      if (onTraffic) {
+        try { onTraffic({ kind: "proxied", host: destination.host }); } catch {}
+      }
       upSock.write(rebuilt);
       if (rest.length) upSock.write(rest);
-      bridgeSockets(client, upSock, timeouts.plainHttpIdleTimeoutMs, false);
+      bridgeSockets(
+        client,
+        upSock,
+        timeouts.plainHttpIdleTimeoutMs,
+        false,
+        onTraffic ? (bytes) => { try { onTraffic({ kind: "proxied", host: destination.host, bytes }); } catch {} } : undefined,
+      );
       return;
     } catch (error) {
       client.removeListener("close", onClientClosed);

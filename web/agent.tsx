@@ -9,6 +9,7 @@ import { confirmDialog } from "./components/confirm-dialog.tsx";
 import { LiveViewPanel } from "./components/live-view-panel.tsx";
 import { AgentPersonaModal } from "./components/agent-persona-modal.tsx";
 import { AgentBatchCard } from "./components/agent-batch-card.tsx";
+import { parseRequestedConcurrencyFromPrompt } from "../agent-concurrency-parser.ts";
 import { getHashParam, setHashParams } from "./hooks/use-hash-route.ts";
 import "./dev-hub.css";
 import {
@@ -510,6 +511,10 @@ function useAgentController(visible: boolean) {
     send: () => {
       const prompt = composer.trim();
       if ((!prompt && images.length === 0) || busy || running) return;
+      const requestedConc = parseRequestedConcurrencyFromPrompt(prompt);
+      if (requestedConc !== null) {
+        setSettings((prev) => (prev ? { ...prev, maxConcurrency: requestedConc } : prev));
+      }
       const attached = images.length > 0 ? [...images] : undefined;
       void act(async () => {
         show(conversation ? await sendAgentMessage(conversation.id, prompt, attached) : await startAgentConversation(prompt, attached));
@@ -1249,8 +1254,13 @@ function AgentChat({
   const [concurrencyOpen, setConcurrencyOpen] = useState(false);
   const [draftConcurrency, setDraftConcurrency] = useState<number>(() => Math.min(15, Math.max(1, agent.settings?.maxConcurrency ?? 1)));
   const [concSavedTag, setConcSavedTag] = useState(false);
+  const [concAutoSynced, setConcAutoSynced] = useState(false);
   const concSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const concSavedHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const concSyncPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastManualConcRef = useRef<number | null>(null);
+  const prevMaxConcRef = useRef<number>(Math.min(15, Math.max(1, Math.round(agent.settings?.maxConcurrency ?? 1))));
+  const lastSyncedBatchIdRef = useRef<string | null>(null);
   const [batchActionBusy, setBatchActionBusy] = useState<string | null>(null);
   const [focusProfileId, setFocusProfileId] = useState<string>("");
   const [focusRequestKey, setFocusRequestKey] = useState<number>(0);
@@ -1485,19 +1495,42 @@ function AgentChat({
 
   const maxConcurrency = Math.min(15, Math.max(1, Math.round(settings?.maxConcurrency ?? 1)));
   const keepOpenAfterBatch = settings?.keepBrowserOpenAfterBatch ?? false;
+  const latestBatch = batches.at(-1);
 
   useEffect(() => {
     setDraftConcurrency(maxConcurrency);
+    if (prevMaxConcRef.current !== maxConcurrency) {
+      prevMaxConcRef.current = maxConcurrency;
+      if (lastManualConcRef.current === maxConcurrency) {
+        lastManualConcRef.current = null;
+      } else {
+        setConcAutoSynced(true);
+        if (concSyncPulseTimerRef.current) clearTimeout(concSyncPulseTimerRef.current);
+        concSyncPulseTimerRef.current = setTimeout(() => setConcAutoSynced(false), 1200);
+      }
+    }
   }, [maxConcurrency]);
+
+  useEffect(() => {
+    if (!latestBatch?.id) return;
+    if (lastSyncedBatchIdRef.current === latestBatch.id) return;
+    lastSyncedBatchIdRef.current = latestBatch.id;
+    const clamped = Math.min(15, Math.max(1, Math.round(latestBatch.concurrency || 1)));
+    if (clamped !== maxConcurrency) {
+      agent.setSettings((prev) => (prev ? { ...prev, maxConcurrency: clamped } : prev));
+    }
+  }, [latestBatch?.id, latestBatch?.concurrency, maxConcurrency, agent.setSettings]);
 
   useEffect(() => () => {
     if (concSaveTimerRef.current) clearTimeout(concSaveTimerRef.current);
     if (concSavedHideTimerRef.current) clearTimeout(concSavedHideTimerRef.current);
+    if (concSyncPulseTimerRef.current) clearTimeout(concSyncPulseTimerRef.current);
   }, []);
 
   const persistBatchSettings = async (nextConcurrency: number, nextKeepOpen: boolean) => {
     const prev = agent.settings;
     const clamped = Math.min(15, Math.max(1, Math.round(nextConcurrency)));
+    lastManualConcRef.current = clamped;
     if (prev) {
       agent.setSettings({ ...prev, maxConcurrency: clamped, keepBrowserOpenAfterBatch: nextKeepOpen });
     }
@@ -1733,7 +1766,7 @@ function AgentChat({
             <div className="agent-concurrency-wrap" ref={concurrencyWrapRef}>
               <button
                 type="button"
-                className={`agent-concurrency-btn${concurrencyOpen ? " is-active" : ""}${draftConcurrency > 10 ? " is-high" : ""}`}
+                className={`agent-concurrency-btn${concurrencyOpen ? " is-active" : ""}${draftConcurrency > 10 ? " is-high" : ""}${concAutoSynced ? " is-synced" : ""}`}
                 title="设置多 Agent 并发线程数与完结关窗策略（支持滑块拖拽与滚轮调节）"
                 onClick={() => setConcurrencyOpen((v) => !v)}
               >

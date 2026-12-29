@@ -13,7 +13,8 @@ import { AgentHost } from "./agent.tsx";
 import { AiWorkbenchPage } from "./dev-hub.tsx";
 import { useHashRoute } from "./hooks/use-hash-route.ts";
 import { ConfirmDialogHost, alertDialog, confirmDialog } from "./components/confirm-dialog.tsx";
-import { CacheDirConfirmModal, CleanCacheConfirmModal, RepairResultModal } from "./components/cache-modals.tsx";
+import { RollingNumber } from "./components/rolling-number.tsx";
+import { CacheDirConfirmModal, CleanCacheConfirmModal, RepairResultModal, RestoreBackupModal } from "./components/cache-modals.tsx";
 import { SyncConsolePage } from "./pages/sync/sync-console.tsx";
 import { MoreLoginProxyStatusSvg, CountryFlagBadge, normalizeCountryCode } from "./components/country-flag.tsx";
 import {
@@ -77,6 +78,16 @@ import { I18nProvider, availableLanguages, languageNativeName, useTranslation } 
 import { localeTimezoneMismatch } from "../profile-locale.ts";
 import { folderTree, folderScope, folderGrantPermission, type FolderInfo } from "../folders.ts";
 import { THEME_KEY, readThemeChoice, themeCookie, type ThemeChoice } from "./theme.ts";
+import {
+  applyMotionAndBlurPrefs,
+  isReducedMotionActive,
+  readBackdropBlurPref,
+  readReducedMotionPref,
+  writeBackdropBlurPref,
+  writeReducedMotionPref,
+  type BackdropBlurPref,
+  type ReducedMotionPref,
+} from "./motion-prefs.ts";
 import {
   BATCH_PROXY_CHECK_CONCURRENCY,
   BATCH_PROXY_MODAL_CHECK_CONCURRENCY,
@@ -211,6 +222,16 @@ import {
   changeCacheDir,
   cleanCacheNow,
   fetchCacheSize,
+  inspectCacheDir,
+  startCacheMigration,
+  getCacheMigrationStatus,
+  cancelCacheMigration,
+  listCacheBackups,
+  deleteCacheBackup,
+  type CacheBackupEntry,
+  type CacheDirInspection,
+  type CacheMigrationJobState,
+  type CacheMigrationMode,
   type RepairCacheResponse,
   repairCacheData,
   openCacheFolder,
@@ -1347,6 +1368,8 @@ function App() {
   const [railForced, setRailForced] = useState(readRailForced);
   const [tableScrolled, setTableScrolled] = useState(false);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
+  const [reducedMotionPref, setReducedMotionPref] = useState<ReducedMotionPref>(readReducedMotionPref);
+  const [backdropBlurPref, setBackdropBlurPref] = useState<BackdropBlurPref>(readBackdropBlurPref);
   type BusyAction = "opening" | "closing" | "other";
   const [busy, setBusy] = useState<Record<string, BusyAction>>({});
   const [rowFailedShake, setRowFailedShake] = useState<Record<string, number>>({});
@@ -1355,12 +1378,47 @@ function App() {
   // actionErr is sticky (Open/Close/move/import), connErr tracks load() only.
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [connErr, setConnErr] = useState<string | null>(null);
+  const [rowFailedRetry, setRowFailedRetry] = useState<Record<string, string>>({});
+  const createMorphOriginRef = useRef<DOMRect | null>(null);
+  const createModalRef = useRef<HTMLDivElement | null>(null);
+
+  // Stage 3 A10: Track nested modal / expanded drawer depth for backdrop recede
+  useEffect(() => {
+    const syncDepth = () => {
+      const layers = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          ".modal-backdrop:not(.is-exiting), .mlnx-dialog-backdrop",
+        ),
+      );
+      const depth = Math.min(2, layers.length);
+      document.documentElement.dataset.modalDepth = String(depth);
+      layers.forEach((el, idx) => {
+        const isTop = idx === layers.length - 1;
+        el.classList.toggle("is-top-layer", isTop);
+        el.classList.toggle("is-receded-layer", !isTop && layers.length >= 2);
+      });
+    };
+    syncDepth();
+    const obs = new MutationObserver(syncDepth);
+    obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    return () => {
+      obs.disconnect();
+      document.documentElement.dataset.modalDepth = "0";
+    };
+  }, []);
+  const [bulkProgress, setBulkProgress] = useState<{ label: string; completed: number; total: number } | null>(null);
   const [notice, setNotice] = useState<string | null>(null); // transient success banner
+  const [noticeUndo, setNoticeUndo] = useState<{ label: string; onUndo: () => Promise<void> | void } | null>(null);
+  const [noticeUndoBusy, setNoticeUndoBusy] = useState(false);
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), 2000);
+    const duration = noticeUndo ? 6000 : 2200;
+    const timer = window.setTimeout(() => {
+      setNotice(null);
+      setNoticeUndo(null);
+    }, duration);
     return () => window.clearTimeout(timer);
-  }, [notice]);
+  }, [notice, noticeUndo]);
   const [loaded, setLoaded] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   /** F1: Excel-style fixed-anchor Shift+Click range selection state + checkbox modifier keys. */
@@ -1530,6 +1588,7 @@ function App() {
   const toolbarLeftRef = useRef<HTMLDivElement | null>(null);
   const toolbarMidRef = useRef<HTMLDivElement | null>(null);
   const toolbarTrashWrapRef = useRef<HTMLDivElement | null>(null);
+  const toolbarClearRef = useRef<HTMLButtonElement | null>(null);
   const toolbarItemWidthsRef = useRef<Partial<Record<BulkToolbarItemId, number>>>({});
   const [newMode, setNewMode] = useState(false);
   const [newGroup, setNewGroup] = useState("");
@@ -1644,7 +1703,17 @@ function App() {
   const THEME_ANIMATING_WINDOW_MS = 260;
   const themeAnimTimerRef = useRef<number | null>(null);
   const themeAnimFirstRunRef = useRef(true);
-  const prefersReducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const prefersReducedMotion = () => isReducedMotionActive();
+  useEffect(() => {
+    const sync = () => { applyMotionAndBlurPrefs(reducedMotionPref, backdropBlurPref); };
+    sync();
+    const media = typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null;
+    if (!media) return;
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, [reducedMotionPref, backdropBlurPref]);
   const markThemeAnimating = () => {
     if (prefersReducedMotion()) return;
     const el = document.documentElement;
@@ -1709,7 +1778,25 @@ function App() {
       if (pendingView) { if (!pendingView.busy) setPendingView(null); return; }
       if (cookieTargets) { if (!cookieSaving) closeCookie(); return; }
       if (editId) { closeEdit(); return; }
-      if (showCreate) closeCreate();
+      if (showCreate) { closeCreate(); return; }
+      if (
+        selected.size > 0 &&
+        view === "profiles" &&
+        rosterScope !== "temp_env" &&
+        !event.defaultPrevented &&
+        !document.querySelector(".modal-backdrop, .popover")
+      ) {
+        const active = document.activeElement as HTMLElement | null;
+        const tag = active?.tagName;
+        const isTextInput =
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          (tag === "INPUT" && (active as HTMLInputElement).type !== "checkbox") ||
+          active?.isContentEditable;
+        if (!isTextInput) {
+          setSelected(new Set());
+        }
+      }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -2774,7 +2861,36 @@ function App() {
   const pastedRecordCount = bulkText.trim() ? countPastedRecords(bulkText) : null;
 
   const folderMenuRef = useDismiss<HTMLSpanElement>(folderMenu !== null, () => setFolderMenu(null));
-  const rowMoreMenuRef = useDismiss<HTMLSpanElement>(rowMoreMenu !== null, () => setRowMoreMenu(null));
+  const rowMoreMenuRef = useRef<HTMLSpanElement>(null);
+  const rowMoreMenuPopRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (rowMoreMenu === null) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (rowMoreMenuRef.current?.contains(target) || rowMoreMenuPopRef.current?.contains(target)) return;
+      setRowMoreMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setRowMoreMenu(null);
+    };
+    const onScroll = (e: Event) => {
+      const target = e.target as Node | null;
+      if (target && rowMoreMenuPopRef.current?.contains(target)) return;
+      setRowMoreMenu(null);
+    };
+    const onResize = () => setRowMoreMenu(null);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [rowMoreMenu]);
   const colsRef = useDismiss<HTMLDivElement>(colsOpen, () => setColsOpen(false));
   const themeMenuRef = useDismiss<HTMLDivElement>(themeMenuOpen, () => setThemeMenuOpen(false));
   const nodesRef = useDismiss<HTMLDivElement>(nodesOpen, () => setNodesOpen(false));
@@ -2831,10 +2947,60 @@ function App() {
   const [downloadSettings, setDownloadSettings] = useState<DownloadSettings>(DEFAULT_DOWNLOAD_SETTINGS);
   const [cacheSettings, setCacheSettings] = useState<CacheManagementSettings>(DEFAULT_CACHE_MANAGEMENT_SETTINGS);
   const [extensionShareSettings, setExtensionShareSettings] = useState<ExtensionShareSettings>(DEFAULT_EXTENSION_SHARE_SETTINGS);
-  const [cacheActionBusy, setCacheActionBusy] = useState<"clean" | "repair" | "pick" | "open" | "change" | null>(null);
+  const [cacheActionBusy, setCacheActionBusy] = useState<"clean" | "repair" | "pick" | "open" | "change" | "backup" | null>(null);
   const [pendingCacheDir, setPendingCacheDir] = useState<string | null>(null);
+  const [pendingCacheInspection, setPendingCacheInspection] = useState<CacheDirInspection | null>(null);
+  const [pendingCacheInspecting, setPendingCacheInspecting] = useState(false);
+  const [pendingCacheMode, setPendingCacheMode] = useState<CacheMigrationMode>("migrate");
+  const [skipRebuildableCaches, setSkipRebuildableCaches] = useState(false);
+  const [closeRunningForMigration, setCloseRunningForMigration] = useState(true);
+  const [cacheMigrationJob, setCacheMigrationJob] = useState<CacheMigrationJobState | null>(null);
+  const [cacheBackups, setCacheBackups] = useState<CacheBackupEntry[]>([]);
+  const [cacheBackupsLoading, setCacheBackupsLoading] = useState(false);
+  const [restoreTargetBackup, setRestoreTargetBackup] = useState<CacheBackupEntry | null>(null);
   const [cleanModalInfo, setCleanModalInfo] = useState<{ totalMb: number } | null>(null);
   const [repairResultModal, setRepairResultModal] = useState<RepairCacheResponse | null>(null);
+
+  const refreshCacheBackups = useCallback(async () => {
+    setCacheBackupsLoading(true);
+    try {
+      const res = await listCacheBackups();
+      if (res.ok && Array.isArray(res.backups)) {
+        setCacheBackups(res.backups);
+      }
+    } catch {
+      /* ignore transient fetch errors */
+    } finally {
+      setCacheBackupsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!cacheMigrationJob?.active) return;
+    const timer = window.setInterval(() => {
+      void getCacheMigrationStatus()
+        .then((res) => {
+          if (!res.ok || !res.job) return;
+          setCacheMigrationJob(res.job);
+          if (!res.job.active) {
+            setCacheActionBusy(null);
+            if (res.job.phase === "completed" && res.job.result) {
+              const nextDir = res.job.result.currentDir;
+              setCacheSettings((prev) => ({ ...prev, cacheDir: nextDir }));
+              setSettingsDraft((prev) => ({ ...prev, cacheSettings: { ...prev.cacheSettings, cacheDir: nextDir } }));
+              void refreshCacheBackups();
+              void load();
+            }
+          }
+        })
+        .catch(() => {});
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [cacheMigrationJob?.active, refreshCacheBackups]);
+
+  useEffect(() => {
+    void refreshCacheBackups();
+  }, [refreshCacheBackups]);
 
   // Generic Settings Draft (Dirty State) & Anchor Navigation + ScrollSpy
   const committedSettings = useMemo<SettingsDraftState>(
@@ -3094,10 +3260,11 @@ function App() {
       if (!res.ok) throw new Error(res.error || "数据修复失败");
       const total = res.totalFound ?? res.inspected ?? 0;
       const failed = res.failed ?? 0;
-      if (total === 0) {
+      const hasHealth = Boolean(res.healthSummary && res.healthSummary.inspectedProfiles > 0);
+      if (total === 0 && !hasHealth) {
         flash(res.message || "未识别到旧版本的缓存数据");
-      } else if (failed === 0) {
-        flash(`数据修复成功（共修复 ${res.succeeded ?? res.repaired ?? 0} 个环境），请前往环境管理使用`);
+      } else if (failed === 0 && total > 0) {
+        flash(res.message || `数据修复成功（共修复 ${res.succeeded ?? res.repaired ?? 0} 个环境），请前往环境管理使用`);
         void load();
       } else {
         setRepairResultModal(res);
@@ -3113,10 +3280,6 @@ function App() {
   const handlePickCacheDir = async () => {
     if (cacheActionBusy) return;
     setActionErr(null);
-    if (runningProfileCount() > 0) {
-      setActionErr("存在已打开的环境，请关闭后重试");
-      return;
-    }
     setCacheActionBusy("pick");
     const currentDir = cacheSettings.cacheDir || settingsDraft.cacheSettings.cacheDir || "";
     const initialDir = currentDir || undefined;
@@ -3142,6 +3305,22 @@ function App() {
         return;
       }
       setPendingCacheDir(picked);
+      setPendingCacheInspection(null);
+      setCacheMigrationJob(null);
+      setSkipRebuildableCaches(false);
+      setCloseRunningForMigration(true);
+      setPendingCacheInspecting(true);
+      try {
+        const inspRes = await inspectCacheDir(picked);
+        if (inspRes.ok && inspRes.inspection) {
+          setPendingCacheInspection(inspRes.inspection);
+          setPendingCacheMode(inspRes.inspection.canSwitchDirect && !inspRes.inspection.canMigrate ? "switch_only" : "migrate");
+        } else {
+          setActionErr(inspRes.error || "预检目标目录失败");
+        }
+      } finally {
+        setPendingCacheInspecting(false);
+      }
     } catch (error) {
       setActionErr(error instanceof Error ? error.message : String(error));
     } finally {
@@ -3150,26 +3329,65 @@ function App() {
   };
 
   const handleConfirmChangeCacheDir = async () => {
-    if (!pendingCacheDir || cacheActionBusy) return;
+    if (!pendingCacheDir || cacheMigrationJob?.active) return;
     setCacheActionBusy("change");
     setActionErr(null);
     try {
-      const res = await changeCacheDir(pendingCacheDir);
-      if (!res.ok) throw new Error(res.error || "修改缓存目录失败");
-      setPendingCacheDir(null);
-      if (res.cacheSettings) {
-        const parsed = parseCacheManagementSettings(res.cacheSettings);
-        setCacheSettings(parsed);
-        setSettingsDraft((prev) => ({ ...prev, cacheSettings: parsed }));
-      }
-      if (res.changed) {
-        flash(res.oldDirBackup ? `缓存目录已变更，旧目录已备份至 ${res.oldDirBackup}，正在重启客户端…` : "缓存目录已变更，正在重启客户端…");
-        if (res.restartRequired) {
-          setTimeout(() => { void triggerClientRestart(); }, 400);
-        }
-      } else {
-        flash("选择的文件夹与原缓存目录一致，无变更");
-      }
+      const res = await startCacheMigration({
+        mode: pendingCacheMode,
+        targetDir: pendingCacheDir,
+        skipRebuildableCaches,
+        closeRunning: closeRunningForMigration,
+      });
+      if (!res.ok || !res.job) throw new Error(res.error || "启动迁移任务失败");
+      setCacheMigrationJob(res.job);
+    } catch (error) {
+      setActionErr(error instanceof Error ? error.message : String(error));
+      setCacheActionBusy(null);
+    }
+  };
+
+  const handleConfirmRestoreBackup = async () => {
+    if (!restoreTargetBackup || cacheMigrationJob?.active) return;
+    setCacheActionBusy("backup");
+    setActionErr(null);
+    try {
+      const res = await startCacheMigration({
+        mode: "restore_backup",
+        backupPath: restoreTargetBackup.path,
+        skipRebuildableCaches,
+        closeRunning: closeRunningForMigration,
+      });
+      if (!res.ok || !res.job) throw new Error(res.error || "启动备份恢复任务失败");
+      setCacheMigrationJob(res.job);
+    } catch (error) {
+      setActionErr(error instanceof Error ? error.message : String(error));
+      setCacheActionBusy(null);
+    }
+  };
+
+  const handleCancelCacheMigration = async () => {
+    try {
+      const res = await cancelCacheMigration();
+      if (res.ok && res.job) setCacheMigrationJob(res.job);
+    } catch (error) {
+      setActionErr(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleDeleteCacheBackup = async (backup: CacheBackupEntry) => {
+    const ok = await confirmDialog(
+      `确定永久删除历史备份「${backup.name}」（约 ${(backup.totalBytes / (1024 * 1024 * 1024)).toFixed(2)} GB）以释放磁盘空间吗？请确保当前目录中的浏览器插件与登录态已全部验证正常。`,
+      { title: "删除历史备份", confirmText: "确认删除释放空间", cancelText: "取消" },
+    );
+    if (!ok) return;
+    setCacheActionBusy("backup");
+    setActionErr(null);
+    try {
+      const res = await deleteCacheBackup(backup.path);
+      if (!res.ok) throw new Error(res.error || "删除备份失败");
+      if (Array.isArray(res.backups)) setCacheBackups(res.backups);
+      flash(`已删除备份「${backup.name}」并释放磁盘空间`);
     } catch (error) {
       setActionErr(error instanceof Error ? error.message : String(error));
     } finally {
@@ -3366,6 +3584,7 @@ function App() {
   }, [profilePage, visibleProfilePage]);
 
   const runningCount = profiles.filter((p) => p.running).length;
+  const selectedRunningCount = profiles.filter((p) => selected.has(p.id) && p.running).length;
   const selectedMobileCount = profiles.filter((p) => selected.has(p.id) && p.mobilePersona).length;
   const existingGroups = groups.slice(1); // drop the "all" pseudo-group
   const editableGroups = isCloudMode
@@ -3431,7 +3650,7 @@ function App() {
   const proxyHelpExit = useExitTransition(batchProxyHelpTip);
   const noticeExit = useExitTransition(notice);
   const exportNoticeExit = useExitTransition(exportProgress);
-  const toolbarExit = useExitTransition(selected.size > 0 ? selected : null);
+  const toolbarExit = useExitTransition(selected.size > 0 ? selected : null, 190);
   const clearCacheExit = useExitTransition(clearCacheOpen ? true : null);
   const cookieBotExit = useExitTransition(cookieBotOpen ? true : null);
   // Last non-null content for overlays whose driving value is also displayed.
@@ -3525,14 +3744,21 @@ function App() {
     if (containerW <= 0) return;
     const leftW = Math.ceil(leftEl.getBoundingClientRect().width);
     const trashW = toolbarTrashWrapRef.current ? Math.ceil(toolbarTrashWrapRef.current.getBoundingClientRect().width) : 0;
+    const clearW = toolbarClearRef.current ? Math.ceil(toolbarClearRef.current.getBoundingClientRect().width) : 0;
     const gap = 5;
     const moreReserve = 37;
     const wOf = (id: BulkToolbarItemId) => toolbarItemWidthsRef.current[id] ?? BULK_TOOLBAR_EST_WIDTHS[id];
     const allMidW = activeToolbarItemIds.reduce((sum, id, idx) => sum + wOf(id) + (idx > 0 ? gap : 0), 0);
-    const totalAll = leftW + (activeToolbarItemIds.length > 0 ? gap + allMidW : 0) + (trashW > 0 ? gap + trashW : 0);
+    const totalAll = leftW
+      + (activeToolbarItemIds.length > 0 ? gap + allMidW : 0)
+      + (trashW > 0 ? gap + trashW : 0)
+      + (clearW > 0 ? gap + clearW : 0);
     let nextCount = activeToolbarItemIds.length;
     if (totalAll > containerW - 2) {
-      const budget = containerW - 2 - leftW - (trashW > 0 ? gap + trashW : 0) - moreReserve - gap;
+      const budget = containerW - 2 - leftW
+        - (trashW > 0 ? gap + trashW : 0)
+        - (clearW > 0 ? gap + clearW : 0)
+        - moreReserve - gap;
       let used = 0;
       let fitted = 0;
       for (let i = 0; i < activeToolbarItemIds.length; i++) {
@@ -3646,6 +3872,14 @@ function App() {
     const ids = [...selected];
     const group = newMode ? newGroup.trim() : moveTarget;
     if (ids.length === 0 || !group) return;
+    const prevByGroup = new Map<string, string[]>();
+    for (const id of ids) {
+      const p = profiles.find((x) => x.id === id);
+      const prevGroup = (p?.group ?? "").trim() || "default";
+      const list = prevByGroup.get(prevGroup) ?? [];
+      list.push(id);
+      prevByGroup.set(prevGroup, list);
+    }
     setActionErr(null);
     try {
       if (isCloudMode && newMode) await cloudWorkspaceAction("create-folder", { name: group });
@@ -3659,6 +3893,16 @@ function App() {
       setNewGroup("");
       setMoveTarget("");
       await load();
+      flashWithUndo(
+        t("Moved {count} profiles to {group}", { count: ids.length.toLocaleString(), group: folderLabel(group) }),
+        async () => {
+          for (const [prevGroup, groupIds] of prevByGroup.entries()) {
+            await moveProfiles(groupIds, prevGroup);
+          }
+          await load();
+          flash(t("Group move undone"));
+        },
+      );
     } catch (e) {
       setActionErr(String(e));
     }
@@ -3667,35 +3911,69 @@ function App() {
   const deleteSelected = async () => {
     const ids = [...selected];
     if (ids.length === 0 || deleteInFlight.current) return;
-    if (!(await confirmDialog(appMode?.legacyRemote
+    const isLegacy = Boolean(appMode?.legacyRemote);
+    const promptMsg = isLegacy
       ? t("Delete {count} profile(s)? This removes them from the roster (and any saved session). This can't be undone.", { count: String(ids.length) })
-      : t("Move all {count} selected profiles to Trash? This includes every selected page. You can restore them with their saved data.", { count: ids.length.toLocaleString() })))) return;
-    deleteInFlight.current = true;
-    setDeleting(true);
-    setActionErr(null);
+      : t("Move all {count} selected profiles to Trash? This includes every selected page. You can restore them with their saved data.", { count: ids.length.toLocaleString() });
+
+    let deletedIdsForUndo: string[] = [];
+    let successMsg = "";
     const generation = authGeneration.current;
-    try {
-      const r = await deleteProfiles(ids);
-      if (generation !== authGeneration.current) return;
-      if (r.ok === false) {
-        setActionErr(r.error || "delete failed");
-        return;
+
+    const accepted = await confirmDialog(promptMsg, {
+      danger: true,
+      onConfirm: async () => {
+        deleteInFlight.current = true;
+        setDeleting(true);
+        setActionErr(null);
+        try {
+          const r = await deleteProfiles(ids);
+          if (generation !== authGeneration.current) return { ok: true };
+          if (r.ok === false) {
+            const errMsg = r.error || "delete failed";
+            setActionErr(errMsg);
+            return { ok: false, error: errMsg };
+          }
+          const untouched = new Set([...(r.locked ?? []), ...(r.failed ?? [])]);
+          deletedIdsForUndo = ids.filter((id) => !untouched.has(id));
+          const problems = [
+            r.locked?.length && t("{count} in use, not deleted", { count: String(r.locked.length) }),
+            r.failed?.length && t("{count} failed", { count: String(r.failed.length) }),
+          ].filter(Boolean);
+          if (problems.length) setActionErr(t("{problems}. These profiles remain selected.", { problems: problems.join("; ") }));
+          setSelected(untouched);
+          successMsg = isLegacy
+            ? t("{count} profiles deleted", { count: r.deleted.toLocaleString() })
+            : t("{count} profiles moved to Trash", { count: r.deleted.toLocaleString() });
+          await load();
+          return { ok: true, message: successMsg };
+        } catch (e) {
+          const errMsg = String(e);
+          if (generation === authGeneration.current) setActionErr(errMsg);
+          return { ok: false, error: errMsg };
+        } finally {
+          deleteInFlight.current = false;
+          setDeleting(false);
+        }
+      },
+    });
+
+    if (accepted && successMsg) {
+      if (!isLegacy && deletedIdsForUndo.length > 0) {
+        const restoreIds = [...deletedIdsForUndo];
+        flashWithUndo(successMsg, async () => {
+          const resp = await fetch("/ui/api/trash/restore", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ids: restoreIds }),
+          });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          await load();
+          flash(t("Restored {count} profiles from Trash", { count: restoreIds.length.toLocaleString() }));
+        });
+      } else {
+        flash(successMsg);
       }
-      const problems = [
-        r.locked?.length && t("{count} in use, not deleted", { count: String(r.locked.length) }),
-        r.failed?.length && t("{count} failed", { count: String(r.failed.length) }),
-      ].filter(Boolean);
-      if (problems.length) setActionErr(t("{problems}. These profiles remain selected.", { problems: problems.join("; ") }));
-      setSelected(new Set([...(r.locked ?? []), ...(r.failed ?? [])]));
-      flash(appMode?.legacyRemote
-        ? t("{count} profiles deleted", { count: r.deleted.toLocaleString() })
-        : t("{count} profiles moved to Trash", { count: r.deleted.toLocaleString() }));
-      await load();
-    } catch (e) {
-      if (generation === authGeneration.current) setActionErr(String(e));
-    } finally {
-      deleteInFlight.current = false;
-      setDeleting(false);
     }
   };
 
@@ -3717,18 +3995,28 @@ function App() {
 
   const act = async (id: string, fn: (id: string) => Promise<any>, kind: BusyAction = "other") => {
     setActionErr(null);
+    setRowFailedRetry((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     setBusy((b) => ({ ...b, [id]: kind }));
     try {
       const r = await fn(id);
       await load(); // refresh first; load() no longer clears action errors
       if (r && r.ok === false) {
         triggerRowFailedShake(id);
-        setActionErr(r.error || "action failed");
+        const errMsg = r.error || "action failed";
+        if (kind === "opening") setRowFailedRetry((prev) => ({ ...prev, [id]: errMsg }));
+        setActionErr(errMsg);
       } else if (r && r.warning) setActionErr(actionWarning(r));
     } catch (e) {
       await load().catch(() => {});
       triggerRowFailedShake(id);
-      setActionErr(String(e));
+      const errMsg = String(e);
+      if (kind === "opening") setRowFailedRetry((prev) => ({ ...prev, [id]: errMsg }));
+      setActionErr(errMsg);
     } finally {
       setBusy((b) => {
         const next = { ...b };
@@ -3903,12 +4191,53 @@ function App() {
     setBatchProxies("");
     setShowCreate(true);
   };
-  const openCreate = () => openCreateForm(false);
+  const openCreate = (trigger?: unknown) => {
+    if (trigger && typeof trigger === "object" && "currentTarget" in trigger) {
+      const el = (trigger as { currentTarget?: HTMLElement | null }).currentTarget;
+      createMorphOriginRef.current = el && typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+    } else {
+      createMorphOriginRef.current = null;
+    }
+    openCreateForm(false);
+  };
   const openBatchCreate = () => openCreateForm(true);
   const closeCreate = () => {
     resetCreateProxyCheck();
     setShowCreate(false);
   };
+  useLayoutEffect(() => {
+    if (!showCreate || isReducedMotionActive()) return;
+    const modalEl = createModalRef.current;
+    const origin = createMorphOriginRef.current;
+    if (!modalEl || !origin || origin.width === 0 || origin.height === 0) return;
+    createMorphOriginRef.current = null;
+    const target = modalEl.getBoundingClientRect();
+    if (target.width === 0 || target.height === 0) return;
+    const dx = origin.left - target.left;
+    const dy = origin.top - target.top;
+    const sx = Math.max(0.18, origin.width / target.width);
+    const sy = Math.max(0.12, origin.height / target.height);
+
+    modalEl.classList.add("is-fluid-morphing");
+    modalEl.style.transition = "none";
+    modalEl.style.transformOrigin = "top left";
+    modalEl.style.borderRadius = "999px";
+    modalEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
+    modalEl.getBoundingClientRect();
+
+    modalEl.style.transition = "transform var(--motion-expand) var(--ease-fluid), border-radius var(--motion-expand) var(--ease-fluid)";
+    modalEl.style.borderRadius = "var(--r-xl)";
+    modalEl.style.transform = "translate3d(0, 0, 0) scale(1, 1)";
+
+    const timer = window.setTimeout(() => {
+      modalEl.classList.remove("is-fluid-morphing");
+      modalEl.style.transition = "";
+      modalEl.style.transformOrigin = "";
+      modalEl.style.borderRadius = "";
+      modalEl.style.transform = "";
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [showCreate]);
   const applyProxyPaste = (raw: string) => {
     try {
       const parsed = parsePastedProxy(raw, form.proxyType === "socks5" ? "socks5" : "http");
@@ -4356,6 +4685,9 @@ function App() {
     if (!ids.length) return;
     setActionErr(null);
     setBusy((b) => { const n = { ...b }; ids.forEach((id) => (n[id] = kind)); return n; });
+    const label = kind === "opening" ? t("Starting") : kind === "closing" ? t("Closing") : t("Processing");
+    let completed = 0;
+    setBulkProgress({ label, completed: 0, total: ids.length });
     const issues: string[] = [];
     await runPool(ids, concurrency, async (id) => {
       try {
@@ -4364,11 +4696,16 @@ function App() {
         else if (r?.warning) issues.push(`${id}: ${actionWarning(r)}`);
       } catch (error) {
         issues.push(`${id}: ${String(error)}`);
+      } finally {
+        completed += 1;
+        setBulkProgress({ label, completed, total: ids.length });
       }
     });
     await load();
     setBusy((b) => { const n = { ...b }; ids.forEach((id) => delete n[id]); return n; });
+    setBulkProgress(null);
     if (issues.length > 0) setActionErr(issues.join("; "));
+    else flash(t("{label} completed ({count}/{total})", { label, count: String(ids.length), total: String(ids.length) }));
   };
   const openSelected = () => {
     if (batchLaunchProgress) {
@@ -4401,6 +4738,7 @@ function App() {
   };
   const closeSelected = async () => {
     const selectedRunning = selectedProfilesInOrder.filter((p) => p.running);
+    if (!selectedRunning.length) return;
     if (!(await confirmCloseProfiles(selectedRunning))) return;
     bulkRun(closeAndArchiveProfile, (p) => p.running, "closing", 5);
   };
@@ -5103,7 +5441,11 @@ function App() {
   };
 
   // ---- Transient success banner ----
-  const flash = (m: string) => { setNotice(m); };
+  const flash = (m: string) => { setNoticeUndo(null); setNotice(m); };
+  const flashWithUndo = (m: string, onUndo: () => Promise<void> | void) => {
+    setNoticeUndo({ label: t("Undo"), onUndo });
+    setNotice(m);
+  };
 
   // ---- File-based bulk update (export → edit → re-upload, matched by id) ----
   const openUpdate = () => { setShowUpdate(true); setUpdateFile(null); setUpdateErr(null); setUpdateResult(null); };
@@ -5509,11 +5851,11 @@ function App() {
           <button
             className="btn primary newbtn"
             disabled={isTempWorkspace ? false : (rosterScope === "main" ? !canEditCloud : false)}
-            onClick={() => {
+            onClick={(e) => {
               if (view === "profiles" && rosterScope === "temp_env") {
                 setTempSecretCreateOpen(true);
               } else {
-                openCreate();
+                openCreate(e);
               }
             }}
           >
@@ -5605,7 +5947,7 @@ function App() {
             {tree.filter((folder) => !folder.ancestors.some((name) => collapsedFolders.has(name))).map(({ name: g, label, depth }) => (
               <div
                 key={g}
-                style={{ paddingLeft: 10 + depth * 16 }}
+                style={{ paddingLeft: 11 + depth * 16 }}
                 className={`folder${view === "profiles" && !sharedOnly && group === g ? " active" : ""}`}
                 onClick={() => { if (renaming !== g) selectFolder(g); }}
               >
@@ -5894,9 +6236,55 @@ function App() {
           </button>
         </div>
       )}
+      {bulkProgress && (
+        <div className="notice notice-progress" role="status" aria-live="polite">
+          <svg className="progress-ring" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <circle className="progress-ring-track" cx="12" cy="12" r="9" />
+            <circle
+              className="progress-ring-fill"
+              cx="12"
+              cy="12"
+              r="9"
+              style={{
+                strokeDasharray: `${2 * Math.PI * 9}`,
+                strokeDashoffset: `${2 * Math.PI * 9 * (1 - bulkProgress.completed / Math.max(1, bulkProgress.total))}`,
+              }}
+            />
+          </svg>
+          <span>{bulkProgress.label}</span>
+          <b className="stat-num">{bulkProgress.completed} / {bulkProgress.total}</b>
+        </div>
+      )}
       {noticeExit.shouldRender && (
-        <div className={noticeExit.isExiting ? "notice is-exiting" : "notice"} role="status" onClick={() => setNotice(null)}>
-          <Icon name="check" className="sm" />{noticeExit.snapshot}
+        <div
+          className={`notice${noticeExit.isExiting ? " is-exiting" : ""}${noticeUndo ? " has-undo" : ""}`}
+          role="status"
+          onClick={() => { if (!noticeUndo) setNotice(null); }}
+        >
+          <Icon name="check" className="sm" />
+          <span>{noticeExit.snapshot}</span>
+          {noticeUndo && (
+            <button
+              type="button"
+              className="btn xs accent notice-undo-btn"
+              disabled={noticeUndoBusy}
+              onClick={async (e) => {
+                e.stopPropagation();
+                if (noticeUndoBusy) return;
+                setNoticeUndoBusy(true);
+                try {
+                  await noticeUndo.onUndo();
+                } catch (err) {
+                  setActionErr(String(err));
+                } finally {
+                  setNoticeUndoBusy(false);
+                }
+              }}
+            >
+              {noticeUndoBusy ? t("Undoing…") : noticeUndo.label}
+            </button>
+          )}
+          {noticeUndo && <span className="notice-undo-bar" aria-hidden="true" />}
         </div>
       )}
       {exportNoticeExit.shouldRender && shownExport && (
@@ -5990,7 +6378,8 @@ function App() {
           <button className="btn ghost xs" onClick={() => selectFolder("all")}>{t("All profiles")}</button>
           {sharedOnly ? <span>{t("Shared with me")}</span> : [...(breadcrumb?.ancestors ?? []), group].map((name) => <span key={name}> / <button className="btn ghost xs" onClick={() => selectFolder(name)}>{folderLabel(name)}</button></span>)}
         </nav>}
-        <div className="filterbar">
+        <div className="filterbar-stage">
+        <div className={`filterbar${rosterScope !== "temp_env" && selected.size > 0 ? " is-covered" : ""}`}>
           {rosterScope !== "temp_env" ? (
           <>
           <select
@@ -6006,7 +6395,7 @@ function App() {
             <Icon name="search" className="sm" />
             <input
               className="input search"
-              placeholder={t("Search by No., id, name or tag…")}
+              placeholder={t("Search")}
               aria-label={t("Search profiles")}
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
@@ -6155,48 +6544,9 @@ function App() {
           </div>
         </div>
 
-        {rosterScope === "temp_env" ? (
-          <TempEnvView
-            secrets={tempSecrets}
-            secretsLoading={tempSecretsLoading}
-            secretBusyId={tempSecretBusyId}
-            secretFilter={tempSecretFilter}
-            onOpenInjectForSecret={(secret) => setActiveInjectModal({ mode: "bySecret", secret })}
-            onDisposeSecretNow={(secretId) => {
-              setTempSecretBusyId(secretId);
-              void disposeTempSecretNow(secretId)
-                .then(() => { setNotice("临时凭证已销毁并覆写清零"); return refreshEphemeralAndTemp(); })
-                .catch((e) => setActionErr(e instanceof Error ? e.message : String(e)))
-                .finally(() => setTempSecretBusyId(null));
-            }}
-            onViewSecretAudit={(secret) => {
-              setTempSecretsLoading(true);
-              void getTempSecretAudit(secret.secretId)
-                .then((res) => setActiveAuditModal({ secret, events: res.events }))
-                .catch((e) => setActionErr(e instanceof Error ? e.message : String(e)))
-                .finally(() => setTempSecretsLoading(false));
-            }}
-            onOpenCreateSecret={() => setTempSecretCreateOpen(true)}
-            onConvertedProfile={() => {
-              void loadRoster();
-              void refreshWorkspaceCounts();
-            }}
-            onNotice={(msg) => setNotice(msg)}
-            onError={(msg) => setActionErr(msg)}
-          />
-        ) : (
-        <>
-
-        {showImportOffer && profilesWithoutProxy > 0 && (
-          <div className="import-offer">
-            <ProxyProviderOffer placement="import-no-proxy" missing={profilesWithoutProxy} />
-            <button type="button" className="iconbtn" aria-label={t("Dismiss")} onClick={() => setShowImportOffer(false)}><Icon name="close" className="sm" /></button>
-          </div>
-        )}
-
         {/* Bulk actions only exist once there is a selection to act on — an
             always-present strip of disabled buttons read as clutter. */}
-        {toolbarExit.shouldRender && (() => {
+        {rosterScope !== "temp_env" && toolbarExit.shouldRender && (() => {
         const renderBatchEditItems = (afterSelect?: () => void) => (
           <>
             <button type="button" className="pop-item" role="menuitem" onClick={() => { setBatchEditMenuOpen(false); afterSelect?.(); openBatchProxyModify(); }}>
@@ -6627,7 +6977,7 @@ function App() {
           }
         };
         return (
-        <div ref={toolbarRef} className={toolbarExit.isExiting ? "toolbar active is-exiting" : "toolbar active"}>
+        <div ref={toolbarRef} className={toolbarExit.isExiting ? "toolbar toolbar-overlay active is-exiting" : "toolbar toolbar-overlay active"}>
           <div className="toolbar-left" ref={toolbarLeftRef}>
           <span className="selcount">
             <Icon name="check" className="sm" />
@@ -6698,7 +7048,12 @@ function App() {
               </div>
             )}
           </div>
-          <button className="btn solid-danger" disabled={!selected.size} onClick={closeSelected}>
+          <button
+            className="btn solid-danger"
+            disabled={!selected.size || selectedRunningCount === 0}
+            title={selected.size > 0 && selectedRunningCount === 0 ? "所选环境中没有正在运行的环境" : undefined}
+            onClick={closeSelected}
+          >
             <Icon name="power" className="sm" />{t("Close")}
           </button>
           </div>
@@ -6769,9 +7124,59 @@ function App() {
               })()}
             </div>
           )}
+          <button
+            type="button"
+            ref={toolbarClearRef}
+            className="iconbtn toolbar-clear-btn"
+            aria-label="取消选择"
+            title="取消选择"
+            onClick={() => setSelected(new Set())}
+          >
+            <Icon name="close" className="sm" />
+          </button>
         </div>
         );
         })()}
+        </div>
+
+        {rosterScope === "temp_env" ? (
+          <TempEnvView
+            secrets={tempSecrets}
+            secretsLoading={tempSecretsLoading}
+            secretBusyId={tempSecretBusyId}
+            secretFilter={tempSecretFilter}
+            onOpenInjectForSecret={(secret) => setActiveInjectModal({ mode: "bySecret", secret })}
+            onDisposeSecretNow={(secretId) => {
+              setTempSecretBusyId(secretId);
+              void disposeTempSecretNow(secretId)
+                .then(() => { setNotice("临时凭证已销毁并覆写清零"); return refreshEphemeralAndTemp(); })
+                .catch((e) => setActionErr(e instanceof Error ? e.message : String(e)))
+                .finally(() => setTempSecretBusyId(null));
+            }}
+            onViewSecretAudit={(secret) => {
+              setTempSecretsLoading(true);
+              void getTempSecretAudit(secret.secretId)
+                .then((res) => setActiveAuditModal({ secret, events: res.events }))
+                .catch((e) => setActionErr(e instanceof Error ? e.message : String(e)))
+                .finally(() => setTempSecretsLoading(false));
+            }}
+            onOpenCreateSecret={() => setTempSecretCreateOpen(true)}
+            onConvertedProfile={() => {
+              void loadRoster();
+              void refreshWorkspaceCounts();
+            }}
+            onNotice={(msg) => setNotice(msg)}
+            onError={(msg) => setActionErr(msg)}
+          />
+        ) : (
+        <>
+
+        {showImportOffer && profilesWithoutProxy > 0 && (
+          <div className="import-offer">
+            <ProxyProviderOffer placement="import-no-proxy" missing={profilesWithoutProxy} />
+            <button type="button" className="iconbtn" aria-label={t("Dismiss")} onClick={() => setShowImportOffer(false)}><Icon name="close" className="sm" /></button>
+          </div>
+        )}
 
         <div
           className={`tablewrap${tableScrolled ? " scrolled" : ""}`}
@@ -6799,7 +7204,7 @@ function App() {
                 {shownColumns.map(columnHead)}
               </tr>
             </thead>
-            <tbody>
+            <tbody key={`${searchInput}:${searchFields.size}:${visibleProfilePage}:${filtered.length}`} className="roster-tbody-fade">
               {visibleProfiles.map((p, visibleIndex) => {
                 // The numbering memo covers every roster profile, so this
                 // lookup cannot miss; a silent fallback here would renumber
@@ -6810,9 +7215,9 @@ function App() {
                 // session stay read-only — that writer owns the profile.
                 const canEditRow = !isCloudMode || (p.permission === "edit" && !p.lockedBy);
                 return (
-                <tr key={p.id} className={`${p.running ? "running" : ""}${busy[p.id] === "opening" ? " launching" : ""}${busy[p.id] === "closing" || archivingIds[p.id] ? " closing" : ""}${selected.has(p.id) ? " selected" : ""}`}
+                <tr key={p.id} className={`${p.running ? "running" : ""}${busy[p.id] === "opening" ? " launching" : ""}${busy[p.id] === "closing" || archivingIds[p.id] ? " closing" : ""}${selected.has(p.id) ? " selected" : ""}${visibleIndex < 15 ? " stagger-item" : ""}`} style={visibleIndex < 15 ? ({ "--stagger-i": visibleIndex } as CSSProperties) : undefined}
                   onClick={(e) => {
-                    // F1: Row click with Shift/Ctrl triggers multi-select (skip if clicking interactive elements)
+                    // F1: Row click with Shift/Ctrl triggers multi-select
                     const target = e.target as HTMLElement;
                     if (target.closest("button, a, input, select, textarea")) return;
                     if (e.shiftKey || e.ctrlKey || e.metaKey) {
@@ -7020,13 +7425,16 @@ function App() {
                           </>
                         ) : (
                           <button
-                            className={`btn sm lifecycle-btn is-idle${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
-                            aria-label={`Open ${p.name}`}
+                            className={`btn sm lifecycle-btn ${rowFailedRetry[p.id] ? "is-failed danger" : "is-idle"}${rowFailedShake[p.id] ? " is-error-shake" : ""}`}
+                            aria-label={rowFailedRetry[p.id] ? `Retry ${p.name}` : `Open ${p.name}`}
+                            title={rowFailedRetry[p.id] || undefined}
                             disabled={!!busy[p.id]}
                             onClick={() => { hideRowActionTip(); void act(p.id, openCountedProfile, "opening"); }}
                           >
-                            <LifecycleIcon icon="play" spinning={false} />
-                            <span className="lifecycle-label" key={openLabel(p)}>{openLabel(p)}</span>
+                            {rowFailedRetry[p.id] ? <Icon name="refresh" className="sm" /> : <LifecycleIcon icon="play" spinning={false} />}
+                            <span className="lifecycle-label" key={rowFailedRetry[p.id] ? "retry" : openLabel(p)}>
+                              {rowFailedRetry[p.id] ? t("Retry") : openLabel(p)}
+                            </span>
                           </button>
                         )}
                         {canEditRow && (
@@ -7072,17 +7480,27 @@ function App() {
                                 if (rowMoreMenu === p.id) { setRowMoreMenu(null); return; }
                                 const rect = e.currentTarget.getBoundingClientRect();
                                 const menuW = 168;
-                                const menuH = 128;
-                                const left = Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8));
-                                const top = rect.bottom + menuH + 8 > window.innerHeight ? Math.max(8, rect.top - menuH - 4) : rect.bottom + 4;
+                                const menuH = 104;
+                                const gap = 6;
+                                const fitsRight = rect.right + gap + menuW <= window.innerWidth - 8;
+                                const left = fitsRight
+                                  ? rect.right + gap
+                                  : Math.max(8, rect.left - menuW - gap);
+                                const top = Math.max(8, Math.min(rect.top, window.innerHeight - menuH - 8));
                                 setRowMoreMenuPos({ left, top });
                                 setRowMoreMenu(p.id);
                               }}
                             >
                               <Icon name="more" className="sm" />
                             </button>
-                            {rowMoreMenuExit.shouldRender && rowMoreMenuExit.snapshot === p.id && (
-                              <div className={rowMoreMenuExit.isExiting ? "popover row-more-menu is-exiting" : "popover row-more-menu"} role="menu" style={rowMoreMenuPos}>
+                            {rowMoreMenuExit.shouldRender && rowMoreMenuExit.snapshot === p.id && createPortal(
+                              <div
+                                ref={rowMoreMenuPopRef}
+                                className={rowMoreMenuExit.isExiting ? "popover row-more-menu is-exiting" : "popover row-more-menu"}
+                                role="menu"
+                                style={{ ...rowMoreMenuPos, zIndex: 9990 }}
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 {canEditRow && (
                                   <button
                                     type="button"
@@ -7116,7 +7534,8 @@ function App() {
                                     <Icon name="user" className="sm" />{t("Manage access")}
                                   </button>
                                 )}
-                              </div>
+                              </div>,
+                              document.body,
                             )}
                           </span>
                         )}
@@ -7377,7 +7796,7 @@ function App() {
               {loaded && filtered.length === 0 && (
                 <tr>
                   <td colSpan={visibleColumnCount} className="empty">
-                    <div className="emptystate">
+                    <div className="emptystate empty-stagger">
                       <span className="glyph"><Icon name="profiles" /></span>
                       {profiles.length === 0 ? (
                         <>
@@ -7392,7 +7811,10 @@ function App() {
                         <>
                           <b>{t("No matches")}</b>
                           <p>{t("No profiles match the current filters.")}</p>
-                          <button className="btn" onClick={() => { setSearchInput(""); setQ(""); setGroup("all"); }}>{t("Clear filters")}</button>
+                          <div className="empty-actions">
+                            <button className="btn primary" onClick={() => { setSearchInput(""); setQ(""); setGroup("all"); }}>{t("Clear filters")}</button>
+                            <button className="btn" disabled={!isTempWorkspace && !canEditCloud} onClick={openCreate}><Icon name="plus" className="sm" />{t("New Profile")}</button>
+                          </div>
                         </>
                       )}
                     </div>
@@ -7413,8 +7835,7 @@ function App() {
         )}
 
         <footer className="statusbar">
-          <span className="stat"><b key={`total-${profiles.length}`} className="stat-num">{profiles.length}</b> {t("profiles")}</span>
-          <span className="stat"><StatusDot running={runningCount > 0} /><b key={`run-${runningCount}`} className="stat-num">{runningCount}</b> {t("running")}</span>
+          <span className="stat"><StatusDot running={runningCount > 0} /><RollingNumber value={runningCount} className="stat-num" /> {t("running")}</span>
           {diag && (
             <span className="diag" onClick={() => setShowDiag((s) => !s)}>
               {t("Diagnose · last {time}", { time: diagWhen ?? "" })}
@@ -7668,6 +8089,40 @@ function App() {
                           </span>
                         </button>
                       ))}
+                    </div>
+                    <div className="appearance-motion-grid">
+                      <label className="fld">
+                        <span>{t("Reduce motion")}</span>
+                        <select
+                          className="select"
+                          value={reducedMotionPref}
+                          onChange={(event) => {
+                            const next = event.target.value as ReducedMotionPref;
+                            setReducedMotionPref(next);
+                            writeReducedMotionPref(next);
+                          }}
+                        >
+                          <option value="system">{t("Follow system preference")}</option>
+                          <option value="reduce">{t("On (reduce non-essential animations)")}</option>
+                          <option value="normal">{t("Off (full motion)")}</option>
+                        </select>
+                      </label>
+                      <label className="fld">
+                        <span>{t("Overlay backdrop blur")}</span>
+                        <select
+                          className="select"
+                          value={backdropBlurPref}
+                          onChange={(event) => {
+                            const next = event.target.value as BackdropBlurPref;
+                            setBackdropBlurPref(next);
+                            writeBackdropBlurPref(next);
+                          }}
+                        >
+                          <option value="auto">{t("Auto (solid fallback on low-end devices)")}</option>
+                          <option value="on">{t("On (frosted glass overlay)")}</option>
+                          <option value="off">{t("Off (solid color overlay)")}</option>
+                        </select>
+                      </label>
                     </div>
                   </div>
                 </section>
@@ -8304,6 +8759,9 @@ function App() {
                           <Icon name="folder" className="sm" />
                         </button>
                       </div>
+                      <div className="settings-cache-subhint">
+                        变更目录时会自动预检空间与权限，支持后台并发无损迁移（实时进度 + 关键资产 SHA-256 校验 + 失败自动回滚）或直接切换至已有环境目录。
+                      </div>
                       <div className="settings-cache-auto-row">
                         <label className="settings-cache-auto-check">
                           <input
@@ -8342,6 +8800,73 @@ function App() {
                         {cacheActionBusy === "repair" ? t("Repairing…") : t("Data repair")}
                       </button>
                     </div>
+                  </div>
+
+                  <div className="settings-group-block">
+                    <div className="cache-backup-head">
+                      <span>历史备份与一键恢复（{cacheBackups.length}）</span>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        disabled={cacheBackupsLoading}
+                        onClick={() => void refreshCacheBackups()}
+                      >
+                        {cacheBackupsLoading ? "扫描中…" : "重新扫描"}
+                      </button>
+                    </div>
+                    {cacheBackups.length === 0 ? (
+                      <div className="settings-cache-subhint">
+                        当前未发现历史目录备份。每次迁移或恢复时，系统会自动留底时间戳备份目录以便随时回溯。
+                      </div>
+                    ) : (
+                      <div className="cache-backup-list">
+                        {cacheBackups.map((bk) => (
+                          <div key={bk.path} className="cache-backup-item">
+                            <div className="cache-backup-info">
+                              <span className="cache-backup-name" title={bk.path}>{bk.path}</span>
+                              <span className="cache-backup-meta">
+                                {bk.profileCount} 个环境（含插件数据 {bk.extensionProfileCount} 个）·{" "}
+                                {bk.totalBytes >= 1024 * 1024 * 1024
+                                  ? `${(bk.totalBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+                                  : `${(bk.totalBytes / (1024 * 1024)).toFixed(1)} MB`}
+                                {" "}· {new Date(bk.createdAt).toLocaleString("zh-CN", { hour12: false })}
+                              </span>
+                            </div>
+                            <div className="cache-backup-actions">
+                              <button
+                                type="button"
+                                className="btn primary xs"
+                                disabled={cacheActionBusy !== null}
+                                onClick={() => {
+                                  setCacheMigrationJob(null);
+                                  setSkipRebuildableCaches(false);
+                                  setCloseRunningForMigration(true);
+                                  setRestoreTargetBackup(bk);
+                                }}
+                              >
+                                一键恢复
+                              </button>
+                              <button
+                                type="button"
+                                className="btn ghost xs"
+                                disabled={cacheActionBusy !== null}
+                                onClick={() => void handleOpenCacheFolder(bk.path)}
+                              >
+                                打开目录
+                              </button>
+                              <button
+                                type="button"
+                                className="btn danger xs"
+                                disabled={cacheActionBusy !== null}
+                                onClick={() => void handleDeleteCacheBackup(bk)}
+                              >
+                                删除释放空间
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               </section>
@@ -8405,13 +8930,51 @@ function App() {
 
               <CacheDirConfirmModal
                 open={pendingCacheDir !== null}
+                inspecting={pendingCacheInspecting}
+                inspection={pendingCacheInspection}
                 oldDir={cacheSettings.cacheDir || settingsDraft.cacheSettings.cacheDir}
                 newDir={pendingCacheDir ?? ""}
-                isCloudSync={isCloudMode}
-                busy={cacheActionBusy === "change"}
+                mode={pendingCacheMode}
+                skipRebuildableCaches={skipRebuildableCaches}
+                closeRunning={closeRunningForMigration}
+                job={cacheMigrationJob}
+                onModeChange={setPendingCacheMode}
+                onToggleSkipCaches={setSkipRebuildableCaches}
+                onToggleCloseRunning={setCloseRunningForMigration}
                 onOpenOldDir={() => void handleOpenCacheFolder(cacheSettings.cacheDir || settingsDraft.cacheSettings.cacheDir)}
-                onCancel={() => setPendingCacheDir(null)}
+                onCancel={() => {
+                  setPendingCacheDir(null);
+                  setPendingCacheInspection(null);
+                  setCacheMigrationJob(null);
+                }}
                 onConfirm={() => void handleConfirmChangeCacheDir()}
+                onCancelJob={() => void handleCancelCacheMigration()}
+                onRestart={() => {
+                  setPendingCacheDir(null);
+                  setCacheMigrationJob(null);
+                  void triggerClientRestart();
+                }}
+              />
+              <RestoreBackupModal
+                open={restoreTargetBackup !== null}
+                backup={restoreTargetBackup}
+                currentDir={cacheSettings.cacheDir || settingsDraft.cacheSettings.cacheDir}
+                skipRebuildableCaches={skipRebuildableCaches}
+                closeRunning={closeRunningForMigration}
+                job={cacheMigrationJob}
+                onToggleSkipCaches={setSkipRebuildableCaches}
+                onToggleCloseRunning={setCloseRunningForMigration}
+                onCancel={() => {
+                  setRestoreTargetBackup(null);
+                  setCacheMigrationJob(null);
+                }}
+                onConfirm={() => void handleConfirmRestoreBackup()}
+                onCancelJob={() => void handleCancelCacheMigration()}
+                onRestart={() => {
+                  setRestoreTargetBackup(null);
+                  setCacheMigrationJob(null);
+                  void triggerClientRestart();
+                }}
               />
               <CleanCacheConfirmModal
                 open={cleanModalInfo !== null}
@@ -8908,7 +9471,7 @@ function App() {
         /* Form dialog: a stray backdrop click must not discard typed input —
            close via Cancel, the X, or Escape (the backdrop has no onClick). */
         <div className={createExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"}>
-          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="create-profile-title" onClick={(e) => e.stopPropagation()}>
+          <div ref={createModalRef} className="modal" role="dialog" aria-modal="true" aria-labelledby="create-profile-title" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head" id="create-profile-title">
               <Icon name="plus" />{createBatch ? t("Batch create") : t("New profile")}
               <button type="button" className="modal-close" aria-label={t("Close")} onClick={closeCreate}><Icon name="close" className="sm" /></button>
