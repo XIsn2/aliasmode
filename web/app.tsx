@@ -45,6 +45,7 @@ import {
   FingerprintSettings,
   browserLabel,
 } from "./components/fingerprint-settings.tsx";
+import { HelpTip } from "./components/help-tip.tsx";
 import "./pages/sync/sync-console.css";
 import { ExtensionsPage } from "./extensions.tsx";
 import { ProxiesPage } from "./proxies.tsx";
@@ -253,6 +254,8 @@ import {
   injectTempSecret,
   disposeTempSecretNow,
   getTempSecretAudit,
+  listServableGpus,
+  type ServableGpuEntry,
   type CookieBotRun,
   type SavedProxyView,
   type UiTempEnvAuditEvent,
@@ -269,8 +272,9 @@ const IP_CHANNEL_OPTIONS: ReadonlyArray<{ value: IpLookupChannel; label: string 
 ];
 
 const WEBRTC_MODE_OPTIONS: ReadonlyArray<{ value: WebRtcProxyMode; label: string }> = [
-  { value: "proxy_ip", label: "Proxy IP (Mask local/public IP with proxy exit IP)" },
-  { value: "disable_non_proxied_udp_only", label: "Disable non-proxied UDP only (Better compatibility for slow or blocked sites)" },
+  { value: "disable_non_proxied_udp_only", label: "Disable WebRTC UDP (Hide LAN IP completely · Recommended)" },
+  { value: "proxy_ip", label: "Proxy IP (Mask with proxy exit IP · For voice/video)" },
+  { value: "real", label: "Real (Default route · Direct connection)" },
 ];
 
 function formatFreedBytes(bytes: number): string {
@@ -1630,6 +1634,7 @@ function App() {
   const [editKernels, setEditKernels] = useState<Array<{ id: string; major: number; version: string; installed: boolean; isLatest: boolean }>>([]);
   const [editKernelBusy, setEditKernelBusy] = useState(false);
   const [editHardware, setEditHardware] = useState<{ gpu?: string; cores?: number } | undefined>();
+  const [servableGpus, setServableGpus] = useState<ServableGpuEntry[]>([]);
   const [timezoneBusy, setTimezoneBusy] = useState(false);
   const editFetchId = useRef<string | null>(null);
   const [editMobile, setEditMobile] = useState<NonNullable<EditProfile["desktopConversion"]> | null>(null);
@@ -4432,6 +4437,9 @@ function App() {
           locale: p.locale ?? "",
           cores: p.cores ?? "",
           deviceMemory: p.deviceMemory ?? "",
+          gpuVendor: p.gpuVendor ?? "",
+          gpuRenderer: p.gpuRenderer ?? "",
+          gpuAnchor: p.gpuAnchor ?? "",
           doNotTrack: p.doNotTrack ?? "",
           tlsCipherBlacklist: p.tlsCipherBlacklist ?? "",
           geolocationMode: p.geolocationMode ?? "",
@@ -4446,6 +4454,7 @@ function App() {
         setEditInitialFingerprint({
           resolution: p.resolution, platformOs: p.platformOs ?? "", timezone: p.timezone ?? "",
           locale: p.locale ?? "", cores: p.cores ?? "", deviceMemory: p.deviceMemory ?? "",
+          gpuVendor: p.gpuVendor ?? "", gpuRenderer: p.gpuRenderer ?? "", gpuAnchor: p.gpuAnchor ?? "",
           doNotTrack: p.doNotTrack ?? "", tlsCipherBlacklist: p.tlsCipherBlacklist ?? "",
           geolocationMode: p.geolocationMode ?? "", geolocationCoords: p.geolocationCoords ?? "",
           portScanProtection: p.portScanProtection ?? "", closedLoopbackPorts: p.closedLoopbackPorts ?? "",
@@ -4454,6 +4463,11 @@ function App() {
         setEditEngine(p.engine === "firefox" ? "firefox" : "chromium");
         setEditChromiumRuntime(p.chromiumRuntime ?? "");
         setEditChromiumVersion((p as { chromiumVersion?: string }).chromiumVersion ?? "");
+        if (p.chromiumRuntime === "mlionix" && servableGpus.length === 0) {
+          listServableGpus().then((gpus) => {
+            if (gpus.length > 0) setServableGpus(gpus);
+          }).catch(() => {});
+        }
         fetchChromiumKernels().then((snap) => {
           setEditKernels(snap.kernels);
           setEditChromiumVersion((prev) => {
@@ -4573,6 +4587,58 @@ function App() {
     } finally {
       if (editFetchId.current === id && generation === editProxyCheckGeneration.current) setTimezoneBusy(false);
     }
+  };
+  const pickRandomDesktopScreen = (current?: string) => {
+    const screens = ["1920x1080", "1600x900", "1536x864", "1440x900", "1366x768", "2560x1440"];
+    const norm = (current ?? "").trim().replace("*", "x").toLowerCase();
+    const candidates = screens.filter((s) => s.toLowerCase() !== norm);
+    const pool = candidates.length > 0 ? candidates : screens;
+    return pool[Math.floor(Math.random() * pool.length)]!;
+  };
+  const refreshEditFingerprint = async () => {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    const nextSeed = String(buf[0]! === 0 ? 1 : buf[0]!);
+    const nextScreen = pickRandomDesktopScreen(editForm.resolution);
+    const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)]!;
+    let gpus = servableGpus;
+    if (editChromiumRuntime === "mlionix" && gpus.length === 0) {
+      gpus = await listServableGpus().catch(() => []);
+      if (gpus.length > 0) setServableGpus(gpus);
+    }
+    setEditForm((prev) => {
+      const next: Record<string, string> = {
+        ...prev,
+        resolution: nextScreen,
+        fingerprintSeed: nextSeed,
+      };
+      if (editChromiumRuntime === "mlionix" && gpus.length > 0) {
+        const dedupedByLabel = new Map<string, ServableGpuEntry>();
+        for (const g of gpus) {
+          const key = g.label.trim().toLowerCase();
+          if (!dedupedByLabel.has(key)) dedupedByLabel.set(key, g);
+        }
+        const uniqueGpus = [...dedupedByLabel.values()];
+        const curRenderer = (prev.gpuRenderer ?? "").trim();
+        const alt = uniqueGpus.filter((g) => g.renderer !== curRenderer);
+        const gpu = pick(alt.length > 0 ? alt : uniqueGpus);
+        const hostCores = Math.max(2, navigator.hardwareConcurrency || 16);
+        const corePool = gpu.tier === "entry" ? [4, 6, 8] : gpu.tier === "high" ? [12, 16, 20] : [8, 12, 16];
+        const validCores = corePool.filter((c) => c <= hostCores);
+        const cores = validCores.length > 0 ? pick(validCores) : Math.min(8, hostCores);
+        const memPool = gpu.tier === "entry" ? [8, 16] : gpu.tier === "high" ? [16, 32] : [16];
+        const mem = pick(memPool);
+        next.gpuVendor = gpu.vendor;
+        next.gpuRenderer = gpu.renderer;
+        next.gpuAnchor = gpu.anchor ?? "";
+        next.cores = String(cores);
+        next.deviceMemory = String(mem);
+      } else {
+        next.cores = String(pick([4, 8, 12, 16]));
+      }
+      return next;
+    });
+    flash(t("Generated a fresh fingerprint preview. Click Save changes to apply."));
   };
   const saveEdit = async () => {
     if (!editId) return;
@@ -9640,7 +9706,16 @@ function App() {
                 </div>
               </div>
               <ProxyCheckFeedback hasProxy={createHasProxy} state={createProxyCheck} />
-              <FingerprintSettings engine={form.engine} chromiumRuntime={appMode?.legacyRemote ? "" : appMode?.chromiumRuntime ?? form.chromiumRuntime} screen={form.screen} onScreenChange={(value) => setF("screen", value)} platformOs={form.platformOs} onPlatformOsChange={(value) => setF("platformOs", value)} />
+              <FingerprintSettings
+                defaultOpen
+                engine={form.engine}
+                chromiumRuntime={appMode?.legacyRemote ? "" : appMode?.chromiumRuntime ?? form.chromiumRuntime}
+                screen={form.screen}
+                onScreenChange={(value) => setF("screen", value)}
+                platformOs={form.platformOs}
+                onPlatformOsChange={(value) => setF("platformOs", value)}
+                onRefreshFingerprint={() => setF("screen", pickRandomDesktopScreen(form.screen))}
+              />
             </div>
             <div className="modal-foot">
               <button className="btn ghost" onClick={closeCreate}>{t("Cancel")}</button>
@@ -9654,9 +9729,20 @@ function App() {
         /* Form dialog: a stray backdrop click must not discard typed input —
            close via Cancel, the X, or Escape (the backdrop has no onClick). */
         <div className={editExit.isExiting ? "modal-backdrop is-exiting" : "modal-backdrop"}>
-          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="edit-profile-title" onClick={(e) => e.stopPropagation()}>
+          <div className="modal edit-profile-modal" role="dialog" aria-modal="true" aria-labelledby="edit-profile-title" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head" id="edit-profile-title">
               <Icon name="edit" />{t("Edit profile")}<span className="mono muted">{shownEditId}</span>
+              <HelpTip
+                lines={[
+                  t("Cookies and locked fingerprint values are preserved. Only editable fields change."),
+                  (editLive || (!isCloudMode && editRunning))
+                    ? (editLive
+                      ? t("This browser is open. Changes save to this device now and sync to Cloud when it closes. Proxy and fingerprint changes apply at the next start.")
+                      : t("This browser is open. Changes save now. Proxy and fingerprint changes apply at the next start."))
+                    : null,
+                ]}
+                label={t("Edit profile")}
+              />
               <button type="button" className="modal-close" aria-label="Close" onClick={closeEdit}><Icon name="close" className="sm" /></button>
             </div>
             <div className="modal-body">
@@ -9667,11 +9753,14 @@ function App() {
                 <div className="fade-col">
                   {editForm.proxyError && <div className="modal-err"><Icon name="alert" className="sm" />Stored proxy quarantined: {editForm.proxyError}. Replace it below or clear the field.</div>}
                   {(editLive || (!isCloudMode && editRunning)) && (
-                    <p className="hint" role="status">
-                      {editLive
-                        ? t("This browser is open. Changes save to this device now and sync to Cloud when it closes. Proxy and fingerprint changes apply at the next start.")
-                        : t("This browser is open. Changes save now. Proxy and fingerprint changes apply at the next start.")}
-                    </p>
+                    <div className="edit-live-pill" role="status">
+                      <Icon name="activity" className="sm" />
+                      <span>
+                        {editLive
+                          ? t("This browser is open. Changes save to this device now and sync to Cloud when it closes. Proxy and fingerprint changes apply at the next start.")
+                          : t("This browser is open. Changes save now. Proxy and fingerprint changes apply at the next start.")}
+                      </span>
+                    </div>
                   )}
                   {!isCloudMode && editMobile && (
                     <div className="persona-warning">
@@ -9688,218 +9777,283 @@ function App() {
                       </button>
                     </div>
                   )}
-                  <div className="fld-row">
-                    <label className="fld grow">
-                      <span>{t("Name")}</span>
-                      <input value={editForm.name ?? ""} onChange={(e) => setEF("name", e.target.value)} />
-                    </label>
-                    {!isCloudMode && (
-                      <label className="fld no">
-                        <span>{t("Custom NO.")}</span>
-                        <input
-                          value={editForm.customNo ?? ""}
-                          inputMode="numeric"
-                          maxLength={MAX_CUSTOM_NO}
-                          placeholder={editSerial != null ? String(editSerial) : "auto"}
-                          onChange={(e) => setEF("customNo", e.target.value.replace(/\D/g, "").slice(0, MAX_CUSTOM_NO))}
-                        />
-                        <small>{t("Digits only · blank uses the serial")}</small>
+                  <div className="edit-section">
+                    <div className="fld-row">
+                      <label className="fld grow">
+                        <span>{t("Name")}</span>
+                        <input value={editForm.name ?? ""} onChange={(e) => setEF("name", e.target.value)} />
                       </label>
-                    )}
-                  </div>
-                  <div className="fld-row">
-                    <label className="fld grow">
-                      <span>{t("Folder")}</span>
-                      {canEditGroup(profiles.find((profile) => profile.id === shownEditId)?.group ?? "")
-                        ? <GroupPicker value={editForm.group ?? ""} onChange={(v) => setEF("group", v)} groups={editableGroups} allowCreate={!isCloudMode} />
-                        : <input value={editForm.group ?? ""} readOnly />}
-                    </label>
-                    <label className="fld grow">
-                      <span>{t("Platform")}</span>
-                      <PlatformPicker value={editForm.platform ?? ""} onChange={(v) => setEF("platform", v)} />
-                    </label>
-                  </div>
-                  {!outreachOfferDismissed && ["x.com", "linkedin.com", "telegram.org"].includes(editForm.platform ?? "") && (
-                    <div className="outreach-offer hint">
-                      <span>{t("Need outreach campaigns?")}</span>
-                      <a href="https://xreacher.com/?utm_source=mlionix&utm_medium=app&utm_campaign=outreach&utm_content=profile-editor" target="_blank" rel="noreferrer">{t("Run outreach with Xreacher ↗")}</a>
-                      <button type="button" className="btn xs ghost" aria-label={t("Dismiss Xreacher offer")} onClick={() => {
-                        setOutreachOfferDismissed(true);
-                        writeSetting("mlionix.offers.xreacherDismissed", "1");
-                      }}><Icon name="close" className="sm" /></button>
+                      {!isCloudMode && (
+                        <label className="fld no">
+                          <span>
+                            {t("Custom NO.")}
+                            <HelpTip lines={[t("Digits only · blank uses the serial")]} label={t("Custom NO.")} align="right" />
+                          </span>
+                          <input
+                            value={editForm.customNo ?? ""}
+                            inputMode="numeric"
+                            maxLength={MAX_CUSTOM_NO}
+                            placeholder={editSerial != null ? String(editSerial) : "auto"}
+                            onChange={(e) => setEF("customNo", e.target.value.replace(/\D/g, "").slice(0, MAX_CUSTOM_NO))}
+                          />
+                        </label>
+                      )}
                     </div>
-                  )}
-                  <label className="fld">
-                    <span>{t("Browser")}</span>
-                    <input value={editEngine ? browserLabel(editEngine, editChromiumRuntime) : ""} readOnly className="ro" />
-                    {editEngine && <small>{editEngine === "firefox"
-                      ? t("Native Firefox profile · Playwright, MCP, and Firefox add-ons.")
-                      : t("CDP, PDF, and Chrome extensions are available.")}</small>}
-                    {editEngine === "chromium" && !editChromiumRuntime && <small>{t(CLOAKBROWSER_NOTE)}</small>}
-                  </label>
-                  <label className="fld">
-                    <span>{t("Tags")} <span className="muted">{t("(comma-separated)")}</span></span>
-                    <input value={editForm.tags ?? ""} placeholder="warmup, us, priority" onChange={(e) => setEF("tags", e.target.value)} />
-                  </label>
-                  <label className="fld">
-                    <span>{t("Notes")}</span>
-                    <input value={editForm.notes ?? ""} placeholder={t("Optional remarks…")} onChange={(e) => setEF("notes", e.target.value)} />
-                  </label>
-                  <div className="fld-row">
-                    <label className="fld type">
-                      <span>{t("Proxy type")}</span>
-                      <select value={editForm.proxyType ?? "http"} onChange={(e) => setEF("proxyType", e.target.value)}>
-                        <option value="http">http</option>
-                        <option value="https">https</option>
-                        <option value="socks5">socks5</option>
-                      </select>
-                    </label>
-                    <label className="fld grow">
-                      <span>Proxy</span>
-                      <input value={editForm.proxy ?? ""} placeholder="host:port:username:password" onChange={(e) => setEF("proxy", e.target.value)} />
-                      <small>{t("Leave blank to launch on a direct connection.")}</small>
-                    </label>
-                  </div>
-                  <div className="fld-row">
-                    <label className="fld grow">
-                      <span>{t("IP lookup channel override")}</span>
-                      <select value={editForm.ipChannel ?? ""} onChange={(e) => setEF("ipChannel", e.target.value)}>
-                        <option value="">
-                          {t("Follow global setting ({channel})", {
-                            channel: IP_CHANNEL_OPTIONS.find((opt) => opt.value === ipChannelSettings.channel)?.label ?? "IP2Location",
-                          })}
-                        </option>
-                        {IP_CHANNEL_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>{opt.label}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="fld grow">
-                      <span>{t("WebRTC policy override")}</span>
-                      <select value={editForm.webRtcMode ?? ""} onChange={(e) => setEF("webRtcMode", e.target.value)}>
-                        <option value="">
-                          {t("Follow global setting ({mode})", {
-                            mode: t(WEBRTC_MODE_OPTIONS.find((opt) => opt.value === webRtcSettings.mode)?.label ?? WEBRTC_MODE_OPTIONS[0]!.label),
-                          })}
-                        </option>
-                        {WEBRTC_MODE_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>{t(opt.label)}</option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  <div className="proxy-check-actions">
-                    <button
-                      type="button"
-                      className="btn proxy-check-btn"
-                      disabled={editProxyCheck.checking || timezoneBusy || !editHasProxy}
-                      aria-busy={editProxyCheck.checking}
-                      onClick={checkEditedProxy}
-                    >
-                      <Icon name="activity" className="sm" />
-                      {editProxyCheck.checking ? "Checking…" : t("Check proxy")}
-                    </button>
-                  </div>
-                  <ProxyCheckFeedback hasProxy={editHasProxy} state={editProxyCheck} />
-                  {!isCloudMode && !appMode?.legacyRemote && (
-                    <>
-                      <div className="proxy-check-actions">
-                        <button
-                          type="button"
-                          className="btn proxy-check-btn"
-                          disabled={timezoneBusy || editSaving || editProxyChanged || !!editForm.proxyError || editLive}
-                          onClick={refreshEditedTimezone}
-                        >
-                          <Icon name="activity" className="sm" />
-                          {timezoneBusy ? t("Looking up timezone and language…") : editHasProxy ? t("Set timezone and language from proxy") : t("Use current connection timezone and language")}
-                        </button>
+                    <div className="fld-row">
+                      <label className="fld grow">
+                        <span>{t("Folder")}</span>
+                        {canEditGroup(profiles.find((profile) => profile.id === shownEditId)?.group ?? "")
+                          ? <GroupPicker value={editForm.group ?? ""} onChange={(v) => setEF("group", v)} groups={editableGroups} allowCreate={!isCloudMode} />
+                          : <input value={editForm.group ?? ""} readOnly />}
+                      </label>
+                      <label className="fld grow">
+                        <span>{t("Platform")}</span>
+                        <PlatformPicker value={editForm.platform ?? ""} onChange={(v) => setEF("platform", v)} />
+                      </label>
+                    </div>
+                    {!outreachOfferDismissed && ["x.com", "linkedin.com", "telegram.org"].includes(editForm.platform ?? "") && (
+                      <div className="outreach-offer hint">
+                        <span>{t("Need outreach campaigns?")}</span>
+                        <a href="https://xreacher.com/?utm_source=mlionix&utm_medium=app&utm_campaign=outreach&utm_content=profile-editor" target="_blank" rel="noreferrer">{t("Run outreach with Xreacher ↗")}</a>
+                        <button type="button" className="btn xs ghost" aria-label={t("Dismiss Xreacher offer")} onClick={() => {
+                          setOutreachOfferDismissed(true);
+                          writeSetting("mlionix.offers.xreacherDismissed", "1");
+                        }}><Icon name="close" className="sm" /></button>
                       </div>
-                      <p className="hint">{editProxyChanged
-                        ? t("Save proxy changes before setting the timezone.")
-                        : t("This action saves the timezone immediately. It applies the next time this profile opens.")}</p>
-                    </>
-                  )}
-                  {editForm.locale && localeTimezoneMismatch(editForm.locale, editForm.timezone ?? "") && (
-                    <p className="hint">{t("This language does not match the timezone's country. Use “Set timezone and language from proxy” to match them.")}</p>
-                  )}
-                  <div className="fld-row">
-                    <CopyField label={t("Username")} value={editForm.username ?? ""} onChange={(value) => setEF("username", value)} />
-                    <CopyField label={t("Password")} value={editForm.password ?? ""} onChange={(value) => setEF("password", value)} />
-                  </div>
-                  <div className="fld-row">
-                    <CopyField label={t("Email")} value={editForm.email ?? ""} onChange={(value) => setEF("email", value)} />
-                    <CopyField label={t("Email password")} value={editForm.emailPassword ?? ""} onChange={(value) => setEF("emailPassword", value)} />
-                  </div>
-                  <CopyField label={t("2FA secret")} value={editForm.twofa ?? ""} onChange={(value) => setEF("twofa", value)} />
-                  {!isCloudMode && editTotp && (
-                    <div className="authrow">
-                      <span className="authlabel">{t("Authenticator")}</span>
-                      <span className="authcode">{editTotp.code.slice(0, 3)} {editTotp.code.slice(3)}</span>
-                      <span className="authsecs" title={t("seconds until it refreshes")}>{editTotp.secs}s</span>
-                      <button className="btn xs" onClick={() => navigator.clipboard?.writeText(editTotp.code)}>
-                        <Icon name="copy" className="sm" />Copy
-                      </button>
+                    )}
+                    <div className="fld-row">
+                      <label className="fld grow">
+                        <span>{t("Tags")} <span className="muted">{t("(comma-separated)")}</span></span>
+                        <input value={editForm.tags ?? ""} placeholder="warmup, us, priority" onChange={(e) => setEF("tags", e.target.value)} />
+                      </label>
+                      <label className="fld grow">
+                        <span>{t("Notes")}</span>
+                        <input value={editForm.notes ?? ""} placeholder={t("Optional remarks…")} onChange={(e) => setEF("notes", e.target.value)} />
+                      </label>
                     </div>
-                  )}
-                  {editEngine === "chromium" && editChromiumRuntime === "mlionix" && editKernels.length > 0 && !isCloudMode && (
-                    <div className="fld" style={{ marginBottom: 12 }}>
-                      <span>浏览器内核版本（新的在上，老的在下 · 自动匹配 UA）</span>
-                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                        <select
-                          value={(() => {
-                            const raw = editChromiumVersion || editKernels[0]?.id || "";
-                            if (raw && !editKernels.some((k) => k.id === raw) && /^155\.0\.8059\.85-mlionix\.\d+$/.test(raw)) {
-                              const merged155 = editKernels.find((k) => k.id === "155.0.8059.85-mlionix.5" || k.major === 155);
-                              if (merged155) return merged155.id;
-                            }
-                            return raw;
-                          })()}
-                          onChange={(e) => setEditChromiumVersion(e.target.value)}
-                          disabled={editKernelBusy || editSaving}
-                          style={{ flex: 1 }}
-                        >
-                          {editKernels.map((k) => (
-                            <option key={k.id} value={k.id}>
-                              {k.major}（{k.version}）{k.isLatest ? " · 最新" : ""}{k.installed ? " · 已安装" : " · 启动时自动下载"}
-                            </option>
+                    <div className="fld-row">
+                      <label className={editEngine === "chromium" && editChromiumRuntime === "mlionix" && editKernels.length > 0 && !isCloudMode ? "fld edit-browser-fld" : "fld grow"}>
+                        <span>
+                          {t("Browser")}
+                          {editEngine && (
+                            <HelpTip
+                              lines={[
+                                editEngine === "firefox"
+                                  ? t("Native Firefox profile · Playwright, MCP, and Firefox add-ons.")
+                                  : t("CDP, PDF, and Chrome extensions are available."),
+                                editEngine === "chromium" && !editChromiumRuntime ? t(CLOAKBROWSER_NOTE) : null,
+                              ]}
+                              label={t("Browser")}
+                            />
+                          )}
+                        </span>
+                        <input value={editEngine ? browserLabel(editEngine, editChromiumRuntime) : ""} readOnly className="ro" />
+                      </label>
+                      {editEngine === "chromium" && editChromiumRuntime === "mlionix" && editKernels.length > 0 && !isCloudMode && (
+                        <div className="fld grow">
+                          <span>
+                            {t("Browser kernel")}
+                            <HelpTip lines={["新的内核排在上方，老的在下；更换后将自动智能匹配 UA 版本，重启环境生效。"]} label={t("Browser kernel")} align="right" />
+                          </span>
+                          <div className="edit-kernel-row">
+                            <select
+                              value={(() => {
+                                const raw = editChromiumVersion || editKernels[0]?.id || "";
+                                if (raw && !editKernels.some((k) => k.id === raw) && /^155\.0\.8059\.85-mlionix\.\d+$/.test(raw)) {
+                                  const merged155 = editKernels.find((k) => k.id === "155.0.8059.85-mlionix.5" || k.major === 155);
+                                  if (merged155) return merged155.id;
+                                }
+                                return raw;
+                              })()}
+                              onChange={(e) => setEditChromiumVersion(e.target.value)}
+                              disabled={editKernelBusy || editSaving}
+                            >
+                              {editKernels.map((k) => (
+                                <option key={k.id} value={k.id}>
+                                  {k.major}（{k.version}）{k.isLatest ? " · 最新" : ""}{k.installed ? " · 已安装" : " · 启动时自动下载"}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="btn xs"
+                              disabled={editKernelBusy || editSaving || !editId}
+                              onClick={async () => {
+                                if (!editId) return;
+                                const targetVer = editChromiumVersion || editKernels[0]?.id || "";
+                                setEditKernelBusy(true);
+                                try {
+                                  await batchUpdateProfiles([editId], {
+                                    kind: "kernel",
+                                    engine: "chromium",
+                                    chromiumRuntime: "mlionix",
+                                    chromiumVersion: targetVer,
+                                  });
+                                  await load();
+                                  flash("已更换该环境内核并智能匹配 UA，重启环境后生效");
+                                } catch (e) {
+                                  flash(e instanceof Error ? e.message : "更换内核失败");
+                                } finally {
+                                  setEditKernelBusy(false);
+                                }
+                              }}
+                            >
+                              {editKernelBusy ? "更换中…" : "更换内核"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="edit-section">
+                    <div className="edit-section-title">{t("Proxy & network")}</div>
+                    <div className="fld-row">
+                      <label className="fld type">
+                        <span>{t("Proxy type")}</span>
+                        <select value={editForm.proxyType ?? "http"} onChange={(e) => setEF("proxyType", e.target.value)}>
+                          <option value="http">http</option>
+                          <option value="https">https</option>
+                          <option value="socks5">socks5</option>
+                        </select>
+                      </label>
+                      <label className="fld grow">
+                        <span>
+                          Proxy
+                          <HelpTip lines={[t("Leave blank to launch on a direct connection.")]} label="Proxy" />
+                        </span>
+                        <input value={editForm.proxy ?? ""} placeholder="host:port:username:password" onChange={(e) => setEF("proxy", e.target.value)} />
+                      </label>
+                    </div>
+                    <div className="fld-row">
+                      <label className="fld grow">
+                        <span>{t("IP lookup channel override")}</span>
+                        <select value={editForm.ipChannel ?? ""} onChange={(e) => setEF("ipChannel", e.target.value)}>
+                          <option value="">
+                            {t("Follow global setting ({channel})", {
+                              channel: IP_CHANNEL_OPTIONS.find((opt) => opt.value === ipChannelSettings.channel)?.label ?? "IP2Location",
+                            })}
+                          </option>
+                          {IP_CHANNEL_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>{opt.label}</option>
                           ))}
                         </select>
-                        <button
-                          type="button"
-                          className="btn xs"
-                          disabled={editKernelBusy || editSaving || !editId}
-                          onClick={async () => {
-                            if (!editId) return;
-                            const targetVer = editChromiumVersion || editKernels[0]?.id || "";
-                            setEditKernelBusy(true);
-                            try {
-                              await batchUpdateProfiles([editId], {
-                                kind: "kernel",
-                                engine: "chromium",
-                                chromiumRuntime: "mlionix",
-                                chromiumVersion: targetVer,
-                              });
-                              await load();
-                              flash("已更换该环境内核并智能匹配 UA，重启环境后生效");
-                            } catch (e) {
-                              flash(e instanceof Error ? e.message : "更换内核失败");
-                            } finally {
-                              setEditKernelBusy(false);
-                            }
-                          }}
-                        >
-                          {editKernelBusy ? "更换中…" : "更换内核"}
+                      </label>
+                      <label className="fld grow">
+                        <span>{t("WebRTC policy override")}</span>
+                        <select value={editForm.webRtcMode ?? ""} onChange={(e) => setEF("webRtcMode", e.target.value)}>
+                          <option value="">
+                            {t("Follow global setting ({mode})", {
+                              mode: t(WEBRTC_MODE_OPTIONS.find((opt) => opt.value === webRtcSettings.mode)?.label ?? WEBRTC_MODE_OPTIONS[0]!.label),
+                            })}
+                          </option>
+                          {WEBRTC_MODE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>{t(opt.label)}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    <div className="edit-proxy-bar">
+                      <button
+                        type="button"
+                        className="btn xs proxy-check-btn"
+                        disabled={editProxyCheck.checking || timezoneBusy || !editHasProxy}
+                        aria-busy={editProxyCheck.checking}
+                        onClick={checkEditedProxy}
+                      >
+                        <Icon name="activity" className="sm" />
+                        {editProxyCheck.checking ? "Checking…" : t("Check proxy")}
+                      </button>
+                      {!isCloudMode && !appMode?.legacyRemote && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn xs proxy-check-btn"
+                            disabled={timezoneBusy || editSaving || editProxyChanged || !!editForm.proxyError || editLive}
+                            onClick={refreshEditedTimezone}
+                          >
+                            <Icon name="activity" className="sm" />
+                            {timezoneBusy ? t("Looking up timezone and language…") : editHasProxy ? t("Set timezone and language from proxy") : t("Use current connection timezone and language")}
+                          </button>
+                          <HelpTip
+                            lines={[
+                              editProxyChanged
+                                ? t("Save proxy changes before setting the timezone.")
+                                : t("This action saves the timezone immediately. It applies the next time this profile opens."),
+                              editForm.locale && localeTimezoneMismatch(editForm.locale, editForm.timezone ?? "")
+                                ? t("This language does not match the timezone's country. Use “Set timezone and language from proxy” to match them.")
+                                : null,
+                            ]}
+                            label={t("Set timezone and language from proxy")}
+                            align="center"
+                          />
+                        </>
+                      )}
+                      {editForm.locale && localeTimezoneMismatch(editForm.locale, editForm.timezone ?? "") && (
+                        <span className="edit-warn-badge">
+                          <Icon name="alert" className="sm" />
+                          <span>语言与时区不匹配</span>
+                        </span>
+                      )}
+                    </div>
+                    <ProxyCheckFeedback hasProxy={editHasProxy} state={editProxyCheck} />
+                  </div>
+
+                  <div className="edit-section">
+                    <div className="edit-section-title">{t("Account credentials")}</div>
+                    <div className="fld-row">
+                      <CopyField label={t("Username")} value={editForm.username ?? ""} onChange={(value) => setEF("username", value)} />
+                      <CopyField label={t("Password")} value={editForm.password ?? ""} onChange={(value) => setEF("password", value)} />
+                    </div>
+                    <div className="fld-row">
+                      <CopyField label={t("Email")} value={editForm.email ?? ""} onChange={(value) => setEF("email", value)} />
+                      <CopyField label={t("Email password")} value={editForm.emailPassword ?? ""} onChange={(value) => setEF("emailPassword", value)} />
+                    </div>
+                    <CopyField label={t("2FA secret")} value={editForm.twofa ?? ""} onChange={(value) => setEF("twofa", value)} />
+                    {!isCloudMode && editTotp && (
+                      <div className="authrow">
+                        <span className="authlabel">{t("Authenticator")}</span>
+                        <span className="authcode">{editTotp.code.slice(0, 3)} {editTotp.code.slice(3)}</span>
+                        <span className="authsecs" title={t("seconds until it refreshes")}>{editTotp.secs}s</span>
+                        <button className="btn xs" onClick={() => navigator.clipboard?.writeText(editTotp.code)}>
+                          <Icon name="copy" className="sm" />Copy
                         </button>
                       </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
+
                   {editEngine && <FingerprintSettings
+                    defaultOpen
+                    hideBrowserField
+                    onRefreshFingerprint={() => void refreshEditFingerprint()}
                     engine={editEngine} chromiumRuntime={editChromiumRuntime} screen={editForm.resolution ?? ""} onScreenChange={(value) => setEF("resolution", value)}
                     platformOs={editForm.platformOs ?? ""} onPlatformOsChange={editEngine === "chromium" ? (value) => setEF("platformOs", value) : undefined}
                     timezone={editForm.timezone ?? ""} onTimezoneChange={(value) => setEF("timezone", value)}
                     locale={editForm.locale ?? ""} onLocaleChange={(value) => setEF("locale", value)}
                     cores={editForm.cores ?? ""} onCoresChange={(value) => setEF("cores", value)}
                     deviceMemory={editForm.deviceMemory ?? ""} onDeviceMemoryChange={editChromiumRuntime === "mlionix" ? (value) => setEF("deviceMemory", value) : undefined}
+                    gpuVendor={editForm.gpuVendor ?? ""}
+                    gpuRenderer={editForm.gpuRenderer ?? ""}
+                    servableGpus={servableGpus}
+                    onGpuChange={editChromiumRuntime === "mlionix" ? (vendor, renderer, pairTier, anchor) => {
+                      setEditForm((prev) => {
+                        const next: Record<string, string> = {
+                          ...prev,
+                          gpuVendor: vendor,
+                          gpuRenderer: renderer,
+                          gpuAnchor: vendor && renderer ? (anchor ?? "") : "",
+                        };
+                        if (vendor && renderer && pairTier) {
+                          if (!prev.cores?.trim()) {
+                            next.cores = pairTier === "entry" ? "6" : pairTier === "high" ? "16" : "8";
+                          }
+                          if (!prev.deviceMemory?.trim()) {
+                            next.deviceMemory = pairTier === "entry" ? "8" : pairTier === "high" ? "32" : "16";
+                          }
+                        }
+                        return next;
+                      });
+                    } : undefined}
                     doNotTrack={editForm.doNotTrack ?? ""} onDoNotTrackChange={editEngine === "chromium" ? (value) => setEF("doNotTrack", value) : undefined}
                     tlsCipherBlacklist={editForm.tlsCipherBlacklist ?? ""} onTlsCipherBlacklistChange={editEngine === "chromium" ? (value) => setEF("tlsCipherBlacklist", value) : undefined}
                     geolocationMode={editForm.geolocationMode ?? ""} onGeolocationModeChange={editEngine === "chromium" ? (value) => setEF("geolocationMode", value) : undefined}
@@ -9911,9 +10065,6 @@ function App() {
                     onUndo={() => setEditForm((form) => ({ ...form, ...editInitialFingerprint }))}
                     hardware={editHardware}
                   />}
-                  <p className="formnote">
-                    {t("Cookies and locked fingerprint values are preserved. Only editable fields change.")}
-                  </p>
                 </div>
               )}
             </div>

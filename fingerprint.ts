@@ -48,10 +48,79 @@ export function generateProfileHardware(seed: number): ProfileHardware {
   return { cores: CORE_COUNTS[Math.floor(seedFraction(seed ^ 0x9e3779b9) * CORE_COUNTS.length)]! };
 }
 
+/** Hardware GPU entry reported by the host Chromium capability cluster probe. */
+export interface ServableGpuEntry {
+  vendor: string;
+  renderer: string;
+  label: string;
+  tier: "entry" | "mid" | "high";
+  anchor?: string;
+}
+
+const ENTRY_GPU_RE = /\b(UHD|Iris|HD Graphics|Vega|GTX\s*1050|GTX\s*1650|RTX\s*3050|RTX\s*2060|RX\s*550|RX\s*560|RX\s*6400|RX\s*6500)\b/i;
+const HIGH_GPU_RE = /\b(RTX\s*(3070|3080|3090|4070|4080|4090|5070|5080|5090|A2000|A4000|A4500|A5000|A6000)|GTX\s*1080|RX\s*(6800|6900|6950|7800|7900))\b/i;
+
+export function classifyGpuTier(renderer: string): "entry" | "mid" | "high" {
+  if (ENTRY_GPU_RE.test(renderer)) return "entry";
+  if (HIGH_GPU_RE.test(renderer)) return "high";
+  return "mid";
+}
+
+/** Produce a compact human-readable label for a full ANGLE GPU renderer string. */
+export function shortGpuLabel(renderer: string): string {
+  let s = renderer.trim();
+  const angleMatch = /^ANGLE\s*\([^,]+,\s*(.+?)\s*(?:Direct3D|OpenGL|Vulkan|Metal|D3D)/i.exec(s);
+  if (angleMatch?.[1]) s = angleMatch[1];
+  s = s.replace(/\s*\(0x[0-9a-fA-F]+\)/g, "").replace(/\s+/g, " ").trim();
+  return s || renderer.trim();
+}
+
+/** Choose realistic CPU cores and memory buckets aligned to a GPU tier, clamped to host limits. */
+export function coherentHardwareForGpu(
+  gpu: { vendor: string; renderer: string; anchor?: string },
+  seed: number,
+  hostCores = availableParallelism(),
+  hostMemoryGb = Math.floor(totalmem() / (1024 ** 3)),
+): ProfileHardware {
+  const tier = classifyGpuTier(gpu.renderer);
+  const corePool = tier === "entry"
+    ? [4, 6, 8]
+    : tier === "high"
+      ? [12, 16, 16, 20, 24]
+      : [8, 8, 12, 16];
+  const memPool = tier === "entry"
+    ? [8, 8, 16]
+    : tier === "high"
+      ? [16, 32]
+      : [16];
+  const chosenCores = corePool[Math.floor(seedFraction(seed ^ 0x9e3779b9) * corePool.length)]!;
+  const chosenMem = memPool[Math.floor(seedFraction(seed ^ 0x7f4a7c15) * memPool.length)]!;
+  const maxHostCores = Math.max(2, Math.floor(hostCores) || 8);
+  const cores = Math.min(chosenCores, maxHostCores);
+  const deviceMemory = [...DEVICE_MEMORY_BUCKETS]
+    .reverse()
+    .find((bucket) => bucket <= chosenMem && bucket <= hostMemoryGb);
+  return {
+    cores,
+    ...(deviceMemory !== undefined ? { deviceMemory } : {}),
+    gpuVendor: gpu.vendor.trim(),
+    gpuRenderer: gpu.renderer.trim(),
+    ...(gpu.anchor?.trim() ? { gpuAnchor: gpu.anchor.trim() } : {}),
+  };
+}
+
+/** Pick one servable GPU deterministically from a profile seed. */
+export function pickDeterministicGpu(gpus: readonly ServableGpuEntry[], seed: number): ServableGpuEntry | null {
+  if (!gpus.length) return null;
+  return gpus[Math.floor(seedFraction(seed ^ 0x517cc1b7) * gpus.length)] ?? gpus[0] ?? null;
+}
+
 /** Validate stored hardware. CloakBrowser profiles always carry it; Chromium 155 from its first open; Firefox only when the user sets it. */
 export function normalizeProfileHardware(value: unknown): ProfileHardware | undefined {
   if (value === undefined || value === null || value === "") return undefined;
-  const record = typeof value === "object" && !Array.isArray(value) ? (value as { cores?: unknown; deviceMemory?: unknown }) : undefined;
+  const record = typeof value === "object" && !Array.isArray(value)
+    ? (value as { cores?: unknown; deviceMemory?: unknown; gpuVendor?: unknown; gpuRenderer?: unknown; gpuAnchor?: unknown })
+    : undefined;
   const cores = record?.cores;
   if (typeof cores !== "number" || !Number.isInteger(cores) || cores < 1 || cores > 256) {
     throw new Error("unsupported profile hardware");
@@ -61,16 +130,51 @@ export function normalizeProfileHardware(value: unknown): ProfileHardware | unde
   if (deviceMemory !== undefined && (typeof deviceMemory !== "number" || !DEVICE_MEMORY_BUCKETS.includes(deviceMemory as (typeof DEVICE_MEMORY_BUCKETS)[number]))) {
     throw new Error("unsupported profile hardware");
   }
+  const cleanGpuField = (raw: unknown): string | undefined => {
+    if (raw === undefined) return undefined;
+    if (typeof raw !== "string") throw new Error("unsupported profile hardware");
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 256 || /[\x00-\x1f]/.test(trimmed)) {
+      throw new Error("unsupported profile hardware");
+    }
+    return trimmed;
+  };
+  const gpuVendor = cleanGpuField(record?.gpuVendor);
+  const gpuRenderer = cleanGpuField(record?.gpuRenderer);
+  const gpuAnchor = cleanGpuField(record?.gpuAnchor);
+  if ((gpuVendor !== undefined) !== (gpuRenderer !== undefined)) {
+    throw new Error("unsupported profile hardware");
+  }
+  if (gpuAnchor !== undefined && (gpuAnchor.length > 128 || gpuVendor === undefined || gpuRenderer === undefined)) {
+    throw new Error("unsupported profile hardware");
+  }
   const keys = Object.keys(record!);
-  if (keys.some((key) => key !== "cores" && key !== "deviceMemory")) throw new Error("unsupported profile hardware");
-  return deviceMemory === undefined ? { cores } : { cores, deviceMemory };
+  if (keys.some((key) => key !== "cores" && key !== "deviceMemory" && key !== "gpuVendor" && key !== "gpuRenderer" && key !== "gpuAnchor")) {
+    throw new Error("unsupported profile hardware");
+  }
+  return {
+    cores,
+    ...(deviceMemory !== undefined ? { deviceMemory } : {}),
+    ...(gpuVendor !== undefined && gpuRenderer !== undefined ? { gpuVendor, gpuRenderer } : {}),
+    ...(gpuAnchor !== undefined ? { gpuAnchor } : {}),
+  };
 }
 
 /** The hardware after the user types a processor count, or clears it: CloakBrowser then draws its count from the seed again. */
 export function editedProfileHardware(profile: Profile, cores: number | undefined): ProfileHardware | undefined {
   if (cores !== undefined) {
-    // Keep the stored device memory when only the processor count changes.
-    return profile.hardware?.deviceMemory === undefined ? { cores } : { cores, deviceMemory: profile.hardware.deviceMemory };
+    // Keep stored device memory and GPU lock when only the processor count changes.
+    return {
+      cores,
+      ...(profile.hardware?.deviceMemory !== undefined ? { deviceMemory: profile.hardware.deviceMemory } : {}),
+      ...(profile.hardware?.gpuVendor && profile.hardware?.gpuRenderer
+        ? {
+            gpuVendor: profile.hardware.gpuVendor,
+            gpuRenderer: profile.hardware.gpuRenderer,
+            ...(profile.hardware.gpuAnchor ? { gpuAnchor: profile.hardware.gpuAnchor } : {}),
+          }
+        : {}),
+    };
   }
   return (profile.engine ?? "chromium") === "chromium" && !profile.chromiumRuntime ? generateProfileHardware(profile.fingerprintSeed) : undefined;
 }

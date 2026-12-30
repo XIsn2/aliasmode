@@ -1,4 +1,6 @@
 import { useMemo, useRef, useState } from "react";
+import { Icon } from "./app-icons.tsx";
+import { HelpTip } from "./help-tip.tsx";
 import {
   FINGERPRINT_PRESETS,
   MAGNET_ESCAPE_DISTANCE,
@@ -53,6 +55,10 @@ export function FingerprintSettings({
   onCoresChange,
   deviceMemory,
   onDeviceMemoryChange,
+  gpuVendor,
+  gpuRenderer,
+  servableGpus,
+  onGpuChange,
   doNotTrack,
   onDoNotTrackChange,
   tlsCipherBlacklist,
@@ -70,6 +76,9 @@ export function FingerprintSettings({
   disabled = false,
   onUndo,
   hardware,
+  defaultOpen = true,
+  hideBrowserField = false,
+  onRefreshFingerprint,
 }: {
   engine: "chromium" | "firefox";
   chromiumRuntime?: string;
@@ -85,6 +94,10 @@ export function FingerprintSettings({
   onCoresChange?: (value: string) => void;
   deviceMemory?: string;
   onDeviceMemoryChange?: (value: string) => void;
+  gpuVendor?: string;
+  gpuRenderer?: string;
+  servableGpus?: ReadonlyArray<{ vendor: string; renderer: string; label: string; tier: "entry" | "mid" | "high"; anchor?: string }>;
+  onGpuChange?: (vendor: string, renderer: string, pairTier?: "entry" | "mid" | "high", anchor?: string) => void;
   doNotTrack?: string;
   onDoNotTrackChange?: (value: string) => void;
   tlsCipherBlacklist?: string;
@@ -102,8 +115,12 @@ export function FingerprintSettings({
   disabled?: boolean;
   onUndo?: () => void;
   hardware?: { gpu?: string; cores?: number };
+  defaultOpen?: boolean;
+  hideBrowserField?: boolean;
+  onRefreshFingerprint?: () => void;
 }) {
   const { t } = useTranslation();
+  const [isOpen, setIsOpen] = useState(defaultOpen);
   const [lastPresetId, setLastPresetId] = useState<string | null>(null);
   const lockedStopRef = useRef<number | null>(null);
   const [snappedStop, setSnappedStop] = useState<number | null>(null);
@@ -156,11 +173,90 @@ export function FingerprintSettings({
     ? Math.max(MAGNET_WIDTH_MIN, Math.min(MAGNET_WIDTH_MAX, parsedScreen.width))
     : 1920;
 
+  const groupedGpus = useMemo(() => {
+    type GpuItem = NonNullable<typeof servableGpus>[number];
+    const buckets: Record<"intel" | "amd" | "nvidia" | "other", Map<string, GpuItem>> = {
+      intel: new Map(),
+      amd: new Map(),
+      nvidia: new Map(),
+      other: new Map(),
+    };
+    const classify = (g: GpuItem): "intel" | "amd" | "nvidia" | "other" => {
+      if (/intel/i.test(g.vendor) || /intel/i.test(g.renderer)) return "intel";
+      if (/amd|ati|radeon/i.test(g.vendor) || /radeon|amd/i.test(g.renderer)) return "amd";
+      if (/nvidia|geforce|quadro|rtx|gtx/i.test(g.vendor) || /nvidia|geforce|rtx|gtx/i.test(g.renderer)) return "nvidia";
+      return "other";
+    };
+    for (const g of servableGpus ?? []) {
+      const bucket = buckets[classify(g)];
+      const key = g.label.trim().toLowerCase();
+      const existing = bucket.get(key);
+      const isSelected = Boolean(gpuVendor && gpuRenderer && g.vendor === gpuVendor && g.renderer === gpuRenderer);
+      if (!existing || isSelected) {
+        bucket.set(key, g);
+      }
+    }
+    const toSortedList = (map: Map<string, GpuItem>) =>
+      [...map.values()].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" }));
+    const groups: Array<{ id: string; labelKey: string; items: GpuItem[] }> = [
+      { id: "intel", labelKey: "Intel Integrated Graphics", items: toSortedList(buckets.intel) },
+      { id: "amd", labelKey: "AMD Graphics", items: toSortedList(buckets.amd) },
+      { id: "nvidia", labelKey: "NVIDIA Discrete Graphics", items: toSortedList(buckets.nvidia) },
+      { id: "other", labelKey: "Other GPUs", items: toSortedList(buckets.other) },
+    ];
+    return groups.filter((group) => group.items.length > 0);
+  }, [servableGpus, gpuVendor, gpuRenderer]);
+
+  const gpuInOptions = useMemo(() => {
+    if (!gpuVendor || !gpuRenderer) return true;
+    return groupedGpus.some((group) => group.items.some((g) => g.vendor === gpuVendor && g.renderer === gpuRenderer));
+  }, [groupedGpus, gpuVendor, gpuRenderer]);
+
+  const fingerprintHelpLines = [
+    t("We recommend keeping every setting automatic. Custom values can make the browser look inconsistent, easier to detect, and can trigger account checks."),
+    onTimezoneChange
+      ? `${t("Leave a field blank to keep it automatic. A timezone you type stays when the proxy changes.")}${chromiumRuntime && cores ? ` ${t("MlioNix Chromium shows at most the processor count of the computer it runs on.")}` : ""}`
+      : engine === "firefox"
+        ? t("MlioNix Firefox uses its native profile. Automation connects through Playwright instead of CDP, and add-ons come from addons.mozilla.org.")
+        : t("The browser keeps the locked values coordinated. Screen and operating system are the only fingerprint settings you can override."),
+  ];
+
+  const autoFields = AUTOMATIC_FINGERPRINT_FIELDS.filter(([label]) => !(
+    (label === "Timezone" && onTimezoneChange) ||
+    (label === "CPU" && onCoresChange) ||
+    (label === "GPU" && onGpuChange && chromiumRuntime === "mlionix") ||
+    (label === "Fingerprint seed" && onSeedChange)
+  ));
+
   return (
-    <details className="fingerprint-settings">
+    <details
+      className="fingerprint-settings"
+      open={isOpen}
+      onToggle={(event) => setIsOpen(event.currentTarget.open)}
+    >
       <summary>
-        <span>{t("Fingerprint settings")}</span>
-        <span className="automatic-badge">{onTimezoneChange ? t("Advanced") : t("Automatic")}</span>
+        <span className="fp-summary-title">
+          <span>{t("Fingerprint settings")}</span>
+          <HelpTip lines={fingerprintHelpLines} label={t("Fingerprint settings")} />
+        </span>
+        <span className="fp-summary-actions">
+          {onRefreshFingerprint && (
+            <button
+              type="button"
+              className="btn primary xs fp-refresh-btn"
+              disabled={disabled}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onRefreshFingerprint();
+              }}
+            >
+              <Icon name="fingerprint" className="sm" />
+              <span>{t("Refresh fingerprint")}</span>
+            </button>
+          )}
+          <span className="automatic-badge">{onTimezoneChange ? t("Advanced") : t("Automatic")}</span>
+        </span>
       </summary>
       <div className="fp-preset-bar">
         <div className="fp-preset-head">
@@ -202,10 +298,12 @@ export function FingerprintSettings({
         </div>
       </div>
       <div className="fingerprint-grid">
-        <label className="fld">
-          <span>{t("Browser")}</span>
-          <input value={browserLabel(engine, chromiumRuntime)} readOnly tabIndex={-1} className="ro" />
-        </label>
+        {!hideBrowserField && (
+          <label className="fld">
+            <span>{t("Browser")}</span>
+            <input value={browserLabel(engine, chromiumRuntime)} readOnly tabIndex={-1} className="ro" />
+          </label>
+        )}
         <label className="fld">
           <span>Screen</span>
           <input
@@ -221,7 +319,18 @@ export function FingerprintSettings({
         </label>
         <div className="fld fp-magnet-wrap">
           <div className="fp-magnet-head">
-            <span>{t("Resolution width (Magnet snap)")}</span>
+            <span className="fp-magnet-head-left">
+              <span>{t("Resolution width (Magnet snap)")}</span>
+              <HelpTip
+                lines={[
+                  t("Snaps within ±{snap}px of standard widths; drag past {escape}px to fine-tune freely.", {
+                    snap: MAGNET_SNAP_THRESHOLD,
+                    escape: MAGNET_ESCAPE_DISTANCE,
+                  }),
+                ]}
+                label={t("Resolution width (Magnet snap)")}
+              />
+            </span>
             <span className={`fp-magnet-readout${snappedStop !== null ? " is-snapped" : ""}`}>
               {screen.trim() || t("Automatic")}
               {snappedStop !== null && <em> · {t("Snapped")}</em>}
@@ -266,12 +375,6 @@ export function FingerprintSettings({
               );
             })}
           </div>
-          <small className="fp-magnet-hint">
-            {t("Snaps within ±{snap}px of standard widths; drag past {escape}px to fine-tune freely.", {
-              snap: MAGNET_SNAP_THRESHOLD,
-              escape: MAGNET_ESCAPE_DISTANCE,
-            })}
-          </small>
         </div>
         <label className="fld">
           <span>{t("Operating system")}</span>
@@ -311,6 +414,42 @@ export function FingerprintSettings({
               <option value="">{t("Automatic")}</option>
               {[2, 4, 8, 16, 32].map((gb) => (
                 <option key={gb} value={String(gb)}>{gb} GB</option>
+              ))}
+            </select>
+          </label>
+        )}
+        {onGpuChange && chromiumRuntime === "mlionix" && (
+          <label className="fld">
+            <span>{t("GPU")}</span>
+            <select
+              value={gpuVendor && gpuRenderer ? `${gpuVendor}|||${gpuRenderer}` : ""}
+              disabled={disabled}
+              onChange={(event) => {
+                const raw = event.target.value;
+                if (!raw) {
+                  onGpuChange("", "");
+                  return;
+                }
+                const sep = raw.indexOf("|||");
+                if (sep <= 0) return;
+                const v = raw.slice(0, sep);
+                const r = raw.slice(sep + 3);
+                const found = servableGpus?.find((g) => g.vendor === v && g.renderer === r);
+                onGpuChange(v, r, found?.tier, found?.anchor);
+              }}
+            >
+              <option value="">{t("Automatic")}</option>
+              {gpuVendor && gpuRenderer && !gpuInOptions && (
+                <option value={`${gpuVendor}|||${gpuRenderer}`}>{gpuRenderer}</option>
+              )}
+              {groupedGpus.map((group) => (
+                <optgroup key={group.id} label={t(group.labelKey)}>
+                  {group.items.map((g) => (
+                    <option key={`${g.vendor}|||${g.renderer}`} value={`${g.vendor}|||${g.renderer}`}>
+                      {g.label}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </label>
@@ -367,25 +506,29 @@ export function FingerprintSettings({
             <input value={seed ?? ""} disabled={disabled} inputMode="numeric" onChange={(event) => onSeedChange(event.target.value)} />
           </label>
         )}
-        {AUTOMATIC_FINGERPRINT_FIELDS.filter(([label]) => !(
-          (label === "Timezone" && onTimezoneChange) || (label === "CPU" && onCoresChange) || (label === "Fingerprint seed" && onSeedChange)
-        )).map(([label, value]) => {
-          // A stored value is the same on every computer that opens the profile.
-          const stored = label === "GPU" ? hardware?.gpu : label === "CPU" && hardware?.cores ? `${hardware.cores} cores` : undefined;
-          return (
-            <label className="fld" key={label}>
-              <span>{t(label)}</span>
-              <input value={stored ? `Stored · ${stored}` : t(value)} title={stored} readOnly tabIndex={-1} className="ro" />
-            </label>
-          );
-        })}
-        <div className="hint">{t("We recommend keeping every setting automatic. Custom values can make the browser look inconsistent, easier to detect, and can trigger account checks.")}</div>
-        <div className="hint">{onTimezoneChange
-          ? `${t("Leave a field blank to keep it automatic. A timezone you type stays when the proxy changes.")}${chromiumRuntime && cores ? ` ${t("MlioNix Chromium shows at most the processor count of the computer it runs on.")}` : ""}`
-          : engine === "firefox"
-            ? t("MlioNix Firefox uses its native profile. Automation connects through Playwright instead of CDP, and add-ons come from addons.mozilla.org.")
-            : t("The browser keeps the locked values coordinated. Screen and operating system are the only fingerprint settings you can override.")}</div>
-        {onUndo && <button type="button" className="btn ghost" disabled={disabled} onClick={onUndo}>{t("Undo fingerprint edits")}</button>}
+        {autoFields.length > 0 && (
+          <div className="fp-auto-strip">
+            <span className="fp-auto-strip-label">{t("Auto-protected")}</span>
+            <div className="fp-auto-pills">
+              {autoFields.map(([label, value]) => {
+                // A stored value is the same on every computer that opens the profile.
+                const stored = label === "GPU" ? hardware?.gpu : label === "CPU" && hardware?.cores ? `${hardware.cores} cores` : undefined;
+                return (
+                  <span className="fp-auto-pill" key={label} title={stored ? `${t(label)}: ${stored}` : `${t(label)}: ${t(value)}`}>
+                    {t(label)}{stored ? ` · ${stored}` : ""}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        {onUndo && (
+          <div className="fp-undo-row">
+            <button type="button" className="btn primary fp-undo-btn" disabled={disabled} onClick={onUndo}>
+              {t("Undo fingerprint edits")}
+            </button>
+          </div>
+        )}
       </div>
     </details>
   );

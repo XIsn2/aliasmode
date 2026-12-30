@@ -300,6 +300,8 @@ export type BatchUpdateAction =
       kind: "fingerprint_params";
       timezone?: { mode: "ip" | "custom"; value?: string };
       locale?: { mode: "ip" | "custom"; value?: string };
+      webRtcMode?: "inherit" | "disable_non_proxied_udp_only" | "proxy_ip" | "real";
+      hardwareMode?: "keep" | "auto_coherent";
     }
   | {
       kind: "custom_name";

@@ -22,9 +22,11 @@ import {
   createInFlightSnapshotReader,
   createFailureBackoffReader,
   defaultSpawn,
+  discoverChromiumGpuAnchors,
   isTelegramPlatform,
   matchOwnedBrowserPids,
   matchProfileDirHolderPids,
+  parseServableGpuList,
   parseTasklistImageNames,
   parseWindowsProcessEntry,
   decodeWindowsCommandLine,
@@ -5741,9 +5743,14 @@ test("Chromium 155 shows the proxy exit IP to WebRTC; CloakBrowser does not", as
     engine: "mlionix" | "cloakbrowser",
     lookup: () => Promise<string | null>,
     profileProxy: typeof proxy | null = proxy,
+    webRtcMode: "proxy_ip" | "disable_non_proxied_udp_only" | "real" | null = "proxy_ip",
   ) => {
     const store = new ProfileStore(":memory:");
-    const chromium155 = { ...buildNewProfile({ chromiumRuntime: "mlionix" }, () => false), proxy: profileProxy };
+    const chromium155 = {
+      ...buildNewProfile({ chromiumRuntime: "mlionix" }, () => false),
+      proxy: profileProxy,
+      ...(webRtcMode ? { webRtcMode } : {}),
+    };
     const { chromiumRuntime: _runtime, ...cloakbrowser } = chromium155;
     store.upsertProfile(engine === "mlionix" ? chromium155 : cloakbrowser);
     const asked: unknown[] = [];
@@ -5785,6 +5792,12 @@ test("Chromium 155 shows the proxy exit IP to WebRTC; CloakBrowser does not", as
   expect((await launch("linux", "mlionix", async () => "203.0.113.7")).webrtc).toEqual([policy, "--fingerprint-webrtc-ip=203.0.113.7"]);
   expect(await launch("darwin", "mlionix", async () => "203.0.113.7"))
     .toEqual({ asked: [proxy], webrtc: [policy, "--fingerprint-webrtc-ip=203.0.113.7"] });
+  // Default mode (no webRtcMode override) blocks WebRTC UDP completely and omits --fingerprint-webrtc-ip.
+  expect(await launch("win32", "mlionix", async () => "203.0.113.7", proxy, null))
+    .toEqual({ asked: [proxy], webrtc: [policy, "--fingerprint-webrtc-udp=block"] });
+  // Real mode keeps default_public_interface_only without blocking UDP or spoofing exit IP.
+  expect((await launch("win32", "mlionix", async () => "203.0.113.7", proxy, "real")).webrtc)
+    .toEqual(["--force-webrtc-ip-handling-policy=default_public_interface_only"]);
   // CloakBrowser lacks the engine change. Its exit is asked for its timezone only, once.
   for (const [host, engine] of [["darwin", "cloakbrowser"], ["win32", "cloakbrowser"]] as const) {
     expect(await launch(host, engine, async () => "203.0.113.7")).toEqual({ asked: [proxy], webrtc: [policy] });
@@ -6381,22 +6394,26 @@ test("proxied Chromium applies --disable-quic, silent DNS prefetch prefs, and tw
   expect(spawnedArgs[0]?.some((a) => a.startsWith("--host-resolver-rules="))).toBe(false);
   await launcher.stop(pDirect.id);
 
-  // Global default: proxy_ip; omits --host-resolver-rules to prevent BadFlagsPrompt infobar, writes silent DNS prefetch prefs.
+  // Global default: disable_non_proxied_udp_only -> blocks WebRTC UDP completely (zero LAN/foundation leak).
   await launcher.start(pInherit.id);
   expect(spawnedArgs[1]).toContain("--disable-quic");
   expect(spawnedArgs[1]?.some((a) => a.startsWith("--host-resolver-rules="))).toBe(false);
   expect(spawnedArgs[1]).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
-  expect(spawnedArgs[1]).toContain("--fingerprint-webrtc-ip=203.0.113.7");
+  expect(spawnedArgs[1]).toContain("--fingerprint-webrtc-udp=block");
+  expect(spawnedArgs[1]?.some((a) => a.startsWith("--fingerprint-webrtc-ip="))).toBe(false);
+  expect(spawnedArgs[1]).toContain("--touch-events=disabled");
+  expect(spawnedArgs[1]).toContain("--blink-settings=maxTouchPoints=0,primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2");
   const prefs = JSON.parse(readFileSync(join(launcher.userDataDir(pInherit.id), "Default", "Preferences"), "utf8"));
   expect(prefs.dns_prefetching).toEqual({ enabled: false });
   expect(prefs.net).toEqual({ network_prediction_options: 2 });
   await launcher.stop(pInherit.id);
 
-  // Switch global policy to disable_non_proxied_udp_only: inherited profile drops spoofed IP, override keeps it.
-  store.setUiPreference("webRtcSettings", JSON.stringify({ mode: "disable_non_proxied_udp_only" }));
+  // Switch global policy to proxy_ip: inherited profile spoofs exit IP; explicit real mode skips blocking.
+  store.setUiPreference("webRtcSettings", JSON.stringify({ mode: "proxy_ip" }));
   await launcher.start(pInherit.id);
   expect(spawnedArgs[2]).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
-  expect(spawnedArgs[2]?.some((a) => a.startsWith("--fingerprint-webrtc-ip="))).toBe(false);
+  expect(spawnedArgs[2]).toContain("--fingerprint-webrtc-ip=203.0.113.7");
+  expect(spawnedArgs[2]?.some((a) => a.startsWith("--fingerprint-webrtc-udp="))).toBe(false);
   await launcher.stop(pInherit.id);
 
   await launcher.start(pOverride.id);
@@ -6404,6 +6421,54 @@ test("proxied Chromium applies --disable-quic, silent DNS prefetch prefs, and tw
   expect(spawnedArgs[3]).toContain("--fingerprint-webrtc-ip=203.0.113.7");
   await launcher.stop(pOverride.id);
 
+  store.close();
+});
+
+test("buildArgs pins compatible GPU flags and gracefully falls back when host cluster mismatches", () => {
+  const store = new ProfileStore(":memory:");
+  const p = {
+    ...buildNewProfile({ chromiumRuntime: "mlionix" }, () => false),
+    hardware: {
+      cores: 8,
+      deviceMemory: 16,
+      gpuVendor: "Google Inc. (NVIDIA)",
+      gpuRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Ti (0x00002486) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    },
+  };
+  store.upsertProfile(p);
+  const f = fleet();
+  const launcher = newLauncher(store, f, []);
+  // Compatible host cluster: pins GPU flags and capability cluster anchor.
+  launcher.setServableGpuCacheForTest("/fake/chrome", [
+    {
+      vendor: p.hardware.gpuVendor,
+      renderer: p.hardware.gpuRenderer,
+      label: "NVIDIA GeForce RTX 3060 Ti",
+      tier: "mid",
+      anchor: "windows-d3d11-nvidia-0947761dfbe9",
+    },
+  ]);
+  const argsPinned = launcher.buildArgs(p, 9333, "/data", [], undefined, false, false, undefined, false, false, false, "/fake/chrome");
+  expect(argsPinned).toContain("--fingerprint-anchor=windows-d3d11-nvidia-0947761dfbe9");
+  expect(argsPinned).toContain(`--fingerprint-gpu-vendor=${p.hardware.gpuVendor}`);
+  expect(argsPinned).toContain(`--fingerprint-gpu-renderer=${p.hardware.gpuRenderer}`);
+  expect(argsPinned).toContain("--touch-events=disabled");
+  expect(argsPinned).toContain("--blink-settings=maxTouchPoints=0,primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2");
+
+  // Incompatible host cluster: omits pinned GPU flags and anchor so Chromium does not crash on launch.
+  launcher.setServableGpuCacheForTest("/fake/chrome", [
+    {
+      vendor: "Google Inc. (Intel)",
+      renderer: "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      label: "Intel(R) UHD Graphics 630",
+      tier: "entry",
+      anchor: "windows-d3d11-intel-79dfeb5b4f99",
+    },
+  ]);
+  const argsFallback = launcher.buildArgs(p, 9333, "/data", [], undefined, false, false, undefined, false, false, false, "/fake/chrome");
+  expect(argsFallback.some((a) => a.startsWith("--fingerprint-anchor="))).toBe(false);
+  expect(argsFallback.some((a) => a.startsWith("--fingerprint-gpu-vendor="))).toBe(false);
+  expect(argsFallback.some((a) => a.startsWith("--fingerprint-gpu-renderer="))).toBe(false);
   store.close();
 });
 
@@ -6554,6 +6619,59 @@ test("Launcher defaults to --mlionix-ui-locale=zh-CN alongside --fingerprint-loc
     await launcher.stop(profile.id);
     store.close();
     rmSync(testDataRoot(store), { recursive: true, force: true });
+  }
+});
+
+test("discoverChromiumGpuAnchors scans sibling chrome.dll across chunk boundaries and parseServableGpuList parses Intel anchor entries", () => {
+  const dir = join(tmpdir(), `mlionix-anchor-scan-${crypto.randomUUID()}`);
+  const exePath = join(dir, "chrome.exe");
+  const dllPath = join(dir, "chrome.dll");
+  mkdirSync(dir, { recursive: true });
+  try {
+    writeFileSync(exePath, "");
+    // Place an Intel anchor straddling the 4 MB chunk boundary, plus NVIDIA & Qualcomm anchors.
+    const chunkBoundary = 4 * 1024 * 1024;
+    const intelAnchor = "windows-d3d11-intel-79dfeb5b4f99";
+    const nvidiaAnchor = "windows-d3d11-nvidia-0947761dfbe9";
+    const qualcommAnchor = "windows-d3d11-qualcomm-6388f9914f3f";
+    const linuxAnchor = "linux-vulkan-nvidia-adf287b8f0ee";
+    const macAnchor = "macos-metal-apple-850a91233555";
+    const buf = Buffer.alloc(chunkBoundary + 1024, 0x20);
+    buf.write(intelAnchor, chunkBoundary - 10, "latin1");
+    buf.write(nvidiaAnchor, 512, "latin1");
+    buf.write(qualcommAnchor, 2048, "latin1");
+    buf.write(linuxAnchor, 3072, "latin1");
+    buf.write(macAnchor, 4096, "latin1");
+    writeFileSync(dllPath, buf);
+
+    const anchors = discoverChromiumGpuAnchors(exePath);
+    expect(anchors).toEqual([intelAnchor, nvidiaAnchor]);
+
+    const parsed = parseServableGpuList([
+      `apostate: from anchor '${intelAnchor}'. Servable on this host:`,
+      "",
+      "  Google Inc. (Intel) / ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "  Google Inc. (Intel) / ANGLE (Intel, Intel(R) UHD Graphics 770 (0x00004680) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "Pass --fingerprint-anchor to choose a different cluster.",
+    ].join("\r\n"));
+    expect(parsed).toEqual([
+      {
+        vendor: "Google Inc. (Intel)",
+        renderer: "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        label: "Intel(R) Iris(R) Xe Graphics",
+        tier: "entry",
+        anchor: intelAnchor,
+      },
+      {
+        vendor: "Google Inc. (Intel)",
+        renderer: "ANGLE (Intel, Intel(R) UHD Graphics 770 (0x00004680) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        label: "Intel(R) UHD Graphics 770",
+        tier: "entry",
+        anchor: intelAnchor,
+      },
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

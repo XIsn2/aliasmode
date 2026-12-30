@@ -18,6 +18,7 @@ import {
   fsyncSync,
   mkdirSync,
   openSync,
+  readSync,
   rmSync,
   existsSync,
   readFileSync,
@@ -32,6 +33,8 @@ import {
 import { copyFile, lstat, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { Database } from "bun:sqlite";
+import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
 import { dlopen, ptr } from "bun:ffi";
 import type { CookieRecord, LaunchInfo, LaunchPersona, Profile, ProfileAccessControl, ProxySpec, StoredWindowBounds } from "./types.ts";
 import { cookiesForEngine } from "./parse.ts";
@@ -46,7 +49,7 @@ import { isFirefoxAddonId } from "./extensions.ts";
 import { allocatePort } from "./ports.ts";
 import {
   DEFAULT_WINDOW_HEIGHT_SCALE, DEFAULT_WINDOW_WIDTH_SCALE, deriveFingerprintFlags, isMobileUserAgent, launchWindowSize,
-  platformFromUA, proxyServerFlag,
+  platformFromUA, proxyServerFlag, classifyGpuTier, shortGpuLabel, type ServableGpuEntry,
 } from "./fingerprint.ts";
 export { isMobileUserAgent } from "./fingerprint.ts";
 import { startProxyRelay, type ProxyRelay, type RelayOptions } from "./proxy-relay.ts";
@@ -77,6 +80,7 @@ import {
   findPreferredLocalBuiltinKernel,
   installChromiumKernel,
   resolveChromiumKernel,
+  scanLocalChromiumKernels,
 } from "./chromium-kernels.ts";
 import {
   acceptLanguagesForLocale,
@@ -161,8 +165,118 @@ import {
 // uses a loopback HTTP relay for authenticated HTTP and every SOCKS5 proxy. The relay injects HTTP
 // auth or performs SOCKS5 itself, so behavior does not depend on the packaged kernel's native SOCKS
 // patch level and proxy credentials never appear in the browser command line.
-/** Proxied profiles keep WebRTC on the proxy; direct ones stay on the default route (a system VPN). */
-function webRtcPolicy(profile: Profile): string {
+function gpuAnchorPatternForBinary(binaryPath: string): RegExp {
+  const isWin = process.platform === "win32" || binaryPath.toLowerCase().endsWith(".exe");
+  if (isWin) return /windows-d3d11-(?:intel|nvidia|amd)-[a-z0-9]+/g;
+  if (process.platform === "darwin" || binaryPath.includes(".app/Contents/MacOS/")) {
+    return /macos-metal-(?:intel|nvidia|amd|apple)-[a-z0-9]+/g;
+  }
+  return /linux-(?:vulkan|opengl)-(?:intel|nvidia|amd)-[a-z0-9]+/g;
+}
+
+function gpuAnchorSortKey(anchor: string): string {
+  if (anchor.includes("-intel-")) return `0-${anchor}`;
+  if (anchor.includes("-amd-")) return `1-${anchor}`;
+  if (anchor.includes("-nvidia-")) return `2-${anchor}`;
+  if (anchor.includes("-apple-")) return `3-${anchor}`;
+  return `9-${anchor}`;
+}
+
+function resolveGpuAnchorScanTarget(binaryPath: string): string {
+  if (process.platform === "win32" || binaryPath.toLowerCase().endsWith(".exe")) {
+    const siblingDll = join(dirname(binaryPath), "chrome.dll");
+    if (existsSync(siblingDll)) return siblingDll;
+  } else if (process.platform === "darwin" && binaryPath.includes(".app/Contents/MacOS/")) {
+    const frameworksDir = join(dirname(binaryPath), "..", "Frameworks");
+    if (existsSync(frameworksDir)) {
+      try {
+        for (const entry of readdirSync(frameworksDir, { withFileTypes: true })) {
+          if (entry.isDirectory() && entry.name.endsWith(".framework")) {
+            const fwName = entry.name.slice(0, -".framework".length);
+            const fwBin = join(frameworksDir, entry.name, fwName);
+            if (existsSync(fwBin)) return fwBin;
+          }
+        }
+      } catch {}
+    }
+  }
+  return binaryPath;
+}
+
+/**
+ * Scan a Chromium binary (or sibling chrome.dll) in 4 MB chunks to discover compiled
+ * desktop apostate GPU capability anchors (Intel, AMD, NVIDIA) without loading the DLL into RAM.
+ */
+export function discoverChromiumGpuAnchors(binaryPath: string): string[] {
+  if (!binaryPath || !existsSync(binaryPath)) return [];
+  const scanPath = resolveGpuAnchorScanTarget(binaryPath);
+  if (!existsSync(scanPath)) return [];
+  const chunkSize = 4 * 1024 * 1024;
+  const overlap = 128;
+  const re = gpuAnchorPatternForBinary(binaryPath);
+  const found = new Set<string>();
+  let fd: number | null = null;
+  try {
+    fd = openSync(scanPath, "r");
+    const buf = Buffer.allocUnsafe(chunkSize);
+    let tail = "";
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, chunkSize, null);
+      if (bytesRead <= 0) break;
+      const text = tail + buf.subarray(0, bytesRead).toString("latin1");
+      re.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(text)) !== null) {
+        found.add(match[0]);
+      }
+      tail = text.length > overlap ? text.slice(-overlap) : text;
+    }
+  } catch {
+    return [];
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+  return [...found].sort((a, b) => gpuAnchorSortKey(a).localeCompare(gpuAnchorSortKey(b)));
+}
+
+/** Parse stderr output from `--fingerprint-gpu-vendor=__probe__` into structured servable GPU entries. */
+export function parseServableGpuList(stderr: string): ServableGpuEntry[] {
+  const markerIdx = stderr.indexOf("Servable on this host:");
+  if (markerIdx < 0) return [];
+  const anchorMatch = /from anchor '([^']+)'/.exec(stderr);
+  const anchor = anchorMatch?.[1]?.trim() || undefined;
+  const tail = stderr.slice(markerIdx + "Servable on this host:".length);
+  const out: ServableGpuEntry[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of tail.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith("Pass ")) break;
+    const sepIdx = line.indexOf(" / ");
+    if (sepIdx <= 0) continue;
+    const vendor = line.slice(0, sepIdx).trim();
+    const renderer = line.slice(sepIdx + 3).trim();
+    if (!vendor || !renderer) continue;
+    const key = `${vendor}|||${renderer}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      vendor,
+      renderer,
+      label: shortGpuLabel(renderer),
+      tier: classifyGpuTier(renderer),
+      ...(anchor ? { anchor } : {}),
+    });
+  }
+  return out;
+}
+
+/** Proxied profiles keep WebRTC on the proxy; real mode uses the default route; explicit disable blocks UDP. */
+function webRtcPolicy(profile: Profile, mode?: WebRtcProxyMode): string {
+  if (mode === "real") return "default_public_interface_only";
+  if (profile.webRtcMode === "disable_non_proxied_udp_only") return "disable_non_proxied_udp";
   return profile.proxy ? "disable_non_proxied_udp" : "default_public_interface_only";
 }
 
@@ -617,7 +731,7 @@ export type CookieSetter = (ws: string, cookies: CookieRecord[]) => Promise<void
 export const LAUNCH_PERSONA_KEYS = [
   "engine", "chromiumRuntime", "firefox", "hardware", "ua", "platformOs", "platform", "proxy", "proxyError",
   "timezone", "locale", "screenWidth", "screenHeight", "displayScale", "fingerprintSeed", "extensions",
-  "accessControl",
+  "webRtcMode", "accessControl",
 ] as const satisfies readonly (keyof LaunchPersona)[];
 
 export function launchPersona(profile: Profile): LaunchPersona {
@@ -1216,6 +1330,8 @@ export class Launcher {
   private firefoxRuntime: NonNullable<LauncherOptions["firefoxRuntime"]>;
   private unsafeDisableIdentityGates: boolean;
   private verifiedBinaryCache?: { key: string; path: string; sha256: string };
+  private servableGpuCache = new Map<string, ServableGpuEntry[] | null>();
+  private servableGpuInFlight = new Map<string, Promise<ServableGpuEntry[] | null>>();
   private binaryVerificationInFlight?: {
     key: string;
     promise: Promise<{ key: string; path: string; sha256: string }>;
@@ -2032,7 +2148,9 @@ export class Launcher {
       ua: profile.ua,
       platform: profile.platform,
       proxy: profile.proxy,
-      ...(profile.proxy ? { proxyWebRtcPolicy: webRtcPolicy(profile) } : { webRtcPolicy: webRtcPolicy(profile) }),
+      ...(profile.proxy
+        ? { proxyWebRtcPolicy: webRtcPolicy(profile, this.resolveEffectiveWebRtcMode(profile)) }
+        : { webRtcPolicy: webRtcPolicy(profile, this.resolveEffectiveWebRtcMode(profile)) }),
       timezone: profile.timezone,
       ...(profile.locale ? { locale: profile.locale } : {}),
       screen: [profile.screenWidth, profile.screenHeight],
@@ -2194,6 +2312,7 @@ export class Launcher {
     keepAlive = false,
     preserveBackgroundPriority = false,
     background = false,
+    resolvedBinaryPath?: string,
   ): string[] {
     const { chromeArgs } = splitLaunchUrls(launchArgs);
     const forwardedArgs = validateForwardedLaunchArgs(chromeArgs);
@@ -2236,6 +2355,35 @@ export class Launcher {
         excludeLoopbackPorts: [port],
       }),
     ];
+    // Lock GPU vendor/renderer (+ capability cluster anchor) when explicitly pinned and compatible with this host.
+    if (profile.chromiumRuntime && profile.hardware?.gpuVendor && profile.hardware?.gpuRenderer) {
+      const gpuKey = resolvedBinaryPath ?? this.verifiedBinaryCache?.path ?? this.binaryPath;
+      const servable = gpuKey ? this.servableGpuCache.get(gpuKey) : undefined;
+      const matched = servable?.find(
+        (g) =>
+          g.vendor === profile.hardware!.gpuVendor &&
+          g.renderer === profile.hardware!.gpuRenderer &&
+          (!profile.hardware!.gpuAnchor || !g.anchor || g.anchor === profile.hardware!.gpuAnchor),
+      );
+      const compatible = !servable || servable.length === 0 || !!matched;
+      if (compatible) {
+        const anchor = profile.hardware.gpuAnchor ?? matched?.anchor;
+        if (anchor) args.push(`--fingerprint-anchor=${anchor}`);
+        args.push(
+          `--fingerprint-gpu-vendor=${profile.hardware.gpuVendor}`,
+          `--fingerprint-gpu-renderer=${profile.hardware.gpuRenderer}`,
+        );
+      } else {
+        this.log(`profile ${profile.id}: pinned GPU "${profile.hardware.gpuRenderer}" is not servable on this host; falling back to host-cluster GPU`);
+      }
+    }
+    // Keep desktop touch/pointer CSS media queries and navigator.maxTouchPoints consistent with no-touch desktop personas.
+    if (!isMobileUserAgent(profile.ua)) {
+      args.push(
+        "--touch-events=disabled",
+        "--blink-settings=maxTouchPoints=0,primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2",
+      );
+    }
     // Preserve renderer priority only when backgrounding would stall unattended automation,
     // headless sessions, keep-alive windows, or minimized auto-login session launches.
     if (headless || keepAlive || preserveBackgroundPriority || background || forwardedArgs.length > 0) {
@@ -2280,7 +2428,16 @@ export class Launcher {
     if (!headless) {
       args.push(...buildUiLocaleSwitches(this.resolveBrowserUiLocaleSettings(), profile.locale));
     }
-    args.push(`--force-webrtc-ip-handling-policy=${webRtcPolicy(profile)}`);
+    const effectiveWebRtcMode = this.resolveEffectiveWebRtcMode(profile);
+    args.push(`--force-webrtc-ip-handling-policy=${webRtcPolicy(profile, effectiveWebRtcMode)}`);
+    const blockWebRtcUdp =
+      !!profile.chromiumRuntime &&
+      ((!!profile.proxy && effectiveWebRtcMode === "disable_non_proxied_udp_only") ||
+       profile.webRtcMode === "disable_non_proxied_udp_only");
+    if (blockWebRtcUdp) {
+      // Block WebRTC UDP completely so Chromium emits zero ICE candidates (prevents CreepJS foundation/ip LAN leaks).
+      args.push("--fingerprint-webrtc-udp=block");
+    }
     // The engine sends no WebRTC packet behind the proxy, and shows a page the proxy's exit IP as
     // its public address, as a browser at that exit would, in place of no candidate at all.
     if (webRtcIp && this.chromiumWebRtcIp(profile)) args.push(`--fingerprint-webrtc-ip=${webRtcIp}`);
@@ -2453,7 +2610,124 @@ export class Launcher {
     return !!profile.proxy &&
       !!profile.chromiumRuntime &&
       MLIONIX_CHROMIUM_WEBRTC_IP &&
-      this.resolveEffectiveWebRtcMode(profile) !== "disable_non_proxied_udp_only";
+      this.resolveEffectiveWebRtcMode(profile) === "proxy_ip";
+  }
+
+  private probeServableGpusForAnchor(binaryPath: string, anchor?: string): Promise<ServableGpuEntry[]> {
+    return new Promise<ServableGpuEntry[]>((resolveProbe) => {
+      const probeDir = join(tmpdir(), `mlionix-gpu-probe-${randomUUID()}`);
+      let stderr = "";
+      let settled = false;
+      const finish = (result: ServableGpuEntry[]) => {
+        if (settled) return;
+        settled = true;
+        try { rmSync(probeDir, { recursive: true, force: true }); } catch {}
+        resolveProbe(result);
+      };
+      try {
+        mkdirSync(probeDir, { recursive: true });
+        const args = [
+          `--user-data-dir=${probeDir}`,
+          "--headless=new",
+          "--no-first-run",
+          "--no-default-browser-check",
+          "--fingerprint=1",
+          ...(anchor ? [`--fingerprint-anchor=${anchor}`] : []),
+          "--fingerprint-gpu-vendor=__probe__",
+          "--fingerprint-gpu-renderer=__probe__",
+          "about:blank",
+        ];
+        const child = spawn(binaryPath, args, { stdio: ["ignore", "ignore", "pipe"] });
+        const timer = setTimeout(() => {
+          try { child.kill(); } catch {}
+          finish([]);
+        }, 4000);
+        child.stderr?.on("data", (chunk) => {
+          if (stderr.length < 32_768) stderr += String(chunk);
+        });
+        child.on("error", () => {
+          clearTimeout(timer);
+          finish([]);
+        });
+        child.on("close", () => {
+          clearTimeout(timer);
+          finish(parseServableGpuList(stderr));
+        });
+      } catch {
+        finish([]);
+      }
+    });
+  }
+
+  /** Probe and cache the GPU identities servable by a Chromium 155/159 binary on this host. */
+  async ensureServableGpusForBinary(binaryPath: string): Promise<ServableGpuEntry[] | null> {
+    if (!binaryPath || !existsSync(binaryPath)) return null;
+    const cached = this.servableGpuCache.get(binaryPath);
+    if (cached !== undefined) return cached;
+    const existing = this.servableGpuInFlight.get(binaryPath);
+    if (existing) return existing;
+    const promise = (async (): Promise<ServableGpuEntry[] | null> => {
+      try {
+        const anchors = discoverChromiumGpuAnchors(binaryPath);
+        const batches = anchors.length > 0
+          ? await Promise.all(anchors.map((a) => this.probeServableGpusForAnchor(binaryPath, a)))
+          : [];
+        const merged: ServableGpuEntry[] = [];
+        const seen = new Set<string>();
+        const pushAll = (entries: ServableGpuEntry[]) => {
+          for (const g of entries) {
+            const key = `${g.vendor}|||${g.renderer}|||${g.anchor ?? ""}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            merged.push(g);
+          }
+        };
+        for (const batch of batches) pushAll(batch);
+        if (merged.length === 0) {
+          pushAll(await this.probeServableGpusForAnchor(binaryPath));
+        }
+        const result = merged.length > 0 ? merged : null;
+        this.servableGpuCache.set(binaryPath, result);
+        return result;
+      } catch {
+        this.servableGpuCache.set(binaryPath, null);
+        return null;
+      } finally {
+        this.servableGpuInFlight.delete(binaryPath);
+      }
+    })();
+    this.servableGpuInFlight.set(binaryPath, promise);
+    return promise;
+  }
+
+  /** Test hook / internal helper for pre-seeding host GPU cluster cache in unit tests. */
+  setServableGpuCacheForTest(binaryPath: string, gpus: ServableGpuEntry[] | null): void {
+    this.servableGpuCache.set(binaryPath, gpus);
+  }
+
+  /** Return host-servable Chromium 155/159 GPUs without triggering any runtime download. */
+  async getServableGpus(chromiumVersion?: string): Promise<ServableGpuEntry[]> {
+    const candidates: string[] = [];
+    if (this.verifiedBinaryCache?.path) candidates.push(this.verifiedBinaryCache.path);
+    try {
+      const localKernels = scanLocalChromiumKernels(this.chromiumRuntimeRoot, this.hostPlatform);
+      if (chromiumVersion) {
+        const match = localKernels.find((k) => k.id === chromiumVersion || k.version === chromiumVersion);
+        if (match?.executablePath) candidates.push(match.executablePath);
+      }
+      const preferred = findPreferredLocalBuiltinKernel(this.chromiumRuntimeRoot, this.hostPlatform);
+      if (preferred?.executablePath) candidates.push(preferred.executablePath);
+      for (const k of localKernels) {
+        if (k.executablePath) candidates.push(k.executablePath);
+      }
+    } catch {}
+    if (this.binaryPath) candidates.push(this.binaryPath);
+    for (const exe of [...new Set(candidates)]) {
+      if (!exe || !existsSync(exe)) continue;
+      const list = await this.ensureServableGpusForBinary(exe);
+      if (list && list.length > 0) return list;
+    }
+    return [];
   }
 
   /** MlioNix's own Chromium 155 builds take the window label as a launch switch instead of a page script. */
@@ -3210,10 +3484,14 @@ export class Launcher {
       const buildArgsStartPerf = performance.now();
       const background = Boolean(opts.background && !headless);
       const aiManaged = Boolean(opts.aiManaged);
+      if (profile.chromiumRuntime && profile.hardware?.gpuVendor && profile.hardware?.gpuRenderer) {
+        await this.ensureServableGpusForBinary(launchBinaryPath);
+      }
       const args = this.buildArgs(
         profile, port, userDataDir, chromeArgs, relayPort, headless, restoreLastSession, webRtcIp, opts.keepAliveWithoutWindows,
         SESSION_LAUNCH || !!pendingSession,
         background,
+        launchBinaryPath,
       );
       this.timingRecorder.record({
         profileId,
@@ -3415,7 +3693,7 @@ export class Launcher {
             log: (msg) => this.log(msg),
             // Mirrors buildArgs exactly: mlionix forces the policy whenever the
             // profile has a proxy, so the recorded value must use the same test.
-            webrtc: webRtcPolicy(profile),
+            webrtc: webRtcPolicy(profile, this.resolveEffectiveWebRtcMode(profile)),
           })
         : false;
       if (capturedFingerprint) {
@@ -3930,7 +4208,7 @@ export class Launcher {
         ? await recordCapture({
             profile, capture: () => this.captureFingerprintFn(launch.ws),
             save: (id, observed, verdict) => this.store.saveObservedFingerprint(id, observed, verdict),
-            log: (msg) => this.log(msg), webrtc: webRtcPolicy(profile),
+            log: (msg) => this.log(msg), webrtc: webRtcPolicy(profile, this.resolveEffectiveWebRtcMode(profile)),
           })
         : false;
       if (captured) {

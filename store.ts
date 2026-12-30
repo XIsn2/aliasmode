@@ -2967,7 +2967,7 @@ function rowToProfile(row: any): Profile {
     ...(row.window_appearance === "system" || row.window_appearance === "light" || row.window_appearance === "dark"
       ? { windowAppearance: row.window_appearance }
       : {}),
-    ...(row.webrtc_mode === "proxy_ip" || row.webrtc_mode === "disable_non_proxied_udp_only"
+    ...(row.webrtc_mode === "proxy_ip" || row.webrtc_mode === "disable_non_proxied_udp_only" || row.webrtc_mode === "real"
       ? { webRtcMode: row.webrtc_mode }
       : {}),
     ...optionalJson<NonNullable<Profile["privacyControls"]>>("privacyControls", row.privacy_controls_json),

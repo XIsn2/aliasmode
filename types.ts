@@ -73,6 +73,12 @@ export interface ProfileHardware {
   cores: number;
   /** Device memory in GiB (navigator.deviceMemory); Chromium 155 only, optional for older profiles. */
   deviceMemory?: number;
+  /** Optional pinned GPU vendor for `--fingerprint-gpu-vendor` on Chromium 155+. */
+  gpuVendor?: string;
+  /** Optional pinned GPU renderer for `--fingerprint-gpu-renderer` on Chromium 155+. */
+  gpuRenderer?: string;
+  /** Optional capability cluster anchor for `--fingerprint-anchor` paired with the pinned GPU. */
+  gpuAnchor?: string;
 }
 
 export interface ProfileGeolocation {
@@ -196,12 +202,13 @@ export interface Profile {
    */
   windowAppearance?: "system" | "light" | "dark";
   /**
-   * Per-profile WebRTC strategy override for proxied Chromium launches:
-   * - "proxy_ip": spoof WebRTC public candidate to launch-time proxy exit IP (best for static proxies).
-   * - "disable_non_proxied_udp_only": disable non-proxied UDP without pinning a launch-time exit IP (best for rotating proxies).
+   * Per-profile WebRTC strategy override for Chromium launches:
+   * - "disable_non_proxied_udp_only": disable non-proxied UDP and pass `--fingerprint-webrtc-udp=block` (zero LAN/foundation IP leak; recommended default).
+   * - "proxy_ip": spoof WebRTC public candidate to launch-time proxy exit IP (better compatibility for voice/video sites).
+   * - "real": keep default WebRTC route without blocking UDP.
    * Absent means inherit global `webRtcSettings`.
    */
-  webRtcMode?: "proxy_ip" | "disable_non_proxied_udp_only";
+  webRtcMode?: "proxy_ip" | "disable_non_proxied_udp_only" | "real";
   /** Media/image access controls applied at browser launch. */
   accessControl?: ProfileAccessControl;
   screenWidth: number;
@@ -284,7 +291,7 @@ export interface FingerprintVerdict {
 export type LaunchPersona = Partial<Pick<Profile,
   | "engine" | "chromiumRuntime" | "chromiumVersion" | "firefox" | "hardware" | "ua" | "platformOs" | "platform" | "proxy" | "proxyError"
   | "timezone" | "locale" | "screenWidth" | "screenHeight" | "displayScale" | "fingerprintSeed" | "extensions"
-  | "accessControl">>;
+  | "webRtcMode" | "accessControl">>;
 
 /** Internal launch ownership. Only Chromium's control address is public CDP. */
 export interface LaunchInfo {

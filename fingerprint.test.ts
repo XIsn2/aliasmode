@@ -9,6 +9,11 @@ import {
   isMobileUserAgent,
   convertMobilePersonaToDesktop,
   hostPlatformOs,
+  classifyGpuTier,
+  shortGpuLabel,
+  coherentHardwareForGpu,
+  normalizeProfileHardware,
+  editedProfileHardware,
 } from "./fingerprint.ts";
 import type { Profile } from "./types.ts";
 
@@ -225,4 +230,38 @@ test("P2 privacyControls emit TLS ciphers, 159+ geolocation, and port-scan prote
   expect(flags155).toContain("--cipher-suite-blacklist=0x0001");
   expect(flags155.some((f) => f.startsWith("--fingerprint-geolocation="))).toBe(false);
   expect(flags155.some((f) => f.startsWith("--mlionix-closed-loopback-ports="))).toBe(false);
+});
+
+test("GPU helpers classify tiers, shorten labels, pair realistic CPU/RAM, and preserve GPU lock", () => {
+  expect(classifyGpuTier("ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)")).toBe("entry");
+  expect(classifyGpuTier("ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Ti (0x00002486) Direct3D11 vs_5_0 ps_5_0, D3D11)")).toBe("mid");
+  expect(classifyGpuTier("ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 SUPER (0x00002783) Direct3D11 vs_5_0 ps_5_0, D3D11)")).toBe("high");
+
+  expect(shortGpuLabel("ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Ti (0x00002486) Direct3D11 vs_5_0 ps_5_0, D3D11)"))
+    .toBe("NVIDIA GeForce RTX 3060 Ti");
+
+  const entryHw = coherentHardwareForGpu(
+    { vendor: "Google Inc. (Intel)", renderer: "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)" },
+    42,
+    16,
+    32,
+  );
+  expect([4, 6, 8]).toContain(entryHw.cores);
+  expect([8, 16]).toContain(entryHw.deviceMemory!);
+  expect(entryHw.gpuVendor).toBe("Google Inc. (Intel)");
+
+  const highHw = coherentHardwareForGpu(
+    { vendor: "Google Inc. (NVIDIA)", renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4080 (0x00002704) Direct3D11 vs_5_0 ps_5_0, D3D11)" },
+    42,
+    16,
+    32,
+  );
+  expect(highHw.cores).toBeLessThanOrEqual(16);
+  expect([16, 32]).toContain(highHw.deviceMemory!);
+
+  expect(normalizeProfileHardware(entryHw)).toEqual(entryHw);
+  expect(() => normalizeProfileHardware({ cores: 8, gpuVendor: "Google Inc. (NVIDIA)" })).toThrow();
+
+  const updated = editedProfileHardware(profile({ hardware: entryHw }), 8);
+  expect(updated).toEqual({ ...entryHw, cores: 8 });
 });

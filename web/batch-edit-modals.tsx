@@ -111,6 +111,8 @@ export function BatchEditModals({
   const [fpLangMode, setFpLangMode] = useState<"ip" | "custom">("ip");
   const [fpLangList, setFpLangList] = useState<string[]>(["en-US"]);
   const [fpLangAddOpen, setFpLangAddOpen] = useState(false);
+  const [fpWebRtcMode, setFpWebRtcMode] = useState<"keep" | "inherit" | "disable_non_proxied_udp_only" | "proxy_ip" | "real">("keep");
+  const [fpHardwareMode, setFpHardwareMode] = useState<"keep" | "auto_coherent">("keep");
 
   // 4. 自定义名称
   const [nameScope, setNameScope] = useState<"selected" | "all">("selected");
@@ -188,6 +190,8 @@ export function BatchEditModals({
             mode: fpLangMode,
             value: fpLangList[0] || "en-US",
           },
+          ...(fpWebRtcMode !== "keep" ? { webRtcMode: fpWebRtcMode } : {}),
+          ...(fpHardwareMode !== "keep" ? { hardwareMode: fpHardwareMode } : {}),
         };
         successText = "已批量更新指纹参数";
       }
@@ -518,6 +522,40 @@ export function BatchEditModals({
                       ) : (
                         <div className="be-param-note">将根据每个环境的代理出口 IP 所在国家/时区自动匹配语言。</div>
                       )}
+                  </div>
+
+                  <div className="be-param-card">
+                    <div className="be-param-head">
+                      <span>WebRTC 防泄露策略</span>
+                    </div>
+                    <select
+                      className="be-select"
+                      value={fpWebRtcMode}
+                      onChange={(e) => setFpWebRtcMode(e.target.value as typeof fpWebRtcMode)}
+                    >
+                      <option value="keep">保持各环境原状不变</option>
+                      <option value="inherit">跟随全局默认策略（推荐：禁用 UDP）</option>
+                      <option value="disable_non_proxied_udp_only">禁用 WebRTC UDP（彻底隐藏局域网 IP）</option>
+                      <option value="proxy_ip">替换模式（代理出口 IP，适用于语音/视频）</option>
+                      <option value="real">真实模式（默认网卡直连，不阻断）</option>
+                    </select>
+                  </div>
+
+                  <div className="be-param-card">
+                    <div className="be-param-head">
+                      <span>硬件指纹锁定（GPU + CPU + 内存）</span>
+                    </div>
+                    <div className="be-seg-tabs">
+                      <button type="button" className={fpHardwareMode === "keep" ? "active" : ""} onClick={() => setFpHardwareMode("keep")}>
+                        保持不变
+                      </button>
+                      <button type="button" className={fpHardwareMode === "auto_coherent" ? "active" : ""} onClick={() => setFpHardwareMode("auto_coherent")}>
+                        按本机显卡簇重配锁定
+                      </button>
+                    </div>
+                    {fpHardwareMode === "auto_coherent" && (
+                      <div className="be-param-note">将为所选 MlioNix Chromium 环境按显卡档位自动配对合理核心数与内存并锁定 GPU，消除跨核漂移与不自然组合。</div>
+                    )}
                   </div>
                 </>
               )}

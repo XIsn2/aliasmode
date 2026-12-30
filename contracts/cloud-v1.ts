@@ -289,7 +289,7 @@ export interface PortableProfileV1 {
     /** Browser window appearance; omitted when the profile predates the field. */
     windowAppearance?: "system" | "light" | "dark";
     /** Per-profile WebRTC policy override; omitted when inheriting the global default. */
-    webRtcMode?: "proxy_ip" | "disable_non_proxied_udp_only";
+    webRtcMode?: "proxy_ip" | "disable_non_proxied_udp_only" | "real";
   };
   session: PortableSessionV1;
 }

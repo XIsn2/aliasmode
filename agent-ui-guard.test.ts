@@ -197,4 +197,88 @@ describe("AI assistant tool-icon layout regression guard", () => {
     const overlayExitRule = styles.match(/\.toolbar\.toolbar-overlay\.is-exiting\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(overlayExitRule).toContain("toolbar-overlay-out 140ms");
   });
+
+  test("fingerprint settings default open, include refresh button with fingerprint icon, and use unified font", () => {
+    const fpTsx = readFileSync(join(import.meta.dir, "web", "components", "fingerprint-settings.tsx"), "utf8");
+    const styles = readFileSync(join(import.meta.dir, "web", "styles.css"), "utf8");
+
+    expect(fpTsx).toContain("defaultOpen = true");
+    expect(fpTsx).toContain("fp-refresh-btn");
+    expect(fpTsx).toContain('<Icon name="fingerprint"');
+    expect(fpTsx).toContain("event.preventDefault()");
+    expect(fpTsx).toContain("event.stopPropagation()");
+
+    const fpGridRule = styles.match(/\.fingerprint-grid input,\s*\.fingerprint-grid select,\s*\.fingerprint-grid code\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(fpGridRule).toContain("font-family: var(--font)");
+    expect(fpGridRule).toContain("font-weight: 400");
+    expect(fpGridRule).not.toContain("var(--mono)");
+
+    const magnetReadout = styles.match(/\.fp-magnet-readout\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(magnetReadout).toContain("font-family: var(--font)");
+    expect(magnetReadout).not.toContain("ui-monospace");
+
+    const magnetTick = styles.match(/\.fp-magnet-tick\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(magnetTick).toContain("font-family: var(--font)");
+    expect(magnetTick).not.toContain("ui-monospace");
+
+    expect(fpTsx).toContain("btn primary xs fp-refresh-btn");
+    expect(fpTsx).toContain("fp-undo-row");
+    expect(fpTsx).toContain("btn primary fp-undo-btn");
+    expect(fpTsx).toContain("<optgroup");
+    expect(fpTsx).toContain("Intel Integrated Graphics");
+    expect(fpTsx).toContain("NVIDIA Discrete Graphics");
+
+    const undoRow = styles.match(/\.fp-undo-row\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(undoRow).toContain("grid-column: 1 / -1");
+    expect(undoRow).toContain("justify-content: flex-end");
+
+    const backupName = styles.match(/\.cache-backup-name\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(backupName).toContain("font-family: var(--font)");
+    expect(backupName).not.toContain("var(--mono)");
+
+    const modalPathVal = styles.match(/\.cache-modal-path-val\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(modalPathVal).toContain("font-family: var(--font)");
+    expect(modalPathVal).not.toContain("ui-monospace");
+
+    const errLogPath = styles.match(/\.error-log-path-box\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(errLogPath).toContain("var(--font)");
+    expect(errLogPath).not.toContain("var(--mono)");
+
+    expect(styles).toContain(".settings-workspace .mono,");
+    expect(styles).toContain(".cache-modal-card .mono {");
+
+    const presetsTs = readFileSync(join(import.meta.dir, "settings-presets.ts"), "utf8");
+    expect(presetsTs).toMatch(/DEFAULT_WEBRTC_SETTINGS[\s\S]*mode:\s*"disable_non_proxied_udp_only"/);
+  });
+
+  test("edit profile modal is compact (640px) and uses refined portaled HelpTip instead of bulky hint boxes", () => {
+    const helpTipTsx = readFileSync(join(import.meta.dir, "web", "components", "help-tip.tsx"), "utf8");
+    const fpTsx = readFileSync(join(import.meta.dir, "web", "components", "fingerprint-settings.tsx"), "utf8");
+    const appTsx = readFileSync(join(import.meta.dir, "web", "app.tsx"), "utf8");
+    const styles = readFileSync(join(import.meta.dir, "web", "styles.css"), "utf8");
+
+    expect(helpTipTsx).toContain("createPortal");
+    expect(helpTipTsx).toContain("ui-help-tip-btn");
+    expect(helpTipTsx).toContain("ui-help-tip-popover");
+    expect(helpTipTsx).toContain('strokeWidth="1.45"');
+
+    expect(fpTsx).toContain("<HelpTip");
+    expect(fpTsx).toContain("hideBrowserField");
+    expect(fpTsx).toContain("fp-auto-strip");
+    expect(fpTsx).not.toContain('className="hint"');
+    expect(fpTsx).not.toContain("fp-magnet-hint");
+
+    expect(appTsx).toContain("modal edit-profile-modal");
+    expect(appTsx).toContain("edit-section");
+    expect(appTsx).toContain("edit-proxy-bar");
+    expect(appTsx).toContain("hideBrowserField");
+    expect(appTsx).toContain("<HelpTip");
+    expect(appTsx).not.toMatch(/editKernels\.length > 0 && !isCloudMode && \(\s*<div className="fld" style=\{\{ marginBottom: 12 \}\}>/);
+
+    const modalRule = styles.match(/\.edit-profile-modal\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(modalRule).toContain("max-width: 640px");
+    expect(styles).toContain(".ui-help-tip-btn");
+    expect(styles).toContain(".ui-help-tip-popover");
+    expect(styles).toContain(".fp-auto-strip");
+  });
 });

@@ -356,7 +356,7 @@ test("IP channel, download prompt, and cache management presets & APIs persist a
     expect(initialPrefs.downloadSettings).toEqual({ askBeforeDownload: false });
     expect(initialPrefs.cacheSettings.cacheDir).toBe(dataRoot);
 
-    const nextCacheDir = join(dataRoot, "custom-cache");
+    const nextCacheDir = `${dataRoot}-custom-cache`;
     const saveRes = await call("/ui/api/ui-preferences", "POST", {
       pageSize: 200,
       ipChannelSettings: { channel: "db-ip" },
@@ -417,19 +417,24 @@ test("IP channel, download prompt, and cache management presets & APIs persist a
   } finally {
     store.close();
     rmSync(dataRoot, { recursive: true, force: true });
+    rmSync(`${dataRoot}-custom-cache`, { recursive: true, force: true });
   }
 });
 
 test("parseWebRtcSettings normalizes global default and per-profile overrides", () => {
-  expect(DEFAULT_WEBRTC_SETTINGS).toEqual({ mode: "proxy_ip" });
-  expect(parseWebRtcSettings(null)).toEqual({ mode: "proxy_ip" });
-  expect(parseWebRtcSettings("{bad json")).toEqual({ mode: "proxy_ip" });
-  expect(parseWebRtcSettings({ mode: "unknown" })).toEqual({ mode: "proxy_ip" });
-  expect(parseWebRtcSettings(JSON.stringify({ mode: "disable_non_proxied_udp_only" }))).toEqual({
-    mode: "disable_non_proxied_udp_only",
+  expect(DEFAULT_WEBRTC_SETTINGS).toEqual({ mode: "disable_non_proxied_udp_only" });
+  expect(parseWebRtcSettings(null)).toEqual({ mode: "disable_non_proxied_udp_only" });
+  expect(parseWebRtcSettings("{bad json")).toEqual({ mode: "disable_non_proxied_udp_only" });
+  expect(parseWebRtcSettings({ mode: "unknown" })).toEqual({ mode: "disable_non_proxied_udp_only" });
+  expect(parseWebRtcSettings(JSON.stringify({ mode: "proxy_ip" }))).toEqual({
+    mode: "proxy_ip",
+  });
+  expect(parseWebRtcSettings(JSON.stringify({ mode: "real" }))).toEqual({
+    mode: "real",
   });
   expect(normalizeWebRtcProxyMode("proxy_ip")).toBe("proxy_ip");
   expect(normalizeWebRtcProxyMode("disable_non_proxied_udp_only")).toBe("disable_non_proxied_udp_only");
+  expect(normalizeWebRtcProxyMode("real")).toBe("real");
   expect(normalizeWebRtcProxyMode("")).toBeUndefined();
 });
 

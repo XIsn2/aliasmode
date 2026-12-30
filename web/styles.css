@@ -1773,7 +1773,8 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
   border-radius: var(--r-md);
   background: var(--surface-sunken);
   border: 1px solid var(--line);
-  font: 12px/1.4 var(--mono);
+  font: 400 12px/1.45 var(--font);
+  font-variant-numeric: tabular-nums;
   color: var(--ink-soft);
   word-break: break-all;
 }
@@ -3168,11 +3169,25 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 
 /* Fingerprint disclosure --------------------------------------------------- */
 
-.fingerprint-settings { border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
+.fingerprint-settings {
+  border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden;
+  font-family: var(--font); letter-spacing: 0;
+}
 .fingerprint-settings > summary {
-  display: flex; align-items: center; gap: 8px; padding: 11px 13px;
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px;
   color: var(--ink); background: var(--surface-sunken); cursor: pointer;
-  font-size: var(--t-sm); font-weight: 600; list-style: none;
+  font-family: var(--font); font-size: var(--t-sm); font-weight: 500; letter-spacing: 0; list-style: none;
+}
+.fp-summary-title {
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.fp-summary-actions {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 8px;
+}
+.fp-summary-actions .automatic-badge { margin-left: 0; }
+.fp-refresh-btn {
+  height: 26px; padding: 0 10px; gap: 5px;
+  font-family: var(--font); font-size: var(--t-xs); font-weight: 500; letter-spacing: 0;
 }
 .fingerprint-settings > summary::-webkit-details-marker { display: none; }
 .fingerprint-settings > summary::before,
@@ -3199,12 +3214,38 @@ td.col-tags .chip + .chip { margin-left: 4px; }
 .automatic-badge {
   margin-left: auto; padding: 2px 8px; border-radius: var(--r-pill);
   color: var(--success-ink); background: var(--success-soft); border: 1px solid var(--success-line);
-  font-size: var(--t-2xs); font-weight: 600;
+  font-family: var(--font); font-size: var(--t-xs); font-weight: 400; letter-spacing: 0;
 }
-.fingerprint-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 14px 13px; border-top: 1px solid var(--line); }
-/* Fingerprint params (seed, UA, locale…) read as code, not prose (design-token doc §9). */
-.fingerprint-grid input, .fingerprint-grid select, .fingerprint-grid code { font-family: var(--mono); }
+.fingerprint-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; padding: 10px 12px; border-top: 1px solid var(--line); }
+.fingerprint-settings input,
+.fingerprint-settings select,
+.fingerprint-settings button,
+.fingerprint-settings code {
+  font-family: var(--font);
+  letter-spacing: 0;
+}
+.fingerprint-grid input,
+.fingerprint-grid select,
+.fingerprint-grid code {
+  font-family: var(--font);
+  font-size: var(--t-sm);
+  font-weight: 400;
+}
+.fingerprint-grid .fld > span {
+  font-family: var(--font);
+  font-weight: 400;
+}
 .fingerprint-grid .hint { grid-column: 1 / -1; }
+.fp-undo-row {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+.fp-undo-btn {
+  font-family: var(--font);
+  letter-spacing: 0;
+}
 .proxy-settings { display: flex; flex-direction: column; gap: 14px; padding: 14px 13px; border-top: 1px solid var(--line); }
 
 /* Segmented control: a small either/or choice that shows its options at rest,
@@ -7880,7 +7921,9 @@ html.theme-animating :where(
   color: var(--text-2, #64748b);
 }
 .cache-modal-path-val {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   word-break: break-all;
 }
@@ -7992,7 +8035,7 @@ html.theme-animating :where(
   font-weight: 600;
 }
 .cache-progress-pct {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-variant-numeric: tabular-nums;
   font-size: var(--t-base);
   font-weight: 700;
@@ -8015,7 +8058,7 @@ html.theme-animating :where(
   display: flex;
   flex-wrap: wrap;
   gap: 10px 18px;
-  font-family: var(--mono);
+  font-family: var(--font);
   font-variant-numeric: tabular-nums;
   font-size: var(--t-xs);
   color: var(--muted, #64748b);
@@ -8062,7 +8105,7 @@ html.theme-animating :where(
   color: var(--muted, #64748b);
 }
 .cache-report-stat strong {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-variant-numeric: tabular-nums;
   font-size: var(--t-sm);
   font-weight: 700;
@@ -8111,9 +8154,10 @@ html.theme-animating :where(
   flex: 1;
 }
 .cache-backup-name {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: var(--t-xs);
-  font-weight: 600;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
   color: var(--ink, #0f172a);
   word-break: break-all;
 }
@@ -8135,6 +8179,25 @@ html.theme-animating :where(
   gap: 8px;
   padding: 12px 20px 16px;
   border-top: 1px solid var(--border, rgba(148, 163, 184, 0.16));
+}
+
+/* Unify all Settings subpages & cache modals to the primary UI font */
+.settings-workspace .mono,
+.settings-workspace code,
+.settings-workspace pre,
+.settings-workspace input,
+.settings-workspace select,
+.settings-workspace textarea,
+.settings-workspace button,
+.cache-modal-card,
+.cache-modal-card code,
+.cache-modal-card .mono {
+  font-family: var(--font);
+  letter-spacing: 0;
+}
+.settings-workspace .mono,
+.cache-modal-card .mono {
+  font-variant-numeric: tabular-nums;
 }
 .settings-ext-share-notes {
   margin-bottom: 12px;
@@ -9343,14 +9406,15 @@ button.tenv-chip:hover {
 
 /* --- B8: Fingerprint Preset Switching Linkage --- */
 .fp-preset-bar {
-  margin: 10px 0 12px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border-card, var(--line));
-  background: var(--bg-soft, rgba(127, 127, 127, 0.05));
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: var(--surface-sunken);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 .fp-preset-head {
   display: flex;
@@ -9359,12 +9423,15 @@ button.tenv-chip:hover {
   gap: 8px;
 }
 .fp-preset-title {
-  font-size: 12px;
-  font-weight: 600;
+  font-family: var(--font);
+  font-size: var(--t-xs);
+  font-weight: 500;
   color: var(--text);
 }
 .fp-preset-status {
-  font-size: 11px;
+  font-family: var(--font);
+  font-size: var(--t-xs);
+  font-weight: 400;
   padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--line);
@@ -9389,12 +9456,14 @@ button.tenv-chip:hover {
   gap: 6px;
 }
 .fp-preset-pill {
-  padding: 5px 10px;
-  border-radius: 8px;
+  padding: 3px 9px;
+  border-radius: 6px;
   border: 1px solid var(--line);
   background: var(--panel, #fff);
   color: var(--text);
-  font-size: 12px;
+  font-family: var(--font);
+  font-size: var(--t-xs);
+  font-weight: 400;
   cursor: pointer;
   transition: border-color 140ms ease, background 140ms ease, color 140ms ease, transform 120ms ease;
 }
@@ -9417,9 +9486,9 @@ button.tenv-chip:hover {
   grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: 10px;
+  gap: 3px;
+  padding: 7px 10px;
+  border-radius: 8px;
   border: 1px solid var(--border-card, var(--line));
   background: var(--bg-soft, rgba(127, 127, 127, 0.04));
 }
@@ -9428,11 +9497,20 @@ button.tenv-chip:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  font-family: var(--font);
+  font-size: var(--t-xs);
+  font-weight: 400;
+}
+.fp-magnet-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .fp-magnet-readout {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-family: var(--font);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--t-xs);
+  font-weight: 400;
   color: var(--text);
 }
 .fp-magnet-readout.is-snapped em {
@@ -9447,7 +9525,7 @@ button.tenv-chip:hover {
 }
 .fp-magnet-ticks {
   position: relative;
-  height: 20px;
+  height: 16px;
   margin: 0 6px;
 }
 .fp-magnet-tick {
@@ -9457,8 +9535,10 @@ button.tenv-chip:hover {
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 10.5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--t-2xs);
+  font-weight: 400;
   padding: 1px 3px;
   border-radius: 4px;
   cursor: pointer;
@@ -9472,8 +9552,224 @@ button.tenv-chip:hover {
   background: var(--accent-soft, rgba(37, 99, 235, 0.12));
 }
 .fp-magnet-hint {
-  font-size: 11px;
+  font-family: var(--font);
+  font-size: var(--t-xs);
+  font-weight: 400;
   color: var(--muted);
+}
+
+/* Compact auto-protected fingerprint summary strip */
+.fp-auto-strip {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--line-soft);
+}
+.fp-auto-strip-label {
+  font-family: var(--font);
+  font-size: var(--t-xs);
+  font-weight: 400;
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.fp-auto-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fp-auto-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-family: var(--font);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+/* Refined hairline ? hover tooltip (Linear / Apple style) */
+.ui-help-tip-anchor {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  flex: 0 0 auto;
+}
+.ui-help-tip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+  transition: color 140ms var(--ease), background-color 140ms var(--ease), transform 140ms var(--ease);
+}
+.ui-help-tip-btn svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.ui-help-tip-btn:hover,
+.ui-help-tip-btn[aria-expanded="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.ui-help-tip-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  color: var(--accent);
+}
+.ui-help-tip-popover {
+  position: fixed;
+  z-index: 10020;
+  width: 310px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--line-strong, var(--line)) 78%, transparent);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  color: var(--ink-soft);
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.55;
+  letter-spacing: 0;
+  pointer-events: auto;
+  animation: help-tip-in 130ms var(--ease-out);
+}
+.ui-help-tip-popover.is-top {
+  transform: translateY(-100%);
+  animation: help-tip-in-top 130ms var(--ease-out);
+}
+.ui-help-tip-popover p {
+  margin: 0;
+}
+.ui-help-tip-popover p + p {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
+}
+@keyframes help-tip-in {
+  from { opacity: 0; transform: translateY(-3px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes help-tip-in-top {
+  from { opacity: 0; transform: translateY(calc(-100% + 3px)) scale(0.98); }
+  to { opacity: 1; transform: translateY(-100%) scale(1); }
+}
+:root:is([data-theme="dark"], [data-color-scheme="dark"]) .ui-help-tip-popover {
+  background: rgba(24, 24, 28, 0.94);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.25);
+  color: #e4e4e7;
+}
+
+/* Compact Edit Profile Modal */
+.edit-profile-modal {
+  max-width: 640px;
+}
+.edit-profile-modal .modal-head {
+  padding: 12px 16px;
+}
+.edit-profile-modal .modal-body {
+  gap: 10px;
+  padding: 12px 16px;
+}
+.edit-profile-modal .modal-foot {
+  padding: 10px 16px;
+}
+.edit-profile-modal .fld {
+  gap: 4px;
+}
+.edit-profile-modal .fld > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.edit-profile-modal .fld input,
+.edit-profile-modal .fld select {
+  height: 32px;
+}
+.edit-profile-modal .fld-row {
+  gap: 8px;
+}
+.edit-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.edit-section + .edit-section {
+  padding-top: 9px;
+  border-top: 1px solid var(--line-soft);
+}
+.edit-section-title {
+  font-family: var(--font);
+  font-size: var(--t-2xs);
+  font-weight: 600;
+  color: var(--faint);
+  letter-spacing: 0.02em;
+  margin-bottom: -2px;
+}
+.edit-browser-fld {
+  flex: 0 0 180px;
+}
+.edit-kernel-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.edit-kernel-row select {
+  flex: 1;
+  min-width: 0;
+}
+.edit-kernel-row .btn {
+  height: 32px;
+  flex: 0 0 auto;
+}
+.edit-proxy-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.edit-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  color: var(--accent-ink);
+  font-size: var(--t-xs);
+  line-height: 1.4;
+}
+.edit-warn-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-line);
+  color: var(--warn-ink);
+  font-size: var(--t-2xs);
 }
 
 /* Reduced motion overrides for Stage 4 */

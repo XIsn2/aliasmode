@@ -1224,6 +1224,22 @@ export async function fetchDiagnose(): Promise<DiagnoseReport | null> {
   return (await apiJson(r, path)).report;
 }
 
+export interface ServableGpuEntry {
+  vendor: string;
+  renderer: string;
+  label: string;
+  tier: "entry" | "mid" | "high";
+  anchor?: string;
+}
+
+export async function listServableGpus(): Promise<ServableGpuEntry[]> {
+  const path = "/ui/api/hardware/gpus";
+  const r = await fetch(path);
+  const body = await apiJson(r, path);
+  if (!r.ok || !body?.ok || !Array.isArray(body.gpus)) return [];
+  return body.gpus as ServableGpuEntry[];
+}
+
 // ---- Edit one profile (full detail, incl. secrets — loopback-only) ----------
 export interface EditProfile {
   id: string;
@@ -1265,6 +1281,9 @@ export interface EditProfile {
   cores?: string;
   /** Device memory bucket (GiB) the profile reports: "2"|"4"|"8"|"16"|"32", or "" when not pinned. */
   deviceMemory?: string;
+  gpuVendor?: string;
+  gpuRenderer?: string;
+  gpuAnchor?: string;
   doNotTrack?: string;
   tlsCipherBlacklist?: string;
   geolocationMode?: string;

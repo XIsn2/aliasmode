@@ -72,8 +72,8 @@ export function assertValidProfile(value: unknown): asserts value is Profile {
   if (profile.windowAppearance !== undefined && profile.windowAppearance !== "system" && profile.windowAppearance !== "light" && profile.windowAppearance !== "dark") {
     throw new Error("profile windowAppearance must be 'system', 'light' or 'dark'");
   }
-  if (profile.webRtcMode !== undefined && profile.webRtcMode !== "proxy_ip" && profile.webRtcMode !== "disable_non_proxied_udp_only") {
-    throw new Error("profile webRtcMode must be 'proxy_ip' or 'disable_non_proxied_udp_only'");
+  if (profile.webRtcMode !== undefined && profile.webRtcMode !== "proxy_ip" && profile.webRtcMode !== "disable_non_proxied_udp_only" && profile.webRtcMode !== "real") {
+    throw new Error("profile webRtcMode must be 'proxy_ip', 'disable_non_proxied_udp_only' or 'real'");
   }
   if (profile.startupUrls !== undefined && (!Array.isArray(profile.startupUrls) || profile.startupUrls.some((item) => typeof item !== "string"))) {
     throw new Error("profile startupUrls must be an array of strings");

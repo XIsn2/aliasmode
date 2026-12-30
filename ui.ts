@@ -137,7 +137,15 @@ import {
 import { decodePortableProfile } from "./portable-profile.ts";
 import { isSafeProfileId, PROFILE_ID_ERROR } from "./profile-id.ts";
 import { normalizeProxySpec, proxyHostPort, proxyLegacyString, type ProxyInput } from "./proxy.ts";
-import { convertMobilePersonaToDesktop, editedProfileHardware, generateProfileHardware, hostPlatformOs, isMobileUserAgent } from "./fingerprint.ts";
+import {
+  coherentHardwareForGpu,
+  convertMobilePersonaToDesktop,
+  editedProfileHardware,
+  generateProfileHardware,
+  hostPlatformOs,
+  isMobileUserAgent,
+  pickDeterministicGpu,
+} from "./fingerprint.ts";
 import { setFirefoxScreen, syncFirefoxTimezone } from "./firefox-config.ts";
 import { join, resolve, dirname } from "node:path";
 import { spawn as spawnChild } from "node:child_process";
@@ -726,8 +734,8 @@ function appVersion(): Promise<string> {
  */
 /** The hardware a profile is set to report, for display. Engines choose what is absent. */
 function storedHardware(p: Profile): { gpu?: string; cores?: number; deviceMemory?: number } | undefined {
-  // The card the browser shows, which is Apple's for a macOS profile saved with another.
-  const gpu = p.firefox ? firefoxGraphicsRenderer(p) : undefined;
+  // Prefer explicitly pinned Chromium GPU renderer, otherwise Firefox's computed renderer.
+  const gpu = p.hardware?.gpuRenderer ?? (p.firefox ? firefoxGraphicsRenderer(p) : undefined);
   const cores = p.hardware?.cores ?? p.firefox?.config["navigator.hardwareConcurrency"];
   const deviceMemory = p.hardware?.deviceMemory;
   const hardware = {
@@ -762,6 +770,9 @@ function profileEditView(p: Profile) {
     webRtcMode: p.webRtcMode ?? "",
     cores: p.hardware ? String(p.hardware.cores) : "",
     deviceMemory: p.hardware?.deviceMemory !== undefined ? String(p.hardware.deviceMemory) : "",
+    gpuVendor: p.hardware?.gpuVendor ?? "",
+    gpuRenderer: p.hardware?.gpuRenderer ?? "",
+    gpuAnchor: p.hardware?.gpuAnchor ?? "",
     doNotTrack: p.privacyControls?.doNotTrack === true ? "on" : "",
     tlsCipherBlacklist: p.privacyControls?.tlsCipherBlacklist ?? "",
     geolocationMode: p.privacyControls?.geolocationMode ?? "",
@@ -837,14 +848,43 @@ function applyEdits(p: Profile, set: Record<string, unknown>): boolean {
   if ("deviceMemory" in set) {
     const deviceMemory = parseStrictDeviceMemory(set.deviceMemory);
     if (deviceMemory === undefined) {
-      // Blank clears only the memory pin; the processor count stays as stored.
+      // Blank clears only the memory pin; the processor count and GPU lock stay as stored.
       if (p.hardware) {
         const { deviceMemory: _cleared, ...rest } = p.hardware;
         if (rest.cores !== undefined) p.hardware = rest;
       }
     } else {
-      if (!p.hardware) throw new Error("device memory requires stored CPU cores");
-      p.hardware = { ...p.hardware, deviceMemory };
+      const base = p.hardware ?? generateProfileHardware(p.fingerprintSeed);
+      p.hardware = { ...base, deviceMemory };
+    }
+  }
+  if ("gpuVendor" in set || "gpuRenderer" in set || "gpuAnchor" in set) {
+    const hasVendor = "gpuVendor" in set;
+    const hasRenderer = "gpuRenderer" in set;
+    const hasAnchor = "gpuAnchor" in set;
+    const rawVendor = (hasVendor ? String(set.gpuVendor ?? "") : (p.hardware?.gpuVendor ?? "")).trim();
+    const rawRenderer = (hasRenderer ? String(set.gpuRenderer ?? "") : (p.hardware?.gpuRenderer ?? "")).trim();
+    const rawAnchor = (hasAnchor ? String(set.gpuAnchor ?? "") : (p.hardware?.gpuAnchor ?? "")).trim();
+    if (!rawVendor && !rawRenderer) {
+      if (p.hardware) {
+        const { gpuVendor: _v, gpuRenderer: _r, gpuAnchor: _a, ...rest } = p.hardware;
+        if (rest.cores !== undefined) p.hardware = rest;
+      }
+    } else {
+      if (!rawVendor || !rawRenderer) {
+        throw new Error("Both GPU vendor and renderer are required when pinning a GPU");
+      }
+      const base = p.hardware ?? coherentHardwareForGpu(
+        { vendor: rawVendor, renderer: rawRenderer, ...(rawAnchor ? { anchor: rawAnchor } : {}) },
+        p.fingerprintSeed,
+      );
+      const { gpuAnchor: _prevAnchor, ...baseNoAnchor } = base;
+      p.hardware = {
+        ...baseNoAnchor,
+        gpuVendor: rawVendor,
+        gpuRenderer: rawRenderer,
+        ...(rawAnchor ? { gpuAnchor: rawAnchor } : {}),
+      };
     }
   }
   if ("proxy" in set) {
@@ -2071,6 +2111,14 @@ export async function handleUiRequest(
   // Multi-version Chromium kernel registry (newest-first, MoreLogin-style selector & manifest manager).
   if (pathname === "/ui/api/chromium-kernels" && req.method === "GET") {
     return noStoreJson({ ok: true, ...listChromiumKernels(store, launcher.getChromiumRuntimeRoot()) });
+  }
+
+  // Host-servable Chromium 155/159 GPU capability cluster (cached per binary; never triggers downloads).
+  if (pathname === "/ui/api/hardware/gpus" && req.method === "GET") {
+    const gpus = typeof launcher.getServableGpus === "function"
+      ? await launcher.getServableGpus().catch(() => [])
+      : [];
+    return noStoreJson({ ok: true, gpus });
   }
 
   if (pathname === "/ui/api/chromium-kernels/refresh" && req.method === "POST") {
@@ -4719,6 +4767,9 @@ export async function handleUiRequest(
       if (kind === "fingerprint_random") {
         const targets = resolveTargets(false);
         if (!targets.length) return noStoreJson({ ok: false, error: "no profiles selected" }, 400);
+        const servableGpus = targets.some((p) => p.chromiumRuntime) && typeof launcher.getServableGpus === "function"
+          ? await launcher.getServableGpus().catch(() => [])
+          : [];
         for (const p of targets) {
           const buf = new Uint32Array(1);
           crypto.getRandomValues(buf);
@@ -4737,6 +4788,8 @@ export async function handleUiRequest(
             p.hardware = generateProfileHardware(nextSeed);
             p.ua = "";
           } else {
+            const pickedGpu = pickDeterministicGpu(servableGpus, nextSeed);
+            if (pickedGpu) p.hardware = coherentHardwareForGpu(pickedGpu, nextSeed);
             p.ua = "";
           }
         }
@@ -4754,8 +4807,12 @@ export async function handleUiRequest(
         const locCfg = action.locale && typeof action.locale === "object"
           ? (action.locale as { mode?: unknown; value?: unknown })
           : null;
-        if (!tzCfg && !locCfg) {
-          return noStoreJson({ ok: false, error: "Please select at least one parameter (timezone or language)" }, 400);
+        const webRtcParam = typeof action.webRtcMode === "string" ? action.webRtcMode.trim() : "";
+        const hardwareMode = typeof action.hardwareMode === "string" ? action.hardwareMode.trim() : "";
+        const hasWebRtcUpdate = webRtcParam === "inherit" || normalizeWebRtcProxyMode(webRtcParam) !== undefined;
+        const hasHardwareUpdate = hardwareMode === "auto_coherent";
+        if (!tzCfg && !locCfg && !hasWebRtcUpdate && !hasHardwareUpdate) {
+          return noStoreJson({ ok: false, error: "Please select at least one parameter to update" }, 400);
         }
 
         let customTz = "";
@@ -4773,6 +4830,10 @@ export async function handleUiRequest(
           if (!norm) return noStoreJson({ ok: false, error: `Invalid language tag: ${rawLoc}` }, 400);
           customLocale = norm;
         }
+
+        const servableGpus = hasHardwareUpdate && targets.some((p) => p.chromiumRuntime) && typeof launcher.getServableGpus === "function"
+          ? await launcher.getServableGpus().catch(() => [])
+          : [];
 
         // IP-matching is resolved live on profile launch (`launcher.ts` looks up the active exit IP
         // whenever `timezoneManual` / `localeManual` are absent), so saving 200+ profiles must NOT
@@ -4806,6 +4867,14 @@ export async function handleUiRequest(
               const region = p.locale.split("-")[1];
               if (region) p.firefox.config["locale:region"] = region;
             }
+          }
+          if (hasWebRtcUpdate) {
+            if (webRtcParam === "inherit") delete p.webRtcMode;
+            else p.webRtcMode = normalizeWebRtcProxyMode(webRtcParam);
+          }
+          if (hasHardwareUpdate && p.chromiumRuntime) {
+            const pickedGpu = pickDeterministicGpu(servableGpus, p.fingerprintSeed);
+            if (pickedGpu) p.hardware = coherentHardwareForGpu(pickedGpu, p.fingerprintSeed);
           }
         }
         store.upsertProfiles(targets);
@@ -5031,9 +5100,16 @@ export async function handleUiRequest(
         return Response.json({ ok: true, created: ids.length, ids });
       }
       const defaultAccessControl = accessControlFromPreset(parseAccessControlPreset(store.getUiPreference("accessControlPreset")));
+      const servableGpus = inputs.some((input) => input.chromiumRuntime) && typeof launcher.getServableGpus === "function"
+        ? await launcher.getServableGpus().catch(() => [])
+        : [];
       const pending = new Set<string>();
       built = inputs.map((input) => {
         const profile = buildNewProfile(input, (id) => pending.has(id) || !!store.getProfile(id));
+        if (profile.chromiumRuntime && !profile.hardware && servableGpus.length > 0) {
+          const pickedGpu = pickDeterministicGpu(servableGpus, profile.fingerprintSeed);
+          if (pickedGpu) profile.hardware = coherentHardwareForGpu(pickedGpu, profile.fingerprintSeed);
+        }
         if (!profile.accessControl && defaultAccessControl) profile.accessControl = { ...defaultAccessControl };
         if (!options.cloudBrowser) store.applyGroupExtensionDefaults(profile, null, false);
         pending.add(profile.id);
@@ -5084,6 +5160,11 @@ export async function handleUiRequest(
         return Response.json({ ok: true, id });
       }
       const profile = buildNewProfile(input, (id) => !!store.getProfile(id));
+      if (profile.chromiumRuntime && !profile.hardware && typeof launcher.getServableGpus === "function") {
+        const servableGpus = await launcher.getServableGpus(profile.chromiumVersion).catch(() => []);
+        const pickedGpu = pickDeterministicGpu(servableGpus, profile.fingerprintSeed);
+        if (pickedGpu) profile.hardware = coherentHardwareForGpu(pickedGpu, profile.fingerprintSeed);
+      }
       if (!profile.accessControl) {
         const defaultAccessControl = accessControlFromPreset(parseAccessControlPreset(store.getUiPreference("accessControlPreset")));
         if (defaultAccessControl) profile.accessControl = { ...defaultAccessControl };

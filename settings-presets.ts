@@ -54,7 +54,7 @@ export interface IpChannelSettings {
   channel: IpLookupChannel;
 }
 
-export type WebRtcProxyMode = "proxy_ip" | "disable_non_proxied_udp_only";
+export type WebRtcProxyMode = "proxy_ip" | "disable_non_proxied_udp_only" | "real";
 
 export interface WebRtcSettings {
   mode: WebRtcProxyMode;
@@ -112,7 +112,7 @@ export const DEFAULT_IP_CHANNEL_SETTINGS: IpChannelSettings = {
 };
 
 export const DEFAULT_WEBRTC_SETTINGS: WebRtcSettings = {
-  mode: "proxy_ip",
+  mode: "disable_non_proxied_udp_only",
 };
 
 export const DEFAULT_DOWNLOAD_SETTINGS: DownloadSettings = {
@@ -467,7 +467,7 @@ function parseIpv4(ip: string): number | null {
 }
 
 export function normalizeWebRtcProxyMode(raw: unknown): WebRtcProxyMode | undefined {
-  if (raw === "proxy_ip" || raw === "disable_non_proxied_udp_only") return raw;
+  if (raw === "proxy_ip" || raw === "disable_non_proxied_udp_only" || raw === "real") return raw;
   return undefined;
 }
 
