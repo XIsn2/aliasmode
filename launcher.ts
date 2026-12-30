@@ -2318,8 +2318,8 @@ export class Launcher {
     // Clean up any junctions from earlier persistent-extension experiments before loading via --load-extension.
     cleanupManagedPersistentExtensions(userDataDir);
     // Load any assigned (unpacked) extensions. Resolve ids → install dirs and
-    // skip any that are not installed on this device. --disable-extensions-except
-    // keeps the set to the built-in helper and assigned extensions. (Proxy auth uses the relay.)
+    // skip any that are not installed on this device. Omit --disable-extensions-except
+    // so users can manually install additional extensions inside individual profiles. (Proxy auth uses the relay.)
     const resolved = this.resolveExtensionsForLaunch(profile);
     const extShareSettings = this.resolveExtensionShareSettings();
     const extShareActive = this.isExtensionShareActive(profile, extShareSettings);
@@ -2352,7 +2352,6 @@ export class Launcher {
         `${plural ? "are" : "is"} not installed on this device; skipped`,
       );
     }
-    const hasAssignedExtensions = extDirs.length > 0;
     if (accessControlDir) extDirs.unshift(accessControlDir);
     try { rmSync(join(userDataDir, "mlionix-profile-card"), { recursive: true, force: true }); } catch {}
     const enableAutofill = this.shouldEnableAutofill(profile);
@@ -2363,7 +2362,6 @@ export class Launcher {
     }
     if (extDirs.length) {
       args.push(`--load-extension=${extDirs.join(",")}`);
-      if (hasAssignedExtensions) args.push(`--disable-extensions-except=${extDirs.join(",")}`);
     }
     // OWNERSHIP MARKERS ARE LOAD-BEARING: MlioNix contributes its distinct
     // --mlionix-launcher-pid through baseArgs, while an automation client may
@@ -6706,11 +6704,6 @@ export class Launcher {
           const cur = args[existingIdx]!.slice("--load-extension=".length).split(",").filter(Boolean);
           const merged = [...new Set([...cur, ...extraTempExtDirs])];
           args[existingIdx] = `--load-extension=${merged.join(",")}`;
-          const disableIdx = args.findIndex((a) => a.startsWith("--disable-extensions-except="));
-          if (disableIdx >= 0) {
-            const curDis = args[disableIdx]!.slice("--disable-extensions-except=".length).split(",").filter(Boolean);
-            args[disableIdx] = `--disable-extensions-except=${[...new Set([...curDis, ...extraTempExtDirs])].join(",")}`;
-          }
         } else {
           args.push(`--load-extension=${extraTempExtDirs.join(",")}`);
         }

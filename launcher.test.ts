@@ -259,7 +259,7 @@ for (const headless of [false, true]) {
     try {
       await launcher.start(profile.id, [], { headless });
       expect(args[0]).toContain(`--load-extension=${directory},/data/extensions/assigned`);
-      expect(args[0]).toContain(`--disable-extensions-except=${directory},/data/extensions/assigned`);
+      expect(args[0]!.some((arg) => arg.startsWith("--disable-extensions-except="))).toBe(false);
       const binding = JSON.parse(readFileSync(join(directory, "bind.json"), "utf8"));
       expect(binding.port).toBe(autofill.port);
       const request = () => new Request(`http://127.0.0.1:${binding.port}/v1/menu`, {
@@ -2273,7 +2273,7 @@ test("buildArgs loads the exact extension assigned through the registry", () => 
 
   const args = launcher.buildArgs(store.getProfile("k1d0cd11")!, 9333, "/data", []);
   expect(args).toContain("--load-extension=/data/extensions/store-fixture");
-  expect(args).toContain("--disable-extensions-except=/data/extensions/store-fixture");
+  expect(args.some((arg) => arg.startsWith("--disable-extensions-except="))).toBe(false);
   store.close();
 });
 
